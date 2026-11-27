@@ -45,7 +45,7 @@ type Adapter struct {
 	launches []*Run
 }
 
-func (a *Adapter) Name() string      { return "stub" }
+func (a *Adapter) Name() string       { return "stub" }
 func (a *Adapter) Caps() adapter.Caps { return a.Capability }
 
 func (a *Adapter) Version() (string, error) {

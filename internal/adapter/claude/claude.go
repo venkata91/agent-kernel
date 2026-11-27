@@ -170,7 +170,9 @@ func (a *Adapter) Launch(s adapter.LaunchSpec) (adapter.Handle, error) {
 	return h, nil
 }
 
-func (a *Adapter) Send(h adapter.Handle, text string) error { return a.Backend.Send(h.SessionName, text) }
+func (a *Adapter) Send(h adapter.Handle, text string) error {
+	return a.Backend.Send(h.SessionName, text)
+}
 
 func (a *Adapter) Interrupt(h adapter.Handle) error { return a.Backend.Keys(h.SessionName, "Escape") }
 
