@@ -173,7 +173,7 @@ const fakeClaude = `#!/bin/sh
 if [ "$1" = --version ]; then echo "2.1.332 (Claude Code)"; exit 0; fi
 for a in "$@"; do printf '%s\n' "$a"; done > "$AK_RUN_DIR/args"
 pwd > "$AK_RUN_DIR/cwd"
-echo "token=$AK_TOKEN claudecode=${CLAUDECODE-unset} suggest=$CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION" > "$AK_RUN_DIR/env"
+echo "token=$AK_TOKEN claudecode=${CLAUDECODE-unset} child=${CLAUDE_CODE_CHILD_SESSION-unset} suggest=$CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION" > "$AK_RUN_DIR/env"
 exec sleep 600
 `
 
@@ -184,6 +184,7 @@ func TestLaunchWithTmux(t *testing.T) {
 	_, wt := scratch(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("CLAUDECODE", "1") // must not leak into the worker
+	t.Setenv("CLAUDE_CODE_CHILD_SESSION", "1")
 	bin := filepath.Join(t.TempDir(), "claude")
 	os.WriteFile(bin, []byte(fakeClaude), 0o755)
 	tm := session.Tmux{Socket: fmt.Sprintf("ak-claude-test-%d", os.Getpid())}
@@ -217,7 +218,7 @@ func TestLaunchWithTmux(t *testing.T) {
 	}
 	cwd, _ := os.ReadFile(filepath.Join(runDir, "cwd"))
 	env, _ := os.ReadFile(filepath.Join(runDir, "env"))
-	if strings.TrimSpace(string(cwd)) != wt || string(env) != "token=tok'1 claudecode=unset suggest=false\n" {
+	if strings.TrimSpace(string(cwd)) != wt || string(env) != "token=tok'1 claudecode=unset child=unset suggest=false\n" {
 		t.Fatalf("cwd %q env %q", cwd, env)
 	}
 	if !trusted(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json"), wt) {
