@@ -1,0 +1,521 @@
+// Command ak is the agent-kernel CLI: the supervisor, captain commands, and
+// the worker-side entry points (worker, mcp, hook) that run inside sessions.
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/venkata91/agent-kernel/internal/adapter/claude"
+	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/lock"
+	"github.com/venkata91/agent-kernel/internal/proc"
+	"github.com/venkata91/agent-kernel/internal/session"
+	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/supervisor"
+	"github.com/venkata91/agent-kernel/internal/worker"
+)
+
+const version = "0.1.0-dev"
+
+const usage = `usage: ak <command> [flags] [args]
+
+Captain:
+  supervise                 run the supervisor (holds the leader lock)
+  submit -repo DIR TASK...  queue a coding task (TASK "-" reads stdin)
+  status [-json]            list lanes
+  show LANE                 lane detail: runs, questions, audit trail
+  answer LANE TEXT...       answer the lane's open question
+  pause|resume|cancel|retry|cleanup|discard LANE
+  redrive EVENT             requeue a dead event
+  events [-status S] [-lane L] [-n N]
+  version
+
+Worker side (run by the kernel inside a session):
+  worker progress|needs_decision|blocked|complete|fail [flags]
+  mcp                       worker MCP server on stdio
+  hook claude EVENT         Claude Code hook entry point
+
+Environment: AK_HOME (default ~/.agent-kernel), AK_CLAUDE, AK_GH, AK_ALLOW_UNVERIFIED=1.
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	cmd, args := os.Args[1], os.Args[2:]
+	var err error
+	switch cmd {
+	case "supervise":
+		err = supervise(args)
+	case "submit":
+		err = submit(args)
+	case "status":
+		err = status(args)
+	case "show":
+		err = show(args)
+	case supervisor.CmdAnswer, supervisor.CmdPause, supervisor.CmdResume, supervisor.CmdCancel, supervisor.CmdRetry,
+		supervisor.CmdCleanup, supervisor.CmdDiscard, supervisor.CmdRedrive:
+		err = command(cmd, args)
+	case "events":
+		err = events(args)
+	case "worker":
+		err = workerCmd(args)
+	case "mcp":
+		err = mcpCmd()
+	case "hook":
+		hook(args) // never fails the harness
+	case "version":
+		err = versionCmd()
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+	default:
+		fmt.Fprintf(os.Stderr, "ak: unknown command %q\n\n%s", cmd, usage)
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ak:", err)
+		if errors.Is(err, worker.ErrStale) {
+			os.Exit(3)
+		}
+		os.Exit(1)
+	}
+}
+
+func envOr(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func home() string {
+	h := os.Getenv("AK_HOME")
+	if h == "" {
+		u, _ := os.UserHomeDir()
+		h = filepath.Join(u, ".agent-kernel")
+	}
+	abs, err := filepath.Abs(h)
+	if err != nil {
+		return h
+	}
+	return abs
+}
+
+func openStore() (*store.Store, error) {
+	h := home()
+	if err := os.MkdirAll(h, 0o700); err != nil {
+		return nil, err
+	}
+	return store.Open(supervisor.DBPath(h))
+}
+
+func now() int64 { return time.Now().Unix() }
+
+// tmuxSocket is private to one kernel home, since reconcile kills sessions on
+// it that no run owns.
+func tmuxSocket(h string) string {
+	sum := sha256.Sum256([]byte(h))
+	return "ak-" + hex.EncodeToString(sum[:4])
+}
+
+func supervise(args []string) error {
+	fs := flag.NewFlagSet("supervise", flag.ExitOnError)
+	interval := fs.Duration("interval", 2*time.Second, "tick interval")
+	maxLive := fs.Int("max-live", 2, "lanes running at once")
+	allow := fs.Bool("allow-unverified", os.Getenv("AK_ALLOW_UNVERIFIED") == "1", "launch harness versions outside the verified range")
+	claudeBin := fs.String("claude", envOr("AK_CLAUDE", "claude"), "claude binary")
+	gh := fs.String("gh", envOr("AK_GH", "gh"), "gh binary")
+	fs.Parse(args)
+
+	h := home()
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if self, err = filepath.EvalSymlinks(self); err != nil {
+		return err
+	}
+	sock := tmuxSocket(h)
+	sv, err := supervisor.Open(supervisor.Config{Home: h, AKBin: self, Backend: "tmux",
+		Adapter: &claude.Adapter{Backend: session.Tmux{Socket: sock}, Bin: *claudeBin},
+		Forge:   devlane.GH{Bin: *gh}, MaxLive: *maxLive, AllowUnverified: *allow})
+	var held *lock.HeldError
+	if errors.As(err, &held) && held.Owner != nil {
+		return fmt.Errorf("another supervisor holds %s (pid %d on %s)", supervisor.LockPath(h), held.Owner.PID,
+			held.Owner.Host)
+	}
+	if err != nil {
+		return err
+	}
+	defer sv.Close()
+	fmt.Fprintf(os.Stderr, "ak: supervising %s (tmux -L %s)\n", h, sock)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return sv.Run(ctx, *interval)
+}
+
+func submit(args []string) error {
+	fs := flag.NewFlagSet("submit", flag.ExitOnError)
+	repo := fs.String("repo", ".", "target repository checkout")
+	base := fs.String("base", "", "base branch (default: origin's default)")
+	title := fs.String("title", "", "PR title (default: first line of the task)")
+	file := fs.String("f", "", "read the task from a file")
+	wait := fs.Duration("wait", 30*time.Second, "how long to wait for the supervisor to accept it")
+	fs.Parse(args)
+	task := strings.Join(fs.Args(), " ")
+	if *file != "" || task == "-" {
+		src := os.Stdin
+		if *file != "" {
+			f, err := os.Open(*file)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			src = f
+		}
+		b, err := io.ReadAll(src)
+		if err != nil {
+			return err
+		}
+		task = string(b)
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	id, ev, err := supervisor.Submit(s, now(), supervisor.Command{Title: *title, Task: task, Repo: *repo, Base: *base})
+	if err != nil {
+		return err
+	}
+	fmt.Println(id)
+	return waitEvent(s, ev, *wait)
+}
+
+// command sends a captain command and waits for the supervisor's verdict.
+func command(kind string, args []string) error {
+	fs := flag.NewFlagSet(kind, flag.ExitOnError)
+	wait := fs.Duration("wait", 60*time.Second, "how long to wait for the result")
+	fs.Parse(args)
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: ak %s %s", kind, map[bool]string{true: "EVENT", false: "LANE"}[kind == supervisor.CmdRedrive])
+	}
+	var c supervisor.Command
+	laneID := fs.Arg(0)
+	switch kind {
+	case supervisor.CmdAnswer:
+		c.Answer = strings.Join(fs.Args()[1:], " ")
+	case supervisor.CmdRedrive:
+		id, err := strconv.ParseInt(fs.Arg(0), 10, 64)
+		if err != nil {
+			return fmt.Errorf("bad event id %q", fs.Arg(0))
+		}
+		c.Event, laneID = id, ""
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	ev, err := supervisor.Send(s, now(), kind, laneID, c)
+	if err != nil {
+		return err
+	}
+	return waitEvent(s, ev, *wait)
+}
+
+func supervisorAlive() bool {
+	o, err := lock.ReadOwner(supervisor.LockPath(home()))
+	return err == nil && o != nil && proc.Alive(o.PID, o.PIDStart)
+}
+
+func waitEvent(s *store.Store, id int64, timeout time.Duration) error {
+	if !supervisorAlive() {
+		fmt.Fprintf(os.Stderr, "ak: no supervisor is running; event %d waits for `ak supervise`\n", id)
+		return nil
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		ev, err := store.GetEvent(s.DB, id)
+		if err != nil {
+			return err
+		}
+		switch ev.Status {
+		case "done":
+			if strings.HasPrefix(ev.Result, "rejected: ") {
+				return errors.New(ev.Result)
+			}
+			fmt.Println(ev.Result)
+			return nil
+		case "dead":
+			return fmt.Errorf("event %d is dead: %s", id, ev.LastError)
+		}
+		if time.Now().After(deadline) {
+			fmt.Fprintf(os.Stderr, "ak: event %d still %s (last error: %s)\n", id, ev.Status, ev.LastError)
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func status(args []string) error {
+	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	asJSON := fs.Bool("json", false, "print JSON")
+	fs.Parse(args)
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	views, err := supervisor.Status(s, now(), supervisor.DefaultBusyStale)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(views)
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "LANE\tSTATE\tACTIVITY\tTITLE\tNOTE")
+	for _, v := range views {
+		st := v.State
+		if v.ParkedReason != "" {
+			st += "/" + v.ParkedReason
+		}
+		note := v.PRURL
+		if len(v.Questions) > 0 {
+			note = "question: " + v.Questions[0].Question
+		} else if note == "" {
+			note = v.OutcomeReason
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", v.ID, st, v.Activity, clip(v.Title, 40), clip(note, 60))
+	}
+	return w.Flush()
+}
+
+func clip(s string, n int) string {
+	s = strings.ReplaceAll(s, "\n", " ")
+	if len(s) > n {
+		return s[:n-3] + "..."
+	}
+	return s
+}
+
+func show(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: ak show LANE")
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	l, err := store.GetLane(s.DB, args[0])
+	if err != nil {
+		return fmt.Errorf("lane %s: %w", args[0], err)
+	}
+	st := l.State
+	if l.ParkedReason != "" {
+		st += "/" + l.ParkedReason
+	}
+	fmt.Printf("lane      %s (%s)\ntitle     %s\nrepo      %s onto %s\nbranch    %s\nworktree  %s (%s)\n",
+		l.ID, st, l.Title, l.Repo, l.BaseBranch, l.Branch, l.Worktree, l.WorktreeState)
+	for _, kv := range [][2]string{{"pr", l.PRURL}, {"reason", l.OutcomeReason}, {"feedback", l.Feedback}} {
+		if kv[1] != "" {
+			fmt.Printf("%-9s %s\n", kv[0], kv[1])
+		}
+	}
+	runs, err := store.LaneRuns(s.DB, l.ID)
+	if err != nil {
+		return err
+	}
+	if len(runs) > 0 {
+		fmt.Println("\nruns:")
+		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		for _, r := range runs {
+			act := supervisor.Activity(&r, now(), supervisor.DefaultBusyStale)
+			fmt.Fprintf(w, "  #%d\t%s\tpid %d\t%s\t%s %s\t%s\n", r.Incarnation, r.Phase, r.PID, r.SessionName, r.Adapter,
+				r.AdapterVersion, firstOf(r.EndCause, act))
+		}
+		w.Flush()
+		if last := runs[len(runs)-1]; last.Phase != store.PhaseExited {
+			fmt.Printf("  attach: tmux -L %s attach -t '=%s'\n", tmuxSocket(home()), last.SessionName)
+		}
+	}
+	qs, err := store.Decisions(s.DB, l.ID, false)
+	if err != nil {
+		return err
+	}
+	for _, d := range qs {
+		fmt.Printf("\nquestion %d (%s): %s\n", d.ID, d.Status, d.Question)
+		for _, o := range d.Options {
+			fmt.Printf("  - %s\n", o)
+		}
+		if d.Recommendation != "" {
+			fmt.Printf("  recommended: %s\n", d.Recommendation)
+		}
+		if d.Answer != "" {
+			fmt.Printf("  answer: %s\n", d.Answer)
+		}
+	}
+	audit, err := store.AuditLog(s.DB, l.ID, 30)
+	if err != nil {
+		return err
+	}
+	fmt.Println("\naudit:")
+	for i := len(audit) - 1; i >= 0; i-- {
+		a := audit[i]
+		move := a.After
+		if a.Before != a.After {
+			move = a.Before + " -> " + a.After
+		}
+		fmt.Printf("  %s  %-8s %-20s %-22s %s\n", time.Unix(a.At, 0).Format("15:04:05"), a.Actor, a.Action, move,
+			clip(a.Detail, 80))
+	}
+	return nil
+}
+
+func firstOf(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+func events(args []string) error {
+	fs := flag.NewFlagSet("events", flag.ExitOnError)
+	st := fs.String("status", "", "pending, claimed, done or dead")
+	laneID := fs.String("lane", "", "only this lane")
+	n := fs.Int("n", 30, "how many, newest first")
+	fs.Parse(args)
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	evs, err := store.ListEvents(s.DB, *st, *laneID, *n)
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tSTATUS\tTYPE\tLANE\tRUN\tTRIES\tRESULT")
+	for _, e := range evs {
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%d\t%d\t%s\n", e.ID, e.Status, e.Type, e.LaneID, e.RunID, e.Attempts,
+			clip(firstOf(e.Result, e.LastError), 70))
+	}
+	return w.Flush()
+}
+
+type multi []string
+
+func (m *multi) String() string     { return strings.Join(*m, ",") }
+func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
+
+func workerCmd(args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: ak worker %s [flags]", strings.Join(worker.Kinds, "|"))
+	}
+	kind := args[0]
+	fs := flag.NewFlagSet("worker "+kind, flag.ExitOnError)
+	note := fs.String("note", "", "progress: what you are doing now")
+	wait := fs.Int("wait", 0, "progress: minutes you expect to work without tool calls")
+	question := fs.String("question", "", "needs_decision: the question")
+	var options multi
+	fs.Var(&options, "option", "needs_decision: a choice (repeatable)")
+	rec := fs.String("recommend", "", "needs_decision: your recommendation")
+	reason := fs.String("reason", "", "blocked, fail: why")
+	summary := fs.String("summary", "", "complete: what you changed")
+	fs.Parse(args[1:])
+	d := worker.Declaration{Kind: kind}
+	switch kind {
+	case worker.Progress:
+		d.Note, d.WaitMinutes = *note, *wait
+	case worker.NeedsDecision:
+		d.Question, d.Options, d.Recommendation = *question, options, *rec
+	case worker.Blocked, worker.Fail:
+		d.Note = *reason
+	case worker.Complete:
+		d.Note = *summary
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	id, err := worker.Declare(s, now(), os.Getenv("AK_TOKEN"), d)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("accepted as event %d\n", id)
+	return nil
+}
+
+func mcpCmd() error {
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return worker.Serve(ctx, s, os.Getenv("AK_TOKEN"), version)
+}
+
+// hook records a harness hook. It always exits 0 so a kernel problem never
+// blocks the harness; errors other than a stale token go to the run dir.
+func hook(args []string) {
+	io.Copy(io.Discard, os.Stdin) // the harness writes the hook payload here
+	if len(args) != 2 || args[0] != "claude" || os.Getenv("AK_TOKEN") == "" || os.Getenv("AK_HOME") == "" {
+		return
+	}
+	kind, ok := claude.HookKind(args[1])
+	if !ok {
+		return
+	}
+	s, err := openStore()
+	if err == nil {
+		err = worker.Hook(s, now(), os.Getenv("AK_TOKEN"), kind, args[1])
+		s.Close()
+	}
+	if err != nil && !errors.Is(err, worker.ErrStale) {
+		if dir := os.Getenv("AK_RUN_DIR"); dir != "" {
+			if f, ferr := os.OpenFile(filepath.Join(dir, "hook-errors.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); ferr == nil {
+				fmt.Fprintf(f, "%s %s: %v\n", time.Now().Format(time.RFC3339), args[1], err)
+				f.Close()
+			}
+		}
+	}
+}
+
+func versionCmd() error {
+	fmt.Println("ak", version)
+	a := &claude.Adapter{Bin: envOr("AK_CLAUDE", "claude")}
+	v, err := a.Version()
+	if err != nil {
+		fmt.Println("claude-code: not found:", err)
+		return nil
+	}
+	verified := "verified"
+	if !a.Verified(v) {
+		verified = fmt.Sprintf("NOT verified (verified: %s)", strings.Join(claude.VerifiedVersions, ", "))
+	}
+	fmt.Printf("claude-code %s, %s\n", v, verified)
+	return nil
+}
