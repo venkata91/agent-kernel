@@ -242,3 +242,51 @@ func TestLaunchWithTmux(t *testing.T) {
 		t.Fatal("resume flag missing")
 	}
 }
+
+// recBackend records which session calls reach it.
+type recBackend struct {
+	name  string
+	calls *[]string
+}
+
+func (b recBackend) rec(op, name string) { *b.calls = append(*b.calls, b.name+":"+op+":"+name) }
+
+func (b recBackend) Name() string                            { return b.name }
+func (b recBackend) Start(session.Spec) (int, error)         { return 0, nil }
+func (b recBackend) Has(string) bool                         { return false }
+func (b recBackend) List() ([]string, error)                 { return []string{b.name + "-s"}, nil }
+func (b recBackend) Send(n, _ string) error                  { b.rec("send", n); return nil }
+func (b recBackend) Keys(n string, _ ...string) error        { b.rec("keys", n); return nil }
+func (b recBackend) Capture(n string, _ int) (string, error) { b.rec("capture", n); return "", nil }
+func (b recBackend) Kill(n string) error                     { b.rec("kill", n); return nil }
+func (b recBackend) Attach(string) string                    { return "" }
+
+// A run keeps using the backend it was launched on after the supervisor
+// switches backends.
+func TestBackendRouting(t *testing.T) {
+	var calls []string
+	a := &Adapter{Backend: recBackend{"hc", &calls}, Others: []session.Backend{recBackend{"tmux", &calls}}}
+	gone := adapter.Handle{PID: 1 << 30, PIDStart: "x"}
+	for _, h := range []adapter.Handle{{Backend: "tmux", SessionName: "a"}, {SessionName: "b"}, {Backend: "hc", SessionName: "c"}} {
+		a.Send(h, "x")
+		a.Interrupt(h)
+		a.Capture(h)
+		gone.Backend, gone.SessionName = h.Backend, h.SessionName
+		if err := a.Exit(gone, 30*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := "tmux:send:a tmux:keys:a tmux:capture:a tmux:kill:a hc:send:b hc:keys:b hc:capture:b hc:kill:b " +
+		"hc:send:c hc:keys:c hc:capture:c hc:kill:c"
+	if got := strings.Join(calls, " "); got != want {
+		t.Fatalf("calls:\n%s\nwant\n%s", got, want)
+	}
+	calls = nil
+	odd := adapter.Handle{Backend: "screen", SessionName: "d", PID: 1 << 30, PIDStart: "x"}
+	if a.Send(odd, "x") == nil || a.Exit(odd, 30*time.Millisecond) != nil || len(calls) != 0 {
+		t.Fatalf("unknown backend: calls %v", calls)
+	}
+	if l, _ := a.Sessions(); strings.Join(l, ",") != "hc-s" {
+		t.Fatalf("sessions come from the current backend only: %v", l)
+	}
+}

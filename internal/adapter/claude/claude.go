@@ -25,8 +25,30 @@ var VerifiedVersions = []string{"2.1.332"}
 var _ adapter.Adapter = (*Adapter)(nil)
 
 type Adapter struct {
-	Backend session.Backend
-	Bin     string // defaults to "claude"
+	Backend session.Backend // new runs start here
+	// Others host runs an earlier supervisor started on another backend.
+	Others []session.Backend
+	Bin    string // defaults to "claude"
+}
+
+// host is the backend a handle's session lives on, or nil if unknown.
+func (a *Adapter) host(h adapter.Handle) session.Backend {
+	if h.Backend == "" || h.Backend == a.Backend.Name() {
+		return a.Backend
+	}
+	for _, b := range a.Others {
+		if b.Name() == h.Backend {
+			return b
+		}
+	}
+	return nil
+}
+
+func (a *Adapter) hostOf(h adapter.Handle) (session.Backend, error) {
+	if b := a.host(h); b != nil {
+		return b, nil
+	}
+	return nil, fmt.Errorf("session %s is on unknown backend %q", h.SessionName, h.Backend)
 }
 
 func (a *Adapter) Name() string { return "claude-code" }
@@ -169,7 +191,7 @@ func (a *Adapter) Launch(s adapter.LaunchSpec) (adapter.Handle, error) {
 	if err != nil {
 		return adapter.Handle{}, err
 	}
-	h := adapter.Handle{SessionName: s.SessionName, PID: pid, PIDStart: proc.StartTime(pid)}
+	h := adapter.Handle{Backend: a.Backend.Name(), SessionName: s.SessionName, PID: pid, PIDStart: proc.StartTime(pid)}
 	if h.PIDStart == "" {
 		a.Backend.Kill(s.SessionName)
 		return adapter.Handle{}, fmt.Errorf("claude exited immediately (pid %d)", pid)
@@ -178,18 +200,30 @@ func (a *Adapter) Launch(s adapter.LaunchSpec) (adapter.Handle, error) {
 }
 
 func (a *Adapter) Send(h adapter.Handle, text string) error {
-	return a.Backend.Send(h.SessionName, text)
+	b, err := a.hostOf(h)
+	if err != nil {
+		return err
+	}
+	return b.Send(h.SessionName, text)
 }
 
-func (a *Adapter) Interrupt(h adapter.Handle) error { return a.Backend.Keys(h.SessionName, "Escape") }
+func (a *Adapter) Interrupt(h adapter.Handle) error {
+	b, err := a.hostOf(h)
+	if err != nil {
+		return err
+	}
+	return b.Keys(h.SessionName, "Escape")
+}
 
 // Exit closes the session (SIGHUP to the pane), then escalates to SIGTERM and
 // SIGKILL on the process group while the leader is verifiably the same
-// process.
+// process. A session on an unknown backend gets the signals only.
 func (a *Adapter) Exit(h adapter.Handle, timeout time.Duration) error {
 	step := timeout / 3
-	if err := a.Backend.Kill(h.SessionName); err != nil && proc.Alive(h.PID, h.PIDStart) {
-		return err
+	if b := a.host(h); b != nil {
+		if err := b.Kill(h.SessionName); err != nil && proc.Alive(h.PID, h.PIDStart) {
+			return err
+		}
 	}
 	if proc.WaitGone(h.PID, h.PIDStart, step) {
 		return nil
@@ -207,7 +241,11 @@ func (a *Adapter) Exit(h adapter.Handle, timeout time.Duration) error {
 }
 
 func (a *Adapter) Capture(h adapter.Handle) string {
-	out, _ := a.Backend.Capture(h.SessionName, 80)
+	b, err := a.hostOf(h)
+	if err != nil {
+		return err.Error()
+	}
+	out, _ := b.Capture(h.SessionName, 80)
 	return out
 }
 

@@ -24,7 +24,7 @@ const NudgeText = "agent-kernel: you are idle without reporting. If the task is 
 	"If you need the captain, call needs_decision. If you are stuck, call blocked. Otherwise continue."
 
 func handleOf(r *store.Run) adapter.Handle {
-	return adapter.Handle{SessionName: r.SessionName, PID: r.PID, PIDStart: r.PIDStart}
+	return adapter.Handle{Backend: r.Backend, SessionName: r.SessionName, PID: r.PID, PIDStart: r.PIDStart}
 }
 
 func (sv *Supervisor) runDir(laneID string, inc int) string {

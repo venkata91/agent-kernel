@@ -690,6 +690,35 @@ func TestReconcile(t *testing.T) {
 	}
 }
 
+// A supervisor restarted on another session backend still ends a run on the
+// backend that launched it.
+func TestReconcileUsesRunBackend(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.Backend = "tmux" })
+	a := e.submit("a")
+	e.tick()
+	ra := e.launches(1)
+	if r := e.run(e.lane(a).CurrentRunID); r.Backend != "tmux" {
+		t.Fatalf("run backend %q", r.Backend)
+	}
+	la := e.lane(a)
+	la.State = "parked"
+	store.SaveLane(e.sv.S.DB, la, e.clk.Now())
+	e.cfg.Backend = "hc"
+	e.reopen()
+	if alive(ra) {
+		t.Fatal("orphan left running")
+	}
+	exits := e.ad.Exits()
+	if len(exits) != 1 || exits[0].Backend != "tmux" || exits[0].SessionName != ra.Handle.SessionName {
+		t.Fatalf("exits %+v", exits)
+	}
+	b := e.submit("b")
+	e.tick()
+	if r := e.run(e.lane(b).CurrentRunID); r.Backend != "hc" {
+		t.Fatalf("new run backend %q", r.Backend)
+	}
+}
+
 func TestDefaultTitle(t *testing.T) {
 	long := "Add a POSIX shell script greet.sh that prints 'Hello, NAME!' for its first argument"
 	for in, want := range map[string]string{

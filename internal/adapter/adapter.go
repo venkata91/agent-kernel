@@ -41,6 +41,9 @@ type LaunchSpec struct {
 // Handle identifies a live run. The kernel persists it in the runs table, so
 // it must be rebuildable from the database after a kernel restart.
 type Handle struct {
+	// Backend names the session backend the run was started on; empty means
+	// the adapter's current one.
+	Backend     string
 	SessionName string
 	PID         int
 	PIDStart    string
@@ -65,7 +68,8 @@ type Adapter interface {
 	Exit(h Handle, timeout time.Duration) error
 	// Capture returns the tail of the session's screen, for diagnosis.
 	Capture(h Handle) string
-	// Sessions lists live session names this adapter owns, for reconcile.
+	// Sessions lists live session names this adapter owns on its current
+	// backend, for reconcile.
 	Sessions() ([]string, error)
 }
 

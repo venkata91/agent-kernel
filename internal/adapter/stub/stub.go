@@ -43,6 +43,14 @@ type Adapter struct {
 	mu       sync.Mutex
 	runs     map[string]*Run
 	launches []*Run
+	exits    []adapter.Handle
+}
+
+// Exits returns every handle Exit was called with.
+func (a *Adapter) Exits() []adapter.Handle {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]adapter.Handle(nil), a.exits...)
 }
 
 func (a *Adapter) Name() string       { return "stub" }
@@ -115,6 +123,7 @@ func (a *Adapter) Interrupt(h adapter.Handle) error { return a.Send(h, "<interru
 
 func (a *Adapter) Exit(h adapter.Handle, timeout time.Duration) error {
 	a.mu.Lock()
+	a.exits = append(a.exits, h)
 	r := a.runs[h.SessionName]
 	delete(a.runs, h.SessionName)
 	a.mu.Unlock()
