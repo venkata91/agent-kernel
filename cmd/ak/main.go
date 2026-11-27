@@ -21,9 +21,9 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter/claude"
+	"github.com/venkata91/agent-kernel/internal/captain"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lock"
-	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/session"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
@@ -43,6 +43,8 @@ Captain:
   pause|resume|cancel|retry|cleanup|discard LANE
   redrive EVENT             requeue a dead event
   events [-status S] [-lane L] [-n N]
+  mcp-captain [-no-autostart] captain MCP server on stdio, for Claude Code or
+                            Copilot CLI; starts a supervisor if none is running
   version
 
 Worker side (run by the kernel inside a session):
@@ -78,6 +80,8 @@ func main() {
 		err = workerCmd(args)
 	case "mcp":
 		err = mcpCmd()
+	case "mcp-captain":
+		err = mcpCaptain(args)
 	case "hook":
 		hook(args) // never fails the harness
 	case "version":
@@ -240,38 +244,26 @@ func command(kind string, args []string) error {
 	return waitEvent(s, ev, *wait)
 }
 
-func supervisorAlive() bool {
-	o, err := lock.ReadOwner(supervisor.LockPath(home()))
-	return err == nil && o != nil && proc.Alive(o.PID, o.PIDStart)
-}
-
 func waitEvent(s *store.Store, id int64, timeout time.Duration) error {
-	if !supervisorAlive() {
+	if captain.Leader(home()) == nil {
 		fmt.Fprintf(os.Stderr, "ak: no supervisor is running; event %d waits for `ak supervise`\n", id)
 		return nil
 	}
-	deadline := time.Now().Add(timeout)
-	for {
-		ev, err := store.GetEvent(s.DB, id)
-		if err != nil {
-			return err
-		}
-		switch ev.Status {
-		case "done":
-			if strings.HasPrefix(ev.Result, "rejected: ") {
-				return errors.New(ev.Result)
-			}
-			fmt.Println(ev.Result)
-			return nil
-		case "dead":
-			return fmt.Errorf("event %d is dead: %s", id, ev.LastError)
-		}
-		if time.Now().After(deadline) {
-			fmt.Fprintf(os.Stderr, "ak: event %d still %s (last error: %s)\n", id, ev.Status, ev.LastError)
-			return nil
-		}
-		time.Sleep(200 * time.Millisecond)
+	v, err := captain.Await(s, id, timeout)
+	if err != nil {
+		return err
 	}
+	switch v.Status {
+	case "done":
+		fmt.Println(v.Result)
+		return nil
+	case "rejected":
+		return errors.New("rejected: " + v.Result)
+	case "dead":
+		return fmt.Errorf("event %d is dead: %s", id, v.LastError)
+	}
+	fmt.Fprintf(os.Stderr, "ak: event %d still %s (last error: %s)\n", id, v.Status, v.LastError)
+	return nil
 }
 
 func status(args []string) error {
@@ -476,6 +468,37 @@ func mcpCmd() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return worker.Serve(ctx, s, os.Getenv("AK_TOKEN"), version)
+}
+
+// mcpCaptain serves the captain tools to a chat assistant. It needs no token:
+// it acts for the user who started the assistant.
+func mcpCaptain(args []string) error {
+	fs := flag.NewFlagSet("mcp-captain", flag.ExitOnError)
+	noStart := fs.Bool("no-autostart", false, "never start a supervisor; commands queue until one runs")
+	wait := fs.Duration("wait", 60*time.Second, "how long a tool waits for the supervisor's verdict")
+	fs.Parse(args)
+	h := home()
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if self, err = filepath.EvalSymlinks(self); err != nil {
+		return err
+	}
+	st := captain.Starter{Home: h, Bin: self}
+	svc := &captain.Service{S: s, Home: h, LogPath: st.LogPath(), Wait: *wait,
+		Attach: func(name string) string { return fmt.Sprintf("tmux -L %s attach -t '=%s'", tmuxSocket(h), name) }}
+	if !*noStart {
+		svc.Ensure = st.Ensure
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return captain.Serve(ctx, svc, version)
 }
 
 // hook records a harness hook. It always exits 0 so a kernel problem never
