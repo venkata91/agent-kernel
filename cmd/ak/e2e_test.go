@@ -1,0 +1,167 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/venkata91/agent-kernel/internal/supervisor"
+)
+
+// TestEndToEndTmux drives the real binary, tmux backend and Claude Code
+// adapter, with demo/fake-claude in place of the model and demo/fake-gh in
+// place of GitHub.
+func TestEndToEndTmux(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the binary and runs tmux")
+	}
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "ak")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	demo, _ := filepath.Abs("../../demo")
+	home := filepath.Join(tmp, "home")
+	env := append(os.Environ(), "AK_HOME="+home, "AK_CLAUDE="+demo+"/fake-claude", "AK_GH="+demo+"/fake-gh",
+		"FAKE_GH_DIR="+filepath.Join(tmp, "gh"), "CLAUDE_CONFIG_DIR="+tmp,
+		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=ak test", "GIT_COMMITTER_NAME=ak test",
+		"GIT_AUTHOR_EMAIL=ak@example.invalid", "GIT_COMMITTER_EMAIL=ak@example.invalid")
+	run := func(name string, args ...string) string {
+		t.Helper()
+		c := exec.Command(name, args...)
+		c.Env = env
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
+		}
+		return string(out)
+	}
+
+	repo, origin := filepath.Join(tmp, "repo"), filepath.Join(tmp, "origin.git")
+	run("git", "init", "-q", "--bare", "-b", "main", origin)
+	run("git", "init", "-q", "-b", "main", repo)
+	os.WriteFile(filepath.Join(repo, "README"), []byte("demo\n"), 0o644)
+	run("git", "-C", repo, "add", "README")
+	run("git", "-C", repo, "commit", "-qm", "init")
+	run("git", "-C", repo, "remote", "add", "origin", origin)
+	run("git", "-C", repo, "push", "-q", "-u", "origin", "main")
+	run("git", "-C", repo, "remote", "set-head", "origin", "main")
+
+	var svLog syncBuf
+	var sv *exec.Cmd
+	startSV := func() {
+		sv = exec.Command(bin, "supervise", "-interval", "200ms")
+		sv.Env, sv.Stdout, sv.Stderr = env, &svLog, &svLog
+		if err := sv.Start(); err != nil {
+			t.Fatal(err)
+		}
+		// Wait until it holds the lock, or a submit would find no supervisor.
+		deadline := time.Now().Add(10 * time.Second)
+		for !strings.Contains(svLog.String(), "supervising") {
+			if time.Now().After(deadline) {
+				t.Fatalf("supervisor did not start:\n%s", svLog.String())
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	stopSV := func() {
+		sv.Process.Signal(syscall.SIGTERM)
+		sv.Wait()
+	}
+	t.Cleanup(func() {
+		if sv.ProcessState == nil {
+			stopSV()
+		}
+		exec.Command("tmux", "-L", tmuxSocket(home), "kill-server").Run()
+		if t.Failed() {
+			t.Logf("supervisor log:\n%s", svLog.String())
+		}
+	})
+	startSV()
+
+	lane := func() supervisor.LaneView {
+		t.Helper()
+		var vs []supervisor.LaneView
+		if err := json.Unmarshal([]byte(run(bin, "status", "-json")), &vs); err != nil || len(vs) != 1 {
+			t.Fatalf("status: %v (%d lanes)", err, len(vs))
+		}
+		return vs[0]
+	}
+	waitFor := func(state string) supervisor.LaneView {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			v := lane()
+			got := v.State
+			if v.ParkedReason != "" {
+				got += "/" + v.ParkedReason
+			}
+			if got == state {
+				return v
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("lane is %s, want %s\n%s", got, state, run(bin, "show", v.ID))
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+
+	out := run(bin, "submit", "-repo", repo, "ASK FIRST: add a greeting file")
+	id := strings.Fields(out)[0]
+	if !strings.Contains(out, "queued lane "+id) {
+		t.Fatalf("submit printed %q", out)
+	}
+	v := waitFor("parked/decision")
+	if len(v.Questions) != 1 || v.Questions[0].Question != "Which greeting?" {
+		t.Fatalf("questions: %+v", v.Questions)
+	}
+
+	// A restarted supervisor picks the lane up where it was.
+	stopSV()
+	startSV()
+	if out := run(bin, "answer", id, "hi"); !strings.Contains(out, "answered") {
+		t.Fatalf("answer printed %q", out)
+	}
+	v = waitFor("done")
+	if v.PRURL != "https://example.invalid/pull/1" {
+		t.Fatalf("PR %q", v.PRURL)
+	}
+	if got := run("git", "-C", origin, "show", "ak/"+id+":GREETING.txt"); got != "hi from lane "+id+"\n" {
+		t.Fatalf("pushed GREETING.txt is %q", got)
+	}
+	// The kernel stopped each session when its worker reported.
+	if out, _ := exec.Command("tmux", "-L", tmuxSocket(home), "list-sessions").CombinedOutput(); !strings.Contains(string(out), "no server") {
+		t.Fatalf("sessions left: %s", out)
+	}
+
+	if out := run(bin, "cleanup", id); !strings.Contains(out, "worktree removed") {
+		t.Fatalf("cleanup printed %q", out)
+	}
+	if _, err := os.Stat(v.Worktree); !os.IsNotExist(err) {
+		t.Fatalf("worktree %s still there: %v", v.Worktree, err)
+	}
+	if v := lane(); v.State != "closed" {
+		t.Fatalf("after cleanup lane is %s", v.State)
+	}
+}
+
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
+func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
