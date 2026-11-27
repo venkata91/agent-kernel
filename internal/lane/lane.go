@@ -1,0 +1,153 @@
+// Package lane is the lane state machine: an explicit transition table and a
+// pure lookup over it. It does no I/O. The supervisor decides guards such as
+// relaunch budgets before it picks the event name, so the table has none.
+package lane
+
+import "fmt"
+
+type State string
+
+const (
+	None      State = "" // before submit
+	Queued    State = "queued"
+	Running   State = "running"
+	Parked    State = "parked"
+	Verifying State = "verifying"
+	Done      State = "done"
+	Failed    State = "failed"
+	Cancelled State = "cancelled"
+	Closed    State = "closed"
+)
+
+var States = []State{None, Queued, Running, Parked, Verifying, Done, Failed, Cancelled, Closed}
+
+type Event string
+
+const (
+	Submit            Event = "submit"
+	Launch            Event = "launch"
+	LaunchRefused     Event = "launch_refused"
+	Pause             Event = "pause"
+	Cancel            Event = "cancel"
+	Progress          Event = "progress"
+	NeedsDecision     Event = "needs_decision"
+	Blocked           Event = "blocked"
+	Complete          Event = "complete"
+	Fail              Event = "fail"
+	RunLost           Event = "run_lost"
+	RunLostFinal      Event = "run_lost_final"
+	StalePark         Event = "stale_park"
+	Answer            Event = "answer"
+	Resume            Event = "resume"
+	VerifyPass        Event = "verify_pass"
+	VerifyReject      Event = "verify_reject"
+	VerifyRejectFinal Event = "verify_reject_final"
+	Retry             Event = "retry"
+	Cleanup           Event = "cleanup"
+	Discard           Event = "discard"
+)
+
+var Events = []Event{Submit, Launch, LaunchRefused, Pause, Cancel, Progress, NeedsDecision, Blocked,
+	Complete, Fail, RunLost, RunLostFinal, StalePark, Answer, Resume, VerifyPass, VerifyReject,
+	VerifyRejectFinal, Retry, Cleanup, Discard}
+
+type Actor string
+
+const (
+	Captain Actor = "captain"
+	Worker  Actor = "worker"
+	Kernel  Actor = "kernel"
+)
+
+var Actors = []Actor{Captain, Worker, Kernel}
+
+// Park reasons, carried alongside the Parked state.
+const (
+	ReasonDecision = "decision"
+	ReasonBlocked  = "blocked"
+	ReasonPaused   = "paused"
+	ReasonStale    = "stale"
+)
+
+type Rule struct {
+	From   State
+	Event  Event
+	Actor  Actor
+	To     State
+	Reason string // park reason, set only when To == Parked
+}
+
+// Table is the complete set of legal transitions. Anything not listed is
+// rejected.
+var Table = []Rule{
+	{None, Submit, Captain, Queued, ""},
+
+	{Queued, Launch, Kernel, Running, ""},
+	{Queued, LaunchRefused, Kernel, Failed, ""},
+	{Queued, Pause, Captain, Parked, ReasonPaused},
+	{Queued, Cancel, Captain, Cancelled, ""},
+
+	{Running, Progress, Worker, Running, ""},
+	{Running, NeedsDecision, Worker, Parked, ReasonDecision},
+	{Running, Blocked, Worker, Parked, ReasonBlocked},
+	{Running, Complete, Worker, Verifying, ""},
+	{Running, Fail, Worker, Failed, ""},
+	{Running, RunLost, Kernel, Queued, ""},
+	{Running, RunLostFinal, Kernel, Failed, ""},
+	{Running, StalePark, Kernel, Parked, ReasonStale},
+	{Running, Pause, Captain, Parked, ReasonPaused},
+	{Running, Cancel, Captain, Cancelled, ""},
+
+	{Parked, Answer, Captain, Queued, ""},
+	{Parked, Resume, Captain, Queued, ""},
+	{Parked, Cancel, Captain, Cancelled, ""},
+
+	{Verifying, VerifyPass, Kernel, Done, ""},
+	{Verifying, VerifyReject, Kernel, Queued, ""},
+	{Verifying, VerifyRejectFinal, Kernel, Failed, ""},
+	{Verifying, Cancel, Captain, Cancelled, ""},
+
+	{Failed, Retry, Captain, Queued, ""},
+	{Cancelled, Retry, Captain, Queued, ""},
+
+	{Done, Cleanup, Captain, Closed, ""},
+	{Failed, Cleanup, Captain, Closed, ""},
+	{Cancelled, Cleanup, Captain, Closed, ""},
+	{Done, Discard, Captain, Closed, ""},
+	{Failed, Discard, Captain, Closed, ""},
+	{Cancelled, Discard, Captain, Closed, ""},
+}
+
+type InvalidError struct {
+	From  State
+	Event Event
+	Actor Actor
+}
+
+func (e *InvalidError) Error() string {
+	from := string(e.From)
+	if from == "" {
+		from = "(none)"
+	}
+	return fmt.Sprintf("no transition from %s on %s by %s", from, e.Event, e.Actor)
+}
+
+// Next returns the rule for (from, ev, actor) or an *InvalidError.
+func Next(from State, ev Event, actor Actor) (Rule, error) {
+	for _, r := range Table {
+		if r.From == from && r.Event == ev && r.Actor == actor {
+			return r, nil
+		}
+	}
+	return Rule{}, &InvalidError{from, ev, actor}
+}
+
+// Terminal reports whether no further work happens in s without a captain
+// command.
+func Terminal(s State) bool {
+	switch s {
+	case Done, Failed, Cancelled, Closed:
+		return true
+	}
+	return false
+}
