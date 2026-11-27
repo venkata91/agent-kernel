@@ -689,3 +689,16 @@ func TestReconcile(t *testing.T) {
 		t.Fatalf("b %+v", l)
 	}
 }
+
+func TestDefaultTitle(t *testing.T) {
+	long := "Add a POSIX shell script greet.sh that prints 'Hello, NAME!' for its first argument"
+	for in, want := range map[string]string{
+		"Fix the bug\nmore detail": "Fix the bug",
+		long:                       "Add a POSIX shell script greet.sh that prints 'Hello, NAME!' for its...",
+		strings.Repeat("é", 50):    strings.Repeat("é", 34) + "...",
+	} {
+		if got := defaultTitle(in); got != want {
+			t.Errorf("defaultTitle(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

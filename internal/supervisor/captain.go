@@ -53,10 +53,7 @@ func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 	}
 	c.Repo = repo
 	if c.Title == "" {
-		c.Title = strings.SplitN(c.Task, "\n", 2)[0]
-		if len(c.Title) > 72 {
-			c.Title = c.Title[:72]
-		}
+		c.Title = defaultTitle(c.Task)
 	}
 	id := "l" + randHex(3)
 	ev, _, err := store.InsertEvent(s.DB, now, store.NewEvent{Source: "captain", Type: "captain." + CmdSubmit,
@@ -226,4 +223,17 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 		}
 		return sv.move(tx, l, lane.Submit, lane.Captain, ev.ID, 0, fmt.Sprintf("%s onto %s", root, base))
 	}}, nil
+}
+
+// defaultTitle is the task's first line, cut at a word to fit a PR title.
+func defaultTitle(task string) string {
+	t := strings.SplitN(task, "\n", 2)[0]
+	if len(t) <= 72 {
+		return t
+	}
+	t = t[:69]
+	if i := strings.LastIndex(t, " "); i > 40 {
+		t = t[:i]
+	}
+	return strings.ToValidUTF8(t, "") + "..."
 }
