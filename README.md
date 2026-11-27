@@ -4,7 +4,43 @@ Model- and harness-agnostic agent kernel (v0 prototype)
 
 v0 runs coding tasks on Claude Code without an LLM in the kernel. You submit a task against a git repo. The kernel gives it a worktree and branch, starts Claude Code in a private tmux session and watches it through hooks and process checks. When the worker reports it's done, the kernel pushes the branch and opens a PR. It never merges.
 
-It's one static Go binary, `ak` (built with `CGO_ENABLED=0`), and all state sits in one SQLite database in WAL mode. It uses `modernc.org/sqlite` because that driver is pure Go, and the official MCP `go-sdk` for the worker server.
+It's one static Go binary, `ak` (built with `CGO_ENABLED=0`), and all state sits in one SQLite database in WAL mode. It uses `modernc.org/sqlite` because that driver is pure Go, and the official MCP `go-sdk` for the worker and captain servers.
+
+## Use it from Claude Code / Copilot CLI
+
+You can run the kernel by chatting with your assistant instead of typing `ak` commands. `ak mcp-captain` is an MCP server on stdio whose tools are the captain commands. Each tool sends the same event the CLI sends and waits for the supervisor's verdict. It needs no token, since it acts for whoever runs it.
+
+Put `ak` on PATH (it needs the same tools as the CLI, below), then add the server to your assistant:
+
+```sh
+CGO_ENABLED=0 go build -o ~/.local/bin/ak ./cmd/ak
+
+# Claude Code: the plugin brings the server and a short workflow skill
+claude --plugin-dir plugins/agent-kernel
+# or install the plugin from this repo's marketplace
+claude plugin marketplace add venkata91/agent-kernel && claude plugin install agent-kernel@agent-kernel
+# or add only the server
+claude mcp add agent-kernel -- ak mcp-captain
+
+# Copilot CLI loads the same plugin
+copilot --plugin-dir plugins/agent-kernel
+# or add only the server (to ~/.copilot/mcp-config.json)
+copilot mcp add agent-kernel -- ak mcp-captain
+```
+
+For a home other than `~/.agent-kernel`, add `-e AK_HOME=...` to `claude mcp add` or `--env AK_HOME=...` to `copilot mcp add`.
+
+Then just ask: "start a task on ~/src/app to fix the flaky retry test", "how are my tasks going?", "use v2", "the PR merged, clean it up". The tools:
+
+- `submit_task` starts a lane and returns its id right away.
+- `needs_attention` lists worker questions, blocked, stale and failed lanes, PRs ready for review and dead events, each with what to do next. The server instructions and the skill tell the model to call it when you ask how things are going and after it submits work. The server sends no MCP notifications, so that call is how questions reach you.
+- `list_lanes`, `show_lane` (with the tmux command to watch a worker live) and `recent_events` only read.
+- `answer_question`, `pause_lane`, `resume_lane`, `cancel_lane`, `retry_lane` and `redrive_event` work like the CLI commands.
+- `cleanup_lane` and `discard_lane` are marked destructive, both in their MCP annotations and at the start of their descriptions.
+
+If no supervisor holds the leader lock for `AK_HOME`, the first tool call starts one in the background, logging to `$AK_HOME/supervise.log`, and the result says so. It keeps running after the assistant exits. Several sessions can share a home: they find the running supervisor and never start a second one. With `ak mcp-captain -no-autostart`, commands stay queued until you run `ak supervise`.
+
+On 2026-11-27 Claude Code 2.1.332 ran the whole flow this way in `claude -p`, against a scratch repo and `demo/fake-gh`. It submitted two tasks, relayed a worker's question about which license to name, passed the answer back and cleaned up both lanes after their PRs. Copilot CLI 1.0.116, in `copilot -p`, submitted a task to the same supervisor, reported its PR and cleaned it up.
 
 ## Run it
 
@@ -55,10 +91,10 @@ The live run also found a bug the fakes couldn't. Started from inside a Claude C
 ## Architecture
 
 ```
- captain CLI ──┐                               ┌─> lane table (pure, no I/O)
- worker MCP/CLI ┼─> events (SQLite) ─> supervisor ┼─> adapter (Claude Code) ─> session backend (tmux)
- Claude hooks ──┘                               ├─> devlane: worktree, deliver (push, PR), landed check
-                                                └─> lanes, runs, timers, effects, decisions, audit
+ captain CLI/MCP ─┐                                  ┌─> lane table (pure, no I/O)
+ worker MCP/CLI ──┼─> events (SQLite) ─> supervisor ─┼─> adapter (Claude Code) ─> session backend (tmux)
+ Claude hooks ────┘                                  ├─> devlane: worktree, deliver (push, PR), landed check
+                                                     └─> lanes, runs, timers, effects, decisions, audit
 ```
 
 Everything outside the supervisor only inserts events, each with a dedup key. The supervisor is the only writer of lanes, runs, timers, effects and decisions. It holds an `flock` leader lock and re-checks it every tick.
@@ -81,6 +117,7 @@ The adapter interface has capability flags (hook liveness, resume, interrupt, tr
 | `internal/session` | tmux on a socket private to `AK_HOME` |
 | `internal/worker` | worker protocol, as a CLI and an MCP server |
 | `internal/devlane` | worktrees, the brief, delivery, landed check, `gh` |
+| `internal/captain` | captain MCP server: tools, verdict wait, supervisor autostart |
 | `cmd/ak` | the CLI |
 
 ### Lane states
@@ -139,4 +176,4 @@ The kernel also adds a workspace trust entry for each lane worktree to `~/.claud
 
 ## Tests
 
-`go test ./...` covers the store (dedup, claims, backoff, dead events and redrive, timers), the lane table, the leader lock, the landed check against local bare repos, the Claude Code adapter launching a fake `claude` in real tmux, and supervisor integration over a stub adapter. That last part runs the happy path, crash and relaunch with stale tokens, decisions, idle nudges and park, declared waits, launch grace, verify rejects, delivery retry and redrive, pause, cancel, cleanup and discard, refused launches, leadership and reconcile. `cmd/ak` adds the end-to-end test of the real binary.
+`go test ./...` covers the store (dedup, claims, backoff, dead events and redrive, timers), the lane table, the leader lock, the landed check against local bare repos, the Claude Code adapter launching a fake `claude` in real tmux, and supervisor integration over a stub adapter. That last part runs the happy path, crash and relaunch with stale tokens, decisions, idle nudges and park, declared waits, launch grace, verify rejects, delivery retry and redrive, pause, cancel, cleanup and discard, refused launches, leadership and reconcile. `internal/captain` drives every captain tool against a real store and supervisor over the stub adapter. `cmd/ak` adds the end-to-end test of the real binary, and a smoke test that speaks JSON-RPC to `ak mcp-captain` over stdio and checks that it starts one supervisor and only one.
