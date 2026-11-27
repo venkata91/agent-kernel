@@ -1,0 +1,397 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+)
+
+// ---- lanes ----
+
+type Lane struct {
+	ID             string
+	Pack           string
+	Title          string
+	Task           string
+	Repo           string
+	BaseBranch     string
+	Branch         string
+	Worktree       string
+	WorktreeState  string
+	State          string
+	ParkedReason   string
+	CurrentRunID   int64
+	Relaunches     int
+	VerifyAttempts int
+	NotBefore      int64
+	Feedback       string
+	PRURL          string
+	OutcomeReason  string
+	CreatedAt      int64
+	UpdatedAt      int64
+}
+
+const laneCols = `id, pack, title, task, repo, base_branch, branch, worktree, worktree_state, state, parked_reason,
+	current_run_id, relaunches, verify_attempts, not_before, feedback, pr_url, outcome_reason, created_at, updated_at`
+
+func scanLane(sc interface{ Scan(...any) error }) (*Lane, error) {
+	var l Lane
+	err := sc.Scan(&l.ID, &l.Pack, &l.Title, &l.Task, &l.Repo, &l.BaseBranch, &l.Branch, &l.Worktree, &l.WorktreeState,
+		&l.State, &l.ParkedReason, &l.CurrentRunID, &l.Relaunches, &l.VerifyAttempts, &l.NotBefore, &l.Feedback,
+		&l.PRURL, &l.OutcomeReason, &l.CreatedAt, &l.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &l, err
+}
+
+func InsertLane(q Q, l *Lane) error {
+	_, err := q.Exec(`INSERT INTO lanes (`+laneCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		l.ID, l.Pack, l.Title, l.Task, l.Repo, l.BaseBranch, l.Branch, l.Worktree, l.WorktreeState, l.State,
+		l.ParkedReason, l.CurrentRunID, l.Relaunches, l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL,
+		l.OutcomeReason, l.CreatedAt, l.UpdatedAt)
+	return err
+}
+
+// SaveLane writes every mutable lane column.
+func SaveLane(q Q, l *Lane, now int64) error {
+	l.UpdatedAt = now
+	_, err := q.Exec(`UPDATE lanes SET worktree = ?, worktree_state = ?, state = ?, parked_reason = ?, current_run_id = ?,
+		relaunches = ?, verify_attempts = ?, not_before = ?, feedback = ?, pr_url = ?, outcome_reason = ?, updated_at = ?
+		WHERE id = ?`, l.Worktree, l.WorktreeState, l.State, l.ParkedReason, l.CurrentRunID, l.Relaunches,
+		l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL, l.OutcomeReason, l.UpdatedAt, l.ID)
+	return err
+}
+
+func GetLane(q Q, id string) (*Lane, error) {
+	return scanLane(q.QueryRow(`SELECT `+laneCols+` FROM lanes WHERE id = ?`, id))
+}
+
+// ListLanes returns lanes in submit order, optionally only those in state.
+func ListLanes(q Q, state string) ([]Lane, error) {
+	rows, err := q.Query(`SELECT `+laneCols+` FROM lanes WHERE (? = '' OR state = ?) ORDER BY created_at, id`, state, state)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Lane
+	for rows.Next() {
+		l, err := scanLane(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *l)
+	}
+	return out, rows.Err()
+}
+
+// ---- runs ----
+
+type Run struct {
+	ID               int64
+	LaneID           string
+	Incarnation      int
+	Token            string
+	Adapter          string
+	AdapterVersion   string
+	Backend          string
+	SessionName      string
+	HarnessSessionID string
+	PID              int
+	PIDStart         string
+	Phase            string
+	Busy             string
+	LastHook         string
+	LastHookAt       int64
+	LastHookEvent    int64
+	LastActivityAt   int64
+	WaitUntil        int64
+	WaitReason       string
+	Nudges           int
+	LeaseOwner       int64
+	LeaseExpiresAt   int64
+	StartedAt        int64
+	EndedAt          int64
+	EndCause         string
+	ExitConfirmed    bool
+}
+
+const (
+	PhaseLaunching = "launching"
+	PhaseLive      = "live"
+	PhaseExited    = "exited"
+)
+
+const runCols = `id, lane_id, incarnation, token, adapter, adapter_version, backend, session_name, harness_session_id,
+	pid, pid_start, phase, busy, last_hook, last_hook_at, last_hook_event, last_activity_at, wait_until, wait_reason,
+	nudges, lease_owner, lease_expires_at, started_at, ended_at, end_cause, exit_confirmed`
+
+func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
+	var r Run
+	err := sc.Scan(&r.ID, &r.LaneID, &r.Incarnation, &r.Token, &r.Adapter, &r.AdapterVersion, &r.Backend,
+		&r.SessionName, &r.HarnessSessionID, &r.PID, &r.PIDStart, &r.Phase, &r.Busy, &r.LastHook, &r.LastHookAt,
+		&r.LastHookEvent, &r.LastActivityAt, &r.WaitUntil, &r.WaitReason, &r.Nudges, &r.LeaseOwner,
+		&r.LeaseExpiresAt, &r.StartedAt, &r.EndedAt, &r.EndCause, &r.ExitConfirmed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &r, err
+}
+
+// InsertRun stores a new run and sets r.ID.
+func InsertRun(q Q, r *Run) error {
+	res, err := q.Exec(`INSERT INTO runs (lane_id, incarnation, token, adapter, adapter_version, backend, session_name,
+		harness_session_id, phase, started_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		r.LaneID, r.Incarnation, r.Token, r.Adapter, r.AdapterVersion, r.Backend, r.SessionName,
+		r.HarnessSessionID, r.Phase, r.StartedAt)
+	if err != nil {
+		return err
+	}
+	r.ID, err = res.LastInsertId()
+	return err
+}
+
+// SaveRun writes every mutable run column.
+func SaveRun(q Q, r *Run) error {
+	_, err := q.Exec(`UPDATE runs SET session_name = ?, harness_session_id = ?, pid = ?, pid_start = ?, phase = ?,
+		busy = ?, last_hook = ?, last_hook_at = ?, last_hook_event = ?, last_activity_at = ?, wait_until = ?,
+		wait_reason = ?, nudges = ?, lease_owner = ?, lease_expires_at = ?, ended_at = ?, end_cause = ?,
+		exit_confirmed = ? WHERE id = ?`,
+		r.SessionName, r.HarnessSessionID, r.PID, r.PIDStart, r.Phase, r.Busy, r.LastHook, r.LastHookAt,
+		r.LastHookEvent, r.LastActivityAt, r.WaitUntil, r.WaitReason, r.Nudges, r.LeaseOwner, r.LeaseExpiresAt,
+		r.EndedAt, r.EndCause, r.ExitConfirmed, r.ID)
+	return err
+}
+
+func GetRun(q Q, id int64) (*Run, error) {
+	return scanRun(q.QueryRow(`SELECT `+runCols+` FROM runs WHERE id = ?`, id))
+}
+
+func GetRunByToken(q Q, token string) (*Run, error) {
+	return scanRun(q.QueryRow(`SELECT `+runCols+` FROM runs WHERE token = ?`, token))
+}
+
+func queryRuns(q Q, where string, args ...any) ([]Run, error) {
+	rows, err := q.Query(`SELECT `+runCols+` FROM runs WHERE `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *r)
+	}
+	return out, rows.Err()
+}
+
+// UnendedRuns returns runs whose exit has not been recorded.
+func UnendedRuns(q Q) ([]Run, error) {
+	return queryRuns(q, `phase != 'exited' ORDER BY id`)
+}
+
+func LaneRuns(q Q, laneID string) ([]Run, error) {
+	return queryRuns(q, `lane_id = ? ORDER BY incarnation`, laneID)
+}
+
+func MaxIncarnation(q Q, laneID string) (int, error) {
+	var n int
+	err := q.QueryRow(`SELECT COALESCE(MAX(incarnation), 0) FROM runs WHERE lane_id = ?`, laneID).Scan(&n)
+	return n, err
+}
+
+// ---- effects ----
+
+type Effect struct {
+	ID         int64
+	LaneID     string
+	Kind       string
+	IdemKey    string
+	Status     string
+	ExternalID string
+	Detail     string
+	CreatedAt  int64
+	UpdatedAt  int64
+}
+
+const effectCols = `id, lane_id, kind, idem_key, status, external_id, detail, created_at, updated_at`
+
+func scanEffect(sc interface{ Scan(...any) error }) (*Effect, error) {
+	var e Effect
+	err := sc.Scan(&e.ID, &e.LaneID, &e.Kind, &e.IdemKey, &e.Status, &e.ExternalID, &e.Detail, &e.CreatedAt, &e.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &e, err
+}
+
+// EnsureEffect records the intent to perform an external effect, or returns
+// the existing record for the same idempotency key.
+func EnsureEffect(q Q, now int64, laneID, kind, idemKey string) (*Effect, error) {
+	if _, err := q.Exec(`INSERT INTO effects (lane_id, kind, idem_key, created_at, updated_at) VALUES (?,?,?,?,?)
+		ON CONFLICT(idem_key) DO NOTHING`, laneID, kind, idemKey, now, now); err != nil {
+		return nil, err
+	}
+	return scanEffect(q.QueryRow(`SELECT `+effectCols+` FROM effects WHERE idem_key = ?`, idemKey))
+}
+
+func FinishEffect(q Q, now, id int64, status, externalID, detail string) error {
+	_, err := q.Exec(`UPDATE effects SET status = ?, external_id = ?, detail = ?, updated_at = ? WHERE id = ?`,
+		status, externalID, detail, now, id)
+	return err
+}
+
+func LaneEffects(q Q, laneID string) ([]Effect, error) {
+	rows, err := q.Query(`SELECT `+effectCols+` FROM effects WHERE lane_id = ? ORDER BY id`, laneID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Effect
+	for rows.Next() {
+		e, err := scanEffect(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *e)
+	}
+	return out, rows.Err()
+}
+
+// ---- decisions ----
+
+type Decision struct {
+	ID             int64
+	LaneID         string
+	RunID          int64
+	Question       string
+	Options        []string
+	Recommendation string
+	Status         string
+	Answer         string
+	CreatedAt      int64
+	AnsweredAt     int64
+}
+
+func InsertDecision(q Q, d *Decision) error {
+	opts, _ := json.Marshal(d.Options)
+	res, err := q.Exec(`INSERT INTO decisions (lane_id, run_id, question, options, recommendation, created_at)
+		VALUES (?,?,?,?,?,?)`, d.LaneID, d.RunID, d.Question, string(opts), d.Recommendation, d.CreatedAt)
+	if err != nil {
+		return err
+	}
+	d.ID, err = res.LastInsertId()
+	d.Status = "open"
+	return err
+}
+
+// Decisions lists decisions, optionally only open ones or only one lane's.
+func Decisions(q Q, laneID string, openOnly bool) ([]Decision, error) {
+	rows, err := q.Query(`SELECT id, lane_id, run_id, question, options, recommendation, status, answer, created_at,
+		answered_at FROM decisions WHERE (? = '' OR lane_id = ?) AND (? = 0 OR status = 'open') ORDER BY id`,
+		laneID, laneID, openOnly)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Decision
+	for rows.Next() {
+		var d Decision
+		var opts string
+		if err := rows.Scan(&d.ID, &d.LaneID, &d.RunID, &d.Question, &opts, &d.Recommendation, &d.Status, &d.Answer,
+			&d.CreatedAt, &d.AnsweredAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(opts), &d.Options)
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// CloseDecisions marks a lane's open decisions answered (with answer) or
+// withdrawn (answer empty).
+func CloseDecisions(q Q, now int64, laneID, answer string) error {
+	status := "withdrawn"
+	if answer != "" {
+		status = "answered"
+	}
+	_, err := q.Exec(`UPDATE decisions SET status = ?, answer = ?, answered_at = ? WHERE lane_id = ? AND status = 'open'`,
+		status, answer, now, laneID)
+	return err
+}
+
+// ---- leader ----
+
+type Leader struct {
+	Epoch      int64
+	PID        int
+	PIDStart   string
+	BootID     string
+	Host       string
+	AcquiredAt int64
+}
+
+// BumpEpoch records a new leader and returns its epoch. Only call it while
+// holding the leader file lock.
+func BumpEpoch(q Q, l Leader) (int64, error) {
+	var epoch int64
+	err := q.QueryRow(`INSERT INTO leader (id, epoch, pid, pid_start, boot_id, host, acquired_at) VALUES (1, 1, ?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, pid = excluded.pid, pid_start = excluded.pid_start,
+		boot_id = excluded.boot_id, host = excluded.host, acquired_at = excluded.acquired_at
+		RETURNING epoch`, l.PID, l.PIDStart, l.BootID, l.Host, l.AcquiredAt).Scan(&epoch)
+	return epoch, err
+}
+
+func CurrentLeader(q Q) (*Leader, error) {
+	var l Leader
+	err := q.QueryRow(`SELECT epoch, pid, pid_start, boot_id, host, acquired_at FROM leader WHERE id = 1`).Scan(
+		&l.Epoch, &l.PID, &l.PIDStart, &l.BootID, &l.Host, &l.AcquiredAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &l, err
+}
+
+// ---- audit ----
+
+type AuditRow struct {
+	ID      int64
+	At      int64
+	Actor   string
+	LaneID  string
+	RunID   int64
+	EventID int64
+	Action  string
+	Before  string
+	After   string
+	Detail  string
+}
+
+func Audit(q Q, a AuditRow) error {
+	_, err := q.Exec(`INSERT INTO audit (at, actor, lane_id, run_id, event_id, action, before, after, detail)
+		VALUES (?,?,?,?,?,?,?,?,?)`, a.At, a.Actor, a.LaneID, a.RunID, a.EventID, a.Action, a.Before, a.After, a.Detail)
+	return err
+}
+
+// AuditLog returns the newest audit rows first.
+func AuditLog(q Q, laneID string, limit int) ([]AuditRow, error) {
+	rows, err := q.Query(`SELECT id, at, actor, lane_id, run_id, event_id, action, before, after, detail FROM audit
+		WHERE (? = '' OR lane_id = ?) ORDER BY id DESC LIMIT ?`, laneID, laneID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuditRow
+	for rows.Next() {
+		var a AuditRow
+		if err := rows.Scan(&a.ID, &a.At, &a.Actor, &a.LaneID, &a.RunID, &a.EventID, &a.Action, &a.Before, &a.After,
+			&a.Detail); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}

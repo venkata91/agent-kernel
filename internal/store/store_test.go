@@ -1,0 +1,319 @@
+package store
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"testing"
+)
+
+func open(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func insert(t *testing.T, s *Store, now int64, key string) int64 {
+	t.Helper()
+	id, _, err := InsertEvent(s.DB, now, NewEvent{Source: "captain", Type: "x", DedupKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestWALAndReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ak.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mode string
+	if err := s.DB.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
+		t.Fatalf("journal_mode = %q, %v", mode, err)
+	}
+	insert(t, s, 1, "a")
+	s.Close()
+	s, err = Open(path) // schema apply is idempotent
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if evs, _ := ListEvents(s.DB, "", "", 10); len(evs) != 1 {
+		t.Fatalf("got %d events after reopen", len(evs))
+	}
+}
+
+func TestDedup(t *testing.T) {
+	s := open(t)
+	id1, ins1, err := InsertEvent(s.DB, 1, NewEvent{Source: "captain", Type: "submit", DedupKey: "k"})
+	if err != nil || !ins1 {
+		t.Fatal(ins1, err)
+	}
+	id2, ins2, err := InsertEvent(s.DB, 2, NewEvent{Source: "captain", Type: "submit", DedupKey: "k"})
+	if err != nil || ins2 || id2 != id1 {
+		t.Fatalf("duplicate insert: id=%d inserted=%v err=%v", id2, ins2, err)
+	}
+	if _, _, err := InsertEvent(s.DB, 1, NewEvent{Source: "captain", Type: "x"}); err == nil {
+		t.Fatal("empty dedup key accepted")
+	}
+}
+
+func TestClaimOrderAndAck(t *testing.T) {
+	s := open(t)
+	a := insert(t, s, 10, "a")
+	b := insert(t, s, 10, "b")
+	e, err := Claim(s.DB, "w1", 10, 30)
+	if err != nil || e == nil || e.ID != a || e.Attempts != 1 {
+		t.Fatalf("first claim: %+v %v", e, err)
+	}
+	e2, _ := Claim(s.DB, "w1", 10, 30)
+	if e2 == nil || e2.ID != b {
+		t.Fatalf("second claim: %+v", e2)
+	}
+	if e3, _ := Claim(s.DB, "w1", 10, 30); e3 != nil {
+		t.Fatalf("claimed a claimed event: %+v", e3)
+	}
+	if err := Ack(s.DB, a, "w1", 11, "applied"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := GetEvent(s.DB, a)
+	if got.Status != "done" || got.Result != "applied" {
+		t.Fatalf("after ack: %+v", got)
+	}
+	if err := Ack(s.DB, b, "someone-else", 11, "applied"); !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("ack by non-owner: %v", err)
+	}
+}
+
+func TestNotYetAvailable(t *testing.T) {
+	s := open(t)
+	insert(t, s, 100, "future")
+	if e, _ := Claim(s.DB, "w", 99, 30); e != nil {
+		t.Fatal("claimed an event before available_at")
+	}
+}
+
+func TestVisibilityTimeoutReclaim(t *testing.T) {
+	s := open(t)
+	id := insert(t, s, 0, "a")
+	if e, _ := Claim(s.DB, "dead-supervisor", 0, 30); e == nil {
+		t.Fatal("no claim")
+	}
+	if e, _ := Claim(s.DB, "new", 29, 30); e != nil {
+		t.Fatal("reclaimed before the visibility timeout")
+	}
+	e, _ := Claim(s.DB, "new", 30, 30)
+	if e == nil || e.ID != id || e.Attempts != 2 {
+		t.Fatalf("reclaim: %+v", e)
+	}
+	// The old owner's late ack must not land.
+	if err := Ack(s.DB, id, "dead-supervisor", 31, "applied"); !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("stale ack: %v", err)
+	}
+	if err := Ack(s.DB, id, "new", 31, "applied"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFailBackoffDeadRedrive(t *testing.T) {
+	s := open(t)
+	id := insert(t, s, 0, "a")
+	now := int64(0)
+	for i := 1; i <= 3; i++ {
+		e, _ := Claim(s.DB, "w", now, 30)
+		if e == nil {
+			t.Fatalf("attempt %d: nothing to claim at %d", i, now)
+		}
+		dead, err := Fail(s.DB, id, "w", now, fmt.Sprintf("boom %d", i), 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dead != (i == 3) {
+			t.Fatalf("attempt %d: dead=%v", i, dead)
+		}
+		if !dead {
+			got, _ := GetEvent(s.DB, id)
+			want := now + int64(1)<<i
+			if got.AvailableAt != want || got.Status != "pending" || got.LastError != fmt.Sprintf("boom %d", i) {
+				t.Fatalf("attempt %d: %+v, want available_at %d", i, got, want)
+			}
+			if e, _ := Claim(s.DB, "w", want-1, 30); e != nil {
+				t.Fatal("claimed during backoff")
+			}
+			now = want
+		}
+	}
+	if e, _ := Claim(s.DB, "w", 1000, 30); e != nil {
+		t.Fatal("claimed a dead event")
+	}
+	if err := Redrive(s.DB, id, 1000); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := Claim(s.DB, "w", 1000, 30)
+	if e == nil || e.Attempts != 1 {
+		t.Fatalf("after redrive: %+v", e)
+	}
+	if err := Redrive(s.DB, id, 1000); err == nil {
+		t.Fatal("redrove a live event")
+	}
+}
+
+func TestConcurrentClaimsExactlyOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ak.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const n = 200
+	for i := 0; i < n; i++ {
+		insert(t, s, 0, fmt.Sprint(i))
+		insert(t, s, 0, fmt.Sprint(i)) // duplicates collapse
+	}
+	var mu sync.Mutex
+	seen := map[int64]int{}
+	var wg sync.WaitGroup
+	for w := 0; w < 8; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			ws, err := Open(path) // separate pool per worker, like separate processes
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer ws.Close()
+			owner := fmt.Sprint("w", w)
+			for {
+				e, err := Claim(ws.DB, owner, 0, 30)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if e == nil {
+					return
+				}
+				if err := Ack(ws.DB, e.ID, owner, 0, "applied"); err != nil {
+					t.Error(err)
+					return
+				}
+				mu.Lock()
+				seen[e.ID]++
+				mu.Unlock()
+			}
+		}(w)
+	}
+	wg.Wait()
+	if len(seen) != n {
+		t.Fatalf("claimed %d distinct events, want %d", len(seen), n)
+	}
+	for id, c := range seen {
+		if c != 1 {
+			t.Fatalf("event %d claimed %d times", id, c)
+		}
+	}
+}
+
+func TestTimersFireOnce(t *testing.T) {
+	s := open(t)
+	arm := func() {
+		if err := ArmTimer(s.DB, 0, NewTimer{FireAt: 10, Type: "launch_grace", LaneID: "l1", RunID: 7, DedupKey: "grace:7"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	arm()
+	arm() // same dedup key: no second timer
+	if n, _ := s.FireDueTimers(9); n != 0 {
+		t.Fatalf("fired %d early", n)
+	}
+	if n, _ := s.FireDueTimers(10); n != 1 {
+		t.Fatalf("fired %d, want 1", n)
+	}
+	if n, _ := s.FireDueTimers(11); n != 0 {
+		t.Fatalf("fired again: %d", n)
+	}
+	e, _ := Claim(s.DB, "w", 10, 30)
+	if e == nil || e.Type != "timer.launch_grace" || e.LaneID != "l1" || e.RunID != 7 || e.Source != "timer" {
+		t.Fatalf("timer event: %+v", e)
+	}
+}
+
+func TestCancelTimers(t *testing.T) {
+	s := open(t)
+	ArmTimer(s.DB, 0, NewTimer{FireAt: 10, Type: "idle_check", RunID: 3, DedupKey: "i:3"})
+	if err := CancelTimers(s.DB, 5, 3); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := s.FireDueTimers(20); n != 0 {
+		t.Fatal("cancelled timer fired")
+	}
+}
+
+func TestEffectsIdempotent(t *testing.T) {
+	s := open(t)
+	e1, err := EnsureEffect(s.DB, 1, "l1", "pr", "pr:ak/l1")
+	if err != nil || e1.Status != "intent" {
+		t.Fatal(e1, err)
+	}
+	if err := FinishEffect(s.DB, 2, e1.ID, "done", "https://example/pr/1", ""); err != nil {
+		t.Fatal(err)
+	}
+	e2, _ := EnsureEffect(s.DB, 3, "l1", "pr", "pr:ak/l1")
+	if e2.ID != e1.ID || e2.Status != "done" || e2.ExternalID != "https://example/pr/1" {
+		t.Fatalf("second ensure: %+v", e2)
+	}
+}
+
+func TestLeaderEpoch(t *testing.T) {
+	s := open(t)
+	e1, err := BumpEpoch(s.DB, Leader{PID: 1, PIDStart: "a", Host: "h"})
+	if err != nil || e1 != 1 {
+		t.Fatal(e1, err)
+	}
+	e2, _ := BumpEpoch(s.DB, Leader{PID: 2, PIDStart: "b", Host: "h"})
+	l, _ := CurrentLeader(s.DB)
+	if e2 != 2 || l.Epoch != 2 || l.PID != 2 {
+		t.Fatalf("epoch %d leader %+v", e2, l)
+	}
+}
+
+func TestLaneRunRoundTrip(t *testing.T) {
+	s := open(t)
+	l := &Lane{ID: "l1", Pack: "dev", Title: "t", Task: "do", Repo: "/r", BaseBranch: "main", Branch: "ak/l1",
+		WorktreeState: "none", State: "queued", CreatedAt: 1, UpdatedAt: 1}
+	if err := InsertLane(s.DB, l); err != nil {
+		t.Fatal(err)
+	}
+	r := &Run{LaneID: "l1", Incarnation: 1, Token: "tok", Adapter: "stub", Phase: PhaseLaunching, StartedAt: 2}
+	if err := InsertRun(s.DB, r); err != nil {
+		t.Fatal(err)
+	}
+	r.PID, r.Phase, r.Busy, r.ExitConfirmed = 42, PhaseLive, "busy", true
+	if err := SaveRun(s.DB, r); err != nil {
+		t.Fatal(err)
+	}
+	l.State, l.CurrentRunID = "running", r.ID
+	if err := SaveLane(s.DB, l, 3); err != nil {
+		t.Fatal(err)
+	}
+	gl, _ := GetLane(s.DB, "l1")
+	gr, _ := GetRunByToken(s.DB, "tok")
+	if gl.State != "running" || gl.CurrentRunID != r.ID || gl.UpdatedAt != 3 {
+		t.Fatalf("lane: %+v", gl)
+	}
+	if gr.PID != 42 || gr.Phase != PhaseLive || !gr.ExitConfirmed {
+		t.Fatalf("run: %+v", gr)
+	}
+	if _, err := GetLane(s.DB, "nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing lane: %v", err)
+	}
+	if n, _ := MaxIncarnation(s.DB, "l1"); n != 1 {
+		t.Fatalf("max incarnation %d", n)
+	}
+}

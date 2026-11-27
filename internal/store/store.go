@@ -1,0 +1,337 @@
+// Package store is the kernel's SQLite (WAL) state: the event inbox, timers,
+// lanes, runs, effects, decisions, the leader epoch and the audit log.
+//
+// Times are Unix seconds supplied by the caller, so tests control the clock.
+package store
+
+import (
+	"database/sql"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	_ "modernc.org/sqlite"
+)
+
+//go:embed schema.sql
+var schema string
+
+var ErrNotFound = errors.New("not found")
+
+// Q is satisfied by both *sql.DB and *sql.Tx.
+type Q interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+type Store struct {
+	DB *sql.DB
+}
+
+// Open opens (creating if needed) the database at path. Every pooled
+// connection gets WAL, a busy timeout, and BEGIN IMMEDIATE for transactions,
+// so read-then-write transactions take the write lock up front.
+func Open(path string) (*Store, error) {
+	dsn := "file:" + path + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)" +
+		"&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_txlock=immediate"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("apply schema: %w", err)
+	}
+	return &Store{DB: db}, nil
+}
+
+func (s *Store) Close() error { return s.DB.Close() }
+
+// Tx runs fn in one IMMEDIATE transaction.
+func (s *Store) Tx(fn func(tx *sql.Tx) error) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+func toJSON(v any) string {
+	switch t := v.(type) {
+	case nil:
+		return "{}"
+	case string:
+		return t
+	case json.RawMessage:
+		return string(t)
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err) // only kernel-defined payload types reach here
+	}
+	return string(b)
+}
+
+// ---- events ----
+
+type Event struct {
+	ID          int64
+	Source      string
+	Type        string
+	LaneID      string
+	RunID       int64
+	Token       string
+	DedupKey    string
+	Payload     json.RawMessage
+	Status      string
+	Attempts    int
+	AvailableAt int64
+	ClaimedBy   string
+	Result      string
+	LastError   string
+	CreatedAt   int64
+	DoneAt      int64
+}
+
+const eventCols = `id, source, type, lane_id, run_id, token, dedup_key, payload, status, attempts,
+	available_at, claimed_by, result, last_error, created_at, done_at`
+
+func scanEvent(sc interface{ Scan(...any) error }) (*Event, error) {
+	var e Event
+	var payload string
+	err := sc.Scan(&e.ID, &e.Source, &e.Type, &e.LaneID, &e.RunID, &e.Token, &e.DedupKey, &payload,
+		&e.Status, &e.Attempts, &e.AvailableAt, &e.ClaimedBy, &e.Result, &e.LastError, &e.CreatedAt, &e.DoneAt)
+	if err != nil {
+		return nil, err
+	}
+	e.Payload = json.RawMessage(payload)
+	return &e, nil
+}
+
+type NewEvent struct {
+	Source   string
+	Type     string
+	LaneID   string
+	RunID    int64
+	Token    string
+	DedupKey string
+	Payload  any
+}
+
+// InsertEvent adds an event unless one with the same dedup key exists. It
+// returns the id of the stored event and whether this call inserted it.
+func InsertEvent(q Q, now int64, e NewEvent) (int64, bool, error) {
+	if e.DedupKey == "" {
+		return 0, false, errors.New("event needs a dedup key")
+	}
+	res, err := q.Exec(`INSERT INTO events (source, type, lane_id, run_id, token, dedup_key, payload, available_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(dedup_key) DO NOTHING`,
+		e.Source, e.Type, e.LaneID, e.RunID, e.Token, e.DedupKey, toJSON(e.Payload), now, now)
+	if err != nil {
+		return 0, false, err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		id, err := res.LastInsertId()
+		return id, true, err
+	}
+	var id int64
+	err = q.QueryRow(`SELECT id FROM events WHERE dedup_key = ?`, e.DedupKey).Scan(&id)
+	return id, false, err
+}
+
+// Claim takes the oldest event that is pending and available, or whose claim
+// has expired, and marks it claimed by owner until now+visibility. It returns
+// nil when nothing is ready.
+func Claim(q Q, owner string, now, visibility int64) (*Event, error) {
+	row := q.QueryRow(`UPDATE events SET status = 'claimed', claimed_by = ?, claim_expires_at = ?, attempts = attempts + 1
+		WHERE id = (SELECT id FROM events
+			WHERE (status = 'pending' AND available_at <= ?) OR (status = 'claimed' AND claim_expires_at <= ?)
+			ORDER BY id LIMIT 1)
+		RETURNING `+eventCols, owner, now+visibility, now, now)
+	e, err := scanEvent(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return e, err
+}
+
+var ErrClaimLost = errors.New("event claim lost")
+
+// Ack marks a claimed event done with a result. Call it in the same
+// transaction as the state change the event caused. It fails with
+// ErrClaimLost if the claim expired and someone else took the event.
+func Ack(q Q, id int64, owner string, now int64, result string) error {
+	res, err := q.Exec(`UPDATE events SET status = 'done', result = ?, done_at = ?, last_error = ''
+		WHERE id = ? AND status = 'claimed' AND claimed_by = ?`, result, now, id, owner)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrClaimLost
+	}
+	return nil
+}
+
+// Fail releases a claimed event after a handler error. It retries after
+// 2^attempts seconds (capped at 5 minutes) and goes dead once attempts
+// reaches maxAttempts.
+func Fail(q Q, id int64, owner string, now int64, msg string, maxAttempts int) (dead bool, err error) {
+	var attempts int
+	if err := q.QueryRow(`SELECT attempts FROM events WHERE id = ? AND status = 'claimed' AND claimed_by = ?`,
+		id, owner).Scan(&attempts); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, ErrClaimLost
+		}
+		return false, err
+	}
+	if attempts >= maxAttempts {
+		_, err = q.Exec(`UPDATE events SET status = 'dead', last_error = ?, done_at = ? WHERE id = ?`, msg, now, id)
+		return true, err
+	}
+	backoff := int64(1) << min(attempts, 8)
+	backoff = min(backoff, 300)
+	_, err = q.Exec(`UPDATE events SET status = 'pending', claimed_by = '', claim_expires_at = 0,
+		available_at = ?, last_error = ? WHERE id = ?`, now+backoff, msg, id)
+	return false, err
+}
+
+// Redrive puts a dead event back in the queue with a fresh attempt budget.
+func Redrive(q Q, id, now int64) error {
+	res, err := q.Exec(`UPDATE events SET status = 'pending', attempts = 0, available_at = ?, claimed_by = '',
+		claim_expires_at = 0, done_at = 0 WHERE id = ? AND status = 'dead'`, now, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fmt.Errorf("event %d is not dead", id)
+	}
+	return nil
+}
+
+func GetEvent(q Q, id int64) (*Event, error) {
+	e, err := scanEvent(q.QueryRow(`SELECT `+eventCols+` FROM events WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return e, err
+}
+
+// ListEvents returns the newest events first, optionally filtered by status
+// and lane.
+func ListEvents(q Q, status, laneID string, limit int) ([]Event, error) {
+	rows, err := q.Query(`SELECT `+eventCols+` FROM events
+		WHERE (? = '' OR status = ?) AND (? = '' OR lane_id = ?) ORDER BY id DESC LIMIT ?`,
+		status, status, laneID, laneID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		e, err := scanEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *e)
+	}
+	return out, rows.Err()
+}
+
+// ---- timers ----
+
+type NewTimer struct {
+	FireAt   int64
+	Type     string
+	LaneID   string
+	RunID    int64
+	Payload  any
+	DedupKey string
+}
+
+// ArmTimer schedules a timer. Arming the same dedup key again is a no-op.
+func ArmTimer(q Q, now int64, t NewTimer) error {
+	_, err := q.Exec(`INSERT INTO timers (fire_at, type, lane_id, run_id, payload, dedup_key, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(dedup_key) DO NOTHING`,
+		t.FireAt, t.Type, t.LaneID, t.RunID, toJSON(t.Payload), t.DedupKey, now)
+	return err
+}
+
+// FireDueTimers turns every due timer into a "timer.<type>" event and stamps
+// it fired, all in one transaction, so a timer fires at most once.
+func (s *Store) FireDueTimers(now int64) (int, error) {
+	n := 0
+	err := s.Tx(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id, type, lane_id, run_id, payload FROM timers
+			WHERE fired_at = 0 AND cancelled_at = 0 AND fire_at <= ? ORDER BY fire_at, id`, now)
+		if err != nil {
+			return err
+		}
+		type due struct {
+			id            int64
+			typ, lane, pl string
+			run           int64
+		}
+		var list []due
+		for rows.Next() {
+			var d due
+			if err := rows.Scan(&d.id, &d.typ, &d.lane, &d.run, &d.pl); err != nil {
+				rows.Close()
+				return err
+			}
+			list = append(list, d)
+		}
+		rows.Close()
+		for _, d := range list {
+			if _, _, err := InsertEvent(tx, now, NewEvent{Source: "timer", Type: "timer." + d.typ, LaneID: d.lane,
+				RunID: d.run, DedupKey: fmt.Sprintf("timer:%d", d.id), Payload: json.RawMessage(d.pl)}); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE timers SET fired_at = ? WHERE id = ?`, now, d.id); err != nil {
+				return err
+			}
+			n++
+		}
+		return nil
+	})
+	return n, err
+}
+
+// CancelTimers cancels unfired timers for a run.
+func CancelTimers(q Q, now, runID int64) error {
+	_, err := q.Exec(`UPDATE timers SET cancelled_at = ? WHERE run_id = ? AND fired_at = 0 AND cancelled_at = 0`, now, runID)
+	return err
+}
+
+type Timer struct {
+	ID          int64
+	FireAt      int64
+	Type        string
+	LaneID      string
+	RunID       int64
+	FiredAt     int64
+	CancelledAt int64
+}
+
+func PendingTimers(q Q, laneID string) ([]Timer, error) {
+	rows, err := q.Query(`SELECT id, fire_at, type, lane_id, run_id, fired_at, cancelled_at FROM timers
+		WHERE fired_at = 0 AND cancelled_at = 0 AND (? = '' OR lane_id = ?) ORDER BY fire_at`, laneID, laneID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Timer
+	for rows.Next() {
+		var t Timer
+		if err := rows.Scan(&t.ID, &t.FireAt, &t.Type, &t.LaneID, &t.RunID, &t.FiredAt, &t.CancelledAt); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}

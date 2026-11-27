@@ -1,0 +1,141 @@
+PRAGMA user_version = 1;
+
+-- The inbox. Short-lived CLI calls (captain, worker, hook) only insert here.
+CREATE TABLE IF NOT EXISTS events (
+  id               INTEGER PRIMARY KEY,
+  source           TEXT    NOT NULL,             -- captain | worker | hook | timer | kernel
+  type             TEXT    NOT NULL,
+  lane_id          TEXT    NOT NULL DEFAULT '',
+  run_id           INTEGER NOT NULL DEFAULT 0,
+  token            TEXT    NOT NULL DEFAULT '',  -- incarnation token for worker and hook events
+  dedup_key        TEXT    NOT NULL UNIQUE,
+  payload          TEXT    NOT NULL DEFAULT '{}',
+  status           TEXT    NOT NULL DEFAULT 'pending', -- pending | claimed | done | dead
+  attempts         INTEGER NOT NULL DEFAULT 0,
+  available_at     INTEGER NOT NULL,
+  claimed_by       TEXT    NOT NULL DEFAULT '',
+  claim_expires_at INTEGER NOT NULL DEFAULT 0,
+  result           TEXT    NOT NULL DEFAULT '',  -- applied | rejected:<reason> | ignored:<reason>
+  last_error       TEXT    NOT NULL DEFAULT '',
+  created_at       INTEGER NOT NULL,
+  done_at          INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS events_ready ON events(status, available_at, id);
+
+-- Durable deadlines, kept apart from the inbox. Firing one inserts an event.
+CREATE TABLE IF NOT EXISTS timers (
+  id           INTEGER PRIMARY KEY,
+  fire_at      INTEGER NOT NULL,
+  type         TEXT    NOT NULL,
+  lane_id      TEXT    NOT NULL DEFAULT '',
+  run_id       INTEGER NOT NULL DEFAULT 0,
+  payload      TEXT    NOT NULL DEFAULT '{}',
+  dedup_key    TEXT    NOT NULL UNIQUE,
+  fired_at     INTEGER NOT NULL DEFAULT 0,
+  cancelled_at INTEGER NOT NULL DEFAULT 0,
+  created_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS timers_due ON timers(fired_at, cancelled_at, fire_at);
+
+CREATE TABLE IF NOT EXISTS lanes (
+  id              TEXT    PRIMARY KEY,
+  pack            TEXT    NOT NULL,
+  title           TEXT    NOT NULL,
+  task            TEXT    NOT NULL,
+  repo            TEXT    NOT NULL,
+  base_branch     TEXT    NOT NULL,
+  branch          TEXT    NOT NULL,
+  worktree        TEXT    NOT NULL DEFAULT '',
+  worktree_state  TEXT    NOT NULL DEFAULT 'none', -- none | present | removed
+  state           TEXT    NOT NULL,
+  parked_reason   TEXT    NOT NULL DEFAULT '',
+  current_run_id  INTEGER NOT NULL DEFAULT 0,
+  relaunches      INTEGER NOT NULL DEFAULT 0,
+  verify_attempts INTEGER NOT NULL DEFAULT 0,
+  not_before      INTEGER NOT NULL DEFAULT 0,      -- relaunch backoff
+  feedback        TEXT    NOT NULL DEFAULT '',     -- carried into the next run's prompt
+  pr_url          TEXT    NOT NULL DEFAULT '',
+  outcome_reason  TEXT    NOT NULL DEFAULT '',
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+  id                 INTEGER PRIMARY KEY,
+  lane_id            TEXT    NOT NULL REFERENCES lanes(id),
+  incarnation        INTEGER NOT NULL,
+  token              TEXT    NOT NULL UNIQUE,
+  adapter            TEXT    NOT NULL,
+  adapter_version    TEXT    NOT NULL DEFAULT '',
+  backend            TEXT    NOT NULL DEFAULT '',
+  session_name       TEXT    NOT NULL DEFAULT '',
+  harness_session_id TEXT    NOT NULL DEFAULT '',
+  pid                INTEGER NOT NULL DEFAULT 0,
+  pid_start          TEXT    NOT NULL DEFAULT '',
+  phase              TEXT    NOT NULL DEFAULT 'launching', -- launching | live | exited
+  busy               TEXT    NOT NULL DEFAULT '',          -- '' (unknown) | busy | idle | exiting
+  last_hook          TEXT    NOT NULL DEFAULT '',
+  last_hook_at       INTEGER NOT NULL DEFAULT 0,
+  last_hook_event    INTEGER NOT NULL DEFAULT 0,
+  last_activity_at   INTEGER NOT NULL DEFAULT 0,
+  wait_until         INTEGER NOT NULL DEFAULT 0,
+  wait_reason        TEXT    NOT NULL DEFAULT '',
+  nudges             INTEGER NOT NULL DEFAULT 0,
+  lease_owner        INTEGER NOT NULL DEFAULT 0,   -- leader epoch
+  lease_expires_at   INTEGER NOT NULL DEFAULT 0,
+  started_at         INTEGER NOT NULL,
+  ended_at           INTEGER NOT NULL DEFAULT 0,
+  end_cause          TEXT    NOT NULL DEFAULT '',
+  exit_confirmed     INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (lane_id, incarnation)
+);
+
+-- External side effects. Write intent, look up externally, create only if absent.
+CREATE TABLE IF NOT EXISTS effects (
+  id          INTEGER PRIMARY KEY,
+  lane_id     TEXT    NOT NULL,
+  kind        TEXT    NOT NULL,             -- worktree | push | pr
+  idem_key    TEXT    NOT NULL UNIQUE,
+  status      TEXT    NOT NULL DEFAULT 'intent', -- intent | done | failed
+  external_id TEXT    NOT NULL DEFAULT '',
+  detail      TEXT    NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS decisions (
+  id             INTEGER PRIMARY KEY,
+  lane_id        TEXT    NOT NULL,
+  run_id         INTEGER NOT NULL,
+  question       TEXT    NOT NULL,
+  options        TEXT    NOT NULL DEFAULT '[]',
+  recommendation TEXT    NOT NULL DEFAULT '',
+  status         TEXT    NOT NULL DEFAULT 'open', -- open | answered | withdrawn
+  answer         TEXT    NOT NULL DEFAULT '',
+  created_at     INTEGER NOT NULL,
+  answered_at    INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS leader (
+  id          INTEGER PRIMARY KEY CHECK (id = 1),
+  epoch       INTEGER NOT NULL,
+  pid         INTEGER NOT NULL,
+  pid_start   TEXT    NOT NULL,
+  boot_id     TEXT    NOT NULL,
+  host        TEXT    NOT NULL,
+  acquired_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit (
+  id       INTEGER PRIMARY KEY,
+  at       INTEGER NOT NULL,
+  actor    TEXT    NOT NULL,
+  lane_id  TEXT    NOT NULL DEFAULT '',
+  run_id   INTEGER NOT NULL DEFAULT 0,
+  event_id INTEGER NOT NULL DEFAULT 0,
+  action   TEXT    NOT NULL,
+  before   TEXT    NOT NULL DEFAULT '',
+  after    TEXT    NOT NULL DEFAULT '',
+  detail   TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS audit_lane ON audit(lane_id, id);
