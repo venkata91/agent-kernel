@@ -1,0 +1,418 @@
+package captain
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/venkata91/agent-kernel/internal/lane"
+	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/supervisor"
+)
+
+// Verdict is what became of a captain event.
+type Verdict struct {
+	Event     int64
+	Status    string // done, rejected, dead, or still pending/claimed after the wait
+	Result    string
+	LastError string
+}
+
+func (v Verdict) Settled() bool {
+	return v.Status == "done" || v.Status == "rejected" || v.Status == "dead"
+}
+
+// Await polls event id until the supervisor settles it or timeout passes.
+func Await(s *store.Store, id int64, timeout time.Duration) (Verdict, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		ev, err := store.GetEvent(s.DB, id)
+		if err != nil {
+			return Verdict{}, err
+		}
+		v := Verdict{Event: id, Status: ev.Status, Result: ev.Result, LastError: ev.LastError}
+		if r, ok := strings.CutPrefix(ev.Result, "rejected: "); ok && ev.Status == "done" {
+			v.Status, v.Result = "rejected", r
+		}
+		if v.Settled() || time.Now().After(deadline) {
+			return v, nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// Service answers captain tool calls against one kernel home.
+type Service struct {
+	S    *store.Store
+	Home string
+	// Ensure makes sure a supervisor leads Home and returns the pid it
+	// started, or 0. Nil means never start one.
+	Ensure  func() (int, error)
+	LogPath string
+	// Attach returns the command that attaches a terminal to a session.
+	Attach func(session string) string
+	Wait   time.Duration
+	Clock  func() int64
+}
+
+func (c *Service) now() int64 {
+	if c.Clock != nil {
+		return c.Clock()
+	}
+	return time.Now().Unix()
+}
+
+// supervisorNote ensures a supervisor and describes it in one line.
+func (c *Service) supervisorNote() string {
+	if c.Ensure != nil {
+		pid, err := c.Ensure()
+		switch {
+		case err != nil:
+			return fmt.Sprintf("supervisor: NOT running and could not start one (%v). Commands stay queued until `ak supervise` runs.", err)
+		case pid != 0:
+			return fmt.Sprintf("supervisor: started one in the background (pid %d, log %s).", pid, c.LogPath)
+		}
+	}
+	if o := Leader(c.Home); o != nil {
+		return fmt.Sprintf("supervisor: running (pid %d).", o.PID)
+	}
+	return "supervisor: NOT running. Commands stay queued until `ak supervise` runs."
+}
+
+func (c *Service) wait() time.Duration {
+	if c.Wait == 0 {
+		return 60 * time.Second
+	}
+	return c.Wait
+}
+
+// verdict turns an event's outcome into tool text, or an error the model
+// sees as a failed call.
+func (c *Service) verdict(id int64, note string) (string, error) {
+	if Leader(c.Home) == nil {
+		return fmt.Sprintf("%s\nqueued as event %d; it runs when a supervisor starts.", note, id), nil
+	}
+	v, err := Await(c.S, id, c.wait())
+	if err != nil {
+		return "", err
+	}
+	switch v.Status {
+	case "done":
+		return v.Result, nil
+	case "rejected":
+		return "", errors.New("refused by the kernel: " + v.Result)
+	case "dead":
+		return "", fmt.Errorf("event %d failed for good: %s (redrive_event %d retries it)", id, v.LastError, id)
+	}
+	msg := fmt.Sprintf("event %d is still %s after %s", id, v.Status, c.wait())
+	if v.LastError != "" {
+		msg += "; last error: " + v.LastError
+	}
+	return msg + ". Check recent_events later.", nil
+}
+
+func (c *Service) Submit(repo, task, title, base string) (string, error) {
+	if strings.TrimSpace(repo) == "" {
+		return "", errors.New("repo is required: the path of a local git checkout")
+	}
+	note := c.supervisorNote()
+	id, ev, err := supervisor.Submit(c.S, c.now(), supervisor.Command{Title: title, Task: task, Repo: repo, Base: base})
+	if err != nil {
+		return "", err
+	}
+	res, err := c.verdict(ev, note)
+	if err != nil {
+		return "", err
+	}
+	out := note + "\n" + res
+	if l, err := store.GetLane(c.S.DB, id); err == nil {
+		out += fmt.Sprintf("\nlane %s: %s onto %s, branch %s.\n%s", l.ID, l.Repo, l.BaseBranch, l.Branch,
+			"next: a worker picks it up in the background and the kernel opens a PR when it finishes. "+
+				"Call needs_attention to see questions from the worker, or show_lane to follow it.")
+	}
+	return out, nil
+}
+
+// Command sends a captain command for a lane (or, for redrive, an event).
+func (c *Service) Command(kind, laneID string, cmd supervisor.Command) (string, error) {
+	if kind != supervisor.CmdRedrive {
+		if _, err := store.GetLane(c.S.DB, laneID); err != nil {
+			return "", fmt.Errorf("no lane %q; list_lanes shows the lane ids", laneID)
+		}
+	}
+	note := c.supervisorNote()
+	ev, err := supervisor.Send(c.S, c.now(), kind, laneID, cmd)
+	if err != nil {
+		return "", err
+	}
+	res, err := c.verdict(ev, note)
+	if err != nil {
+		return "", err
+	}
+	if strings.HasPrefix(note, "supervisor: started") {
+		res = note + "\n" + res
+	}
+	if laneID != "" {
+		if l, err := store.GetLane(c.S.DB, laneID); err == nil {
+			res += fmt.Sprintf("\nlane %s is now %s.", l.ID, stateOf(l))
+		}
+	}
+	return res, nil
+}
+
+func stateOf(l *store.Lane) string {
+	if l.ParkedReason != "" {
+		return l.State + "/" + l.ParkedReason
+	}
+	return l.State
+}
+
+// Lanes lists lanes, active ones first, with what each needs.
+func (c *Service) Lanes(all bool) (string, error) {
+	note := c.supervisorNote()
+	views, err := supervisor.Status(c.S, c.now(), supervisor.DefaultBusyStale)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(note + "\n")
+	closed := 0
+	for _, v := range views {
+		if v.State == string(lane.Closed) && !all {
+			closed++
+			continue
+		}
+		c.writeLane(&b, v)
+	}
+	if len(views) == closed {
+		b.WriteString("no open lanes. submit_task starts one.\n")
+	}
+	if closed > 0 && !all {
+		fmt.Fprintf(&b, "(%d closed lanes hidden; all=true lists them)\n", closed)
+	}
+	return b.String(), nil
+}
+
+func (c *Service) writeLane(b *strings.Builder, v supervisor.LaneView) {
+	fmt.Fprintf(b, "\n%s  %s  %q  (%s)\n", v.ID, stateOf(&v.Lane), v.Title, filepath.Base(v.Repo))
+	if v.Activity != "" {
+		fmt.Fprintf(b, "  activity: %s\n", v.Activity)
+	}
+	if v.PRURL != "" {
+		fmt.Fprintf(b, "  pr: %s\n", v.PRURL)
+	}
+	for _, q := range v.Questions {
+		writeQuestion(b, q)
+	}
+	if g := c.guidance(v); g != "" {
+		fmt.Fprintf(b, "  next: %s\n", g)
+	}
+}
+
+func writeQuestion(b *strings.Builder, q store.Decision) {
+	fmt.Fprintf(b, "  question: %s\n", q.Question)
+	if len(q.Options) > 0 {
+		fmt.Fprintf(b, "    options: %s\n", strings.Join(q.Options, " | "))
+	}
+	if q.Recommendation != "" {
+		fmt.Fprintf(b, "    worker recommends: %s\n", q.Recommendation)
+	}
+}
+
+// guidance says what the captain can do about a lane now.
+func (c *Service) guidance(v supervisor.LaneView) string {
+	reason := v.OutcomeReason
+	switch lane.State(v.State) {
+	case lane.Queued:
+		if v.NotBefore > c.now() {
+			return fmt.Sprintf("relaunch scheduled in %ds; nothing to do.", v.NotBefore-c.now())
+		}
+		return "waiting for a free worker slot; nothing to do."
+	case lane.Running:
+		if strings.HasPrefix(v.Activity, "busy-stale") {
+			return "the worker has been silent a long time. show_lane gives a command to watch it; pause_lane or cancel_lane if it is stuck."
+		}
+		return "a worker is on it; nothing to do."
+	case lane.Parked:
+		switch v.ParkedReason {
+		case lane.ReasonDecision:
+			return "the worker is waiting on this question. Ask the user, then pass their reply to answer_question."
+		case lane.ReasonBlocked:
+			return fmt.Sprintf("the worker is blocked: %s. Once that is fixed, resume_lane; or cancel_lane.", reason)
+		case lane.ReasonStale:
+			return "the worker went quiet without reporting, so the kernel stopped it. resume_lane relaunches it; show_lane shows what happened."
+		case lane.ReasonPaused:
+			return "paused by the captain. resume_lane continues it."
+		}
+	case lane.Verifying:
+		return "the worker finished; the kernel is pushing the branch and opening the PR."
+	case lane.Done:
+		return "ready for review in the PR. The kernel never merges; after the PR merges, cleanup_lane removes the worktree."
+	case lane.Failed:
+		return fmt.Sprintf("failed: %s. retry_lane runs it again; discard_lane throws the work away.", reason)
+	case lane.Cancelled:
+		return "cancelled; the worktree is kept. retry_lane runs it again; discard_lane throws the work away."
+	}
+	return ""
+}
+
+// Attention lists what needs the captain: open questions, parked and failed
+// lanes, PRs to review, silent workers and dead events.
+func (c *Service) Attention() (string, error) {
+	note := c.supervisorNote()
+	views, err := supervisor.Status(c.S, c.now(), supervisor.DefaultBusyStale)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(note + "\n")
+	busy, shown := 0, 0
+	for _, v := range views {
+		switch {
+		case lane.State(v.State) == lane.Parked, lane.State(v.State) == lane.Failed,
+			lane.State(v.State) == lane.Done && v.WorktreeState == "present",
+			strings.HasPrefix(v.Activity, "busy-stale"):
+			c.writeLane(&b, v)
+			shown++
+		case lane.State(v.State) == lane.Queued, lane.State(v.State) == lane.Running, lane.State(v.State) == lane.Verifying:
+			busy++
+		}
+	}
+	dead, err := store.ListEvents(c.S.DB, "dead", "", 20)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range dead {
+		shown++
+		fmt.Fprintf(&b, "\nevent %d %s (lane %s) failed for good: %s\n  next: fix the cause, then redrive_event %d.\n",
+			e.ID, e.Type, firstOf(e.LaneID, "-"), e.LastError, e.ID)
+	}
+	if shown == 0 {
+		b.WriteString("nothing needs you right now.\n")
+	}
+	if busy > 0 {
+		fmt.Fprintf(&b, "\n%d lane(s) queued, running or delivering; they need nothing from you yet.\n", busy)
+	}
+	return b.String(), nil
+}
+
+func firstOf(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// Show describes one lane: state, runs, questions, recent audit and how to
+// watch the worker.
+func (c *Service) Show(laneID string) (string, error) {
+	l, err := store.GetLane(c.S.DB, laneID)
+	if err != nil {
+		return "", fmt.Errorf("no lane %q; list_lanes shows the lane ids", laneID)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "lane %s (%s): %q\nrepo %s onto %s, branch %s\nworktree %s (%s)\n", l.ID, stateOf(l), l.Title,
+		l.Repo, l.BaseBranch, l.Branch, l.Worktree, l.WorktreeState)
+	for _, kv := range [][2]string{{"pr", l.PRURL}, {"reason", l.OutcomeReason}, {"verifier feedback", l.Feedback}} {
+		if kv[1] != "" {
+			fmt.Fprintf(&b, "%s: %s\n", kv[0], kv[1])
+		}
+	}
+	fmt.Fprintf(&b, "task: %s\n", clip(l.Task, 400))
+
+	runs, err := store.LaneRuns(c.S.DB, l.ID)
+	if err != nil {
+		return "", err
+	}
+	var live *store.Run
+	if len(runs) > 0 {
+		b.WriteString("\nruns:\n")
+		for i := range runs {
+			r := &runs[i]
+			fmt.Fprintf(&b, "  #%d %s %s %s: %s\n", r.Incarnation, r.Phase, r.Adapter, r.AdapterVersion,
+				firstOf(r.EndCause, supervisor.Activity(r, c.now(), supervisor.DefaultBusyStale)))
+			if r.Phase != store.PhaseExited {
+				live = r
+			}
+		}
+	}
+	qs, err := store.Decisions(c.S.DB, l.ID, false)
+	if err != nil {
+		return "", err
+	}
+	for _, q := range qs {
+		fmt.Fprintf(&b, "\nquestion (%s): %s\n", q.Status, q.Question)
+		if len(q.Options) > 0 {
+			fmt.Fprintf(&b, "  options: %s\n", strings.Join(q.Options, " | "))
+		}
+		if q.Recommendation != "" {
+			fmt.Fprintf(&b, "  worker recommends: %s\n", q.Recommendation)
+		}
+		if q.Answer != "" {
+			fmt.Fprintf(&b, "  answer: %s\n", q.Answer)
+		}
+	}
+	audit, err := store.AuditLog(c.S.DB, l.ID, 15)
+	if err != nil {
+		return "", err
+	}
+	b.WriteString("\nrecent history (oldest first):\n")
+	for i := len(audit) - 1; i >= 0; i-- {
+		a := audit[i]
+		move := a.After
+		if a.Before != a.After {
+			move = a.Before + " -> " + a.After
+		}
+		fmt.Fprintf(&b, "  %s %s %s %s", time.Unix(a.At, 0).Format("15:04:05"), a.Actor, a.Action, move)
+		if a.Detail != "" {
+			fmt.Fprintf(&b, ": %s", clip(a.Detail, 120))
+		}
+		b.WriteString("\n")
+	}
+	if live != nil && c.Attach != nil {
+		fmt.Fprintf(&b, "\nwatch the worker live (in a terminal, not through this tool): %s\n"+
+			"  typing there goes to the worker; detach with Ctrl-b d.\n", c.Attach(live.SessionName))
+	}
+	v := supervisor.LaneView{Lane: *l, Run: live}
+	if live != nil {
+		v.Activity = supervisor.Activity(live, c.now(), supervisor.DefaultBusyStale)
+	}
+	if g := c.guidance(v); g != "" {
+		fmt.Fprintf(&b, "\nnext: %s\n", g)
+	}
+	return b.String(), nil
+}
+
+// Events lists recent kernel events, newest first.
+func (c *Service) Events(status, laneID string, n int) (string, error) {
+	if n <= 0 || n > 200 {
+		n = 30
+	}
+	evs, err := store.ListEvents(c.S.DB, status, laneID, n)
+	if err != nil {
+		return "", err
+	}
+	if len(evs) == 0 {
+		return "no events match.", nil
+	}
+	var b strings.Builder
+	for _, e := range evs {
+		fmt.Fprintf(&b, "%d %s %s lane=%s tries=%d %s", e.ID, time.Unix(e.CreatedAt, 0).Format("15:04:05"), e.Type,
+			firstOf(e.LaneID, "-"), e.Attempts, e.Status)
+		if r := firstOf(e.Result, e.LastError); r != "" {
+			fmt.Fprintf(&b, ": %s", clip(r, 120))
+		}
+		b.WriteString("\n")
+	}
+	return b.String(), nil
+}
+
+func clip(s string, n int) string {
+	s = strings.ReplaceAll(s, "\n", " ")
+	if len(s) > n {
+		return strings.ToValidUTF8(s[:n-3], "") + "..."
+	}
+	return s
+}

@@ -1,0 +1,296 @@
+package captain
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/adapter/stub"
+	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/supervisor"
+	"github.com/venkata91/agent-kernel/internal/worker"
+)
+
+// forge is an in-memory PR host.
+type forge struct {
+	mu  sync.Mutex
+	prs map[string]*devlane.PR
+}
+
+func (f *forge) FindPR(dir, branch string) (*devlane.PR, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.prs[branch], nil
+}
+
+func (f *forge) CreatePR(dir, base, branch, title, body string) (*devlane.PR, error) {
+	f.mu.Lock()
+	n := len(f.prs) + 1
+	f.prs[branch] = &devlane.PR{Number: n, URL: fmt.Sprintf("https://example.invalid/pull/%d", n), State: "OPEN"}
+	f.mu.Unlock()
+	return f.FindPR(dir, branch)
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// kernel runs a real supervisor over a stub adapter in this process. The stub
+// worker asks a question when the task says ASK FIRST, does nothing when it
+// says HANG, and otherwise commits a file and reports complete.
+func kernel(t *testing.T) (home, repo string, s *store.Store) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
+		t.Setenv(k, "ak test")
+	}
+	for _, k := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
+		t.Setenv(k, "ak@example.invalid")
+	}
+	tmp, _ := filepath.EvalSymlinks(t.TempDir())
+	origin, repo := filepath.Join(tmp, "origin.git"), filepath.Join(tmp, "repo")
+	git(t, tmp, "init", "-q", "--bare", "-b", "main", origin)
+	git(t, tmp, "clone", "-q", origin, repo)
+	os.WriteFile(filepath.Join(repo, "README"), []byte("hi\n"), 0o644)
+	git(t, repo, "add", ".")
+	git(t, repo, "commit", "-qm", "init")
+	git(t, repo, "push", "-q", "origin", "HEAD:main")
+	git(t, repo, "remote", "set-head", "origin", "main")
+
+	home = filepath.Join(tmp, "home")
+	ad := &stub.Adapter{Capability: adapter.Caps{HookLiveness: true, CanResume: true}}
+	sv, err := supervisor.Open(supervisor.Config{Home: home, AKBin: "/bin/false", Adapter: ad,
+		Forge: &forge{prs: map[string]*devlane.PR{}}, Log: log.New(io.Discard, "", 0), Backend: "stub",
+		ExitTimeout: 3 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ad.Behave = func(r *stub.Run) {
+		p := r.Spec.Prompt
+		switch {
+		case strings.Contains(p, "HANG"):
+			return
+		case strings.Contains(p, "ASK FIRST") && !strings.Contains(p, "## Captain's answers"):
+			worker.Declare(sv.S, time.Now().Unix(), r.Spec.Token, worker.Declaration{Kind: worker.NeedsDecision,
+				Question: "Which greeting?", Options: []string{"hello", "hi"}, Recommendation: "hello"})
+			return
+		}
+		os.WriteFile(filepath.Join(r.Spec.Worktree, "hello.txt"), []byte("hi\n"), 0o644)
+		exec.Command("git", "-C", r.Spec.Worktree, "add", ".").Run()
+		exec.Command("git", "-C", r.Spec.Worktree, "commit", "-qm", "add hello.txt").Run()
+		worker.Declare(sv.S, time.Now().Unix(), r.Spec.Token, worker.Declaration{Kind: worker.Complete, Note: "added"})
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { sv.Run(ctx, 50*time.Millisecond); close(done) }()
+	t.Cleanup(func() {
+		stop()
+		<-done
+		sv.Close()
+		for _, r := range ad.Launches() {
+			r.Crash()
+		}
+	})
+	return home, repo, sv.S
+}
+
+type client struct {
+	t  *testing.T
+	cs *mcp.ClientSession
+}
+
+func connect(t *testing.T, svc *Service) *client {
+	ctx := context.Background()
+	ct, st := mcp.NewInMemoryTransports()
+	ss, err := NewServer(svc, "test").Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cs.Close(); ss.Close() })
+	return &client{t, cs}
+}
+
+// call returns the tool's text and whether it was a tool error.
+func (c *client) call(tool string, args map[string]any) (string, bool) {
+	c.t.Helper()
+	res, err := c.cs.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: args})
+	if err != nil {
+		c.t.Fatalf("%s: %v", tool, err)
+	}
+	return res.Content[0].(*mcp.TextContent).Text, res.IsError
+}
+
+func (c *client) ok(tool string, args map[string]any, want ...string) string {
+	c.t.Helper()
+	out, isErr := c.call(tool, args)
+	if isErr {
+		c.t.Fatalf("%s failed: %s", tool, out)
+	}
+	for _, w := range want {
+		if !strings.Contains(out, w) {
+			c.t.Fatalf("%s: missing %q in:\n%s", tool, w, out)
+		}
+	}
+	return out
+}
+
+// until calls tool until its text contains want.
+func (c *client) until(tool string, args map[string]any, want string) string {
+	c.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		out, _ := c.call(tool, args)
+		if strings.Contains(out, want) {
+			return out
+		}
+		if time.Now().After(deadline) {
+			c.t.Fatalf("%s never said %q; last:\n%s", tool, want, out)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func laneID(t *testing.T, submitOut string) string {
+	t.Helper()
+	for _, f := range strings.Fields(submitOut) {
+		if strings.HasPrefix(f, "l") && len(f) == 7 {
+			return f
+		}
+	}
+	t.Fatalf("no lane id in %q", submitOut)
+	return ""
+}
+
+func TestToolList(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(filepath.Join(home, "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	c := connect(t, &Service{S: s, Home: home})
+	res, err := c.cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tl := range res.Tools {
+		names = append(names, tl.Name)
+		destructive := tl.Annotations != nil && !tl.Annotations.ReadOnlyHint &&
+			(tl.Annotations.DestructiveHint == nil || *tl.Annotations.DestructiveHint)
+		wantDestructive := tl.Name == "cleanup_lane" || tl.Name == "discard_lane"
+		if destructive != wantDestructive || wantDestructive != strings.HasPrefix(tl.Description, "DESTRUCTIVE") {
+			t.Errorf("%s: destructive hint %v, description %q", tl.Name, destructive, tl.Description)
+		}
+	}
+	sort.Strings(names)
+	want := "answer_question,cancel_lane,cleanup_lane,discard_lane,list_lanes,needs_attention,pause_lane," +
+		"recent_events,redrive_event,resume_lane,retry_lane,show_lane,submit_task"
+	if got := strings.Join(names, ","); got != want {
+		t.Fatalf("tools %s", got)
+	}
+	if c.cs.InitializeResult().Instructions == "" {
+		t.Fatal("no server instructions")
+	}
+}
+
+func TestToolsDriveTheKernel(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second,
+		Attach: func(n string) string { return "attach " + n }})
+
+	c.ok("needs_attention", nil, "supervisor: running", "nothing needs you")
+
+	// A question reaches the captain without polling the CLI, and the answer
+	// gets the lane delivered.
+	out := c.ok("submit_task", map[string]any{"repo": repo, "task": "ASK FIRST: add hello.txt"}, "queued lane", "onto main")
+	ask := laneID(t, out)
+	att := c.until("needs_attention", nil, "Which greeting?")
+	for _, w := range []string{ask + "  parked/decision", "options: hello | hi", "worker recommends: hello", "answer_question"} {
+		if !strings.Contains(att, w) {
+			t.Fatalf("needs_attention missing %q:\n%s", w, att)
+		}
+	}
+	c.ok("answer_question", map[string]any{"lane": ask, "answer": "hi"}, "answered; lane requeued")
+	att = c.until("needs_attention", nil, "https://example.invalid/pull/1")
+	if !strings.Contains(att, ask+"  done") || !strings.Contains(att, "cleanup_lane") {
+		t.Fatalf("done lane not offered for review:\n%s", att)
+	}
+	c.ok("show_lane", map[string]any{"lane": ask}, "question (answered): Which greeting?", "answer: hi",
+		"needs_decision", "verify_pass", "pr: https://example.invalid/pull/1")
+
+	// Refusals come back as tool errors with the kernel's reason.
+	if out, isErr := c.call("answer_question", map[string]any{"lane": ask, "answer": "x"}); !isErr ||
+		!strings.Contains(out, "refused by the kernel") {
+		t.Fatalf("answer on a done lane: %v %s", isErr, out)
+	}
+	if out, isErr := c.call("pause_lane", map[string]any{"lane": "lnope00"}); !isErr || !strings.Contains(out, "no lane") {
+		t.Fatalf("unknown lane: %v %s", isErr, out)
+	}
+	if out, isErr := c.call("submit_task", map[string]any{"repo": t.TempDir(), "task": "x"}); !isErr ||
+		!strings.Contains(out, "refused") {
+		t.Fatalf("submit to a non-repo: %v %s", isErr, out)
+	}
+
+	c.ok("cleanup_lane", map[string]any{"lane": ask}, "worktree removed", "now closed")
+
+	// A running lane shows how to watch it, then cancel and discard close it.
+	hang := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG please"}, "queued lane"))
+	c.until("show_lane", map[string]any{"lane": hang}, "attach ak-"+hang+"-1")
+	c.ok("list_lanes", nil, hang+"  running", "a worker is on it", "closed lanes hidden")
+	c.ok("list_lanes", map[string]any{"all": true}, ask+"  closed")
+	c.ok("cancel_lane", map[string]any{"lane": hang}, "cancelled; worktree kept", "now cancelled")
+	c.ok("discard_lane", map[string]any{"lane": hang}, "discarded", "now closed")
+	c.ok("recent_events", map[string]any{"lane": hang}, "captain.discard", "captain.cancel", "captain.submit")
+	c.ok("needs_attention", nil, "nothing needs you")
+}
+
+func TestNoSupervisor(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(filepath.Join(home, "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	c := connect(t, &Service{S: s, Home: home})
+	c.ok("submit_task", map[string]any{"repo": home, "task": "x"}, "supervisor: NOT running", "queued as event")
+	c.ok("recent_events", map[string]any{"status": "pending"}, "captain.submit")
+
+	// A supervisor that dies at start is reported, not waited on forever.
+	broken := &Service{S: s, Home: home, Ensure: Starter{Home: home, Bin: "/bin/false"}.Ensure}
+	out, _ := connect(t, broken).call("needs_attention", nil)
+	if !strings.Contains(out, "could not start one") || !strings.Contains(out, "supervisor exited at start") {
+		t.Fatalf("broken start: %s", out)
+	}
+}
+
+func TestEnsureLeavesALiveLeader(t *testing.T) {
+	home, _, _ := kernel(t)
+	pid, err := Starter{Home: home, Bin: "/bin/false"}.Ensure()
+	if err != nil || pid != 0 {
+		t.Fatalf("Ensure with a live leader: pid %d, err %v", pid, err)
+	}
+	if o := Leader(home); o == nil || o.PID != os.Getpid() {
+		t.Fatalf("leader %+v", o)
+	}
+}

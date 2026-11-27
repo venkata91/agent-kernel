@@ -1,0 +1,125 @@
+package captain
+
+import (
+	"context"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/venkata91/agent-kernel/internal/supervisor"
+)
+
+const instructions = `agent-kernel runs coding tasks for the user in the background. Each task is a lane: the kernel gives it a git worktree and branch, runs a Claude Code worker in it, and opens a PR when the worker finishes. It never merges.
+
+Workflow:
+- submit_task starts a lane for a local git checkout. It returns at once; the work runs in the background.
+- needs_attention is the one call to make whenever the user asks how things are going, and before ending a turn after submitting work. It lists worker questions, blocked or failed lanes, and PRs ready for review.
+- When a worker asks a question, show it to the user and pass their reply to answer_question. Don't answer for the user unless they told you to.
+- After the user says a PR merged, cleanup_lane removes the lane's worktree. discard_lane deletes unmerged work; use it only when the user asks to throw the work away.
+Every result ends with a "next:" line saying what can be done about the lane now.`
+
+type RepoTask struct {
+	Repo  string `json:"repo" jsonschema:"path of a local git checkout with an origin remote; prefer an absolute path (a relative one resolves against the assistant's working directory)"`
+	Task  string `json:"task" jsonschema:"the full task for the worker, as you would brief a colleague: goal, constraints, how to verify"`
+	Title string `json:"title,omitempty" jsonschema:"PR title; default is the task's first line"`
+	Base  string `json:"base,omitempty" jsonschema:"base branch; default is origin's default branch"`
+}
+
+type LaneArg struct {
+	Lane string `json:"lane" jsonschema:"lane id, such as l3fa2c1, from list_lanes or submit_task"`
+}
+
+type AnswerArg struct {
+	Lane   string `json:"lane" jsonschema:"lane id whose worker asked"`
+	Answer string `json:"answer" jsonschema:"the user's answer, passed to the worker verbatim"`
+}
+
+type EventArg struct {
+	Event int64 `json:"event" jsonschema:"id of a dead event, from needs_attention or recent_events"`
+}
+
+type ListArg struct {
+	All bool `json:"all,omitempty" jsonschema:"also list closed lanes"`
+}
+
+type EventsArg struct {
+	Status string `json:"status,omitempty" jsonschema:"only events in this status: pending, claimed, done or dead"`
+	Lane   string `json:"lane,omitempty" jsonschema:"only this lane's events"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"how many, newest first (default 30)"`
+}
+
+type NoArgs struct{}
+
+func text(s string, err error) (*mcp.CallToolResult, any, error) {
+	if err != nil {
+		return nil, nil, err // the SDK returns it as a tool error the model can read
+	}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: s}}}, nil, nil
+}
+
+func ptr(b bool) *bool { return &b }
+
+// NewServer returns the captain MCP server. Unlike the worker server it needs
+// no token: it speaks for the user who runs it.
+func NewServer(c *Service, version string) *mcp.Server {
+	srv := mcp.NewServer(&mcp.Implementation{Name: "agent-kernel", Version: version},
+		&mcp.ServerOptions{Instructions: instructions})
+	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)}
+	change := &mcp.ToolAnnotations{DestructiveHint: ptr(false), OpenWorldHint: ptr(false)}
+	destroy := &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(false)}
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "submit_task", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false)},
+		Description: "Start a background coding task (a lane) on a local git repo. A worker does it on its own branch and worktree, and the kernel pushes the branch and opens a PR when it is done (it never merges). Returns the lane id at once; use needs_attention later for questions and results. Starts the kernel's supervisor if none is running."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in RepoTask) (*mcp.CallToolResult, any, error) {
+			return text(c.Submit(in.Repo, in.Task, in.Title, in.Base))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "needs_attention", Annotations: readOnly,
+		Description: "What needs the user now: questions from workers, blocked, stale or failed lanes, PRs ready for review, silent workers and dead events, each with what to do next. Call it when the user asks how their tasks are going, and before ending a turn after submitting work."},
+		func(_ context.Context, _ *mcp.CallToolRequest, _ NoArgs) (*mcp.CallToolResult, any, error) {
+			return text(c.Attention())
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "list_lanes", Annotations: readOnly,
+		Description: "List all lanes (tasks) with state, worker activity, open questions, PR links and the next step for each. Closed lanes are hidden unless all=true."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in ListArg) (*mcp.CallToolResult, any, error) {
+			return text(c.Lanes(in.All))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "show_lane", Annotations: readOnly,
+		Description: "Details of one lane: task, branch, worktree, PR, every run, every question and answer, recent history, and the terminal command to watch its worker live."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in LaneArg) (*mcp.CallToolResult, any, error) {
+			return text(c.Show(in.Lane))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "answer_question", Annotations: change,
+		Description: "Answer the open question a lane's worker asked, with the user's reply. The lane is requeued and the worker resumes its conversation with the answer."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in AnswerArg) (*mcp.CallToolResult, any, error) {
+			return text(c.Command(supervisor.CmdAnswer, in.Lane, supervisor.Command{Answer: in.Answer}))
+		})
+
+	laneCmd := func(kind, desc string, ann *mcp.ToolAnnotations) {
+		mcp.AddTool(srv, &mcp.Tool{Name: kind + "_lane", Description: desc, Annotations: ann},
+			func(_ context.Context, _ *mcp.CallToolRequest, in LaneArg) (*mcp.CallToolResult, any, error) {
+				return text(c.Command(kind, in.Lane, supervisor.Command{}))
+			})
+	}
+	laneCmd(supervisor.CmdPause, "Pause a queued or running lane: stops its worker and keeps the worktree. resume_lane continues it.", change)
+	laneCmd(supervisor.CmdResume, "Resume a parked lane (paused, blocked or stale) so a worker picks it up again. An unanswered question is withdrawn; use answer_question to answer it instead.", change)
+	laneCmd(supervisor.CmdCancel, "Cancel a lane: stops its worker. The worktree and branch are kept, so retry_lane can run it again.", change)
+	laneCmd(supervisor.CmdRetry, "Run a failed or cancelled lane again from its current worktree, with fresh relaunch and verify budgets.", change)
+	laneCmd(supervisor.CmdCleanup, "DESTRUCTIVE: removes the lane's worktree and local branch and closes the lane. Refused unless the work has landed (pushed and merged, or already in the base branch). Use after the user says the PR merged.", destroy)
+	laneCmd(supervisor.CmdDiscard, "DESTRUCTIVE: deletes the lane's worktree and local branch even if the work never landed, and closes the lane. Unpushed work is lost. Only when the user explicitly asks to throw the work away.", destroy)
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "redrive_event", Annotations: change,
+		Description: "Requeue a dead event (one the supervisor gave up on after repeated errors) once its cause is fixed."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in EventArg) (*mcp.CallToolResult, any, error) {
+			return text(c.Command(supervisor.CmdRedrive, "", supervisor.Command{Event: in.Event}))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "recent_events", Annotations: readOnly,
+		Description: "Raw kernel event log, newest first: captain commands, worker reports, hooks and timers with their results. For debugging; needs_attention and show_lane are better summaries."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in EventsArg) (*mcp.CallToolResult, any, error) {
+			return text(c.Events(in.Status, in.Lane, in.Limit))
+		})
+	return srv
+}
+
+// Serve runs the captain MCP server on stdin and stdout.
+func Serve(ctx context.Context, c *Service, version string) error {
+	return NewServer(c, version).Run(ctx, &mcp.StdioTransport{})
+}
