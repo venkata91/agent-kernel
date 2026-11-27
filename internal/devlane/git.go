@@ -1,0 +1,167 @@
+// Package devlane is the dev pack: git worktrees for coding lanes, the landed
+// check that gates cleanup, PR delivery through a forge, and the task brief.
+package devlane
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+)
+
+// git runs git in dir and returns trimmed stdout.
+func git(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	// Never let git block on a credential prompt or an editor.
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true")
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return strings.TrimSpace(out.String()), fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err,
+			strings.TrimSpace(errb.String()))
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+// gitOK runs git and reports only whether it exited 0.
+func gitOK(dir string, args ...string) bool {
+	_, err := git(dir, args...)
+	return err == nil
+}
+
+// DefaultBranch returns origin's default branch, falling back to "main".
+func DefaultBranch(repo string) string {
+	if ref, err := git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil {
+		return strings.TrimPrefix(ref, "origin/")
+	}
+	return "main"
+}
+
+// CreateWorktree creates path on branch, starting a new branch from
+// origin/<base>, or reusing the branch if it already exists.
+func CreateWorktree(repo, path, branch, base string) error {
+	if _, err := git(repo, "fetch", "origin", base); err != nil {
+		return err
+	}
+	if gitOK(repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch) {
+		_, err := git(repo, "worktree", "add", path, branch)
+		return err
+	}
+	_, err := git(repo, "worktree", "add", "-b", branch, path, "origin/"+base)
+	return err
+}
+
+// RemoveWorktree removes the worktree and deletes its local branch. force
+// discards uncommitted and unlanded work, so only an explicit discard sets it.
+func RemoveWorktree(repo, path, branch string, force bool) error {
+	if _, err := os.Stat(path); err == nil {
+		args := []string{"worktree", "remove", path}
+		if force {
+			args = []string{"worktree", "remove", "--force", path}
+		}
+		if _, err := git(repo, args...); err != nil {
+			return err
+		}
+	}
+	git(repo, "worktree", "prune")
+	if gitOK(repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch) {
+		if _, err := git(repo, "branch", "-D", branch); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Dirty returns `git status --porcelain` output including untracked files.
+func Dirty(wt string) (string, error) {
+	return git(wt, "status", "--porcelain", "--untracked-files=all")
+}
+
+func Head(wt string) (string, error) { return git(wt, "rev-parse", "HEAD") }
+
+// Ahead counts commits on HEAD that origin/<base> does not have.
+func Ahead(wt, base string) (int, error) {
+	out, err := git(wt, "rev-list", "--count", "origin/"+base+"..HEAD")
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(out)
+}
+
+// RemoteSHA returns the commit origin has for branch, or "" if none.
+func RemoteSHA(wt, branch string) (string, error) {
+	out, err := git(wt, "ls-remote", "origin", "refs/heads/"+branch)
+	if err != nil {
+		return "", err
+	}
+	if f := strings.Fields(out); len(f) > 0 {
+		return f[0], nil
+	}
+	return "", nil
+}
+
+// Push pushes HEAD to origin/<branch>. It never force-pushes.
+func Push(wt, branch string) error {
+	_, err := git(wt, "push", "origin", "HEAD:refs/heads/"+branch)
+	return err
+}
+
+// Landed is the result of the landed check.
+type Landed struct {
+	Landed bool
+	Reason string
+}
+
+// ErrInconclusive wraps failures that leave the landed question open. Callers
+// must treat it as not landed.
+var ErrInconclusive = errors.New("landed check inconclusive")
+
+// CheckLanded decides whether the work in worktree wt is safe to delete. The
+// order follows firstmate's teardown check:
+//  1. uncommitted or untracked changes are never landed;
+//  2. HEAD reachable from an origin remote-tracking branch (pushed) is landed;
+//  3. a merged PR for the branch whose head contains HEAD is landed;
+//  4. HEAD's content already in origin/<base> (squash merge) is landed;
+//  5. anything else, or any error, is not landed.
+func CheckLanded(wt, base, branch string, forge Forge) (Landed, error) {
+	dirty, err := Dirty(wt)
+	if err != nil {
+		return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
+	}
+	if dirty != "" {
+		return Landed{false, "uncommitted changes in the worktree"}, nil
+	}
+	if _, err := git(wt, "fetch", "--prune", "origin"); err != nil {
+		return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
+	}
+	head, err := Head(wt)
+	if err != nil {
+		return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
+	}
+	unpushed, err := git(wt, "rev-list", "HEAD", "--not", "--remotes=origin")
+	if err != nil {
+		return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
+	}
+	if unpushed == "" {
+		return Landed{true, "HEAD is reachable from origin"}, nil
+	}
+	if forge != nil {
+		if pr, err := forge.FindPR(wt, branch); err == nil && pr != nil && pr.State == "MERGED" && pr.HeadRefOid != "" {
+			if pr.HeadRefOid == head || gitOK(wt, "merge-base", "--is-ancestor", head, pr.HeadRefOid) {
+				return Landed{true, "merged PR " + pr.URL + " contains HEAD"}, nil
+			}
+		}
+	}
+	// merge-tree exits 1 on conflicts, which correctly reads as not landed.
+	if out, err := git(wt, "merge-tree", "--write-tree", "origin/"+base, "HEAD"); err == nil {
+		merged := strings.SplitN(out, "\n", 2)[0]
+		baseTree, err := git(wt, "rev-parse", "origin/"+base+"^{tree}")
+		if err == nil && merged == baseTree {
+			return Landed{true, "HEAD's changes are already on origin/" + base}, nil
+		}
+	}
+	return Landed{false, fmt.Sprintf("%d commit(s) not on origin and not merged", len(strings.Fields(unpushed)))}, nil
+}

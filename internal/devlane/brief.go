@@ -1,0 +1,49 @@
+package devlane
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+// Brief is the prompt a dev-lane worker starts with. answered carries the
+// captain's answers to earlier questions, and the lane's Feedback carries the
+// reason the kernel returned the last attempt.
+func Brief(l *store.Lane, incarnation int, answered []store.Decision) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "You are a coding worker run by agent-kernel. Lane %s, run %d.\n\n", l.ID, incarnation)
+	fmt.Fprintf(&b, "## Task\n\n%s\n\n", strings.TrimSpace(l.Task))
+	fmt.Fprintf(&b, `## Workspace
+
+- You are in a git worktree of %s at %s, on branch %s, started from origin/%s.
+- Work only inside this worktree.
+- Commit your finished change on %s and leave the worktree clean (no uncommitted or untracked files).
+- Do not push, open a PR, or merge. After you report complete, the kernel checks the branch, pushes it and opens the PR.
+
+`, l.Repo, l.Worktree, l.Branch, l.BaseBranch, l.Branch)
+
+	if l.Feedback != "" {
+		fmt.Fprintf(&b, "## Returned by the kernel\n\nYour last attempt was not accepted:\n\n%s\n\nFix this, then report complete again.\n\n", quote(l.Feedback))
+	}
+	if len(answered) > 0 {
+		b.WriteString("## Captain's answers\n\n")
+		for _, d := range answered {
+			fmt.Fprintf(&b, "Q: %s\nA: %s\n\n", d.Question, d.Answer)
+		}
+	}
+
+	b.WriteString(`## Reporting
+
+Report through the ak MCP tools. If they are unavailable, run the same command as "$AK_BIN" worker <command> (see "$AK_BIN" worker -h).
+
+- progress: a short note on what you are doing now. Pass wait_minutes when you expect a long stretch with no tool calls, such as a slow build.
+- needs_decision: a question only the captain can answer, with options and your recommendation. Then end your turn. This session stops, and a new one picks up with the answer.
+- blocked: you cannot go on (missing access, broken environment). Say what you need, then end your turn.
+- complete: your change is committed on the branch. Give a short summary, then end your turn.
+- fail: the task cannot be done. Say why, then end your turn.
+
+Every call carries this run's token. If a call says the token is stale, another run has replaced you: stop at once and change nothing.
+`)
+	return b.String()
+}

@@ -1,0 +1,376 @@
+package devlane
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+// isolateGit keeps tests away from the user's git config (signing, hooks).
+func isolateGit(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
+		t.Setenv(k, "ak test")
+	}
+	for _, k := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
+		t.Setenv(k, "ak@example.invalid")
+	}
+}
+
+func must(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := git(dir, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type fixture struct {
+	tmp, origin, seed, repo string
+}
+
+// newFixture builds a bare origin with one commit on main, a seed clone that
+// plays "someone else pushing to main", and the target repo clone.
+func newFixture(t *testing.T) *fixture {
+	isolateGit(t)
+	f := &fixture{tmp: t.TempDir()}
+	f.origin = filepath.Join(f.tmp, "origin.git")
+	f.seed = filepath.Join(f.tmp, "seed")
+	f.repo = filepath.Join(f.tmp, "repo")
+	must(t, f.tmp, "init", "--bare", "-b", "main", f.origin)
+	must(t, f.tmp, "clone", "-q", f.origin, f.seed)
+	write(t, filepath.Join(f.seed, "README"), "hello\n")
+	must(t, f.seed, "add", ".")
+	must(t, f.seed, "commit", "-qm", "init")
+	must(t, f.seed, "push", "-q", "origin", "HEAD:main")
+	must(t, f.tmp, "clone", "-q", f.origin, f.repo)
+	return f
+}
+
+func (f *fixture) worktree(t *testing.T, name string) string {
+	t.Helper()
+	wt := filepath.Join(f.tmp, "wt-"+name)
+	if err := CreateWorktree(f.repo, wt, "ak/"+name, "main"); err != nil {
+		t.Fatal(err)
+	}
+	return wt
+}
+
+func commit(t *testing.T, wt, file, content string) string {
+	t.Helper()
+	write(t, filepath.Join(wt, file), content)
+	must(t, wt, "add", ".")
+	must(t, wt, "commit", "-qm", "change "+file)
+	return must(t, wt, "rev-parse", "HEAD")
+}
+
+type fakeForge struct {
+	origin     string
+	prs        map[string]*PR
+	creates    int
+	failCreate int
+}
+
+func (f *fakeForge) FindPR(dir, branch string) (*PR, error) {
+	pr := f.prs[branch]
+	if pr == nil {
+		return nil, nil
+	}
+	c := *pr
+	if c.State == "OPEN" {
+		c.HeadRefOid, _ = git(f.origin, "rev-parse", "refs/heads/"+branch)
+	}
+	return &c, nil
+}
+
+func (f *fakeForge) CreatePR(dir, base, branch, title, body string) (*PR, error) {
+	if f.failCreate > 0 {
+		f.failCreate--
+		return nil, errors.New("forge unavailable")
+	}
+	if f.prs[branch] != nil {
+		return nil, errors.New("PR already exists")
+	}
+	f.creates++
+	f.prs[branch] = &PR{Number: f.creates, URL: "pr/" + branch, State: "OPEN"}
+	return f.FindPR(dir, branch)
+}
+
+func TestWorktreeLifecycle(t *testing.T) {
+	f := newFixture(t)
+	if b := DefaultBranch(f.repo); b != "main" {
+		t.Fatalf("default branch %q", b)
+	}
+	wt := f.worktree(t, "a")
+	if must(t, wt, "rev-parse", "HEAD") != must(t, f.origin, "rev-parse", "main") {
+		t.Fatal("worktree not started from origin/main")
+	}
+	if must(t, wt, "branch", "--show-current") != "ak/a" {
+		t.Fatal("wrong branch")
+	}
+
+	// Without force, removal refuses to lose untracked work.
+	write(t, filepath.Join(wt, "scratch"), "x")
+	if err := RemoveWorktree(f.repo, wt, "ak/a", false); err == nil {
+		t.Fatal("removed a dirty worktree without force")
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatal("dirty worktree is gone")
+	}
+	if err := RemoveWorktree(f.repo, wt, "ak/a", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Fatal("worktree still present")
+	}
+	if gitOK(f.repo, "show-ref", "--verify", "--quiet", "refs/heads/ak/a") {
+		t.Fatal("branch not deleted")
+	}
+	// Removing again is a no-op, so a retried cleanup succeeds.
+	if err := RemoveWorktree(f.repo, wt, "ak/a", false); err != nil {
+		t.Fatal(err)
+	}
+
+	// An existing branch is reused, keeping its commits.
+	must(t, f.repo, "branch", "ak/b", "origin/main")
+	wtb := f.worktree(t, "b")
+	sha := commit(t, wtb, "b.txt", "b")
+	if err := RemoveWorktree(f.repo, wtb, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := CreateWorktree(f.repo, wtb, "ak/b", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if must(t, wtb, "rev-parse", "HEAD") != sha {
+		t.Fatal("recreated worktree lost the branch's commit")
+	}
+}
+
+func TestCheckLanded(t *testing.T) {
+	f := newFixture(t)
+	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
+	check := func(wt, branch string) Landed {
+		t.Helper()
+		l, err := CheckLanded(wt, "main", branch, forge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+
+	wt := f.worktree(t, "a")
+	if l := check(wt, "ak/a"); !l.Landed {
+		t.Fatalf("untouched worktree: %+v", l)
+	}
+	write(t, filepath.Join(wt, "new.txt"), "x")
+	if l := check(wt, "ak/a"); l.Landed || !strings.Contains(l.Reason, "uncommitted") {
+		t.Fatalf("untracked file: %+v", l)
+	}
+	must(t, wt, "add", ".")
+	if l := check(wt, "ak/a"); l.Landed {
+		t.Fatalf("staged change: %+v", l)
+	}
+	must(t, wt, "commit", "-qm", "work")
+	if l := check(wt, "ak/a"); l.Landed {
+		t.Fatalf("unpushed commit: %+v", l)
+	}
+	must(t, wt, "push", "-q", "origin", "HEAD:refs/heads/ak/a")
+	if l := check(wt, "ak/a"); !l.Landed {
+		t.Fatalf("pushed: %+v", l)
+	}
+
+	// Merged PR whose head is HEAD, branch deleted on origin after merge.
+	wtm := f.worktree(t, "m")
+	head := commit(t, wtm, "m.txt", "m")
+	forge.prs["ak/m"] = &PR{URL: "pr/m", State: "MERGED", HeadRefOid: head}
+	if l := check(wtm, "ak/m"); !l.Landed || !strings.Contains(l.Reason, "merged PR") {
+		t.Fatalf("merged PR: %+v", l)
+	}
+	// A merged PR that predates the latest commit does not cover it.
+	commit(t, wtm, "m2.txt", "more")
+	if l := check(wtm, "ak/m"); l.Landed {
+		t.Fatalf("commit after merged PR: %+v", l)
+	}
+	forge.prs["ak/m"].State = "CLOSED"
+	forge.prs["ak/m"].HeadRefOid = must(t, wtm, "rev-parse", "HEAD")
+	if l := check(wtm, "ak/m"); l.Landed {
+		t.Fatalf("closed PR: %+v", l)
+	}
+
+	// Squash merge: the same content reaches main as a different commit.
+	wts := f.worktree(t, "s")
+	commit(t, wts, "s.txt", "squash me\n")
+	if l := check(wts, "ak/s"); l.Landed {
+		t.Fatalf("before squash: %+v", l)
+	}
+	must(t, f.seed, "pull", "-q", "origin", "main")
+	write(t, filepath.Join(f.seed, "s.txt"), "squash me\n")
+	must(t, f.seed, "add", ".")
+	must(t, f.seed, "commit", "-qm", "squashed")
+	must(t, f.seed, "push", "-q", "origin", "HEAD:main")
+	if l := check(wts, "ak/s"); !l.Landed || !strings.Contains(l.Reason, "already on origin/main") {
+		t.Fatalf("after squash: %+v", l)
+	}
+
+	// Different content on main for the same file conflicts: not landed.
+	wtc := f.worktree(t, "c")
+	commit(t, wtc, "s.txt", "other\n")
+	if l := check(wtc, "ak/c"); l.Landed {
+		t.Fatalf("conflicting change: %+v", l)
+	}
+
+	// A broken worktree is inconclusive, never landed.
+	if _, err := CheckLanded(filepath.Join(f.tmp, "missing"), "main", "x", forge); !errors.Is(err, ErrInconclusive) {
+		t.Fatalf("missing worktree: %v", err)
+	}
+}
+
+func openStore(t *testing.T) *store.Store {
+	s, err := store.Open(filepath.Join(t.TempDir(), "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func lane(t *testing.T, s *store.Store, id, wt string) *store.Lane {
+	l := &store.Lane{ID: id, Pack: "dev", Title: "Add " + id, Task: "do " + id, Repo: "r", BaseBranch: "main",
+		Branch: "ak/" + id, Worktree: wt, WorktreeState: "present", State: "verifying"}
+	if err := store.InsertLane(s.DB, l); err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func TestDeliver(t *testing.T) {
+	f := newFixture(t)
+	s := openStore(t)
+	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
+	wt := f.worktree(t, "d")
+	l := lane(t, s, "d", wt)
+
+	d, err := Deliver(s, 1, l, forge)
+	if err != nil || !strings.Contains(d.Reject, "no commits") {
+		t.Fatalf("no commits: %+v %v", d, err)
+	}
+	write(t, filepath.Join(wt, "d.txt"), "d")
+	d, err = Deliver(s, 1, l, forge)
+	if err != nil || !strings.Contains(d.Reject, "uncommitted") {
+		t.Fatalf("dirty: %+v %v", d, err)
+	}
+	must(t, wt, "add", ".")
+	must(t, wt, "commit", "-qm", "d")
+	head := must(t, wt, "rev-parse", "HEAD")
+
+	// The forge fails after the push; the retry must not push or open twice.
+	forge.failCreate = 1
+	if _, err := Deliver(s, 2, l, forge); err == nil {
+		t.Fatal("expected forge error")
+	}
+	if must(t, f.origin, "rev-parse", "refs/heads/ak/d") != head {
+		t.Fatal("branch not pushed")
+	}
+	for i := 0; i < 2; i++ {
+		d, err = Deliver(s, 3, l, forge)
+		if err != nil || d.PRURL != "pr/ak/d" || d.Head != head || d.Reject != "" {
+			t.Fatalf("deliver %d: %+v %v", i, d, err)
+		}
+	}
+	if forge.creates != 1 {
+		t.Fatalf("created %d PRs", forge.creates)
+	}
+
+	// A follow-up commit (after a verify reject) pushes again and reuses the PR.
+	head2 := commit(t, wt, "d2.txt", "d2")
+	d, err = Deliver(s, 4, l, forge)
+	if err != nil || d.Head != head2 || forge.creates != 1 {
+		t.Fatalf("second round: %+v %v creates=%d", d, err, forge.creates)
+	}
+	effs, err := store.LaneEffects(s.DB, "d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, e := range effs {
+		if e.Status != "done" {
+			t.Fatalf("effect %+v not done", e)
+		}
+		kinds = append(kinds, e.Kind)
+	}
+	if strings.Join(kinds, ",") != "push,pr,push" {
+		t.Fatalf("effects %v", kinds)
+	}
+}
+
+func TestGHForgeWithFakeGH(t *testing.T) {
+	f := newFixture(t)
+	bin, err := filepath.Abs("../../demo/fake-gh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+	t.Setenv("FAKE_GH_DIR", filepath.Join(f.tmp, "gh"))
+	gh := GH{Bin: bin}
+	wt := f.worktree(t, "g")
+	if pr, err := gh.FindPR(wt, "ak/g"); err != nil || pr != nil {
+		t.Fatalf("find before create: %+v %v", pr, err)
+	}
+	s := openStore(t)
+	l := lane(t, s, "g", wt)
+	head := commit(t, wt, "g.txt", "g")
+	d, err := Deliver(s, 1, l, gh)
+	if err != nil || d.PRURL != "https://example.invalid/pull/1" || d.Head != head {
+		t.Fatalf("deliver: %+v %v", d, err)
+	}
+	if _, err := gh.CreatePR(wt, "main", "ak/g", "dup", ""); err == nil {
+		t.Fatal("fake gh allowed a duplicate PR")
+	}
+	if d, err = Deliver(s, 2, l, gh); err != nil || d.PRURL != "https://example.invalid/pull/1" {
+		t.Fatalf("redeliver: %+v %v", d, err)
+	}
+}
+
+func TestPickPR(t *testing.T) {
+	prs := []PR{{Number: 1, State: "CLOSED"}, {Number: 2, State: "MERGED"}, {Number: 3, State: "OPEN"}}
+	if p := pickPR(prs); p.Number != 3 {
+		t.Fatalf("picked %d", p.Number)
+	}
+	if p := pickPR(prs[:2]); p.Number != 2 {
+		t.Fatalf("picked %d", p.Number)
+	}
+	if p := pickPR(prs[:1]); p != nil {
+		t.Fatal("a closed PR must not count")
+	}
+}
+
+func TestBrief(t *testing.T) {
+	l := &store.Lane{ID: "l1", Task: "Fix the bug", Repo: "/r", Worktree: "/w", Branch: "ak/l1", BaseBranch: "main",
+		Feedback: "no commits"}
+	b := Brief(l, 2, []store.Decision{{Question: "Which API?", Answer: "v2"}})
+	for _, want := range []string{"Lane l1, run 2", "Fix the bug", "branch ak/l1", "origin/main", "no commits",
+		"Q: Which API?\nA: v2", "needs_decision", "stale"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("brief lacks %q", want)
+		}
+	}
+	if strings.Contains(b, "\u2014") {
+		t.Error("brief has an em dash")
+	}
+}
