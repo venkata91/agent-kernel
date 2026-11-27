@@ -109,7 +109,7 @@ func TestCaptainMCPStdio(t *testing.T) {
 		if o := captain.Leader(d.home); o != nil {
 			syscall.Kill(o.PID, syscall.SIGTERM)
 		}
-		exec.Command("tmux", "-L", tmuxSocket(d.home), "kill-server").Run()
+		exec.Command("tmux", "-L", homeTag(d.home), "kill-server").Run()
 	})
 	r := startCaptain(t, d)
 

@@ -47,7 +47,7 @@ func TestEndToEndTmux(t *testing.T) {
 		if sv.ProcessState == nil {
 			stopSV()
 		}
-		exec.Command("tmux", "-L", tmuxSocket(home), "kill-server").Run()
+		exec.Command("tmux", "-L", homeTag(home), "kill-server").Run()
 		if t.Failed() {
 			t.Logf("supervisor log:\n%s", svLog.String())
 		}
@@ -105,7 +105,7 @@ func TestEndToEndTmux(t *testing.T) {
 		t.Fatalf("pushed GREETING.txt is %q", got)
 	}
 	// The kernel stopped each session when its worker reported.
-	if out, _ := exec.Command("tmux", "-L", tmuxSocket(home), "list-sessions").CombinedOutput(); !strings.Contains(string(out), "no server") {
+	if out, _ := exec.Command("tmux", "-L", homeTag(home), "list-sessions").CombinedOutput(); !strings.Contains(string(out), "no server") {
 		t.Fatalf("sessions left: %s", out)
 	}
 

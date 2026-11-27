@@ -52,7 +52,8 @@ Worker side (run by the kernel inside a session):
   mcp                       worker MCP server on stdio
   hook claude EVENT         Claude Code hook entry point
 
-Environment: AK_HOME (default ~/.agent-kernel), AK_CLAUDE, AK_GH, AK_ALLOW_UNVERIFIED=1.
+Environment: AK_HOME (default ~/.agent-kernel), AK_CLAUDE, AK_GH, AK_ALLOW_UNVERIFIED=1,
+AK_SESSION_BACKEND (tmux or hc), AK_HC, AK_HC_SESSION, AK_HC_SOCKET.
 `
 
 func main() {
@@ -131,11 +132,23 @@ func openStore() (*store.Store, error) {
 
 func now() int64 { return time.Now().Unix() }
 
-// tmuxSocket is private to one kernel home, since reconcile kills sessions on
-// it that no run owns.
-func tmuxSocket(h string) string {
+// homeTag names the tmux socket and hc session private to one kernel home,
+// since reconcile kills sessions on it that no run owns.
+func homeTag(h string) string {
 	sum := sha256.Sum256([]byte(h))
 	return "ak-" + hex.EncodeToString(sum[:4])
+}
+
+// backends are the session backends of a kernel home, by name. AK_HC_SESSION
+// and AK_HC_SOCKET move hc terminals onto another core session; ownership
+// stays with the home.
+func backends(h string) map[string]session.Backend {
+	tag := homeTag(h)
+	return map[string]session.Backend{
+		"tmux": session.Tmux{Socket: tag},
+		"hc": session.Hc{Bin: envOr("AK_HC", "hc"), Session: envOr("AK_HC_SESSION", tag),
+			Socket: os.Getenv("AK_HC_SOCKET"), Owner: tag},
+	}
 }
 
 func supervise(args []string) error {
@@ -145,6 +158,7 @@ func supervise(args []string) error {
 	allow := fs.Bool("allow-unverified", os.Getenv("AK_ALLOW_UNVERIFIED") == "1", "launch harness versions outside the verified range")
 	claudeBin := fs.String("claude", envOr("AK_CLAUDE", "claude"), "claude binary")
 	gh := fs.String("gh", envOr("AK_GH", "gh"), "gh binary")
+	backend := fs.String("session-backend", envOr("AK_SESSION_BACKEND", "tmux"), "where new runs start: tmux or hc")
 	fs.Parse(args)
 
 	h := home()
@@ -155,10 +169,18 @@ func supervise(args []string) error {
 	if self, err = filepath.EvalSymlinks(self); err != nil {
 		return err
 	}
-	sock := tmuxSocket(h)
-	sv, err := supervisor.Open(supervisor.Config{Home: h, AKBin: self, Backend: "tmux",
-		Adapter: &claude.Adapter{Backend: session.Tmux{Socket: sock}, Bin: *claudeBin},
-		Forge:   devlane.GH{Bin: *gh}, MaxLive: *maxLive, AllowUnverified: *allow})
+	bs := backends(h)
+	ad := &claude.Adapter{Backend: bs[*backend], Bin: *claudeBin}
+	if ad.Backend == nil {
+		return fmt.Errorf("unknown session backend %q (want tmux or hc)", *backend)
+	}
+	for name, b := range bs {
+		if name != *backend {
+			ad.Others = append(ad.Others, b)
+		}
+	}
+	sv, err := supervisor.Open(supervisor.Config{Home: h, AKBin: self, Backend: *backend, Adapter: ad,
+		Forge: devlane.GH{Bin: *gh}, MaxLive: *maxLive, AllowUnverified: *allow})
 	var held *lock.HeldError
 	if errors.As(err, &held) && held.Owner != nil {
 		return fmt.Errorf("another supervisor holds %s (pid %d on %s)", supervisor.LockPath(h), held.Owner.PID,
@@ -168,7 +190,11 @@ func supervise(args []string) error {
 		return err
 	}
 	defer sv.Close()
-	fmt.Fprintf(os.Stderr, "ak: supervising %s (tmux -L %s)\n", h, sock)
+	where := "tmux -L " + homeTag(h)
+	if hc, ok := ad.Backend.(session.Hc); ok {
+		where = "hc session " + hc.Session
+	}
+	fmt.Fprintf(os.Stderr, "ak: supervising %s (%s)\n", h, where)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return sv.Run(ctx, *interval)
@@ -347,8 +373,9 @@ func show(args []string) error {
 				r.AdapterVersion, firstOf(r.EndCause, act))
 		}
 		w.Flush()
-		if last := runs[len(runs)-1]; last.Phase != store.PhaseExited {
-			fmt.Printf("  attach: tmux -L %s attach -t '=%s'\n", tmuxSocket(home()), last.SessionName)
+		last := runs[len(runs)-1]
+		if b := backends(home())[last.Backend]; b != nil && last.Phase != store.PhaseExited {
+			fmt.Printf("  attach: %s\n", b.Attach(last.SessionName))
 		}
 	}
 	qs, err := store.Decisions(s.DB, l.ID, false)
@@ -492,7 +519,7 @@ func mcpCaptain(args []string) error {
 	}
 	st := captain.Starter{Home: h, Bin: self}
 	svc := &captain.Service{S: s, Home: h, LogPath: st.LogPath(), Wait: *wait,
-		Attach: func(name string) string { return fmt.Sprintf("tmux -L %s attach -t '=%s'", tmuxSocket(h), name) }}
+		Attach: func(name string) string { return fmt.Sprintf("tmux -L %s attach -t '=%s'", homeTag(h), name) }}
 	if !*noStart {
 		svc.Ensure = st.Ensure
 	}
