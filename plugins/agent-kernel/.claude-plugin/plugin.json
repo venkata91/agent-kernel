@@ -1,0 +1,6 @@
+{
+  "name": "agent-kernel",
+  "version": "0.1.0",
+  "description": "Run background coding tasks on agent-kernel from chat: submit work, answer worker questions, review PRs. Needs the ak binary on PATH.",
+  "keywords": ["agents", "background-tasks", "worktrees", "mcp"]
+}

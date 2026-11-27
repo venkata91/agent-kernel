@@ -1,0 +1,25 @@
+---
+name: agent-kernel
+description: Hand coding tasks to agent-kernel background workers and manage them from chat. Use when the user wants work done in the background or in parallel ("have a worker do X", "kick off a task", "run this in the background"), asks how their background tasks or lanes are going, answers a worker's question, or says a kernel PR merged.
+---
+
+# agent-kernel
+
+agent-kernel runs each task as a lane: its own git worktree and branch, a Claude Code worker in a private tmux session, and a PR when the worker finishes. The kernel never merges. You drive it with the `agent-kernel` MCP tools; the user never needs the `ak` CLI.
+
+## Workflow
+
+1. **Submit.** `submit_task` with `repo` (absolute path of a local checkout that has an `origin` remote) and `task`. Write the task as a full brief: goal, constraints, how to verify. The worker sees only this text and the repo. The call returns a lane id at once and starts the kernel's supervisor if it isn't running.
+2. **Check in.** `needs_attention` is the summary to reach for: worker questions, blocked or failed lanes, PRs ready for review. Call it when the user asks how things are going, and before you end a turn in which you submitted work. Don't loop on it waiting for a worker; workers take minutes.
+3. **Questions.** A worker that needs a decision stops and waits. Show the user the question, options and the worker's recommendation, then pass their reply to `answer_question`. Answer on the user's behalf only when they've told you to.
+4. **Review.** A `done` lane has a PR link. The user reviews and merges it; you don't.
+5. **Clean up.** After the user says the PR merged, `cleanup_lane` removes the worktree. The kernel refuses if the work hasn't landed.
+
+## Other tools
+
+- `list_lanes`: every lane with state and next step. `show_lane`: one lane's runs, questions, history, and the `tmux attach` command for watching the worker live in a terminal.
+- `pause_lane`, `resume_lane`, `cancel_lane`, `retry_lane`: follow the `next:` line in tool results.
+- `discard_lane` deletes the worktree and branch even when the work never landed. Use it only when the user explicitly asks to throw the work away, and confirm first.
+- `recent_events`, `redrive_event`: debugging. A dead event shows up in `needs_attention` with its redrive id.
+
+Every tool result ends with a `next:` line per lane. Prefer it over guessing at the lane state machine.

@@ -1,0 +1,16 @@
+{
+  "name": "agent-kernel",
+  "owner": {
+    "name": "agent-kernel"
+  },
+  "metadata": {
+    "description": "agent-kernel's chat front end for Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "agent-kernel",
+      "source": "./plugins/agent-kernel",
+      "description": "Run background coding tasks on agent-kernel from chat."
+    }
+  ]
+}
