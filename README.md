@@ -2,7 +2,7 @@
 
 Model- and harness-agnostic agent kernel (v0 prototype)
 
-v0 runs coding tasks on Claude Code without an LLM in the kernel. You submit a task against a git repo. The kernel gives it a worktree and branch, starts Claude Code in a private tmux session and watches it through hooks and process checks. When the worker reports it's done, the kernel pushes the branch and opens a PR. It never merges.
+v0 runs coding tasks on Claude Code without an LLM in the kernel. You submit a task against a git repo. The kernel gives it a worktree and branch, starts Claude Code in a private tmux session (or a Herdr Core terminal) and watches it through hooks and process checks. When the worker reports it's done, the kernel pushes the branch and opens a PR. It never merges.
 
 It's one static Go binary, `ak` (built with `CGO_ENABLED=0`), and all state sits in one SQLite database in WAL mode. It uses `modernc.org/sqlite` because that driver is pure Go, and the official MCP `go-sdk` for the worker and captain servers.
 
@@ -52,7 +52,7 @@ bin/ak version                     # ak and Claude Code versions, and whether th
 bin/ak supervise &                 # the one leader per AK_HOME
 bin/ak submit -repo ~/src/app "Fix the flaky retry test in pkg/client"
 bin/ak status                      # lanes, activity, open questions, PR links
-bin/ak show <lane>                 # runs, questions, audit trail, tmux attach command
+bin/ak show <lane>                 # runs, questions, audit trail, attach command
 bin/ak answer <lane> "use v2"      # answer a worker's question
 bin/ak cleanup <lane>              # after the work has landed
 ```
@@ -60,6 +60,35 @@ bin/ak cleanup <lane>              # after the work has landed
 The other captain commands are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` and `events`. Each one becomes a row in the event table and the CLI waits for the supervisor's verdict. If no supervisor is running, the command stays queued until one starts.
 
 State lives in `AK_HOME` (default `~/.agent-kernel`): `ak.db`, `leader.lock`, `worktrees/<lane>` and `runs/<lane>/<n>` with each run's launch script, settings, MCP config and prompt. `AK_CLAUDE` and `AK_GH` point at other `claude` and `gh` binaries.
+
+## Run on Herdr Core
+
+`bin/ak supervise -session-backend hc` (or `AK_SESSION_BACKEND=hc`) starts new runs as terminals on Herdr Core instead of tmux. You need `hc` on PATH, or `AK_HC` pointing at it. It was built and tested against hc 0.1.15. The default backend is still tmux.
+
+The kernel keeps its terminals on a core session of its own, named `ak-` plus 8 hex digits from a hash of `AK_HOME`. That's the same name as its tmux socket. hc starts that core on the first launch, and the core keeps running after the supervisor exits, so workers survive a restart the same way they do on tmux. The kernel never stops the core.
+
+Your own hc core is never touched:
+
+- Every hc call pins `HC_SESSION` and drops the other `HC_*` variables a shell inside an hc terminal inherits, so a supervisor started from your own Herdr terminal still talks only to its core. The session name `default` is refused.
+- Each terminal gets `ak.home` and `ak.session` labels. The kernel lists, types into and kills only terminals whose `ak.home` is its own, and reconcile only kills those.
+- hc starts a core on any call, so reads and kills check the core's socket first and do nothing when it's down. Only a launch can start it.
+- The launch script unsets `TMUX` and hc's variables, so a worker's own `tmux` or `hc` commands reach neither the kernel's sessions nor yours.
+
+`AK_HC_SESSION` and `AK_HC_SOCKET` put the terminals on another core session (the live tests use this to target a scratch core). Ownership still goes by `ak.home`, so two kernel homes can share a core.
+
+Each run records the backend it started on. If you restart the supervisor on the other backend, it adopts or stops the old runs through the backend that launched them and starts new runs on the new one.
+
+### Watching a worker from Herdr
+
+`ak show <lane>` prints the attach command for a live run:
+
+```sh
+env -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE -u HC_SOCKET HC_SESSION=ak-1a2b3c4d hc attach ak-<lane>-<n>
+```
+
+That puts your terminal on the worker's, and anything you type goes to Claude Code. Detach with ctrl+\. Add `--observe` after `attach` to watch without typing. With the same `HC_SESSION`, `hc ls` lists the kernel's terminals and `hc read <name>` prints a screen without attaching.
+
+Terminals also get `herdr.space` (the kernel's `ak-` tag) and `herdr.tab` (the run's session name) labels, so a Herdr app bound to that core session should show the kernel as one space with a tab per run. We haven't tried that with the app.
 
 ## Demo
 
@@ -88,11 +117,13 @@ What happened, going by each lane's audit trail:
 
 The live run also found a bug the fakes couldn't. Started from inside a Claude Code session, workers inherited `CLAUDE_CODE_CHILD_SESSION`, and Claude Code turns transcript saving off when it sees that. So every `--resume` failed with "No conversation found" and one lane burned its relaunch budget. The launch script now unsets the parent session's variables. The kernel also resumes only a run that took a prompt, so a failed resume falls back to a fresh session.
 
+The hc backend got its own live run on 2026-11-27: Claude Code 2.1.332 on hc 0.1.15, a scratch core, the same scratch repo setup and `demo/fake-gh`. The supervisor started on hc. As soon as the run was live, it was restarted on tmux. The new supervisor adopted the hc run, and when the worker reported `complete` (7 seconds after submit) it ended the terminal through hc and delivered the PR. No hc terminal was left, and no tmux server was ever started. `ak show` printed the hc attach command, and `hc read` showed Claude Code's screen while it worked.
+
 ## Architecture
 
 ```
  captain CLI/MCP ─┐                                  ┌─> lane table (pure, no I/O)
- worker MCP/CLI ──┼─> events (SQLite) ─> supervisor ─┼─> adapter (Claude Code) ─> session backend (tmux)
+ worker MCP/CLI ──┼─> events (SQLite) ─> supervisor ─┼─> adapter (Claude Code) ─> session backend (tmux, hc)
  Claude hooks ────┘                                  ├─> devlane: worktree, deliver (push, PR), landed check
                                                      └─> lanes, runs, timers, effects, decisions, audit
 ```
@@ -105,7 +136,7 @@ Pushes and PRs are effect rows. The kernel looks for an existing branch head or 
 
 Each run gets an incarnation number and a fresh token. Worker and hook calls carry the token, and a call from an ended or replaced run is refused when it's written and again when it's consumed.
 
-The adapter interface has capability flags (hook liveness, resume, interrupt, trust prep) and sits on a separate session backend. v0 has only the Claude Code adapter, a stub for tests, and tmux.
+The adapter interface has capability flags (hook liveness, resume, interrupt, trust prep) and sits on a separate session backend. v0 has only the Claude Code adapter, a stub for tests, and two session backends: tmux and Herdr Core (hc).
 
 | package | what it does |
 | --- | --- |
@@ -114,7 +145,7 @@ The adapter interface has capability flags (hook liveness, resume, interrupt, tr
 | `internal/lock` | leader lock |
 | `internal/supervisor` | event handling, launches, stale ladder, reconcile, captain commands |
 | `internal/adapter/claude` | launch script, hook mapping, workspace trust, version check |
-| `internal/session` | tmux on a socket private to `AK_HOME` |
+| `internal/session` | tmux on a socket private to `AK_HOME`, or hc on a core session private to it |
 | `internal/worker` | worker protocol, as a CLI and an MCP server |
 | `internal/devlane` | worktrees, the brief, delivery, landed check, `gh` |
 | `internal/captain` | captain MCP server: tools, verdict wait, supervisor autostart |
@@ -146,7 +177,7 @@ The kernel never asks the model whether it's alive. It reads Claude Code hooks (
 - Process gone: the run is lost. The kernel relaunches only after the exit is confirmed, waiting 30 then 60 seconds, and fails the lane after 2 relaunches.
 - Busy for 30 minutes with no hook shows as `busy-stale` in `ak status`. Nothing acts on it in v0.
 
-On start, the supervisor reconciles with tmux. It adopts runs that are alive and current, stops orphans, turns dead runs into exit events and kills sessions no run owns.
+On start, the supervisor reconciles with its session backend. It adopts runs that are alive and current, stops orphans, turns dead runs into exit events and kills sessions no run owns.
 
 ### Worker protocol
 
@@ -165,7 +196,10 @@ The kernel also adds a workspace trust entry for each lane worktree to `~/.claud
 ## Known gaps
 
 - One adapter (Claude Code) and one lane type (dev). Only Claude Code 2.1.332 is verified, and other versions are refused unless you pass `-allow-unverified`.
-- Nudges are typed into tmux, and a TUI can drop an Enter that arrives with pasted text. The backend waits 300 ms before Enter. That hasn't been checked against a real idle session, and a nudge that doesn't land just leads to the next one and then a park.
+- Nudges are typed into tmux, and a TUI can drop an Enter that arrives with pasted text. The backend waits 300 ms before Enter. That hasn't been checked against a real idle session, and a nudge that doesn't land just leads to the next one and then a park. On hc, `hc send` pastes and presses Enter itself, and newlines in a nudge become " - ". Nudges on hc haven't been tried against a real idle Claude Code either.
+- Reconcile looks for stray sessions only on the backend the supervisor runs on. After a switch, a session on the old backend that no run owns stays until a supervisor runs on that backend again. Runs themselves are handled on either.
+- Nothing stops the kernel's hc core. It sits idle after the last run until you stop it (`HC_SESSION=ak-… hc server stop`) or the machine restarts. It isn't a systemd service either, and it keeps the environment of whichever supervisor first started it.
+- hc names are unique per core. Two kernel homes sharing a core through `AK_HC_SESSION` could both pick `ak-<lane>-<n>` for different lanes, and the second launch then fails with `name_taken`.
 - If a repo's `CLAUDE.md` imports files from outside it, Claude Code asks for approval and the kernel doesn't answer. The run should get no hooks and be stopped by the launch grace check. Not tested live.
 - `busy-stale` is display only.
 - No credential isolation, as above. Trust entries stay in `~/.claude.json` after cleanup.
@@ -177,3 +211,5 @@ The kernel also adds a workspace trust entry for each lane worktree to `~/.claud
 ## Tests
 
 `go test ./...` covers the store (dedup, claims, backoff, dead events and redrive, timers), the lane table, the leader lock, the landed check against local bare repos, the Claude Code adapter launching a fake `claude` in real tmux, and supervisor integration over a stub adapter. That last part runs the happy path, crash and relaunch with stale tokens, decisions, idle nudges and park, declared waits, launch grace, verify rejects, delivery retry and redrive, pause, cancel, cleanup and discard, refused launches, leadership and reconcile. `internal/captain` drives every captain tool against a real store and supervisor over the stub adapter. `cmd/ak` adds the end-to-end test of the real binary, and a smoke test that speaks JSON-RPC to `ak mcp-captain` over stdio and checks that it starts one supervisor and only one.
+
+The hc backend is tested against a fake `hc` (the test binary playing it), including that inherited `HC_*` variables never reach hc and that terminals of other owners are never touched. `TestHcLive` and `TestEndToEndHc` run against a real core but skip unless `AK_HC_LIVE_SESSION` and `AK_HC_LIVE_SOCKET` name one. Point them at a throwaway core with its own XDG dirs, never at one you use.
