@@ -1,0 +1,229 @@
+package supervisor
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/lane"
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+// Captain commands. The CLI inserts them as events and the supervisor applies
+// them, so the captain never writes lane state directly.
+const (
+	CmdSubmit  = "submit"
+	CmdAnswer  = "answer"
+	CmdPause   = "pause"
+	CmdResume  = "resume"
+	CmdCancel  = "cancel"
+	CmdRetry   = "retry"
+	CmdCleanup = "cleanup"
+	CmdDiscard = "discard"
+	CmdRedrive = "redrive"
+)
+
+type Command struct {
+	Title  string `json:"title,omitempty"`
+	Task   string `json:"task,omitempty"`
+	Repo   string `json:"repo,omitempty"`
+	Base   string `json:"base,omitempty"`
+	Answer string `json:"answer,omitempty"`
+	Event  int64  `json:"event,omitempty"`
+}
+
+var laneIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// Submit queues a new dev lane. It returns the lane id and the event id.
+func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
+	c.Task = strings.TrimSpace(c.Task)
+	if c.Task == "" {
+		return "", 0, errors.New("empty task")
+	}
+	repo, err := filepath.Abs(c.Repo)
+	if err != nil {
+		return "", 0, err
+	}
+	c.Repo = repo
+	if c.Title == "" {
+		c.Title = strings.SplitN(c.Task, "\n", 2)[0]
+		if len(c.Title) > 72 {
+			c.Title = c.Title[:72]
+		}
+	}
+	id := "l" + randHex(3)
+	ev, _, err := store.InsertEvent(s.DB, now, store.NewEvent{Source: "captain", Type: "captain." + CmdSubmit,
+		LaneID: id, DedupKey: "submit:" + id, Payload: c})
+	return id, ev, err
+}
+
+// Send queues a captain command for an existing lane.
+func Send(s *store.Store, now int64, kind, laneID string, c Command) (int64, error) {
+	id, _, err := store.InsertEvent(s.DB, now, store.NewEvent{Source: "captain", Type: "captain." + kind,
+		LaneID: laneID, DedupKey: fmt.Sprintf("captain:%s:%s:%s", kind, laneID, randHex(8)), Payload: c})
+	return id, err
+}
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
+	var c Command
+	if err := json.Unmarshal(ev.Payload, &c); err != nil {
+		return outcome{}, reject("bad payload: %v", err)
+	}
+	kind := strings.TrimPrefix(ev.Type, "captain.")
+	switch kind {
+	case CmdSubmit:
+		return sv.submit(ev, c)
+	case CmdRedrive:
+		dead, err := store.GetEvent(sv.S.DB, c.Event)
+		if err != nil || dead.Status != "dead" {
+			return outcome{}, reject("event %d is not dead", c.Event)
+		}
+		return outcome{fmt.Sprintf("event %d requeued", c.Event), func(tx *sql.Tx) error {
+			return store.Redrive(tx, c.Event, sv.now())
+		}}, nil
+	}
+
+	l, err := store.GetLane(sv.S.DB, ev.LaneID)
+	if errors.Is(err, store.ErrNotFound) {
+		return outcome{}, reject("no lane %q", ev.LaneID)
+	}
+	if err != nil {
+		return outcome{}, err
+	}
+	// Check the transition before any side effect.
+	le := lane.Event(kind)
+	if _, err := lane.Next(lane.State(l.State), le, lane.Captain); err != nil {
+		return outcome{}, reject("%v", err)
+	}
+	move := func(detail string, before func(tx *sql.Tx) error) func(tx *sql.Tx) error {
+		return func(tx *sql.Tx) error {
+			if before != nil {
+				if err := before(tx); err != nil {
+					return err
+				}
+			}
+			return sv.move(tx, l, le, lane.Captain, ev.ID, l.CurrentRunID, detail)
+		}
+	}
+
+	switch kind {
+	case CmdAnswer:
+		open, err := store.Decisions(sv.S.DB, l.ID, true)
+		if err != nil {
+			return outcome{}, err
+		}
+		if len(open) == 0 {
+			return outcome{}, reject("lane %s has no open question", l.ID)
+		}
+		if strings.TrimSpace(c.Answer) == "" {
+			return outcome{}, reject("empty answer")
+		}
+		return outcome{"answered; lane requeued", move(c.Answer, func(tx *sql.Tx) error {
+			l.Relaunches, l.NotBefore = 0, 0
+			return store.CloseDecisions(tx, sv.now(), l.ID, c.Answer)
+		})}, nil
+
+	case CmdResume:
+		return outcome{"lane requeued", move("", func(tx *sql.Tx) error {
+			l.Relaunches, l.NotBefore = 0, 0
+			return store.CloseDecisions(tx, sv.now(), l.ID, "") // an unanswered question is withdrawn
+		})}, nil
+
+	case CmdPause, CmdCancel:
+		r, err := sv.exitCurrent(l)
+		if err != nil {
+			return outcome{}, err
+		}
+		result := "paused; worktree kept"
+		if kind == CmdCancel {
+			result = "cancelled; worktree kept at " + l.Worktree
+		}
+		return outcome{result, move("", func(tx *sql.Tx) error {
+			if r != nil {
+				if err := sv.endRun(tx, r, kind+" by captain"); err != nil {
+					return err
+				}
+			}
+			if kind == CmdCancel {
+				return store.CloseDecisions(tx, sv.now(), l.ID, "")
+			}
+			return nil
+		})}, nil
+
+	case CmdRetry:
+		return outcome{"lane requeued", move("", func(*sql.Tx) error {
+			l.Relaunches, l.VerifyAttempts, l.NotBefore, l.Feedback, l.OutcomeReason = 0, 0, 0, "", ""
+			return nil
+		})}, nil
+
+	case CmdCleanup:
+		if l.WorktreeState == "present" {
+			res, err := devlane.CheckLanded(l.Worktree, l.BaseBranch, l.Branch, sv.cfg.Forge)
+			if err != nil {
+				return outcome{}, reject("%v; fix that, or discard the lane to remove it anyway", err)
+			}
+			if !res.Landed {
+				return outcome{}, reject("not landed: %s; deliver it, or discard the lane", res.Reason)
+			}
+			if err := devlane.RemoveWorktree(l.Repo, l.Worktree, l.Branch, false); err != nil {
+				return outcome{}, err
+			}
+		}
+		return outcome{"worktree removed; lane closed", move("", func(*sql.Tx) error {
+			l.WorktreeState = "removed"
+			return nil
+		})}, nil
+
+	case CmdDiscard:
+		if err := devlane.RemoveWorktree(l.Repo, l.Worktree, l.Branch, true); err != nil {
+			return outcome{}, err
+		}
+		return outcome{"worktree and branch discarded; lane closed", move("", func(*sql.Tx) error {
+			l.WorktreeState = "removed"
+			return nil
+		})}, nil
+	}
+	return outcome{}, reject("unknown command %q", kind)
+}
+
+func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
+	if !laneIDRe.MatchString(ev.LaneID) {
+		return outcome{}, reject("bad lane id %q", ev.LaneID)
+	}
+	if _, err := store.GetLane(sv.S.DB, ev.LaneID); err == nil {
+		return outcome{}, reject("lane %s exists", ev.LaneID)
+	}
+	if strings.TrimSpace(c.Task) == "" {
+		return outcome{}, reject("empty task")
+	}
+	root, err := devlane.RepoRoot(c.Repo)
+	if err != nil {
+		return outcome{}, reject("%v", err)
+	}
+	base := c.Base
+	if base == "" {
+		base = devlane.DefaultBranch(root)
+	}
+	l := &store.Lane{ID: ev.LaneID, Pack: "dev", Title: c.Title, Task: c.Task, Repo: root, BaseBranch: base,
+		Branch: "ak/" + ev.LaneID, Worktree: filepath.Join(sv.cfg.Home, "worktrees", ev.LaneID),
+		WorktreeState: "none", CreatedAt: sv.now()}
+	return outcome{"queued lane " + l.ID, func(tx *sql.Tx) error {
+		if err := store.InsertLane(tx, l); err != nil {
+			return err
+		}
+		return sv.move(tx, l, lane.Submit, lane.Captain, ev.ID, 0, fmt.Sprintf("%s onto %s", root, base))
+	}}, nil
+}

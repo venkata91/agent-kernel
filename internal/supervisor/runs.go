@@ -1,0 +1,399 @@
+package supervisor
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+
+	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/lane"
+	"github.com/venkata91/agent-kernel/internal/proc"
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+const leaseTTL = 300
+
+// NudgeText is typed into an idle worker that has not reported.
+const NudgeText = "agent-kernel: you are idle without reporting. If the task is finished, commit and call the complete tool. " +
+	"If you need the captain, call needs_decision. If you are stuck, call blocked. Otherwise continue."
+
+func handleOf(r *store.Run) adapter.Handle {
+	return adapter.Handle{SessionName: r.SessionName, PID: r.PID, PIDStart: r.PIDStart}
+}
+
+func (sv *Supervisor) runDir(laneID string, inc int) string {
+	return filepath.Join(sv.cfg.Home, "runs", laneID, strconv.Itoa(inc))
+}
+
+// exitCurrent ends the lane's session if it has one, returning the run so the
+// caller can record the end in its transaction.
+func (sv *Supervisor) exitCurrent(l *store.Lane) (*store.Run, error) {
+	if l.CurrentRunID == 0 {
+		return nil, nil
+	}
+	r, err := store.GetRun(sv.S.DB, l.CurrentRunID)
+	if err != nil || r.Phase == store.PhaseExited {
+		return nil, err
+	}
+	if err := sv.cfg.Adapter.Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
+		return nil, fmt.Errorf("exit run %d: %w", r.ID, err)
+	}
+	return r, nil
+}
+
+// endRun records that a run's process is confirmed gone and cancels its
+// timers.
+func (sv *Supervisor) endRun(q store.Q, r *store.Run, cause string) error {
+	now := sv.now()
+	r.Phase, r.EndedAt, r.EndCause, r.ExitConfirmed = store.PhaseExited, now, cause, true
+	if err := store.SaveRun(q, r); err != nil {
+		return err
+	}
+	return store.CancelTimers(q, now, r.ID)
+}
+
+// runLost ends a run that died or was given up on, and requeues its lane with
+// backoff while the relaunch budget lasts.
+func (sv *Supervisor) runLost(q store.Q, l *store.Lane, r *store.Run, eventID int64, cause string) error {
+	if err := sv.endRun(q, r, cause); err != nil {
+		return err
+	}
+	if l.State != string(lane.Running) || l.CurrentRunID != r.ID {
+		return sv.audit(q, l, r.ID, eventID, "run_ended", cause)
+	}
+	if l.Relaunches < sv.cfg.MaxRelaunches {
+		l.Relaunches++
+		l.NotBefore = sv.now() + sv.cfg.RelaunchBackoff<<(l.Relaunches-1)
+		return sv.move(q, l, lane.RunLost, lane.Kernel, eventID, r.ID,
+			fmt.Sprintf("%s; relaunch %d of %d", cause, l.Relaunches, sv.cfg.MaxRelaunches))
+	}
+	l.OutcomeReason = cause + "; relaunch budget spent"
+	return sv.move(q, l, lane.RunLostFinal, lane.Kernel, eventID, r.ID, l.OutcomeReason)
+}
+
+// launchQueued starts queued lanes, oldest first, into free slots.
+func (sv *Supervisor) launchQueued() error {
+	runs, err := store.UnendedRuns(sv.S.DB)
+	if err != nil {
+		return err
+	}
+	lanes, err := store.ListLanes(sv.S.DB, string(lane.Queued))
+	if err != nil {
+		return err
+	}
+	live := len(runs)
+	for i := range lanes {
+		if live >= sv.cfg.MaxLive {
+			break
+		}
+		if lanes[i].NotBefore > sv.now() {
+			continue
+		}
+		ok, err := sv.launch(&lanes[i])
+		if err != nil {
+			return fmt.Errorf("launch %s: %w", lanes[i].ID, err)
+		}
+		if ok {
+			live++
+		}
+	}
+	return nil
+}
+
+// launch starts a new run for a queued lane. Checks that cannot pass on a
+// retry (harness version, worktree, Prepare) refuse the launch and fail the
+// lane with the reason. It returns whether a run is now live.
+func (sv *Supervisor) launch(l *store.Lane) (bool, error) {
+	a := sv.cfg.Adapter
+	refuse := func(reason string) (bool, error) {
+		sv.logf("lane %s: launch refused: %s", l.ID, reason)
+		l.OutcomeReason = reason
+		return false, sv.S.Tx(func(tx *sql.Tx) error {
+			return sv.move(tx, l, lane.LaunchRefused, lane.Kernel, 0, 0, reason)
+		})
+	}
+	ver, err := a.Version()
+	if err != nil {
+		return refuse(fmt.Sprintf("cannot read the %s version: %v", a.Name(), err))
+	}
+	if !a.Verified(ver) && !sv.cfg.AllowUnverified {
+		return refuse(fmt.Sprintf("%s %s is outside the verified range; allow unverified versions to run it anyway",
+			a.Name(), ver))
+	}
+	var prev *store.Run
+	if l.CurrentRunID != 0 {
+		if prev, err = store.GetRun(sv.S.DB, l.CurrentRunID); err != nil {
+			return false, err
+		}
+		if prev.Phase != store.PhaseExited {
+			sv.logf("lane %s: run %d has not ended; not launching", l.ID, prev.ID)
+			return false, nil
+		}
+	}
+	if err := devlane.EnsureWorktree(l.Repo, l.Worktree, l.Branch, l.BaseBranch); err != nil {
+		return refuse("worktree: " + err.Error())
+	}
+	l.WorktreeState = "present"
+
+	inc, err := store.MaxIncarnation(sv.S.DB, l.ID)
+	if err != nil {
+		return false, err
+	}
+	inc++
+	spec := adapter.LaunchSpec{LaneID: l.ID, Incarnation: inc, Token: randHex(16), Worktree: l.Worktree,
+		RunDir: sv.runDir(l.ID, inc), SessionName: fmt.Sprintf("ak-%s-%d", l.ID, inc), HarnessSessionID: newUUID(),
+		AKBin: sv.cfg.AKBin, AKHome: sv.cfg.Home}
+	// Resume only a session the harness actually started; a hook proves it.
+	if a.Caps().CanResume && prev != nil && prev.HarnessSessionID != "" && prev.LastHookAt > 0 {
+		spec.HarnessSessionID, spec.Resume = prev.HarnessSessionID, true
+	}
+	all, err := store.Decisions(sv.S.DB, l.ID, false)
+	if err != nil {
+		return false, err
+	}
+	var answered []store.Decision
+	for _, d := range all {
+		if d.Status == "answered" {
+			answered = append(answered, d)
+		}
+	}
+	spec.Prompt = devlane.Brief(l, inc, answered)
+	if err := a.Prepare(spec); err != nil {
+		return refuse("prepare: " + err.Error())
+	}
+
+	now := sv.now()
+	r := &store.Run{LaneID: l.ID, Incarnation: inc, Token: spec.Token, Adapter: a.Name(), AdapterVersion: ver,
+		Backend: sv.cfg.Backend, SessionName: spec.SessionName, HarnessSessionID: spec.HarnessSessionID,
+		Phase: store.PhaseLaunching, LeaseOwner: sv.epoch, LeaseExpiresAt: now + leaseTTL}
+	if err := sv.S.Tx(func(tx *sql.Tx) error {
+		if err := store.InsertRun(tx, r); err != nil {
+			return err
+		}
+		l.CurrentRunID, l.NotBefore = r.ID, 0
+		detail := fmt.Sprintf("run %d (incarnation %d, %s %s)", r.ID, inc, a.Name(), ver)
+		if spec.Resume {
+			detail += ", resuming " + spec.HarnessSessionID
+		}
+		return sv.move(tx, l, lane.Launch, lane.Kernel, 0, r.ID, detail)
+	}); err != nil {
+		return false, err
+	}
+
+	h, lerr := a.Launch(spec)
+	if lerr != nil {
+		a.Exit(adapter.Handle{SessionName: spec.SessionName}, sv.cfg.ExitTimeout) // a half-started session
+		return false, sv.S.Tx(func(tx *sql.Tx) error {
+			return sv.runLost(tx, l, r, 0, "launch failed: "+lerr.Error())
+		})
+	}
+	r.PID, r.PIDStart, r.Phase, r.StartedAt = h.PID, h.PIDStart, store.PhaseLive, sv.now()
+	sv.logf("lane %s: launched run %d (pid %d, session %s)", l.ID, r.ID, h.PID, h.SessionName)
+	return true, sv.S.Tx(func(tx *sql.Tx) error {
+		if err := store.SaveRun(tx, r); err != nil {
+			return err
+		}
+		if a.Caps().HookLiveness {
+			if err := store.ArmTimer(tx, r.StartedAt, store.NewTimer{FireAt: r.StartedAt + sv.cfg.LaunchGrace,
+				Type: "launch_grace", LaneID: l.ID, RunID: r.ID, DedupKey: fmt.Sprintf("grace:%d", r.ID)}); err != nil {
+				return err
+			}
+		}
+		return sv.audit(tx, l, r.ID, 0, "live", fmt.Sprintf("pid %d, session %s", h.PID, h.SessionName))
+	})
+}
+
+func newUUID() string {
+	b := make([]byte, 16)
+	rand.Read(b)
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// poll checks live runs: a dead process becomes a run_exited event, handled
+// after anything the worker reported before it died. Leases are renewed.
+func (sv *Supervisor) poll() error {
+	runs, err := store.UnendedRuns(sv.S.DB)
+	if err != nil {
+		return err
+	}
+	now := sv.now()
+	for i := range runs {
+		r := &runs[i]
+		if r.Phase != store.PhaseLive {
+			continue
+		}
+		if !proc.Alive(r.PID, r.PIDStart) {
+			if _, _, err := store.InsertEvent(sv.S.DB, now, store.NewEvent{Source: "kernel", Type: "kernel.run_exited",
+				LaneID: r.LaneID, RunID: r.ID, DedupKey: fmt.Sprintf("exited:%d", r.ID)}); err != nil {
+				return err
+			}
+			continue
+		}
+		if r.LeaseOwner != sv.epoch || r.LeaseExpiresAt-now < leaseTTL/2 {
+			r.LeaseOwner, r.LeaseExpiresAt = sv.epoch, now+leaseTTL
+			if err := store.SaveRun(sv.S.DB, r); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
+	switch ev.Type {
+	case "kernel.run_exited":
+		r, err := store.GetRun(sv.S.DB, ev.RunID)
+		if err != nil {
+			return outcome{}, err
+		}
+		if r.Phase == store.PhaseExited {
+			return outcome{result: "run already ended"}, nil
+		}
+		// The process is gone; make sure its session is too.
+		if err := sv.cfg.Adapter.Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
+			return outcome{}, err
+		}
+		l, err := store.GetLane(sv.S.DB, r.LaneID)
+		if err != nil {
+			return outcome{}, err
+		}
+		cause := "harness process exited"
+		if r.LastHook != "" {
+			cause += " (last hook " + r.LastHook + ")"
+		}
+		return outcome{cause, func(tx *sql.Tx) error { return sv.runLost(tx, l, r, ev.ID, cause) }}, nil
+
+	case "kernel.deliver":
+		l, err := store.GetLane(sv.S.DB, ev.LaneID)
+		if err != nil {
+			return outcome{}, err
+		}
+		if l.State != string(lane.Verifying) {
+			return outcome{}, reject("lane is %s, not verifying", l.State)
+		}
+		// Infrastructure errors return as errors, so the event retries with
+		// backoff and goes dead for the captain to redrive.
+		d, err := devlane.Deliver(sv.S, sv.now(), l, sv.cfg.Forge)
+		if err != nil {
+			return outcome{}, err
+		}
+		if d.Reject != "" {
+			if l.VerifyAttempts < sv.cfg.MaxVerifyRejects {
+				return outcome{"returned to the worker: " + d.Reject, func(tx *sql.Tx) error {
+					l.VerifyAttempts++
+					l.Feedback = d.Reject
+					return sv.move(tx, l, lane.VerifyReject, lane.Kernel, ev.ID, ev.RunID, d.Reject)
+				}}, nil
+			}
+			return outcome{"failed verification: " + d.Reject, func(tx *sql.Tx) error {
+				l.OutcomeReason = "failed verification: " + d.Reject
+				return sv.move(tx, l, lane.VerifyRejectFinal, lane.Kernel, ev.ID, ev.RunID, d.Reject)
+			}}, nil
+		}
+		return outcome{"delivered " + d.PRURL, func(tx *sql.Tx) error {
+			l.PRURL, l.Feedback = d.PRURL, ""
+			return sv.move(tx, l, lane.VerifyPass, lane.Kernel, ev.ID, ev.RunID, d.PRURL+" at "+d.Head)
+		}}, nil
+	}
+	return outcome{}, reject("unknown kernel event %q", ev.Type)
+}
+
+// handleTimer runs the stale ladder: launch grace, then idle nudges, then
+// park. Busy without hooks is only shown as an overlay in status.
+func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
+	r, err := store.GetRun(sv.S.DB, ev.RunID)
+	if errors.Is(err, store.ErrNotFound) {
+		return outcome{}, reject("no run %d", ev.RunID)
+	}
+	if err != nil {
+		return outcome{}, err
+	}
+	l, err := store.GetLane(sv.S.DB, r.LaneID)
+	if err != nil {
+		return outcome{}, err
+	}
+	if r.Phase == store.PhaseExited || l.CurrentRunID != r.ID || l.State != string(lane.Running) {
+		return outcome{result: "run no longer current"}, nil
+	}
+	a, h, now := sv.cfg.Adapter, handleOf(r), sv.now()
+
+	switch ev.Type {
+	case "timer.launch_grace":
+		if r.LastHookAt > 0 {
+			return outcome{result: "hooks seen"}, nil
+		}
+		dir := sv.runDir(l.ID, r.Incarnation)
+		path := filepath.Join(dir, "grace-capture.txt")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return outcome{}, err
+		}
+		if err := os.WriteFile(path, []byte(a.Capture(h)), 0o600); err != nil {
+			return outcome{}, err
+		}
+		if err := a.Exit(h, sv.cfg.ExitTimeout); err != nil {
+			return outcome{}, err
+		}
+		cause := fmt.Sprintf("no hook within %ds of launch; screen saved to %s", sv.cfg.LaunchGrace, path)
+		return outcome{cause, func(tx *sql.Tx) error { return sv.runLost(tx, l, r, ev.ID, cause) }}, nil
+
+	case "timer.idle_check":
+		var p struct {
+			HookEvent int64 `json:"hook_event"`
+		}
+		json.Unmarshal(ev.Payload, &p)
+		if r.Busy != adapter.HookIdle || r.LastHookEvent != p.HookEvent {
+			return outcome{result: "worker active again"}, nil
+		}
+		if r.WaitUntil > now {
+			return outcome{"declared wait", func(tx *sql.Tx) error {
+				return sv.armIdle(tx, r, p.HookEvent, r.WaitUntil, fmt.Sprintf("wait%d", r.WaitUntil))
+			}}, nil
+		}
+		if r.Nudges < sv.cfg.MaxNudges {
+			if err := a.Send(h, NudgeText); err != nil {
+				return outcome{}, err
+			}
+			return outcome{"nudged", func(tx *sql.Tx) error {
+				r.Nudges++
+				if err := store.SaveRun(tx, r); err != nil {
+					return err
+				}
+				if err := sv.armIdle(tx, r, p.HookEvent, now+sv.cfg.IdleAfter, strconv.Itoa(r.Nudges)); err != nil {
+					return err
+				}
+				return sv.audit(tx, l, r.ID, ev.ID, "nudge", fmt.Sprintf("%d of %d", r.Nudges, sv.cfg.MaxNudges))
+			}}, nil
+		}
+		if err := a.Exit(h, sv.cfg.ExitTimeout); err != nil {
+			return outcome{}, err
+		}
+		cause := fmt.Sprintf("idle without reporting after %d nudges", r.Nudges)
+		return outcome{"parked: " + cause, func(tx *sql.Tx) error {
+			if err := sv.endRun(tx, r, cause); err != nil {
+				return err
+			}
+			l.OutcomeReason = cause
+			return sv.move(tx, l, lane.StalePark, lane.Kernel, ev.ID, r.ID, cause)
+		}}, nil
+	}
+	return outcome{}, reject("unknown timer %q", ev.Type)
+}
+
+// armIdle schedules an idle check tied to the idle hook event that started it,
+// so any later hook makes it a no-op.
+func (sv *Supervisor) armIdle(q store.Q, r *store.Run, hookEvent, at int64, suffix string) error {
+	key := fmt.Sprintf("idle:%d:%d", r.ID, hookEvent)
+	if suffix != "" {
+		key += ":" + suffix
+	}
+	return store.ArmTimer(q, sv.now(), store.NewTimer{FireAt: at, Type: "idle_check", LaneID: r.LaneID, RunID: r.ID,
+		Payload: map[string]int64{"hook_event": hookEvent}, DedupKey: key})
+}

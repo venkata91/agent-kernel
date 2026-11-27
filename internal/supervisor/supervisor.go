@@ -1,0 +1,281 @@
+// Package supervisor is the kernel's control plane. It holds the leader lock,
+// is the only writer of lanes, runs, timers, effects and decisions, and acts
+// only on events. It never calls a model.
+package supervisor
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/lane"
+	"github.com/venkata91/agent-kernel/internal/lock"
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+type Config struct {
+	Home    string // holds ak.db, leader.lock, worktrees/ and runs/
+	AKBin   string // the ak binary, for hooks and the worker MCP server
+	Adapter adapter.Adapter
+	Forge   devlane.Forge
+	Clock   func() int64 // unix seconds
+	Log     *log.Logger
+	Backend string // session backend name, recorded on each run
+
+	MaxLive          int   // lanes running at once
+	LaunchGrace      int64 // seconds a launch may go without any hook
+	IdleAfter        int64 // seconds idle before a nudge
+	MaxNudges        int
+	BusyStale        int64 // seconds busy without hooks before the status overlay
+	MaxRelaunches    int
+	RelaunchBackoff  int64 // seconds before the first relaunch, doubling after
+	MaxVerifyRejects int
+	MaxAttempts      int   // event attempts before it goes dead
+	Visibility       int64 // event claim visibility timeout, seconds
+	ExitTimeout      time.Duration
+	AllowUnverified  bool // launch harness versions outside the verified range
+}
+
+func (c *Config) defaults() {
+	def := func(p *int64, v int64) {
+		if *p == 0 {
+			*p = v
+		}
+	}
+	defInt := func(p *int, v int) {
+		if *p == 0 {
+			*p = v
+		}
+	}
+	def(&c.LaunchGrace, 120)
+	def(&c.IdleAfter, 60)
+	def(&c.BusyStale, 30*60)
+	def(&c.Visibility, 600)
+	def(&c.RelaunchBackoff, 30)
+	defInt(&c.MaxLive, 2)
+	defInt(&c.MaxNudges, 2)
+	defInt(&c.MaxRelaunches, 2)
+	defInt(&c.MaxVerifyRejects, 2)
+	defInt(&c.MaxAttempts, 5)
+	if c.ExitTimeout == 0 {
+		c.ExitTimeout = 10 * time.Second
+	}
+	if c.Clock == nil {
+		c.Clock = func() int64 { return time.Now().Unix() }
+	}
+	if c.Log == nil {
+		c.Log = log.New(os.Stderr, "ak: ", log.LstdFlags)
+	}
+	if c.Forge == nil {
+		c.Forge = devlane.GH{}
+	}
+}
+
+func DBPath(home string) string   { return filepath.Join(home, "ak.db") }
+func LockPath(home string) string { return filepath.Join(home, "leader.lock") }
+
+type Supervisor struct {
+	cfg   Config
+	S     *store.Store
+	lock  *lock.Lock
+	epoch int64
+	owner string
+}
+
+// ErrNotLeader means this process lost the leader lock or a newer supervisor
+// bumped the epoch. The process must stop writing and exit.
+var ErrNotLeader = errors.New("no longer the leader")
+
+// Open takes the leader lock, bumps the leader epoch and reconciles runs with
+// live sessions. Without the lock it refuses to start.
+func Open(cfg Config) (*Supervisor, error) {
+	cfg.defaults()
+	if cfg.Adapter == nil {
+		return nil, errors.New("no adapter")
+	}
+	if err := os.MkdirAll(cfg.Home, 0o700); err != nil {
+		return nil, err
+	}
+	now := cfg.Clock()
+	lk, err := lock.Acquire(LockPath(cfg.Home), now)
+	if err != nil {
+		return nil, err
+	}
+	s, err := store.Open(DBPath(cfg.Home))
+	if err != nil {
+		lk.Release()
+		return nil, err
+	}
+	o := lk.Owner
+	epoch, err := store.BumpEpoch(s.DB, store.Leader{PID: o.PID, PIDStart: o.PIDStart, BootID: o.BootID, Host: o.Host,
+		AcquiredAt: now})
+	if err != nil {
+		s.Close()
+		lk.Release()
+		return nil, err
+	}
+	sv := &Supervisor{cfg: cfg, S: s, lock: lk, epoch: epoch, owner: fmt.Sprintf("sup-%d-e%d", o.PID, epoch)}
+	sv.logf("leader epoch %d (pid %d)", epoch, o.PID)
+	if err := sv.reconcile(); err != nil {
+		sv.Close()
+		return nil, fmt.Errorf("reconcile: %w", err)
+	}
+	return sv, nil
+}
+
+// Close releases the lock and leaves sessions running, as a crash would.
+// The next supervisor adopts them.
+func (sv *Supervisor) Close() {
+	sv.S.Close()
+	sv.lock.Release()
+}
+
+func (sv *Supervisor) logf(format string, args ...any) { sv.cfg.Log.Printf(format, args...) }
+
+func (sv *Supervisor) now() int64 { return sv.cfg.Clock() }
+
+func (sv *Supervisor) checkLeader() error {
+	if err := sv.lock.Check(); err != nil {
+		return fmt.Errorf("%w: %v", ErrNotLeader, err)
+	}
+	l, err := store.CurrentLeader(sv.S.DB)
+	if err != nil {
+		return err
+	}
+	if l.Epoch != sv.epoch {
+		return fmt.Errorf("%w: epoch is %d, ours is %d", ErrNotLeader, l.Epoch, sv.epoch)
+	}
+	return nil
+}
+
+// Run ticks until ctx ends or leadership is lost.
+func (sv *Supervisor) Run(ctx context.Context, interval time.Duration) error {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		if err := sv.Tick(); err != nil {
+			if errors.Is(err, ErrNotLeader) {
+				return err
+			}
+			sv.logf("tick: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+	}
+}
+
+// Tick does one pass: fire due timers, handle pending events in order, check
+// live runs, then launch queued lanes into free slots.
+func (sv *Supervisor) Tick() error {
+	if err := sv.checkLeader(); err != nil {
+		return err
+	}
+	if _, err := sv.S.FireDueTimers(sv.now()); err != nil {
+		return err
+	}
+	if err := sv.drain(200); err != nil {
+		return err
+	}
+	if err := sv.poll(); err != nil {
+		return err
+	}
+	return sv.launchQueued()
+}
+
+// rejectErr marks an event that is invalid now (bad transition, stale
+// token). It is acked with the reason and never retried.
+type rejectErr struct{ msg string }
+
+func (e *rejectErr) Error() string { return e.msg }
+
+func reject(format string, args ...any) error { return &rejectErr{fmt.Sprintf(format, args...)} }
+
+// outcome is what a handler wants committed. apply runs in the same
+// transaction as the event's ack, so the state change and the ack land
+// together or not at all.
+type outcome struct {
+	result string
+	apply  func(tx *sql.Tx) error
+}
+
+func (sv *Supervisor) drain(max int) error {
+	for i := 0; i < max; i++ {
+		ev, err := store.Claim(sv.S.DB, sv.owner, sv.now(), sv.cfg.Visibility)
+		if err != nil || ev == nil {
+			return err
+		}
+		out, herr := sv.handle(ev)
+		now := sv.now()
+		var re *rejectErr
+		switch {
+		case errors.As(herr, &re):
+			sv.logf("event %d %s rejected: %s", ev.ID, ev.Type, re.msg)
+			err = store.Ack(sv.S.DB, ev.ID, sv.owner, now, "rejected: "+re.msg)
+		case herr != nil:
+			dead, ferr := store.Fail(sv.S.DB, ev.ID, sv.owner, now, herr.Error(), sv.cfg.MaxAttempts)
+			sv.logf("event %d %s failed (dead=%v): %v", ev.ID, ev.Type, dead, herr)
+			err = ferr
+		default:
+			err = sv.S.Tx(func(tx *sql.Tx) error {
+				if out.apply != nil {
+					if err := out.apply(tx); err != nil {
+						return err
+					}
+				}
+				return store.Ack(tx, ev.ID, sv.owner, now, out.result)
+			})
+		}
+		if err != nil {
+			return fmt.Errorf("event %d: %w", ev.ID, err)
+		}
+	}
+	return nil
+}
+
+func (sv *Supervisor) handle(ev *store.Event) (outcome, error) {
+	switch ev.Source {
+	case "captain":
+		return sv.handleCaptain(ev)
+	case "worker":
+		return sv.handleWorker(ev)
+	case "hook":
+		return sv.handleHook(ev)
+	case "timer":
+		return sv.handleTimer(ev)
+	case "kernel":
+		return sv.handleKernel(ev)
+	}
+	return outcome{}, reject("unknown event source %q", ev.Source)
+}
+
+// move applies a transition from the table to l and audits it. It is the
+// only place lane state changes.
+func (sv *Supervisor) move(q store.Q, l *store.Lane, ev lane.Event, actor lane.Actor, eventID, runID int64, detail string) error {
+	r, err := lane.Next(lane.State(l.State), ev, actor)
+	if err != nil {
+		return err
+	}
+	before := l.State
+	l.State, l.ParkedReason = string(r.To), r.Reason
+	now := sv.now()
+	if err := store.SaveLane(q, l, now); err != nil {
+		return err
+	}
+	return store.Audit(q, store.AuditRow{At: now, Actor: string(actor), LaneID: l.ID, RunID: runID, EventID: eventID,
+		Action: string(ev), Before: before, After: l.State, Detail: detail})
+}
+
+func (sv *Supervisor) audit(q store.Q, l *store.Lane, runID, eventID int64, action, detail string) error {
+	return store.Audit(q, store.AuditRow{At: sv.now(), Actor: "kernel", LaneID: l.ID, RunID: runID, EventID: eventID,
+		Action: action, Before: l.State, After: l.State, Detail: detail})
+}

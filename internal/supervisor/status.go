@@ -1,0 +1,66 @@
+package supervisor
+
+import (
+	"fmt"
+
+	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+// DefaultBusyStale is the status overlay threshold when none is configured.
+const DefaultBusyStale = 30 * 60
+
+type LaneView struct {
+	store.Lane
+	Run       *store.Run // the current run, if any
+	Activity  string     // derived from hooks and declared waits
+	Questions []store.Decision
+}
+
+// Status is a read-only view for the CLI. It needs no leader lock.
+func Status(s *store.Store, now, busyStale int64) ([]LaneView, error) {
+	lanes, err := store.ListLanes(s.DB, "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]LaneView, 0, len(lanes))
+	for _, l := range lanes {
+		v := LaneView{Lane: l}
+		if l.CurrentRunID != 0 {
+			if v.Run, err = store.GetRun(s.DB, l.CurrentRunID); err != nil {
+				return nil, err
+			}
+			v.Activity = Activity(v.Run, now, busyStale)
+		}
+		if v.Questions, err = store.Decisions(s.DB, l.ID, true); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// Activity describes what a run is doing. A worker busy for longer than
+// busyStale with no hook and no declared wait shows as busy-stale; v0 only
+// reports it.
+func Activity(r *store.Run, now, busyStale int64) string {
+	switch {
+	case r == nil || r.Phase == store.PhaseExited:
+		return ""
+	case r.Phase == store.PhaseLaunching:
+		return "launching"
+	case r.Busy == "":
+		return "starting"
+	case r.WaitUntil > now:
+		return fmt.Sprintf("waiting %dm: %s", (r.WaitUntil-now+59)/60, r.WaitReason)
+	case r.Busy == adapter.HookBusy && now-r.LastActivityAt > busyStale:
+		return fmt.Sprintf("busy-stale: no activity for %dm", (now-r.LastActivityAt)/60)
+	case r.Busy == adapter.HookIdle:
+		s := fmt.Sprintf("idle %ds", now-r.LastHookAt)
+		if r.Nudges > 0 {
+			s += fmt.Sprintf(", nudged %d", r.Nudges)
+		}
+		return s
+	}
+	return r.Busy
+}

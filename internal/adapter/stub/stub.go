@@ -120,6 +120,7 @@ func (a *Adapter) Exit(h adapter.Handle, timeout time.Duration) error {
 	a.mu.Unlock()
 	if r != nil {
 		r.cmd.Process.Kill()
+		h = r.Handle // the caller may know only the session name
 	}
 	if !proc.WaitGone(h.PID, h.PIDStart, timeout) {
 		return fmt.Errorf("stub pid %d survived", h.PID)
