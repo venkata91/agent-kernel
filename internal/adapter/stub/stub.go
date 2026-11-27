@@ -1,0 +1,144 @@
+// Package stub is a test adapter. Each launch starts a real `sleep` process
+// to stand in for the harness, so the kernel's liveness checks run against a
+// real pid, and calls Behave in a goroutine to play the worker.
+package stub
+
+import (
+	"fmt"
+	"os/exec"
+	"sync"
+	"time"
+
+	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/proc"
+)
+
+type Run struct {
+	Spec   adapter.LaunchSpec
+	Handle adapter.Handle
+	cmd    *exec.Cmd
+
+	mu   sync.Mutex
+	sent []string
+}
+
+// Crash kills the stand-in process without the kernel asking.
+func (r *Run) Crash() { r.cmd.Process.Kill() }
+
+func (r *Run) Sent() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.sent...)
+}
+
+var _ adapter.Adapter = (*Adapter)(nil)
+
+type Adapter struct {
+	Behave     func(*Run)
+	Capability adapter.Caps
+	Ver        string
+	PrepareErr error
+	LaunchErr  error
+
+	mu       sync.Mutex
+	runs     map[string]*Run
+	launches []*Run
+}
+
+func (a *Adapter) Name() string      { return "stub" }
+func (a *Adapter) Caps() adapter.Caps { return a.Capability }
+
+func (a *Adapter) Version() (string, error) {
+	if a.Ver == "" {
+		return "1.0.0", nil
+	}
+	return a.Ver, nil
+}
+
+func (a *Adapter) Verified(v string) bool { return v == "1.0.0" }
+
+func (a *Adapter) Prepare(adapter.LaunchSpec) error { return a.PrepareErr }
+
+func (a *Adapter) Launch(s adapter.LaunchSpec) (adapter.Handle, error) {
+	if a.LaunchErr != nil {
+		return adapter.Handle{}, a.LaunchErr
+	}
+	cmd := exec.Command("sleep", "3600")
+	if err := cmd.Start(); err != nil {
+		return adapter.Handle{}, err
+	}
+	go cmd.Wait() // reap, so a killed stand-in reads as gone
+	h := adapter.Handle{SessionName: s.SessionName, PID: cmd.Process.Pid, PIDStart: proc.StartTime(cmd.Process.Pid)}
+	r := &Run{Spec: s, Handle: h, cmd: cmd}
+	a.mu.Lock()
+	if a.runs == nil {
+		a.runs = map[string]*Run{}
+	}
+	a.runs[s.SessionName] = r
+	a.launches = append(a.launches, r)
+	a.mu.Unlock()
+	if a.Behave != nil {
+		go a.Behave(r)
+	}
+	return h, nil
+}
+
+// Launches returns every run started so far, oldest first.
+func (a *Adapter) Launches() []*Run {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]*Run(nil), a.launches...)
+}
+
+func (a *Adapter) run(name string) (*Run, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r := a.runs[name]
+	if r == nil {
+		return nil, fmt.Errorf("no session %s", name)
+	}
+	return r, nil
+}
+
+func (a *Adapter) Send(h adapter.Handle, text string) error {
+	r, err := a.run(h.SessionName)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.sent = append(r.sent, text)
+	r.mu.Unlock()
+	return nil
+}
+
+func (a *Adapter) Interrupt(h adapter.Handle) error { return a.Send(h, "<interrupt>") }
+
+func (a *Adapter) Exit(h adapter.Handle, timeout time.Duration) error {
+	a.mu.Lock()
+	r := a.runs[h.SessionName]
+	delete(a.runs, h.SessionName)
+	a.mu.Unlock()
+	if r != nil {
+		r.cmd.Process.Kill()
+	}
+	if !proc.WaitGone(h.PID, h.PIDStart, timeout) {
+		return fmt.Errorf("stub pid %d survived", h.PID)
+	}
+	return nil
+}
+
+func (a *Adapter) Capture(adapter.Handle) string { return "stub screen" }
+
+// Sessions lists sessions whose stand-in process is alive, as a tmux session
+// disappears when its process exits.
+func (a *Adapter) Sessions() ([]string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []string
+	for name, r := range a.runs {
+		if proc.Alive(r.Handle.PID, r.Handle.PIDStart) {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}

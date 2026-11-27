@@ -1,0 +1,243 @@
+package claude
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/proc"
+	"github.com/venkata91/agent-kernel/internal/session"
+)
+
+func gitT(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t",
+		"GIT_COMMITTER_EMAIL=t@example.invalid")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// scratch returns a primary checkout and a linked worktree of it.
+func scratch(t *testing.T) (repo, wt string) {
+	tmp, _ := filepath.EvalSymlinks(t.TempDir())
+	repo, wt = filepath.Join(tmp, "repo"), filepath.Join(tmp, "wt")
+	gitT(t, tmp, "init", "-q", "-b", "main", repo)
+	gitT(t, repo, "commit", "-q", "--allow-empty", "-m", "init")
+	gitT(t, repo, "worktree", "add", "-q", "-b", "ak/x", wt)
+	return repo, wt
+}
+
+// Two-space indented, as Claude Code writes it.
+const storeFixture = `{
+  "numStartups": 3,
+  "zeta": "unicode é ✓ <tag> & é",
+  "big": 12345678901234567890,
+  "float": 1.5e+300,
+  "empty": {},
+  "list": [],
+  "projects": {
+    "/elsewhere": {
+      "allowedTools": [],
+      "hasTrustDialogAccepted": false
+    }
+  },
+  "alpha": [
+    1,
+    {
+      "b": null
+    }
+  ]
+}
+`
+
+func TestTrust(t *testing.T) {
+	repo, wt := scratch(t)
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	store := filepath.Join(cfg, ".claude.json")
+	if err := os.WriteFile(store, []byte(storeFixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Trust(wt); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(store)
+	entry := fmt.Sprintf(`,
+    %q: {
+      "hasTrustDialogAccepted": true
+    }
+  },
+  "alpha"`, wt)
+	want := strings.Replace(storeFixture, "\n  },\n  \"alpha\"", entry, 1)
+	if string(got) != want {
+		t.Fatalf("store changed beyond the trust entry:\n%s\nwant:\n%s", got, want)
+	}
+	// Idempotent, and an existing entry keeps its other fields.
+	if err := Trust(wt); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := os.ReadFile(store); string(again) != want {
+		t.Fatal("second Trust changed the store")
+	}
+
+	if err := Trust(repo); err == nil || !strings.Contains(err.Error(), "primary checkout") {
+		t.Fatalf("primary checkout: %v", err)
+	}
+	os.MkdirAll(filepath.Join(wt, "sub"), 0o755)
+	if err := Trust(filepath.Join(wt, "sub")); err == nil {
+		t.Fatal("trusted a subdirectory")
+	}
+	if err := Trust(t.TempDir()); err == nil {
+		t.Fatal("trusted a plain directory")
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "relative/dir")
+	if err := Trust(wt); err == nil || !strings.Contains(err.Error(), "relative") {
+		t.Fatalf("relative CLAUDE_CONFIG_DIR: %v", err)
+	}
+}
+
+func TestTrustNewAndBadStore(t *testing.T) {
+	_, wt := scratch(t)
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	store := filepath.Join(cfg, ".claude.json")
+	if err := Trust(wt); err != nil {
+		t.Fatal(err)
+	}
+	if !trusted(store, wt) {
+		t.Fatal("new store lacks trust")
+	}
+	os.WriteFile(store, []byte(`[1,2]`), 0o600)
+	if err := Trust(wt); err == nil {
+		t.Fatal("accepted a non-object store")
+	}
+	if b, _ := os.ReadFile(store); string(b) != `[1,2]` {
+		t.Fatal("a refused store was rewritten")
+	}
+	// A store without a trailing newline keeps it that way.
+	os.WriteFile(store, []byte("{\n  \"a\": 1\n}"), 0o600)
+	if err := Trust(wt); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(store); !strings.HasPrefix(string(b), "{\n  \"a\": 1,\n") || strings.HasSuffix(string(b), "\n") {
+		t.Fatalf("store %q", b)
+	}
+}
+
+func TestHookKind(t *testing.T) {
+	for ev, want := range map[string]string{"UserPromptSubmit": "busy", "PostToolUse": "activity", "Stop": "idle",
+		"StopFailure": "idle", "SessionEnd": "exiting"} {
+		if k, ok := HookKind(ev); !ok || k != want {
+			t.Errorf("%s -> %q", ev, k)
+		}
+	}
+	if _, ok := HookKind("Notification"); ok {
+		t.Error("unmapped event accepted")
+	}
+	data, err := settingsJSON("/opt/a k/ak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Hooks map[string][]struct {
+			Matcher string
+			Hooks   []struct{ Command string }
+		}
+		Attribution map[string]any
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range hookEvents {
+		if c := s.Hooks[ev][0].Hooks[0].Command; c != `'/opt/a k/ak' hook claude `+ev {
+			t.Errorf("%s command %q", ev, c)
+		}
+	}
+	if s.Hooks["PostToolUse"][0].Matcher != "*" || s.Attribution["commit"] != "" {
+		t.Errorf("settings %s", data)
+	}
+}
+
+// fakeClaude records how it was started, then waits like an interactive TUI.
+const fakeClaude = `#!/bin/sh
+if [ "$1" = --version ]; then echo "2.1.332 (Claude Code)"; exit 0; fi
+for a in "$@"; do printf '%s\n' "$a"; done > "$AK_RUN_DIR/args"
+pwd > "$AK_RUN_DIR/cwd"
+echo "token=$AK_TOKEN claudecode=${CLAUDECODE-unset} suggest=$CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION" > "$AK_RUN_DIR/env"
+exec sleep 600
+`
+
+func TestLaunchWithTmux(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	_, wt := scratch(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("CLAUDECODE", "1") // must not leak into the worker
+	bin := filepath.Join(t.TempDir(), "claude")
+	os.WriteFile(bin, []byte(fakeClaude), 0o755)
+	tm := session.Tmux{Socket: fmt.Sprintf("ak-claude-test-%d", os.Getpid())}
+	t.Cleanup(func() { exec.Command("tmux", "-L", tm.Socket, "kill-server").Run() })
+	a := &Adapter{Backend: tm, Bin: bin}
+
+	if v, err := a.Version(); err != nil || v != "2.1.332" || !a.Verified(v) || a.Verified("2.2.0") {
+		t.Fatalf("version %q %v", v, err)
+	}
+	runDir := filepath.Join(t.TempDir(), "run")
+	spec := adapter.LaunchSpec{LaneID: "l1", Incarnation: 1, Token: "tok'1", Worktree: wt, RunDir: runDir,
+		SessionName: "ak-l1-1", Prompt: "Do it.\nIt's \"quoted\" $(not run)", HarnessSessionID: "sid-1",
+		AKBin: "/x/ak", AKHome: "/x/home"}
+	if err := a.Prepare(spec); err != nil {
+		t.Fatal(err)
+	}
+	h, err := a.Launch(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var args []byte
+	for i := 0; i < 100 && len(args) == 0; i++ {
+		time.Sleep(50 * time.Millisecond)
+		args, _ = os.ReadFile(filepath.Join(runDir, "args"))
+	}
+	want := strings.Join([]string{"--mcp-config", filepath.Join(runDir, "mcp.json"), "--strict-mcp-config",
+		"--session-id", "sid-1", "--dangerously-skip-permissions", "--settings", filepath.Join(runDir, "settings.json"),
+		spec.Prompt}, "\n") + "\n"
+	if string(args) != want {
+		t.Fatalf("args:\n%s\nwant:\n%s", args, want)
+	}
+	cwd, _ := os.ReadFile(filepath.Join(runDir, "cwd"))
+	env, _ := os.ReadFile(filepath.Join(runDir, "env"))
+	if strings.TrimSpace(string(cwd)) != wt || string(env) != "token=tok'1 claudecode=unset suggest=false\n" {
+		t.Fatalf("cwd %q env %q", cwd, env)
+	}
+	if !trusted(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json"), wt) {
+		t.Fatal("worktree not trusted")
+	}
+	if l, _ := a.Sessions(); len(l) != 1 || l[0] != "ak-l1-1" {
+		t.Fatalf("sessions %v", l)
+	}
+	if err := a.Exit(h, 3*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if proc.Alive(h.PID, h.PIDStart) {
+		t.Fatal("still alive after Exit")
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatal("Exit touched the worktree")
+	}
+
+	spec.Resume = true
+	if !strings.Contains(a.launchScript(spec), "--resume 'sid-1'") {
+		t.Fatal("resume flag missing")
+	}
+}
