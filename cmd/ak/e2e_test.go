@@ -12,14 +12,53 @@ import (
 	"testing"
 	"time"
 
+	"github.com/venkata91/agent-kernel/internal/session"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
 
-// TestEndToEndTmux drives the real binary, tmux backend and Claude Code
-// adapter, with demo/fake-claude in place of the model and demo/fake-gh in
-// place of GitHub.
 func TestEndToEndTmux(t *testing.T) {
-	d := newDemo(t)
+	needTmux(t)
+	endToEnd(t, nil, func(home string) string { return "(tmux -L " + homeTag(home) + ")" }, func(home string) string {
+		out, _ := exec.Command("tmux", "-L", homeTag(home), "list-sessions").CombinedOutput()
+		if strings.Contains(string(out), "no server") {
+			return ""
+		}
+		return string(out)
+	}, func(home string) { exec.Command("tmux", "-L", homeTag(home), "kill-server").Run() })
+}
+
+// TestEndToEndHc runs on a scratch hc core named by AK_HC_LIVE_SESSION and
+// AK_HC_LIVE_SOCKET; see TestHcLive in internal/session.
+func TestEndToEndHc(t *testing.T) {
+	s, sock := os.Getenv("AK_HC_LIVE_SESSION"), os.Getenv("AK_HC_LIVE_SOCKET")
+	if testing.Short() || s == "" || sock == "" {
+		t.Skip("set AK_HC_LIVE_SESSION and AK_HC_LIVE_SOCKET to run against a scratch hc core")
+	}
+	hcOf := func(home string) session.Hc {
+		return session.Hc{Bin: envOr("AK_HC", "hc"), Session: s, Socket: sock, Owner: homeTag(home)}
+	}
+	endToEnd(t, []string{"AK_SESSION_BACKEND=hc", "AK_HC_SESSION=" + s, "AK_HC_SOCKET=" + sock},
+		func(string) string { return "(hc session " + s + ")" }, func(home string) string {
+			l, err := hcOf(home).List()
+			if err != nil {
+				return err.Error()
+			}
+			return strings.Join(l, " ")
+		}, func(home string) {
+			h := hcOf(home)
+			l, _ := h.List()
+			for _, name := range l {
+				h.Kill(name)
+			}
+		})
+}
+
+// endToEnd drives the real binary and Claude Code adapter on a session
+// backend, with demo/fake-claude in place of the model and demo/fake-gh in
+// place of GitHub. banner is how the supervisor names its backend; sessions
+// lists the kernel's live sessions; cleanup ends them.
+func endToEnd(t *testing.T, extraEnv []string, banner, sessions func(home string) string, cleanup func(home string)) {
+	d := newDemo(t, extraEnv...)
 	bin, home, env, run, repo, origin := d.bin, d.home, d.env, d.run, d.repo, d.origin
 
 	var svLog syncBuf
@@ -47,12 +86,15 @@ func TestEndToEndTmux(t *testing.T) {
 		if sv.ProcessState == nil {
 			stopSV()
 		}
-		exec.Command("tmux", "-L", homeTag(home), "kill-server").Run()
+		cleanup(home)
 		if t.Failed() {
 			t.Logf("supervisor log:\n%s", svLog.String())
 		}
 	})
 	startSV()
+	if !strings.Contains(svLog.String(), banner(home)) {
+		t.Fatalf("supervisor is not on the expected backend %s:\n%s", banner(home), svLog.String())
+	}
 
 	lane := func() supervisor.LaneView {
 		t.Helper()
@@ -105,8 +147,8 @@ func TestEndToEndTmux(t *testing.T) {
 		t.Fatalf("pushed GREETING.txt is %q", got)
 	}
 	// The kernel stopped each session when its worker reported.
-	if out, _ := exec.Command("tmux", "-L", homeTag(home), "list-sessions").CombinedOutput(); !strings.Contains(string(out), "no server") {
-		t.Fatalf("sessions left: %s", out)
+	if left := sessions(home); left != "" {
+		t.Fatalf("sessions left: %s", left)
 	}
 
 	if out := run(bin, "cleanup", id); !strings.Contains(out, "worktree removed") {
@@ -128,13 +170,17 @@ type demo struct {
 	run                          func(name string, args ...string) string
 }
 
-func newDemo(t *testing.T) *demo {
+func needTmux(t *testing.T) {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("builds the binary and runs tmux")
-	}
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux not installed")
+	}
+}
+
+func newDemo(t *testing.T, extraEnv ...string) *demo {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("builds the binary and runs it")
 	}
 	tmp := t.TempDir()
 	d := &demo{tmp: tmp, bin: filepath.Join(tmp, "ak"), home: filepath.Join(tmp, "home"),
@@ -150,6 +196,7 @@ func newDemo(t *testing.T) *demo {
 		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=ak test", "GIT_COMMITTER_NAME=ak test",
 		"GIT_AUTHOR_EMAIL=ak@example.invalid", "GIT_COMMITTER_EMAIL=ak@example.invalid")
+	d.env = append(d.env, extraEnv...)
 	d.run = func(name string, args ...string) string {
 		t.Helper()
 		c := exec.Command(name, args...)

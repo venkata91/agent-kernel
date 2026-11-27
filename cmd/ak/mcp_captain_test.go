@@ -104,6 +104,7 @@ func (r *rpc) tool(name string, args map[string]any) (string, bool) {
 // first tool call starts a detached supervisor; a second server on the same
 // home finds it and starts no other.
 func TestCaptainMCPStdio(t *testing.T) {
+	needTmux(t)
 	d := newDemo(t)
 	t.Cleanup(func() {
 		if o := captain.Leader(d.home); o != nil {
