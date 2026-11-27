@@ -149,8 +149,10 @@ func (sv *Supervisor) launch(l *store.Lane) (bool, error) {
 	spec := adapter.LaunchSpec{LaneID: l.ID, Incarnation: inc, Token: randHex(16), Worktree: l.Worktree,
 		RunDir: sv.runDir(l.ID, inc), SessionName: fmt.Sprintf("ak-%s-%d", l.ID, inc), HarnessSessionID: newUUID(),
 		AKBin: sv.cfg.AKBin, AKHome: sv.cfg.Home}
-	// Resume only a session the harness actually started; a hook proves it.
-	if a.Caps().CanResume && prev != nil && prev.HarnessSessionID != "" && prev.LastHookAt > 0 {
+	// Resume only a conversation the harness is known to hold: the last run
+	// took a prompt. One that saw only an exiting hook (a resume that found no
+	// conversation, say) starts fresh, or every relaunch fails the same way.
+	if a.Caps().CanResume && prev != nil && prev.HarnessSessionID != "" && prev.LastActivityAt > 0 {
 		spec.HarnessSessionID, spec.Resume = prev.HarnessSessionID, true
 	}
 	all, err := store.Decisions(sv.S.DB, l.ID, false)

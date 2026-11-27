@@ -359,7 +359,10 @@ func TestCrashRelaunchAndStaleTokens(t *testing.T) {
 		t.Fatalf("relaunch spec %+v", r2.Spec)
 	}
 
-	// r2 never hooks, so r3 starts a fresh harness session.
+	// r2 only exits, as a resume that finds no conversation does, so r3
+	// starts a fresh harness session.
+	e.hook(r2, adapter.HookExiting)
+	e.tick()
 	crash(t, r2)
 	e.tick()
 	e.tick()
