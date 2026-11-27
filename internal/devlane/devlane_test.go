@@ -158,6 +158,30 @@ func TestWorktreeLifecycle(t *testing.T) {
 	if must(t, wtb, "rev-parse", "HEAD") != sha {
 		t.Fatal("recreated worktree lost the branch's commit")
 	}
+
+	// EnsureWorktree accepts the existing worktree, and refuses a stranger.
+	if err := EnsureWorktree(f.repo, wtb, "ak/b", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureWorktree(f.repo, wtb, "ak/other", "main"); err == nil {
+		t.Fatal("accepted a worktree on the wrong branch")
+	}
+	plain := filepath.Join(f.tmp, "plain")
+	os.Mkdir(plain, 0o755)
+	if err := EnsureWorktree(f.repo, plain, "ak/c", "main"); err == nil {
+		t.Fatal("accepted a plain directory")
+	}
+
+	if root, err := RepoRoot(wtb); err != nil || root != wtb {
+		t.Fatalf("RepoRoot %q %v", root, err)
+	}
+	if _, err := RepoRoot(plain); err == nil {
+		t.Fatal("RepoRoot accepted a plain directory")
+	}
+	must(t, f.tmp, "init", "-q", filepath.Join(f.tmp, "lonely"))
+	if _, err := RepoRoot(filepath.Join(f.tmp, "lonely")); err == nil || !strings.Contains(err.Error(), "origin") {
+		t.Fatalf("RepoRoot without origin: %v", err)
+	}
 }
 
 func TestCheckLanded(t *testing.T) {

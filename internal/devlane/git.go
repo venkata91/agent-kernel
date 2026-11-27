@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -52,6 +53,39 @@ func CreateWorktree(repo, path, branch, base string) error {
 	}
 	_, err := git(repo, "worktree", "add", "-b", branch, path, "origin/"+base)
 	return err
+}
+
+// RepoRoot returns the top level of the checkout at path. Delivery pushes to
+// origin, so a repo without one is refused up front.
+func RepoRoot(path string) (string, error) {
+	top, err := git(path, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", fmt.Errorf("%s is not a git checkout", path)
+	}
+	if !gitOK(top, "remote", "get-url", "origin") {
+		return "", fmt.Errorf("%s has no origin remote", top)
+	}
+	return top, nil
+}
+
+// EnsureWorktree creates the worktree, or accepts one already at path on
+// branch (a launch that crashed after creating it).
+func EnsureWorktree(repo, path, branch, base string) error {
+	if _, err := os.Stat(path); err != nil {
+		return CreateWorktree(repo, path, branch, base)
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	top, err := git(path, "rev-parse", "--show-toplevel")
+	if err != nil || top != real {
+		return fmt.Errorf("%s exists and is not a worktree", path)
+	}
+	if cur, err := git(path, "symbolic-ref", "--short", "HEAD"); err != nil || cur != branch {
+		return fmt.Errorf("worktree %s is on %q, want %s", path, cur, branch)
+	}
+	return nil
 }
 
 // RemoveWorktree removes the worktree and deletes its local branch. force
