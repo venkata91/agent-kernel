@@ -1,0 +1,151 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+func setup(t *testing.T) (*store.Store, *store.Lane, *store.Run) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	l := &store.Lane{ID: "l1", Pack: "dev", State: "running"}
+	if err := store.InsertLane(s.DB, l); err != nil {
+		t.Fatal(err)
+	}
+	r := newRun(t, s, l, 1)
+	return s, l, r
+}
+
+func newRun(t *testing.T, s *store.Store, l *store.Lane, inc int) *store.Run {
+	r := &store.Run{LaneID: l.ID, Incarnation: inc, Token: "tok" + string(rune('0'+inc)), Phase: store.PhaseLive}
+	if err := store.InsertRun(s.DB, r); err != nil {
+		t.Fatal(err)
+	}
+	l.CurrentRunID = r.ID
+	if err := store.SaveLane(s.DB, l, 1); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestDeclare(t *testing.T) {
+	s, l, r := setup(t)
+	id1, err := Declare(s, 1, r.Token, Declaration{Kind: Complete, Note: "done"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, err := Declare(s, 2, r.Token, Declaration{Kind: Complete, Note: "again"})
+	if err != nil || id2 != id1 {
+		t.Fatalf("repeat complete: %d %v, want %d", id2, err, id1)
+	}
+	p1, _ := Declare(s, 3, r.Token, Declaration{Kind: Progress, Note: "a"})
+	p2, _ := Declare(s, 3, r.Token, Declaration{Kind: Progress, Note: "a"})
+	if p1 == p2 || p1 == 0 {
+		t.Fatal("progress reports must not dedup")
+	}
+	ev, err := store.GetEvent(s.DB, id1)
+	if err != nil || ev.Type != "worker.complete" || ev.Token != r.Token || ev.RunID != r.ID || ev.LaneID != "l1" {
+		t.Fatalf("event %+v %v", ev, err)
+	}
+	var d Declaration
+	json.Unmarshal(ev.Payload, &d)
+	if d.Note != "done" {
+		t.Fatalf("payload %s", ev.Payload)
+	}
+
+	for _, bad := range []Declaration{{Kind: "merge"}, {Kind: Fail}, {Kind: Blocked, Note: " "},
+		{Kind: NeedsDecision}, {Kind: Progress, WaitMinutes: MaxWaitMinutes + 1}} {
+		if _, err := Declare(s, 4, r.Token, bad); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+
+	// Unknown token, replaced run, ended run: all stale.
+	if _, err := Declare(s, 5, "nope", Declaration{Kind: Complete}); !errors.Is(err, ErrStale) {
+		t.Fatalf("unknown token: %v", err)
+	}
+	r2 := newRun(t, s, l, 2)
+	if _, err := Declare(s, 5, r.Token, Declaration{Kind: Progress, Note: "x"}); !errors.Is(err, ErrStale) {
+		t.Fatalf("replaced run: %v", err)
+	}
+	if err := Hook(s, 5, r.Token, "idle", "Stop"); !errors.Is(err, ErrStale) {
+		t.Fatalf("hook from replaced run: %v", err)
+	}
+	if err := Hook(s, 5, r2.Token, "idle", "Stop"); err != nil {
+		t.Fatal(err)
+	}
+	r2.Phase = store.PhaseExited
+	store.SaveRun(s.DB, r2)
+	if _, err := Declare(s, 6, r2.Token, Declaration{Kind: Complete}); !errors.Is(err, ErrStale) {
+		t.Fatalf("ended run: %v", err)
+	}
+}
+
+func TestMCPServer(t *testing.T) {
+	s, l, r := setup(t)
+	ctx := context.Background()
+	call := func(token, tool string, args map[string]any) *mcp.CallToolResult {
+		t.Helper()
+		ct, st := mcp.NewInMemoryTransports()
+		ss, err := NewServer(s, token, "test", func() int64 { return 10 }).Connect(ctx, st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ss.Close()
+		cs, err := mcp.NewClient(&mcp.Implementation{Name: "t"}, nil).Connect(ctx, ct, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cs.Close()
+		if tool == "" {
+			res, err := cs.ListTools(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, tl := range res.Tools {
+				names = append(names, tl.Name)
+			}
+			sort.Strings(names)
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: strings.Join(names, ",")}}}
+		}
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	text := func(res *mcp.CallToolResult) string { return res.Content[0].(*mcp.TextContent).Text }
+
+	if got := text(call(r.Token, "", nil)); got != "blocked,complete,fail,needs_decision,progress" {
+		t.Fatalf("tools %s", got)
+	}
+	res := call(r.Token, "needs_decision", map[string]any{"question": "Which API?", "options": []string{"v1", "v2"}})
+	if res.IsError || !strings.Contains(text(res), `"accepted":true`) {
+		t.Fatalf("needs_decision: %s", text(res))
+	}
+	evs, _ := store.ListEvents(s.DB, "", "l1", 10)
+	if len(evs) != 1 || evs[0].Type != "worker.needs_decision" || evs[0].CreatedAt != 10 {
+		t.Fatalf("events %+v", evs)
+	}
+	if res := call(r.Token, "fail", map[string]any{"reason": ""}); !res.IsError {
+		t.Fatal("empty fail reason accepted")
+	}
+	newRun(t, s, l, 2)
+	res = call(r.Token, "progress", map[string]any{"note": "still here"})
+	if !res.IsError || !strings.Contains(text(res), "stale token") {
+		t.Fatalf("stale call: %v %s", res.IsError, text(res))
+	}
+}

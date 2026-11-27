@@ -1,0 +1,126 @@
+// Package worker is the worker side of the protocol: declarations a worker
+// makes (progress, needs_decision, blocked, complete, fail) and the hook
+// reports its harness makes. Each one carries the run's incarnation token and
+// becomes an event; the supervisor checks the token again when it consumes
+// the event, since a run can be replaced in between.
+package worker
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+const (
+	Progress      = "progress"
+	NeedsDecision = "needs_decision"
+	Blocked       = "blocked"
+	Complete      = "complete"
+	Fail          = "fail"
+)
+
+var Kinds = []string{Progress, NeedsDecision, Blocked, Complete, Fail}
+
+type Declaration struct {
+	Kind string `json:"kind"`
+	// Note is the progress note, blocked or fail reason, or complete summary.
+	Note           string   `json:"note,omitempty"`
+	WaitMinutes    int      `json:"wait_minutes,omitempty"`
+	Question       string   `json:"question,omitempty"`
+	Options        []string `json:"options,omitempty"`
+	Recommendation string   `json:"recommendation,omitempty"`
+}
+
+// ErrStale means the token does not belong to the lane's current, unended
+// run. The worker must stop.
+var ErrStale = errors.New("stale token: this run has ended or been replaced; stop now and change nothing")
+
+// MaxWaitMinutes caps a declared wait, so a worker cannot opt out of the
+// stale checks indefinitely.
+const MaxWaitMinutes = 120
+
+// CurrentRun returns the run token belongs to, or ErrStale.
+func CurrentRun(q store.Q, token string) (*store.Run, error) {
+	if token == "" {
+		return nil, ErrStale
+	}
+	r, err := store.GetRunByToken(q, token)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrStale
+	}
+	if err != nil {
+		return nil, err
+	}
+	l, err := store.GetLane(q, r.LaneID)
+	if err != nil {
+		return nil, err
+	}
+	if r.Phase == store.PhaseExited || l.CurrentRunID != r.ID {
+		return nil, ErrStale
+	}
+	return r, nil
+}
+
+func validate(d *Declaration) error {
+	d.Note = strings.TrimSpace(d.Note)
+	switch d.Kind {
+	case Progress:
+		if d.WaitMinutes < 0 || d.WaitMinutes > MaxWaitMinutes {
+			return fmt.Errorf("wait_minutes must be 0..%d", MaxWaitMinutes)
+		}
+	case NeedsDecision:
+		if strings.TrimSpace(d.Question) == "" {
+			return errors.New("needs_decision needs a question")
+		}
+	case Blocked, Fail:
+		if d.Note == "" {
+			return fmt.Errorf("%s needs a reason", d.Kind)
+		}
+	case Complete:
+	default:
+		return fmt.Errorf("unknown declaration %q", d.Kind)
+	}
+	return nil
+}
+
+// Declare records a worker declaration. Repeating a terminal declaration
+// (anything but progress) returns the first event instead of a new one.
+func Declare(s *store.Store, now int64, token string, d Declaration) (int64, error) {
+	if err := validate(&d); err != nil {
+		return 0, err
+	}
+	r, err := CurrentRun(s.DB, token)
+	if err != nil {
+		return 0, err
+	}
+	key := fmt.Sprintf("worker:%d:%s", r.ID, d.Kind)
+	if d.Kind == Progress {
+		key += ":" + nonce()
+	}
+	id, _, err := store.InsertEvent(s.DB, now, store.NewEvent{Source: "worker", Type: "worker." + d.Kind,
+		LaneID: r.LaneID, RunID: r.ID, Token: token, DedupKey: key, Payload: d})
+	return id, err
+}
+
+// Hook records a harness hook report. Reports from stale runs are dropped
+// with ErrStale; callers in hook context should ignore it.
+func Hook(s *store.Store, now int64, token, kind, harnessEvent string) error {
+	r, err := CurrentRun(s.DB, token)
+	if err != nil {
+		return err
+	}
+	_, _, err = store.InsertEvent(s.DB, now, store.NewEvent{Source: "hook", Type: "hook." + kind, LaneID: r.LaneID,
+		RunID: r.ID, Token: token, DedupKey: fmt.Sprintf("hook:%d:%s", r.ID, nonce()),
+		Payload: map[string]string{"event": harnessEvent}})
+	return err
+}
+
+func nonce() string {
+	var b [8]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}

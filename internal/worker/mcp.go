@@ -1,0 +1,79 @@
+package worker
+
+import (
+	"context"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+type ProgressIn struct {
+	Note        string `json:"note" jsonschema:"what you are doing now, one short line"`
+	WaitMinutes int    `json:"wait_minutes,omitempty" jsonschema:"minutes you expect to work without tool calls (max 120)"`
+}
+
+type DecisionIn struct {
+	Question       string   `json:"question" jsonschema:"the question only the captain can answer"`
+	Options        []string `json:"options,omitempty" jsonschema:"the choices you see"`
+	Recommendation string   `json:"recommendation,omitempty" jsonschema:"the option you recommend and why"`
+}
+
+type ReasonIn struct {
+	Reason string `json:"reason" jsonschema:"what stops you, and what you need"`
+}
+
+type SummaryIn struct {
+	Summary string `json:"summary" jsonschema:"what you changed, in a few sentences"`
+}
+
+type Ack struct {
+	Accepted bool   `json:"accepted"`
+	Event    int64  `json:"event"`
+	Next     string `json:"next"`
+}
+
+// NewServer returns the worker MCP server for one run. The token comes from
+// the server's environment, not from the model, so every call carries it.
+func NewServer(s *store.Store, token, version string, clock func() int64) *mcp.Server {
+	if clock == nil {
+		clock = func() int64 { return time.Now().Unix() }
+	}
+	srv := mcp.NewServer(&mcp.Implementation{Name: "ak", Version: version}, nil)
+	declare := func(d Declaration, next string) (*mcp.CallToolResult, Ack, error) {
+		id, err := Declare(s, clock(), token, d)
+		if err != nil {
+			return nil, Ack{}, err
+		}
+		return nil, Ack{Accepted: true, Event: id, Next: next}, nil
+	}
+	const endTurn = "End your turn now. The kernel takes it from here."
+	mcp.AddTool(srv, &mcp.Tool{Name: Progress, Description: "Report what you are doing now. Use wait_minutes before a long stretch with no tool calls."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in ProgressIn) (*mcp.CallToolResult, Ack, error) {
+			return declare(Declaration{Kind: Progress, Note: in.Note, WaitMinutes: in.WaitMinutes}, "Carry on.")
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: NeedsDecision, Description: "Ask the captain a question you cannot answer yourself. Your session stops and resumes with the answer."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in DecisionIn) (*mcp.CallToolResult, Ack, error) {
+			return declare(Declaration{Kind: NeedsDecision, Question: in.Question, Options: in.Options,
+				Recommendation: in.Recommendation}, endTurn)
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: Blocked, Description: "Report that you cannot go on (missing access, broken environment)."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in ReasonIn) (*mcp.CallToolResult, Ack, error) {
+			return declare(Declaration{Kind: Blocked, Note: in.Reason}, endTurn)
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: Complete, Description: "Report that your change is committed on the branch and the worktree is clean."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in SummaryIn) (*mcp.CallToolResult, Ack, error) {
+			return declare(Declaration{Kind: Complete, Note: in.Summary}, endTurn)
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: Fail, Description: "Report that the task cannot be done, and why."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in ReasonIn) (*mcp.CallToolResult, Ack, error) {
+			return declare(Declaration{Kind: Fail, Note: in.Reason}, endTurn)
+		})
+	return srv
+}
+
+// Serve runs the worker MCP server on stdin and stdout.
+func Serve(ctx context.Context, s *store.Store, token, version string) error {
+	return NewServer(s, token, version, nil).Run(ctx, &mcp.StdioTransport{})
+}
