@@ -1,6 +1,6 @@
 // Package session hosts harness processes. Adapters launch harnesses through a
 // Backend, so the harness (what runs) and the host (where it runs) vary
-// independently. v0 has one backend: tmux.
+// independently. Backends are tmux and Herdr Core (hc).
 package session
 
 import (
@@ -32,6 +32,9 @@ type Backend interface {
 	Keys(name string, keys ...string) error
 	Capture(name string, lines int) (string, error)
 	Kill(name string) error
+	// Attach is a shell command a person can run to watch or take over the
+	// session.
+	Attach(name string) string
 }
 
 // Tmux runs sessions on a private tmux server (tmux -L Socket), so the kernel
@@ -118,6 +121,10 @@ func (t Tmux) Keys(name string, keys ...string) error {
 
 func (t Tmux) Capture(name string, lines int) (string, error) {
 	return t.run("capture-pane", "-p", "-t", target(name), "-S", strconv.Itoa(-lines))
+}
+
+func (t Tmux) Attach(name string) string {
+	return fmt.Sprintf("tmux -L %s attach -t '=%s'", t.Socket, name)
 }
 
 func (t Tmux) Kill(name string) error {
