@@ -1,0 +1,149 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os/exec"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/venkata91/agent-kernel/internal/captain"
+)
+
+// rpc is a raw JSON-RPC client for `ak mcp-captain` over stdio, as Claude Code
+// and Copilot CLI speak it: one JSON message per line.
+type rpc struct {
+	t    *testing.T
+	cmd  *exec.Cmd
+	in   io.WriteCloser
+	out  *bufio.Scanner
+	next int
+}
+
+func startCaptain(t *testing.T, d *demo) *rpc {
+	t.Helper()
+	cmd := exec.Command(d.bin, "mcp-captain")
+	cmd.Env, cmd.Dir = d.env, d.repo
+	in, _ := cmd.StdinPipe()
+	out, _ := cmd.StdoutPipe()
+	var stderr syncBuf
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		in.Close() // EOF on stdin ends the server
+		cmd.Wait()
+		if t.Failed() {
+			t.Logf("mcp-captain stderr:\n%s", stderr.String())
+		}
+	})
+	sc := bufio.NewScanner(out)
+	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	r := &rpc{t: t, cmd: cmd, in: in, out: sc}
+	init := r.request("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{},
+		"clientInfo": map[string]any{"name": "smoke", "version": "0"}})
+	if !strings.Contains(string(init), `"agent-kernel"`) || !strings.Contains(string(init), `"instructions"`) {
+		t.Fatalf("initialize: %s", init)
+	}
+	r.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
+	return r
+}
+
+func (r *rpc) send(msg map[string]any) {
+	r.t.Helper()
+	b, _ := json.Marshal(msg)
+	if _, err := r.in.Write(append(b, '\n')); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rpc) request(method string, params any) json.RawMessage {
+	r.t.Helper()
+	r.next++
+	id := r.next
+	r.send(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+	for r.out.Scan() {
+		var m struct {
+			ID     *int            `json:"id"`
+			Result json.RawMessage `json:"result"`
+			Error  json.RawMessage `json:"error"`
+		}
+		if err := json.Unmarshal(r.out.Bytes(), &m); err != nil {
+			r.t.Fatalf("bad line %q: %v", r.out.Text(), err)
+		}
+		if m.ID == nil || *m.ID != id {
+			continue // a notification or a server request
+		}
+		if m.Error != nil {
+			r.t.Fatalf("%s: %s", method, m.Error)
+		}
+		return m.Result
+	}
+	r.t.Fatalf("%s: server closed stdout: %v", method, r.out.Err())
+	return nil
+}
+
+func (r *rpc) tool(name string, args map[string]any) (string, bool) {
+	r.t.Helper()
+	var res struct {
+		Content []struct{ Text string } `json:"content"`
+		IsError bool                    `json:"isError"`
+	}
+	if err := json.Unmarshal(r.request("tools/call", map[string]any{"name": name, "arguments": args}), &res); err != nil {
+		r.t.Fatal(err)
+	}
+	return res.Content[0].Text, res.IsError
+}
+
+// TestCaptainMCPStdio drives the real binary's captain server over stdio. The
+// first tool call starts a detached supervisor; a second server on the same
+// home finds it and starts no other.
+func TestCaptainMCPStdio(t *testing.T) {
+	d := newDemo(t)
+	t.Cleanup(func() {
+		if o := captain.Leader(d.home); o != nil {
+			syscall.Kill(o.PID, syscall.SIGTERM)
+		}
+		exec.Command("tmux", "-L", tmuxSocket(d.home), "kill-server").Run()
+	})
+	r := startCaptain(t, d)
+
+	var list struct{ Tools []struct{ Name string } }
+	json.Unmarshal(r.request("tools/list", map[string]any{}), &list)
+	if len(list.Tools) != 13 {
+		t.Fatalf("%d tools: %+v", len(list.Tools), list.Tools)
+	}
+
+	out, isErr := r.tool("submit_task", map[string]any{"repo": ".", "task": "Add a greeting file"})
+	if isErr || !strings.Contains(out, "started one in the background") || !strings.Contains(out, "queued lane") ||
+		!strings.Contains(out, d.repo) {
+		t.Fatalf("submit_task: %v\n%s", isErr, out)
+	}
+	leader := captain.Leader(d.home)
+	if leader == nil {
+		t.Fatal("no supervisor after submit_task")
+	}
+
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		out, _ = r.tool("needs_attention", nil)
+		if strings.Contains(out, "https://example.invalid/pull/1") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no PR in needs_attention:\n%s\nsupervise.log:\n%s", out, d.run("cat", d.home+"/supervise.log"))
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	r2 := startCaptain(t, d)
+	out, _ = r2.tool("list_lanes", nil)
+	if !strings.Contains(out, fmt.Sprintf("supervisor: running (pid %d)", leader.PID)) || !strings.Contains(out, "  done") {
+		t.Fatalf("second server: %s", out)
+	}
+}

@@ -19,46 +19,8 @@ import (
 // adapter, with demo/fake-claude in place of the model and demo/fake-gh in
 // place of GitHub.
 func TestEndToEndTmux(t *testing.T) {
-	if testing.Short() {
-		t.Skip("builds the binary and runs tmux")
-	}
-	if _, err := exec.LookPath("tmux"); err != nil {
-		t.Skip("tmux not installed")
-	}
-	tmp := t.TempDir()
-	bin := filepath.Join(tmp, "ak")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
-	demo, _ := filepath.Abs("../../demo")
-	home := filepath.Join(tmp, "home")
-	env := append(os.Environ(), "AK_HOME="+home, "AK_CLAUDE="+demo+"/fake-claude", "AK_GH="+demo+"/fake-gh",
-		"FAKE_GH_DIR="+filepath.Join(tmp, "gh"), "CLAUDE_CONFIG_DIR="+tmp,
-		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
-		"GIT_AUTHOR_NAME=ak test", "GIT_COMMITTER_NAME=ak test",
-		"GIT_AUTHOR_EMAIL=ak@example.invalid", "GIT_COMMITTER_EMAIL=ak@example.invalid")
-	run := func(name string, args ...string) string {
-		t.Helper()
-		c := exec.Command(name, args...)
-		c.Env = env
-		out, err := c.CombinedOutput()
-		if err != nil {
-			t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
-		}
-		return string(out)
-	}
-
-	repo, origin := filepath.Join(tmp, "repo"), filepath.Join(tmp, "origin.git")
-	run("git", "init", "-q", "--bare", "-b", "main", origin)
-	run("git", "init", "-q", "-b", "main", repo)
-	os.WriteFile(filepath.Join(repo, "README"), []byte("demo\n"), 0o644)
-	run("git", "-C", repo, "add", "README")
-	run("git", "-C", repo, "commit", "-qm", "init")
-	run("git", "-C", repo, "remote", "add", "origin", origin)
-	run("git", "-C", repo, "push", "-q", "-u", "origin", "main")
-	run("git", "-C", repo, "remote", "set-head", "origin", "main")
+	d := newDemo(t)
+	bin, home, env, run, repo, origin := d.bin, d.home, d.env, d.run, d.repo, d.origin
 
 	var svLog syncBuf
 	var sv *exec.Cmd
@@ -156,6 +118,57 @@ func TestEndToEndTmux(t *testing.T) {
 	if v := lane(); v.State != "closed" {
 		t.Fatalf("after cleanup lane is %s", v.State)
 	}
+}
+
+// demo is a built ak binary, a kernel home, and a scratch repo with a local
+// bare origin, wired to demo/fake-claude and demo/fake-gh.
+type demo struct {
+	tmp, bin, home, repo, origin string
+	env                          []string
+	run                          func(name string, args ...string) string
+}
+
+func newDemo(t *testing.T) *demo {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("builds the binary and runs tmux")
+	}
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	tmp := t.TempDir()
+	d := &demo{tmp: tmp, bin: filepath.Join(tmp, "ak"), home: filepath.Join(tmp, "home"),
+		repo: filepath.Join(tmp, "repo"), origin: filepath.Join(tmp, "origin.git")}
+	build := exec.Command("go", "build", "-o", d.bin, ".")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	fakes, _ := filepath.Abs("../../demo")
+	d.env = append(os.Environ(), "AK_HOME="+d.home, "AK_CLAUDE="+fakes+"/fake-claude", "AK_GH="+fakes+"/fake-gh",
+		"FAKE_GH_DIR="+filepath.Join(tmp, "gh"), "CLAUDE_CONFIG_DIR="+tmp,
+		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=ak test", "GIT_COMMITTER_NAME=ak test",
+		"GIT_AUTHOR_EMAIL=ak@example.invalid", "GIT_COMMITTER_EMAIL=ak@example.invalid")
+	d.run = func(name string, args ...string) string {
+		t.Helper()
+		c := exec.Command(name, args...)
+		c.Env = d.env
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
+		}
+		return string(out)
+	}
+	d.run("git", "init", "-q", "--bare", "-b", "main", d.origin)
+	d.run("git", "init", "-q", "-b", "main", d.repo)
+	os.WriteFile(filepath.Join(d.repo, "README"), []byte("demo\n"), 0o644)
+	d.run("git", "-C", d.repo, "add", "README")
+	d.run("git", "-C", d.repo, "commit", "-qm", "init")
+	d.run("git", "-C", d.repo, "remote", "add", "origin", d.origin)
+	d.run("git", "-C", d.repo, "push", "-q", "-u", "origin", "main")
+	d.run("git", "-C", d.repo, "remote", "set-head", "origin", "main")
+	return d
 }
 
 type syncBuf struct {
