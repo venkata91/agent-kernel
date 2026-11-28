@@ -40,7 +40,7 @@ You don't run any `ak` commands. The plugin's MCP server is a launcher script th
 
 `check_setup` says what's missing, with a fix for each problem. Until `ak` is built that's whatever stops the build (no Go, no source to build from, a failed build, or an `AK_HOME` it can't write to). After that it checks git, tmux, Claude Code and its version, whether a worker would be logged in, and `gh` for PR lanes. The plugin's setup skill has the assistant fix what it can, and it asks you before it installs anything, clones a repo, stops a process or spends a model call on a live login check. No tool starts the supervisor while a check it needs is failing, and a submit in that state is refused with nothing queued. A `gh` that isn't logged in is only a warning, since `gh`'s own check can fail while PRs still work.
 
-The first submit (or most other lane tools) starts a supervisor in the background, logging to `~/.agent-kernel/supervise.log`. It keeps running after the assistant exits, and every chat session on the machine shares it.
+The first submit starts a supervisor in the background, and so does any other tool that lists or changes lanes (`show_lane`, `recent_events` and `check_setup` don't). It logs to `~/.agent-kernel/supervise.log`, keeps running after the assistant exits, and every chat session on the machine shares it.
 
 ## What a session looks like
 
@@ -81,11 +81,11 @@ The plugin's skill maps what people usually say to a tool:
 | "throw it away" | `discard_lane`, after confirming with you |
 | "is agent-kernel set up?" | `check_setup` |
 
-- `wait_attention` blocks until a worker asks something, a lane blocks, goes stale or fails, or work is ready, then returns the items this chat session hasn't seen yet. The first call returns whatever's already open. It gives up after `timeout_seconds` (default 600, at most 1800).
+- `wait_attention` blocks until a worker asks something, a lane blocks, goes stale, goes silent or fails, a message goes unread, an event goes dead, or work is ready. The first call returns every open item the supervisor has recorded, and later calls only items this chat session hasn't been shown. `needs_attention` lists everything open, a paused lane included. It gives up after `timeout_seconds` (default 600, at most 1800).
 - `list_lanes`, `show_lane` and `recent_events` only read lane state (`list_lanes`, like `needs_attention`, does start a supervisor if none is running). `show_lane` prints the `tmux attach` command if you want to watch a worker live.
 - `redrive_event` retries an event that failed 5 times, once you've fixed the cause (say `gh` can open PRs again). `needs_attention` lists those with their ids.
 - `cleanup_lane` and `discard_lane` are marked destructive in their MCP annotations.
-- Results carry `next:` lines that say what can be done about each lane now.
+- A result that describes an open lane ends with a `next:` line saying what can be done about it now.
 
 Cleanup and discard are easy to mix up. `cleanup_lane` removes the worktree and branch once the work has landed, and for a PR lane that means pushed, not merged (the exact check is under [CLI](#cli)). `discard_lane` removes the worktree and the local branch whether anything landed or not. A pushed branch or open PR stays, and it's yours to close. Both refuse a running lane, so cancel it first.
 
@@ -100,7 +100,7 @@ Cleanup and discard are easy to mix up. `cleanup_lane` removes the worktree and 
 
 Only the supervisor changes state. Everything else (your commands, worker reports, Claude Code hooks) inserts an event with a dedup key. The supervisor holds an `flock` leader lock. Each tick (every 2 seconds by default) it fires due timers, drains events, polls live runs and launches queued lanes up to `-max-live` (default 2).
 
-An event is acked in the same transaction as the state change it causes. A failing one backs off and goes dead after 5 attempts, and redrive puts it back. A dead event shows on its lane with the redrive command, and the lane isn't counted as busy. Pushes and PRs are effect rows that look for an existing branch head or PR first, so a retried delivery never opens a second PR.
+An event is acked in the same transaction as the state change it causes. A failing one backs off and goes dead after 5 attempts, and redrive puts it back. A dead event shows on its lane with the redrive command. If the lane can't move until it's redriven (a dead delivery, say), it stops counting as busy. A dead event the lane doesn't wait on leaves it busy. Pushes and PRs are effect rows that look for an existing branch head or PR first, so a retried delivery never opens a second PR.
 
 A lane moves through these states:
 
@@ -118,7 +118,7 @@ A report lane ends straight in `done` with the worker's findings stored in the d
 
 ### Workers
 
-Workers talk back through five calls: `progress`, `needs_decision`, `blocked`, `complete` and `fail`. They're served over MCP (`ak mcp`) and as `ak worker <call>`. A sixth, `read_messages`, fetches messages from you. Each run gets a fresh token in `AK_TOKEN`, and a call from an ended or replaced run is refused (the CLI exits 3). Every call except `progress` ends the run and keeps the worktree.
+Workers talk back through five calls: `progress`, `needs_decision`, `blocked`, `complete` and `fail`. They're served over MCP (`ak mcp`) and as `ak worker <call>`. A sixth, `read_messages`, fetches messages from you. Each run gets a fresh token in `AK_TOKEN`, and a call from an ended or replaced run is refused (the CLI exits 3). Of the five, every call except `progress` ends the run and keeps the worktree. `read_messages` doesn't end it either.
 
 ### Liveness
 
@@ -202,9 +202,9 @@ The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` 
 
 `ak submit -kind report` asks a question instead of asking for a change. `ak submit -deliver` picks what happens to a dev lane's branch: `pr` (the default) pushes it and opens a PR, `push` pushes it and opens nothing, and `local` pushes nothing and leaves the branch in your repo. `ak show` says where a local branch is and prints the `git merge` that lands it. `ak status` has a DELIVERY column.
 
-`ak attention` lists what needs you now. `ak attention -wait` blocks until something new does, or until `-timeout` (default 10m). Each answer ends with a cursor. Pass it as `-since` next time to hear only about newer items. `-json` prints the cursor and the items.
+`ak attention` lists what needs you now. `ak attention -wait` blocks until something new does, or until `-timeout` (default 10m). Each answer ends with a cursor (plain `ak attention` gives none while no supervisor runs, since nothing new gets recorded). Pass it as `-since` next time to hear only about newer items. `-json` always prints the cursor and the items.
 
-`ak cleanup` passes only on a clean tree. For `pr` and `push` lanes it fetches origin and then passes when the branch's head is reachable from an origin branch, or is in a merged PR's head, or its content is already in origin's base branch. Right after delivery the pushed branch is on origin, so a delivered lane passes at once. A `local` lane passes only once its work is in the base branch, locally or on origin, by ancestry or content. A report lane skips the landed check but is refused if the worker left changes or commits in its worktree. `cancel` stops the worker and keeps the worktree and branch.
+`ak cleanup` passes only on a clean tree. For `pr` and `push` lanes it fetches origin and then passes when the branch's head is reachable from an origin branch, or is in a merged PR's head, or its content is already in origin's base branch. Right after delivery the pushed branch is on origin, so a delivered lane passes at once. A `local` lane passes only once its work is in the base branch, locally or on origin, by ancestry or content. A report lane skips the landed check but is refused if the worker left changes or commits in its worktree. If the worktree is already gone (removed by hand, say), cleanup closes the lane and keeps the branch, since nothing is left to check it against. `cancel` stops the worker and keeps the worktree and branch, if the lane had got that far. A lane cancelled before its first launch has neither.
 
 ## Configuration
 
@@ -263,11 +263,13 @@ The values never touch disk. A tmux server or hc core keeps the environment of w
 
 The supervisor resolves `AK_CLAUDE` (default `claude`) to an absolute path when it starts and refuses to start if it can't. Workers run with `DISABLE_AUTOUPDATER=1`, so Claude Code never updates itself inside a lane.
 
+Git's repository variables (what `git rev-parse --local-env-vars` lists, like `GIT_DIR` and `GIT_INDEX_FILE`) never reach the kernel's `git` and `gh` calls or a worker, and `AK_PASS_ENV` can't put them back. A git hook or `git rebase -x` that starts `ak` sets them for some other repo. The list includes `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS`, so git config passed in the environment (a `core.hooksPath` or a credential helper, say) is dropped too. Put it in a git config file instead.
+
 ### Launchers such as maigent-claude
 
 `AK_CLAUDE` can name a launcher that sets things up and then runs `exec claude "$@"`. `maigent-claude` is one. It makes sure the local maigent proxy is up, points Claude Code at it with the proxy's key and execs `claude`. With `AK_CLAUDE=maigent-claude`, workers log in through it and nothing has to be copied from your shell. The kernel skips the launcher's output when it reads `claude --version` and `claude auth status`. Each step execs, so the pid the kernel tracks is Claude Code's, and hooks, workspace trust and `--resume` relaunches work as they do with plain `claude`.
 
-`check_setup` and `ak doctor` suggest `AK_CLAUDE=maigent-claude` when it's on PATH and `AK_CLAUDE` isn't set. maigent-claude may upgrade Claude Code in place first, and a worker that comes up on an unverified version is refused like any other.
+`check_setup` and `ak doctor` suggest `AK_CLAUDE=maigent-claude` when it's on PATH and `AK_CLAUDE` isn't set. The version check runs `maigent-claude --version`. If maigent-claude upgrades Claude Code after that, at the worker's own launch, the kernel doesn't see it.
 
 On 2026-11-28 two real workers ran through maigent-claude, from a supervisor with no `ANTHROPIC_*` or `MAIGENT_*` variables. One committed the file it was asked for and was done 7.4 seconds after submit. The other asked a question first, and after the answer its relaunch picked up the same conversation. No key or token value turned up in any file either run wrote. The same day, Copilot CLI 1.0.118 passed `AK_CLAUDE` and the login variables through to the server it started, and `check_setup` showed Claude Code running through the launcher.
 
@@ -281,7 +283,7 @@ The lane fails at once with `worker not logged in: <why>`, which `ak status`, `a
 - A worker still at a login prompt when the launch grace check fires fails with what the screen said.
 - Claude Code fires its hooks even when it only shows `Not logged in`, so a worker can look idle. The idle check reads the last 8 lines of the screen before it nudges, and a login error there fails the lane.
 
-`submit_task` won't queue a task when it would start a supervisor whose workers can't log in. With a supervisor already running it queues the task but warns if that supervisor's own login check failed.
+`submit_task` won't queue a task when it would start a supervisor whose workers can't log in. With a supervisor already running it queues the task and warns about each failing check. For the login it uses the check that supervisor recorded, or this session's own check if the supervisor recorded none.
 
 ## Safety and the credential boundary
 
@@ -293,7 +295,7 @@ The kernel adds a workspace trust entry for each lane worktree to `~/.claude.jso
 
 ## Known gaps
 
-- One adapter, Claude Code. Only 2.1.332 is verified. Workers on other versions are refused at launch, and `check_setup` fails, unless you set `AK_ALLOW_UNVERIFIED=1`.
+- One adapter, Claude Code. Only 2.1.332 is verified. Before each launch the kernel runs `claude --version` (or `$AK_CLAUDE --version`) and refuses any other version, and `check_setup` fails, unless you set `AK_ALLOW_UNVERIFIED=1`. A launcher that upgrades Claude Code or runs a different `claude` after that check isn't caught.
 - Nudges landed in a real idle Claude Code's TUI on tmux. On hc they were sent to a real core, but we haven't confirmed they land. On tmux a TUI can drop an Enter that arrives with pasted text, so the backend waits 300 ms first. On hc, newlines in a nudge become " - ". A nudge that doesn't land just leads to the next one and then a park.
 - The steer doorbell has reached a real Claude Code only on tmux.
 - After switching backends, a stray session on the old one stays until a supervisor runs there again. Runs themselves are handled on either.
