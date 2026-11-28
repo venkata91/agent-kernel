@@ -318,7 +318,7 @@ func TestLauncher(t *testing.T) {
 
 		// A changed source is rebuilt in the background for the session after.
 		os.WriteFile(filepath.Join(e.akHome, "bin", "ak.stamp"), []byte("old\n"), 0o644)
-		c3 := e.start(t, "AK_SRC="+e.src)
+		c3 := e.start(t, "AK_SRC="+e.src, "FAKE_GO_SLEEP=2")
 		must(t, c3.init, realInstr)
 		out, _ = c3.call("check_setup")
 		must(t, out, "has changed, so a new build for the next session is under way")
@@ -343,7 +343,7 @@ func TestLauncher(t *testing.T) {
 		must(t, out, "warn  ak", "the last rebuild from "+e.src+" failed (failed 1)", "AK_GO")
 		e.waitBuild(t)
 		out, _ = c5.call("check_setup")
-		must(t, out, "ok    ak", "A new one is ready, and the next session uses it")
+		must(t, out, "ok    ak", "(built by the plugin. A new build from the plugin's source is ready, and the next session uses it)")
 
 		// Without Go a changed source can't be rebuilt, and check_setup says so.
 		os.WriteFile(filepath.Join(e.akHome, "bin", "ak.stamp"), []byte("old\n"), 0o644)
@@ -363,14 +363,31 @@ func TestLauncher(t *testing.T) {
 				e.env[i] = "PATH=" + pathDir + string(os.PathListSeparator) + kv[len("PATH="):]
 			}
 		}
-		c := e.start(t, "AK_SRC="+e.src)
+		c := e.start(t, "AK_SRC="+e.src, "FAKE_GO_SLEEP=2")
 		must(t, c.init, realInstr)
 		out, _ := c.call("check_setup")
 		must(t, out, "(found on PATH; a build from "+e.src+" for the next session is under way")
 		e.waitBuild(t)
+		out, _ = c.call("check_setup")
+		must(t, out, "(found on PATH. A new build from the plugin's source is ready")
 		c2 := e.start(t, "AK_SRC="+e.src)
 		out, _ = c2.call("check_setup")
 		must(t, out, filepath.Join(e.akHome, "bin", "ak")+" (built by the plugin from "+e.src+")")
+	})
+
+	t.Run("PATH ak without go", func(t *testing.T) {
+		e := newLaunchEnv(t, bin)
+		pathDir := filepath.Join(e.dir, "pathbin")
+		os.MkdirAll(pathDir, 0o755)
+		os.Symlink(bin, filepath.Join(pathDir, "ak"))
+		for i, kv := range e.env {
+			if strings.HasPrefix(kv, "PATH=") {
+				e.env[i] = "PATH=" + pathDir + string(os.PathListSeparator) + kv[len("PATH="):]
+			}
+		}
+		c := e.start(t, "AK_SRC="+e.src, "AK_GO="+filepath.Join(e.dir, "no-such-go"))
+		out, _ := c.call("check_setup")
+		must(t, out, "warn  ak", "with no go command the plugin can't build its own ak")
 	})
 
 	t.Run("read-only AK_HOME", func(t *testing.T) {

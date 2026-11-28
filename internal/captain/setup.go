@@ -102,7 +102,11 @@ func (s *Setup) run(live, pr bool) []Check {
 	}
 	switch self, _ := filepath.EvalSymlinks(s.Bin); {
 	case built == "ok":
-		info("ak", Pass, s.Bin+" (an older build. A new one is ready, and the next session uses it)", "")
+		how, _, _ := strings.Cut(s.Launched, ";")
+		if how == "" {
+			how = "an older build"
+		}
+		info("ak", Pass, s.Bin+" ("+how+". A new build from the plugin's source is ready, and the next session uses it)", "")
 	case strings.HasPrefix(built, "failed"):
 		info("ak", Warn, fmt.Sprintf("%s: the background build of ak for the next session failed (%s), so sessions keep running this one", s.Bin, built),
 			"read "+filepath.Join(filepath.Dir(s.LaunchBuild), "build.log")+". An old Go (go.mod needs 1.26) or no network are the usual causes. "+

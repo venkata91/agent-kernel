@@ -166,6 +166,8 @@ resolve() {
     if [ -n "$src" ] && find_go && start_build; then
       launch_build=$statusf
       launched="found on PATH; a build from $src for the next session is under way (log: $log)"
+    elif [ -n "$src" ] && ! find_go; then
+      launch_warn="found on PATH, and with no go command the plugin can't build its own ak from $src, so tools may not match the plugin's skills|install Go 1.26 or newer, or set AK_GO to a go binary, in the environment that starts this assistant, then restart the session"
     fi
     return 0
   fi

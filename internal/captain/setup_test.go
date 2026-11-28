@@ -315,7 +315,7 @@ func TestPreflight(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 	os.WriteFile(st, []byte("ok\n"), 0o644)
-	if c := status(s.Run(false), "ak"); c.Status != Pass || !strings.Contains(c.Detail, "A new one is ready") {
+	if c := status(s.Run(false), "ak"); c.Status != Pass || !strings.Contains(c.Detail, "(an older build. A new build from the plugin's source is ready") {
 		t.Fatalf("%+v", c)
 	}
 	s.LaunchWarn, s.LaunchBuild = "", ""
