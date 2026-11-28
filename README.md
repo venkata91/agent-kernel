@@ -32,11 +32,13 @@ Then just ask. "Start a task on ~/src/app to fix the flaky retry test." "How are
 
 The first tool call starts a supervisor in the background if none is running, logging to `$AK_HOME/supervise.log`. It keeps running after the assistant exits, and several chat sessions share it. Pass `-no-autostart` to `ak mcp-captain` if you'd rather run `ak supervise` yourself. State lives in `AK_HOME` (default `~/.agent-kernel`). To use another home, add `-e AK_HOME=...` to `claude mcp add` or `--env AK_HOME=...` to `copilot mcp add`.
 
+The plugin also has an `agent-kernel-setup` skill, so you can just ask your assistant to set agent-kernel up. It finds or builds `ak`, registers the server, calls `check_setup` and works through whatever fails, asking you only for things like a login or stopping a running supervisor. How workers get their Claude login is under [Worker login](#worker-login).
+
 The tools:
 
 - `submit_task` starts a lane (one task, one worktree) and returns its id right away.
 - `needs_attention` lists worker questions, blocked, stale and failed lanes, PRs ready for review and dead events, each with a next step. The server sends no MCP notifications, so this call is how a worker's question reaches you. The skill tells the model to call it after submitting work and whenever you ask how things are going.
-- `list_lanes`, `show_lane` and `recent_events` only read. `show_lane` includes the command to watch a worker live.
+- `list_lanes`, `show_lane`, `recent_events` and `check_setup` only read. `show_lane` includes the command to watch a worker live.
 - `answer_question`, `pause_lane`, `resume_lane`, `cancel_lane`, `retry_lane` and `redrive_event` work like the CLI commands below.
 - `cleanup_lane` and `discard_lane` are marked destructive in their MCP annotations and their descriptions.
 
@@ -49,6 +51,7 @@ Everything the tools do is also a command:
 ```sh
 CGO_ENABLED=0 go build -o bin/ak ./cmd/ak
 bin/ak version                     # ak and Claude Code versions, and whether that one is verified
+bin/ak doctor                      # can this machine run lanes, and would a worker be logged in?
 bin/ak supervise &                 # the one supervisor per AK_HOME
 bin/ak submit -repo ~/src/app "Fix the flaky retry test in pkg/client"
 bin/ak status                      # lanes, activity, open questions, PR links
@@ -59,7 +62,7 @@ bin/ak cleanup <lane>              # after the work has landed
 
 The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` and `events`. Each command is written to the database as an event and the CLI waits for the supervisor's verdict. With no supervisor running it just stays queued.
 
-`AK_HOME` holds `ak.db`, `leader.lock`, `worktrees/<lane>` and `runs/<lane>/<n>` (each run's launch script, settings, MCP config and prompt). `AK_CLAUDE` and `AK_GH` point at other `claude` and `gh` binaries.
+`AK_HOME` holds `ak.db`, `leader.lock`, `worktrees/<lane>` and `runs/<lane>/<n>` (each run's launch script, settings, MCP config and prompt). `AK_CLAUDE` and `AK_GH` point at other `claude` and `gh` binaries. `AK_CLAUDE` can also name a launcher, see [Worker login](#worker-login).
 
 `cancel` stops the worker and keeps the worktree and branch. `cleanup` removes them only once the work has landed: a clean tree whose HEAD is on origin, in a merged PR, or already in the base branch by content. `discard` removes them anyway.
 
@@ -105,7 +108,8 @@ Workers talk back through five calls: `progress`, `needs_decision`, `blocked`, `
 
 The kernel never asks the model if it's alive. It reads Claude Code hooks and checks the process by pid plus start time:
 
-- No hook within 120 seconds of launch: save the screen to `grace-capture.txt` in the run dir and treat the run as lost.
+- No hook within 120 seconds of launch: save the screen to `grace-capture.txt` in the run dir. If it shows a login prompt the lane fails with that reason, otherwise the run is lost.
+- A `StopFailure` hook saying the worker can't authenticate fails the lane.
 - Idle 60 seconds after a `Stop` without a report: nudge, up to twice, then park the lane as stale. A worker expecting a long silent stretch can report progress with `wait_minutes` (120 at most).
 - Process gone: relaunch after 30 then 60 seconds, resuming the same Claude Code conversation when the dead run had taken a prompt, and fail the lane after 2 relaunches.
 - Busy 30 minutes with no hook shows as `busy-stale` in `ak status`. Nothing acts on it.
@@ -127,7 +131,7 @@ On start, the supervisor reconciles with the session backend. It adopts live run
 
 ## Tests and the demo
 
-`go test ./...` runs offline. It covers the store, the lane table, the lock, the landed check against local bare repos, the Claude Code adapter launching a fake `claude` in real tmux, and the supervisor over a stub adapter (crash and relaunch, decisions, nudges, delivery retry, cancel, cleanup, reconcile and more). `internal/captain` drives every captain tool. `cmd/ak` runs the real binary end to end over tmux with `demo/fake-claude` and `demo/fake-gh`, and smoke-tests `ak mcp-captain` over stdio. `go test ./cmd/ak -run EndToEnd` is the quickest demo.
+`go test ./...` runs offline. It covers the store, the lane table, the lock, the landed check against local bare repos, the Claude Code adapter launching a fake `claude` in real tmux, and the supervisor over a stub adapter (crash and relaunch, decisions, nudges, delivery retry, cancel, cleanup, reconcile and more). `internal/captain` drives every captain tool. `internal/adapter/claude` also tests the login checks, including output from a launcher, and runs the env pipe through bash. `cmd/ak` runs the real binary end to end over tmux with `demo/fake-claude` and `demo/fake-gh` (once directly and once through a stand-in for maigent-claude), runs login failures and `ak doctor` the same way, and smoke-tests `ak mcp-captain` over stdio. `go test ./cmd/ak -run EndToEnd` is the quickest demo.
 
 The hc backend is tested against a fake `hc`. `TestHcLive` and `TestEndToEndHc` need a real core and skip unless `AK_HC_LIVE_SESSION` and `AK_HC_LIVE_SOCKET` name one. Use a throwaway core with its own XDG dirs, never one you work in.
 
@@ -156,9 +160,46 @@ That run also caught a bug the fakes couldn't. Started from inside a Claude Code
 
 The hc backend had its own live run the same day on hc 0.1.15. A run started on hc, the supervisor was restarted on tmux, and the new one adopted the hc run, ended its terminal when the worker reported `complete` and delivered the PR.
 
+## Worker login
+
+Workers log in to Claude the way you do, from environment variables or Claude Code's stored login. The supervisor passes each new worker the login variables from its own environment, and that's the only way they get there.
+
+The list is `ANTHROPIC_*`, `CLAUDE_CODE_USE_*` (Bedrock, Vertex, Foundry), `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR`, the AWS and Google Cloud variables, and the proxy ones (`HTTPS_PROXY` and friends, `NODE_EXTRA_CA_CERTS`). `DefaultPassEnv` in `internal/adapter/claude/env.go` has all of it. If your login needs something else, a proxy port say, add it with `AK_PASS_ENV` (comma separated, `PREFIX_*` allowed). At start the supervisor logs the names it will pass, never the values.
+
+The values never touch disk. A tmux server or hc core keeps the environment of whoever started it, which may be an older supervisor or a shell with some other login, so the launch script first unsets every name on the list. Then it reads the login from a FIFO in the run dir (`env.pipe`, mode 0600) that the supervisor writes once the session opens it. Nothing else in the run dir holds a value, and neither do `ak.db`, the audit trail or the logs.
+
+### Launchers such as maigent-claude
+
+`AK_CLAUDE` can name a launcher that sets things up and then runs `exec claude "$@"`. `maigent-claude` is one. It makes sure the local maigent proxy is up, points Claude Code at it with the proxy's key and execs `claude`, so with `AK_CLAUDE=maigent-claude` workers log in through it and nothing has to be copied from your shell. Through a launcher:
+
+- the kernel skips the launcher's own output lines when it reads `claude --version` and `claude auth status`
+- each step execs, so the pid and start time the kernel tracks belong to Claude Code
+- hooks, workspace trust and `--resume` relaunches work as they do with plain `claude`
+
+`ak doctor` and `check_setup` suggest `AK_CLAUDE=maigent-claude` when it's on PATH and `AK_CLAUDE` isn't set. maigent-claude may upgrade Claude Code in place first, and a worker that comes up on a version outside the verified range is refused like any other.
+
+On 2026-11-28 two real workers on this kernel's dev box ran through maigent-claude, from a supervisor with no `ANTHROPIC_*` or `MAIGENT_*` variables. One committed the file it was asked for and was done 7.4 seconds after submit. The other asked the captain a question first. After the answer, its relaunch picked up the same conversation with `--resume`, and the pid the kernel tracked for it was Claude Code's own. No key or token value turned up in any file either check wrote.
+
+### When a worker can't log in
+
+The lane fails at once with `worker not logged in: <why>`, which `ak status`, `ak show` and `needs_attention` all show. The kernel doesn't nudge it or relaunch it. It looks in four places:
+
+- Before each launch it runs `claude auth status` with the environment a worker would get. No login means no launch.
+- Claude Code asks once whether to use an `ANTHROPIC_API_KEY` it hasn't seen, and a worker can't answer. So before launch the kernel looks for an answer in `customApiKeyResponses` in `~/.claude.json`, keyed by the key's last 20 characters as Claude Code stores it. Through maigent-claude it checks the launcher's key instead. With no answer on record the launch is refused, and the fix is to run `claude` (or the launcher) once in a terminal and answer.
+- A key or token the API rejects makes Claude Code send `StopFailure` with `authentication_failed`, which fails the lane.
+- A worker still stuck at a login prompt when the launch grace check fires fails with what the screen said.
+
+`submit_task` won't queue a task when it would start a supervisor whose workers can't log in. With a supervisor already running it queues the task, but warns if that supervisor's own login check failed.
+
+### Checking setup
+
+`ak doctor` checks `ak` on PATH, the home, `git`, `gh`, `tmux` or `hc`, the Claude Code version (and launcher), the supervisor and whether a worker would be logged in. Each failure comes with a fix. `ak doctor -live` also sends Claude one tiny prompt, which proves the key works and costs one small model call. The captain server runs the same checks as `check_setup`, in its own environment, which is the one a supervisor it starts would get.
+
 ## Credential boundary
 
 There isn't one yet. Workers run as your OS user with all your ambient credentials: git and SSH keys, the `gh` login, package registry tokens and Claude Code's own login. They launch with `--dangerously-skip-permissions`, so Claude Code won't prompt for anything. Nothing in v0 stops a worker from reading those credentials, pushing somewhere else or writing to `ak.db`. Run tokens keep a replaced run from changing kernel state by mistake, but they aren't security. The one rule the kernel enforces is on itself: it never merges.
+
+Login variables get no more protection. A worker can read its own, and so can anything else running as you. The FIFO keeps them off disk and out of the kernel's records, nothing more. And a tmux server or hc core that a supervisor started keeps that supervisor's environment, login included, for as long as it runs. The launch script clears those names before it reads the pipe, but the server process still has them.
 
 The kernel also adds a workspace trust entry for each lane worktree to `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), because Claude Code's trust dialog can't be answered by a program. It only trusts the top of a linked git worktree, and the entries stay after cleanup.
 
@@ -170,6 +211,11 @@ The kernel also adds a workspace trust entry for each lane worktree to `~/.claud
 - Nothing stops the kernel's hc core. It idles after the last run until you stop it (`HC_SESSION=ak-… hc server stop`) or reboot, and it keeps the environment of whichever supervisor started it.
 - Two kernel homes sharing one hc core through `AK_HC_SESSION` can collide on terminal names, and the second launch fails with `name_taken`.
 - If a repo's `CLAUDE.md` imports files from outside it, Claude Code asks for approval and nobody answers. The launch grace check should stop the run. Not tested live.
+- The API key check reads `customApiKeyResponses` from `~/.claude.json`, which Claude Code doesn't document. It matches 2.1.332.
+- For a launcher other than maigent-claude the kernel can't see which key it sets. A worker stuck at the API key question is only caught by the launch grace check, 120 seconds in.
+- Login pass-through on hc has only run against the fake `hc` in the tests, not a real core.
+- Copilot CLI passing `AK_CLAUDE` or login variables to the server it starts hasn't been checked.
+- `ak doctor -live` waits up to 90 seconds for its test prompt. A proxy that hangs on a bad key shows up as unknown, not failed.
 - `busy-stale` is display only.
 - Each hook is a separate `ak` process start, and the tick is single-threaded and blocks on git and `gh` calls.
 - No outbox, attention budget, dashboard, memory or remote access.
