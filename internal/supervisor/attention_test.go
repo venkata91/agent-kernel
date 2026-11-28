@@ -113,7 +113,7 @@ func TestNotifyCommand(t *testing.T) {
 	// The first item hangs past the timeout; the rest append to out and fail.
 	cmd := `if [ -e ` + slow + ` ]; then rm ` + slow + `; sleep 30; fi; cat >> ` + out + `; exit 3`
 	e := newEnv(t, hooked, func(c *Config) {
-		c.NotifyCmd, c.NotifyTimeout, c.Log = cmd, 300*time.Millisecond, log.New(logs, "", 0)
+		c.NotifyCmd, c.NotifyTimeout, c.Log = cmd, 3*time.Second, log.New(logs, "", 0)
 	})
 	e.submit("a")
 	e.submit("b")
@@ -124,7 +124,7 @@ func TestNotifyCommand(t *testing.T) {
 	e.declare(rb, worker.Declaration{Kind: worker.Blocked, Note: "no creds"})
 	start := time.Now()
 	e.tick()
-	if d := time.Since(start); d > 2*time.Second {
+	if d := time.Since(start); d > time.Second { // the hung command holds a synchronous notify for 3s
 		t.Fatalf("tick waited %s on the notify command", d)
 	}
 	e.declare(ra, worker.Declaration{Kind: worker.NeedsDecision, Question: "Which API?"})
@@ -390,5 +390,28 @@ func TestNotifyFirstStartAndShutdown(t *testing.T) {
 	e.open()
 	if lines := strings.Split(strings.TrimSpace(string(raw)), "\n"); len(lines) != 1 || !strings.Contains(lines[0], "no disk") {
 		t.Fatalf("notes %q", raw)
+	}
+}
+
+// A delivery that goes dead again after a redrive is a new item.
+func TestAttentionDeadAgainAfterRedrive(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.MaxAttempts = 1 })
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.fg.fail = errors.New("forge down")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	items, cur := e.fresh(0)
+	if len(items) != 1 || items[0].Kind != AttnDead {
+		t.Fatalf("first death: %s", kinds(items))
+	}
+	e.clk.Add(10)
+	e.send(CmdRedrive, "", Command{Event: items[0].Event.ID})
+	e.tick()
+	e.want(id, "verifying")
+	if items, _ = e.fresh(cur); len(items) != 1 || items[0].Kind != AttnDead {
+		t.Fatalf("second death: %s", kinds(items))
 	}
 }

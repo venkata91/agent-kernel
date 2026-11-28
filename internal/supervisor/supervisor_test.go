@@ -1380,3 +1380,25 @@ func TestSteerWaitsForFirstHook(t *testing.T) {
 		t.Fatalf("sent %q", s)
 	}
 }
+
+// A read acknowledges only the messages the worker saw, not one the
+// supervisor stored between the worker's read and its ack.
+func TestSteerReadAcksOnlyWhatWasRead(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.hook(r, adapter.HookBusy)
+	e.send(CmdSteer, id, Command{Text: "first"})
+	if _, err := Send(e.sv.S, e.clk.Now(), CmdSteer, id, Command{Text: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := worker.ReadMessages(e.sv.S, e.clk.Now(), r.Spec.Token); err != nil || len(got) != 1 {
+		t.Fatalf("read %+v %v", got, err)
+	}
+	e.tick() // stores "second", then applies the read of "first"
+	ms := messages(t, e, id)
+	if len(ms) != 2 || ms[0].State() != "acked" || ms[1].State() == "acked" {
+		t.Fatalf("messages %+v", ms)
+	}
+}

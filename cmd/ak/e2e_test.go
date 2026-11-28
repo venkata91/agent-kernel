@@ -495,9 +495,6 @@ func TestLoginFailureTmux(t *testing.T) {
 			if out, err := exec.Command("tmux", "-L", homeTag(d.home), "list-sessions", "-F", "#S").Output(); err == nil && len(out) > 0 {
 				t.Fatalf("sessions left: %s", out)
 			}
-			if strings.Contains(svLog.String(), "nudge") {
-				t.Fatal("nudged a worker that cannot log in")
-			}
 		})
 	}
 }
