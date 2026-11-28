@@ -234,8 +234,9 @@ func TestVersionWithDetachedChild(t *testing.T) {
 // A launcher whose child keeps stdout open past the timeout does not hold up
 // the version or login check.
 func TestChecksBoundedWithLauncherChild(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "launcher")
-	os.WriteFile(bin, []byte("#!/bin/sh\nsleep 30 &\nsleep 30\n"), 0o755)
+	dir := t.TempDir()
+	bin, pidFile := filepath.Join(dir, "launcher"), filepath.Join(dir, "pid")
+	os.WriteFile(bin, []byte("#!/bin/sh\nsleep 30 &\necho $! >> "+pidFile+"\nsleep 30\n"), 0o755)
 	old := checkTimeout
 	checkTimeout = 300 * time.Millisecond
 	defer func() { checkTimeout = old }()
@@ -250,4 +251,25 @@ func TestChecksBoundedWithLauncherChild(t *testing.T) {
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("checks took %s", d)
 	}
+	b, _ := os.ReadFile(pidFile)
+	for _, pid := range strings.Fields(string(b)) {
+		for deadline := time.Now().Add(3 * time.Second); !exited(pid); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("launcher child %s outlived the timed-out check", pid)
+			}
+		}
+	}
+	if len(strings.Fields(string(b))) < 2 {
+		t.Fatalf("pids %q", b)
+	}
+}
+
+// exited reports whether pid is gone or a zombie waiting to be reaped.
+func exited(pid string) bool {
+	b, err := os.ReadFile("/proc/" + pid + "/stat")
+	if err != nil {
+		return true
+	}
+	f := strings.Fields(string(b[strings.LastIndexByte(string(b), ')')+1:]))
+	return len(f) == 0 || f[0] == "Z"
 }

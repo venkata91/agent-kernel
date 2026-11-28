@@ -520,3 +520,36 @@ func TestAttentionBusyCount(t *testing.T) {
 		}
 	})
 }
+
+// exited reports whether pid is gone or a zombie waiting to be reaped.
+func exited(pid string) bool {
+	b, err := os.ReadFile("/proc/" + pid + "/stat")
+	if err != nil {
+		return true
+	}
+	f := strings.Fields(string(b[bytes.LastIndexByte(b, ')')+1:]))
+	return len(f) == 0 || f[0] == "Z"
+}
+
+// A timed-out notify command dies with its children, and stop gives up
+// after one timeout instead of running every queued note.
+func TestNotifyTimeoutKillsGroup(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	logs := &syncBuf{}
+	n := startNotifier("sleep 30 & echo $! > "+pidFile+"; sleep 30", 500*time.Millisecond, log.New(logs, "", 0).Printf)
+	for i := int64(1); i <= 4; i++ {
+		n.send(Note{ID: i})
+	}
+	waitFor(t, "the first command's child", func() bool { b, _ := os.ReadFile(pidFile); return len(b) > 0 })
+	b, _ := os.ReadFile(pidFile)
+	child := strings.TrimSpace(string(b))
+	start := time.Now()
+	n.stop()
+	if d := time.Since(start); d > 1500*time.Millisecond {
+		t.Fatalf("stop took %s", d)
+	}
+	if !strings.Contains(logs.String(), "not sent") {
+		t.Fatalf("logs %q", logs.String())
+	}
+	waitFor(t, "the child of the timed-out command to die", func() bool { return exited(child) })
+}

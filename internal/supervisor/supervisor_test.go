@@ -1334,8 +1334,10 @@ func TestDevNoChange(t *testing.T) {
 // or a refspec is refused before any git runs.
 func TestSubmitRejectsBadBase(t *testing.T) {
 	e := newEnv(t, hooked, nil)
-	pwned := filepath.Join(e.tmp, "pwned")
-	for _, base := range []string{"--upload-pack=touch " + pwned + "; git-upload-pack", "+main:refs/heads/x", "a..b"} {
+	pwned, evil := filepath.Join(e.tmp, "pwned"), filepath.Join(e.tmp, "evil.sh")
+	os.WriteFile(evil, []byte("#!/bin/sh\ntouch "+pwned+"\nexec git-upload-pack \"$@\"\n"), 0o755)
+	// A base with no spaces passes check-ref-format; only the dash check stops it.
+	for _, base := range []string{"--upload-pack=" + evil, "+main:refs/heads/x", "a..b"} {
 		if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Base: base}); err == nil ||
 			!strings.Contains(err.Error(), "bad base branch") {
 			t.Fatalf("submit %q: %v", base, err)
@@ -1357,6 +1359,22 @@ func TestSubmitRejectsBadBase(t *testing.T) {
 	e.launches(0)
 	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Base: "release/1.2"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A steer to a verifying lane says its worker already finished.
+func TestSteerVerifyingLane(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.fg.fail = errors.New("forge down")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.want(id, "verifying")
+	if res := e.send(CmdSteer, id, Command{Text: "also v3"}); !strings.Contains(res, "only if verification sends the lane back") {
+		t.Fatalf("result %q", res)
 	}
 }
 
