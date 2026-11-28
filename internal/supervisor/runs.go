@@ -55,6 +55,13 @@ func RunDir(home, laneID string, inc int) string {
 
 func (sv *Supervisor) runDir(laneID string, inc int) string { return RunDir(sv.cfg.Home, laneID, inc) }
 
+func firstOf(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
 // keepScreen saves a captured screen in the run dir and returns its path, or
 // "" if there was nothing to save or the write failed. It never fails the
 // caller: losing the screen must not stop the exit that follows.
@@ -429,38 +436,28 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 		}
 		// Infrastructure errors return as errors, so the event retries with
 		// backoff and goes dead for the captain to redrive.
-		var d devlane.Delivery
-		if p.NoChange {
-			d.Reject, err = devlane.ConfirmNoChange(l)
-		} else {
-			d, err = devlane.Deliver(sv.S, sv.now(), l, sv.cfg.Forge, p.Summary)
+		if !p.NoChange {
+			if l.VerifyStep != "" {
+				return outcome{}, reject("lane is waiting on its %s", l.VerifyStep)
+			}
+			// An event queued by an older ak carries the summary; later
+			// ones find it on the lane.
+			return sv.advance(ev, l, firstOf(p.Summary, l.Summary))
 		}
+		rej, err := devlane.ConfirmNoChange(l)
 		if err != nil {
 			return outcome{}, err
 		}
-		if d.Reject != "" {
-			if l.VerifyAttempts < sv.cfg.MaxVerifyRejects {
-				return outcome{"returned to the worker: " + d.Reject, func(tx *sql.Tx) error {
-					l.VerifyAttempts++
-					l.Feedback = d.Reject
-					return sv.move(tx, l, lane.VerifyReject, lane.Kernel, ev.ID, ev.RunID, d.Reject)
-				}}, nil
-			}
-			return outcome{"failed verification: " + d.Reject, func(tx *sql.Tx) error {
-				l.OutcomeReason = "failed verification: " + d.Reject
-				return sv.move(tx, l, lane.VerifyRejectFinal, lane.Kernel, ev.ID, ev.RunID, d.Reject)
-			}}, nil
+		if rej != "" {
+			return sv.verifyReject(ev, l, rej, rej)
 		}
-		if p.NoChange {
-			return outcome{"no change needed", func(tx *sql.Tx) error {
-				l.Report, l.Feedback = p.Summary, ""
-				return sv.move(tx, l, lane.NoChange, lane.Kernel, ev.ID, ev.RunID, p.Summary)
-			}}, nil
-		}
-		return outcome{"delivered " + d.Where, func(tx *sql.Tx) error {
-			l.PRURL, l.Feedback = d.PRURL, ""
-			return sv.move(tx, l, lane.VerifyPass, lane.Kernel, ev.ID, ev.RunID, d.Where+" at "+d.Head)
+		return outcome{"no change needed", func(tx *sql.Tx) error {
+			l.Report, l.Feedback = p.Summary, ""
+			return sv.move(tx, l, lane.NoChange, lane.Kernel, ev.ID, ev.RunID, p.Summary)
 		}}, nil
+
+	case "kernel.checked":
+		return sv.checked(ev)
 	}
 	return outcome{}, reject("unknown kernel event %q", ev.Type)
 }

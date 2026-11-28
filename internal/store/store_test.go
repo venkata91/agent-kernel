@@ -350,6 +350,58 @@ func TestOldLeaderRefused(t *testing.T) {
 	}
 }
 
+// An ak with kinds but from before verify_epoch bumps the epoch as below. It
+// may not lead while a lane or queued event needs checks, a review or
+// no-mistakes delivery.
+func TestPreVerifyLeaderRefused(t *testing.T) {
+	const old = `INSERT INTO leader (id, epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch)
+		VALUES (1, 1, 9, 's', 'b', 'h', 1, 1)
+		ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, kinds_epoch = epoch + 1, pid = excluded.pid`
+	payloads := map[string]bool{`{"task":"x","delivery":"local"}`: true, `{"task":"x","checks":["make test"]}`: false,
+		`{"task":"x","no_checks":true}`: false, `{"task":"x","review":"on"}`: false, `{"task":"x","delivery":"no-mistakes"}`: false}
+	for p, ok := range payloads {
+		s := open(t)
+		if _, _, err := InsertEvent(s.DB, 1, NewEvent{Source: "captain", Type: "captain.submit", DedupKey: "a",
+			Payload: json.RawMessage(p)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(old); (err == nil) != ok {
+			t.Fatalf("%s: %v", p, err)
+		}
+	}
+	for _, tweak := range []func(*Lane){
+		func(l *Lane) { l.VerifyStep = "checks" },
+		func(l *Lane) { l.Pack, l.Delivery = "review", "none" },
+		func(l *Lane) { l.Delivery = "no-mistakes" },
+	} {
+		s := open(t)
+		l := &Lane{ID: "l1", Pack: "dev", Title: "t", Task: "do", Repo: "/r", BaseBranch: "main", Branch: "ak/l1",
+			WorktreeState: "none", State: "verifying", Delivery: "pr"}
+		if err := InsertLane(s.DB, l); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(old); err != nil {
+			t.Fatalf("plain lane: %v", err)
+		}
+		tweak(l)
+		if _, err := s.DB.Exec(`DELETE FROM lanes`); err != nil {
+			t.Fatal(err)
+		}
+		if err := InsertLane(s.DB, l); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(old); err == nil || !strings.Contains(err.Error(), "checks or a review") {
+			t.Fatalf("%+v: %v", l, err)
+		}
+		if e, err := BumpEpoch(s.DB, Leader{PID: 2}); err != nil || e != 2 {
+			t.Fatal(e, err)
+		}
+		if ld, _ := CurrentLeader(s.DB); !ld.Verify {
+			t.Fatalf("%+v", ld)
+		}
+	}
+}
+
 func TestLaneRunRoundTrip(t *testing.T) {
 	s := open(t)
 	l := &Lane{ID: "l1", Pack: "dev", Title: "t", Task: "do", Repo: "/r", BaseBranch: "main", Branch: "ak/l1",
@@ -366,6 +418,8 @@ func TestLaneRunRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.State, l.CurrentRunID, l.Report = "running", r.ID, "findings\nin full"
+	l.Checks, l.NoChecks, l.Review, l.Summary = []string{"make test", "go vet ./..."}, true, "on", "did it"
+	l.VerifyStep, l.VerifyRound, l.CheckedHead, l.ReviewedHead, l.ReviewLane, l.Verdict = "review", 3, "c1", "c2", "l1-r3", "approve"
 	if err := SaveLane(s.DB, l, 3); err != nil {
 		t.Fatal(err)
 	}
@@ -374,6 +428,11 @@ func TestLaneRunRoundTrip(t *testing.T) {
 	if gl.State != "running" || gl.CurrentRunID != r.ID || gl.UpdatedAt != 3 || gl.Delivery != "pr" ||
 		gl.Report != "findings\nin full" {
 		t.Fatalf("lane: %+v", gl)
+	}
+	if strings.Join(gl.Checks, "|") != "make test|go vet ./..." || !gl.NoChecks || gl.Review != "on" || gl.Summary != "did it" ||
+		gl.VerifyStep != "review" || gl.VerifyRound != 3 || gl.CheckedHead != "c1" || gl.ReviewedHead != "c2" ||
+		gl.ReviewLane != "l1-r3" || gl.Verdict != "approve" {
+		t.Fatalf("verification: %+v", gl)
 	}
 	if gr.PID != 42 || gr.Phase != PhaseLive || !gr.ExitConfirmed {
 		t.Fatalf("run: %+v", gr)
@@ -424,8 +483,8 @@ func TestMessages(t *testing.T) {
 	}
 }
 
-// A database made before the delivery and report columns gains them on open,
-// and its lanes read as delivering by PR with no report.
+// A database made before the delivery, report and verification columns gains
+// them on open, and its lanes read as delivering by PR with no report.
 func TestOpenAddsMissingColumns(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ak.db")
 	s, err := Open(path)
@@ -436,7 +495,13 @@ func TestOpenAddsMissingColumns(t *testing.T) {
 		Branch: "ak/old", State: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{"DROP TRIGGER leader_kinds", "ALTER TABLE lanes DROP COLUMN delivery", "ALTER TABLE lanes DROP COLUMN report"} {
+	qs := []string{"DROP TRIGGER leader_kinds", "DROP TRIGGER leader_verify", "ALTER TABLE lanes DROP COLUMN delivery",
+		"ALTER TABLE lanes DROP COLUMN report", "ALTER TABLE leader DROP COLUMN verify_epoch"}
+	for _, c := range []string{"checks", "no_checks", "review", "summary", "verify_step", "verify_round", "checked_head",
+		"reviewed_head", "review_lane", "review_of", "start_at", "verdict"} {
+		qs = append(qs, "ALTER TABLE lanes DROP COLUMN "+c)
+	}
+	for _, q := range qs {
 		if _, err := s.DB.Exec(q); err != nil {
 			t.Fatal(err)
 		}
@@ -453,7 +518,7 @@ func TestOpenAddsMissingColumns(t *testing.T) {
 		Branch: "ak/new", State: "queued", Delivery: "local"}); err != nil {
 		t.Fatal(err)
 	}
-	if l, err := GetLane(s.DB, "new"); err != nil || l.Delivery != "local" {
+	if l, err := GetLane(s.DB, "new"); err != nil || l.Delivery != "local" || l.Checks != nil || l.VerifyStep != "" {
 		t.Fatalf("new lane: %+v %v", l, err)
 	}
 }

@@ -33,31 +33,68 @@ type Lane struct {
 	OutcomeReason string
 	CreatedAt     int64
 	UpdatedAt     int64
+
+	// Verification settings, which win over the repo's; see devlane.Resolve.
+	Checks   []string // nil: the repo's
+	NoChecks bool
+	Review   string // on | off | "" (the repo's setting)
+	// Summary is the worker's complete summary, kept for the PR body while
+	// checks and a review run.
+	Summary string
+	// VerifyStep is what a verifying lane waits on: "" (nothing yet), checks
+	// or review. VerifyRound counts the steps started, so the result of an
+	// older one is ignored.
+	VerifyStep   string
+	VerifyRound  int
+	CheckedHead  string // the commit the checks last passed on
+	ReviewedHead string // the commit a reviewer last approved
+	ReviewLane   string // the current review lane
+
+	// A review lane's: the lane it reviews, the commit it reviews, and its
+	// verdict (approve or changes; Report holds the findings).
+	ReviewOf string
+	StartAt  string
+	Verdict  string
 }
 
 const laneCols = `id, pack, title, task, repo, base_branch, branch, worktree, worktree_state, state, parked_reason,
 	current_run_id, relaunches, verify_attempts, not_before, feedback, pr_url, outcome_reason, created_at, updated_at, delivery,
-	report`
+	report, checks, no_checks, review, summary, verify_step, verify_round, checked_head, reviewed_head, review_lane, review_of,
+	start_at, verdict`
 
 func scanLane(sc interface{ Scan(...any) error }) (*Lane, error) {
 	var l Lane
+	var checks string
 	err := sc.Scan(&l.ID, &l.Pack, &l.Title, &l.Task, &l.Repo, &l.BaseBranch, &l.Branch, &l.Worktree, &l.WorktreeState,
 		&l.State, &l.ParkedReason, &l.CurrentRunID, &l.Relaunches, &l.VerifyAttempts, &l.NotBefore, &l.Feedback,
-		&l.PRURL, &l.OutcomeReason, &l.CreatedAt, &l.UpdatedAt, &l.Delivery, &l.Report)
+		&l.PRURL, &l.OutcomeReason, &l.CreatedAt, &l.UpdatedAt, &l.Delivery, &l.Report, &checks, &l.NoChecks, &l.Review,
+		&l.Summary, &l.VerifyStep, &l.VerifyRound, &l.CheckedHead, &l.ReviewedHead, &l.ReviewLane, &l.ReviewOf, &l.StartAt,
+		&l.Verdict)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
+	if err == nil && checks != "" {
+		err = json.Unmarshal([]byte(checks), &l.Checks)
+	}
 	return &l, err
+}
+
+func checksJSON(c []string) string {
+	if len(c) == 0 {
+		return ""
+	}
+	return toJSON(c)
 }
 
 func InsertLane(q Q, l *Lane) error {
 	if l.Delivery == "" {
 		l.Delivery = "pr"
 	}
-	_, err := q.Exec(`INSERT INTO lanes (`+laneCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := q.Exec(`INSERT INTO lanes (`+laneCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		l.ID, l.Pack, l.Title, l.Task, l.Repo, l.BaseBranch, l.Branch, l.Worktree, l.WorktreeState, l.State,
 		l.ParkedReason, l.CurrentRunID, l.Relaunches, l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL,
-		l.OutcomeReason, l.CreatedAt, l.UpdatedAt, l.Delivery, l.Report)
+		l.OutcomeReason, l.CreatedAt, l.UpdatedAt, l.Delivery, l.Report, checksJSON(l.Checks), l.NoChecks, l.Review,
+		l.Summary, l.VerifyStep, l.VerifyRound, l.CheckedHead, l.ReviewedHead, l.ReviewLane, l.ReviewOf, l.StartAt, l.Verdict)
 	return err
 }
 
@@ -66,8 +103,12 @@ func SaveLane(q Q, l *Lane, now int64) error {
 	l.UpdatedAt = now
 	_, err := q.Exec(`UPDATE lanes SET worktree = ?, worktree_state = ?, state = ?, parked_reason = ?, current_run_id = ?,
 		relaunches = ?, verify_attempts = ?, not_before = ?, feedback = ?, pr_url = ?, outcome_reason = ?, report = ?,
-		updated_at = ? WHERE id = ?`, l.Worktree, l.WorktreeState, l.State, l.ParkedReason, l.CurrentRunID, l.Relaunches,
-		l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL, l.OutcomeReason, l.Report, l.UpdatedAt, l.ID)
+		checks = ?, no_checks = ?, review = ?, summary = ?, verify_step = ?, verify_round = ?, checked_head = ?,
+		reviewed_head = ?, review_lane = ?, verdict = ?, updated_at = ? WHERE id = ?`,
+		l.Worktree, l.WorktreeState, l.State, l.ParkedReason, l.CurrentRunID, l.Relaunches,
+		l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL, l.OutcomeReason, l.Report,
+		checksJSON(l.Checks), l.NoChecks, l.Review, l.Summary, l.VerifyStep, l.VerifyRound, l.CheckedHead,
+		l.ReviewedHead, l.ReviewLane, l.Verdict, l.UpdatedAt, l.ID)
 	return err
 }
 
@@ -344,15 +385,17 @@ type Leader struct {
 	// older ak bumps the epoch without setting it, and runs every lane as a
 	// dev lane delivered as a PR.
 	Kinds bool
+	// Verify: the leader runs checks, reviews and no-mistakes delivery.
+	Verify bool
 }
 
 // BumpEpoch records a new leader and returns its epoch. Only call it while
 // holding the leader file lock.
 func BumpEpoch(q Q, l Leader) (int64, error) {
 	var epoch int64
-	err := q.QueryRow(`INSERT INTO leader (id, epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch)
-		VALUES (1, 1, ?,?,?,?,?, 1)
-		ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, kinds_epoch = epoch + 1, pid = excluded.pid, pid_start = excluded.pid_start,
+	err := q.QueryRow(`INSERT INTO leader (id, epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch, verify_epoch)
+		VALUES (1, 1, ?,?,?,?,?, 1, 1)
+		ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, kinds_epoch = epoch + 1, verify_epoch = epoch + 1, pid = excluded.pid, pid_start = excluded.pid_start,
 		boot_id = excluded.boot_id, host = excluded.host, acquired_at = excluded.acquired_at
 		RETURNING epoch`, l.PID, l.PIDStart, l.BootID, l.Host, l.AcquiredAt).Scan(&epoch)
 	return epoch, err
@@ -360,8 +403,9 @@ func BumpEpoch(q Q, l Leader) (int64, error) {
 
 func CurrentLeader(q Q) (*Leader, error) {
 	var l Leader
-	err := q.QueryRow(`SELECT epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch = epoch FROM leader
-		WHERE id = 1`).Scan(&l.Epoch, &l.PID, &l.PIDStart, &l.BootID, &l.Host, &l.AcquiredAt, &l.Kinds)
+	err := q.QueryRow(`SELECT epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch = epoch,
+		verify_epoch = epoch FROM leader WHERE id = 1`).Scan(&l.Epoch, &l.PID, &l.PIDStart, &l.BootID, &l.Host, &l.AcquiredAt,
+		&l.Kinds, &l.Verify)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

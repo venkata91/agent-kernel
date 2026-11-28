@@ -53,33 +53,11 @@ type Delivery struct {
 // complete summary, which goes into the PR body.
 func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge, summary string) (Delivery, error) {
 	wt := l.Worktree
-	dirty, err := Dirty(wt)
-	if err != nil {
-		return Delivery{}, err
-	}
-	if dirty != "" {
-		return Delivery{Reject: "the worktree has uncommitted changes; commit or remove them:\n" + dirty}, nil
+	head, reject, err := Precheck(l)
+	if err != nil || reject != "" {
+		return Delivery{Reject: reject}, err
 	}
 	mode := modeOf(l)
-	// A local lane counts commits against origin/<base> as last fetched, so it
-	// needs no network.
-	if mode != DeliverLocal {
-		if _, err := git(wt, "fetch", "origin", l.BaseBranch); err != nil {
-			return Delivery{}, err
-		}
-	}
-	ahead, err := Ahead(wt, l.BaseBranch)
-	if err != nil {
-		return Delivery{}, err
-	}
-	if ahead == 0 {
-		return Delivery{Reject: fmt.Sprintf("branch %s has no commits beyond origin/%s; commit your change, "+
-			"or if the task needs none, report complete with no_change and say why", l.Branch, l.BaseBranch)}, nil
-	}
-	head, err := Head(wt)
-	if err != nil {
-		return Delivery{}, err
-	}
 	if mode == DeliverLocal {
 		return Delivery{Head: head, Where: Ready(l)}, nil
 	}
@@ -132,6 +110,37 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge, summary stri
 		return Delivery{}, fmt.Errorf("PR %s head is %s, worktree HEAD is %s", pr.URL, pr.HeadRefOid, head)
 	}
 	return Delivery{PRURL: pr.URL, Head: head, Where: pr.URL}, nil
+}
+
+// Precheck checks that a lane's worktree is ready to verify and deliver:
+// nothing uncommitted, and commits beyond origin/<base>. It returns the HEAD
+// commit, or in reject what the worker must fix.
+func Precheck(l *store.Lane) (head, reject string, err error) {
+	wt := l.Worktree
+	dirty, err := Dirty(wt)
+	if err != nil {
+		return "", "", err
+	}
+	if dirty != "" {
+		return "", "the worktree has uncommitted changes; commit or remove them:\n" + dirty, nil
+	}
+	// A local lane counts commits against origin/<base> as last fetched, so it
+	// needs no network.
+	if modeOf(l) != DeliverLocal {
+		if _, err := git(wt, "fetch", "origin", l.BaseBranch); err != nil {
+			return "", "", err
+		}
+	}
+	ahead, err := Ahead(wt, l.BaseBranch)
+	if err != nil {
+		return "", "", err
+	}
+	if ahead == 0 {
+		return "", fmt.Sprintf("branch %s has no commits beyond origin/%s; commit your change, "+
+			"or if the task needs none, report complete with no_change and say why", l.Branch, l.BaseBranch), nil
+	}
+	head, err = Head(wt)
+	return head, "", err
 }
 
 // Changes describes what in worktree wt would be lost if it were removed:

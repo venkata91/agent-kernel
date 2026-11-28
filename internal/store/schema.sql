@@ -59,7 +59,19 @@ CREATE TABLE IF NOT EXISTS lanes (
   report          TEXT    NOT NULL DEFAULT '',     -- findings or no-change reason a lane ended with
   outcome_reason  TEXT    NOT NULL DEFAULT '',
   created_at      INTEGER NOT NULL,
-  updated_at      INTEGER NOT NULL
+  updated_at      INTEGER NOT NULL,
+  checks          TEXT    NOT NULL DEFAULT '',     -- the lane's own checks as a JSON array; '' uses the repo's
+  no_checks       INTEGER NOT NULL DEFAULT 0,
+  review          TEXT    NOT NULL DEFAULT '',     -- on | off | '' (the repo's setting)
+  summary         TEXT    NOT NULL DEFAULT '',     -- the worker's complete summary
+  verify_step     TEXT    NOT NULL DEFAULT '',     -- '' | checks | review: what verification waits on
+  verify_round    INTEGER NOT NULL DEFAULT 0,
+  checked_head    TEXT    NOT NULL DEFAULT '',
+  reviewed_head   TEXT    NOT NULL DEFAULT '',
+  review_lane     TEXT    NOT NULL DEFAULT '',     -- the current round's review lane
+  review_of       TEXT    NOT NULL DEFAULT '',     -- a review lane's: the lane it reviews
+  start_at        TEXT    NOT NULL DEFAULT '',     -- a review lane's: the commit its worktree starts at
+  verdict         TEXT    NOT NULL DEFAULT ''      -- a review lane's: approve | changes
 );
 
 CREATE TABLE IF NOT EXISTS runs (
@@ -126,7 +138,8 @@ CREATE TABLE IF NOT EXISTS leader (
   boot_id     TEXT    NOT NULL,
   host        TEXT    NOT NULL,
   acquired_at INTEGER NOT NULL,
-  kinds_epoch INTEGER NOT NULL DEFAULT 0   -- = epoch: the leader runs lane kinds and delivery modes
+  kinds_epoch INTEGER NOT NULL DEFAULT 0,  -- = epoch: the leader runs lane kinds and delivery modes
+  verify_epoch INTEGER NOT NULL DEFAULT 0  -- = epoch: the leader runs checks, reviews and no-mistakes delivery
 );
 
 CREATE TABLE IF NOT EXISTS audit (

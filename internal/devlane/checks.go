@@ -93,15 +93,6 @@ func SaveRepoConfig(home, repo string, c RepoConfig) error {
 	return os.Rename(tmp.Name(), RepoConfigPath(home))
 }
 
-// TopLevel returns the top of the git checkout at path.
-func TopLevel(path string) (string, error) {
-	top, err := git(path, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return "", fmt.Errorf("%s is not a git checkout", path)
-	}
-	return top, nil
-}
-
 // LaneChecks are a lane's own check settings, which win over the repo's.
 type LaneChecks struct {
 	Checks   []string
@@ -341,6 +332,34 @@ func RunChecks(ctx context.Context, dir string, cmds []string, logPath string, t
 	}
 	res.Passed = true
 	return res, nil
+}
+
+// RunLaneChecks runs cmds as RunChecks does in worktree wt, clean at commit
+// head, then puts wt back at head with nothing uncommitted: what the checks
+// wrote (build output, caches the repo does not ignore) must not block or
+// reach the delivery. The worker has exited, so nothing else writes there.
+func RunLaneChecks(ctx context.Context, wt, head string, cmds []string, logPath string, timeout time.Duration) (CheckResult, error) {
+	res, err := RunChecks(ctx, wt, cmds, logPath, timeout)
+	left, derr := Dirty(wt)
+	cur, herr := Head(wt)
+	if derr != nil || herr != nil || (left == "" && cur == head) {
+		return res, errors.Join(err, derr, herr)
+	}
+	if _, rerr := git(wt, "reset", "--hard", head); rerr != nil {
+		return res, errors.Join(err, rerr)
+	}
+	if _, rerr := git(wt, "clean", "-fd"); rerr != nil {
+		return res, errors.Join(err, rerr)
+	}
+	if f, ferr := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0); ferr == nil {
+		what := "these changes"
+		if cur != head {
+			what = "HEAD at " + cur + " and these changes"
+		}
+		fmt.Fprintf(f, "\n[the checks left %s; the kernel reset the worktree to %s:\n%s]\n", what, head, left)
+		f.Close()
+	}
+	return res, err
 }
 
 // tailBuffer keeps the last max bytes written to it.

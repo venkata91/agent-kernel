@@ -216,7 +216,7 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 }
 
 // stalled reports whether a lane cannot move until a dead event it waits on
-// is redriven: its delivery, the exit of its current run, the launch check of
+// is redriven: its delivery or checks result, the exit of its current run, the launch check of
 // a run with no hook yet, or the idle check of a worker that is still idle.
 // The dead item covers it. Any other dead event leaves the lane working.
 func stalled(v *LaneView) bool {
@@ -225,7 +225,7 @@ func stalled(v *LaneView) bool {
 			continue
 		}
 		switch {
-		case e.Type == "kernel.deliver" && lane.State(v.State) == lane.Verifying,
+		case (e.Type == "kernel.deliver" || e.Type == "kernel.checked") && lane.State(v.State) == lane.Verifying,
 			e.Type == "kernel.run_exited" && lane.State(v.State) == lane.Running,
 			e.Type == "timer.launch_grace" && lane.State(v.State) == lane.Running && v.Run != nil && v.Run.LastHookAt == 0,
 			e.Type == "timer.idle_check" && lane.State(v.State) == lane.Running && idleCheckFor(&e, v.Run):

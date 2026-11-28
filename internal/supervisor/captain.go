@@ -215,6 +215,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		})}, nil
 
 	case CmdPause, CmdCancel:
+		sv.stopChecks(l.ID)
 		r, err := sv.exitCurrent(l)
 		if err != nil {
 			return outcome{}, err
@@ -233,6 +234,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 				}
 			}
 			if kind == CmdCancel {
+				l.VerifyStep = ""
 				return store.CloseDecisions(tx, sv.now(), l.ID, "")
 			}
 			return nil
@@ -241,6 +243,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 	case CmdRetry:
 		return outcome{"lane requeued", move("", func(*sql.Tx) error {
 			l.Relaunches, l.VerifyAttempts, l.NotBefore, l.Feedback, l.OutcomeReason = 0, 0, 0, "", ""
+			l.VerifyStep = ""
 			return nil
 		})}, nil
 

@@ -112,6 +112,19 @@ var added = []struct{ table, column, def string }{
 	{"lanes", "delivery", "TEXT NOT NULL DEFAULT 'pr'"},
 	{"lanes", "report", "TEXT NOT NULL DEFAULT ''"},
 	{"leader", "kinds_epoch", "INTEGER NOT NULL DEFAULT 0"},
+	{"lanes", "checks", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "no_checks", "INTEGER NOT NULL DEFAULT 0"},
+	{"lanes", "review", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "summary", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "verify_step", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "verify_round", "INTEGER NOT NULL DEFAULT 0"},
+	{"lanes", "checked_head", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "reviewed_head", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "review_lane", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "review_of", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "start_at", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "verdict", "TEXT NOT NULL DEFAULT ''"},
+	{"leader", "verify_epoch", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 func (s *Store) addColumns() error {
@@ -128,7 +141,10 @@ func (s *Store) addColumns() error {
 				}
 			}
 		}
-		_, err := tx.Exec(kindsGuard)
+		if _, err := tx.Exec(kindsGuard); err != nil {
+			return err
+		}
+		_, err := tx.Exec(verifyGuard)
 		return err
 	})
 }
@@ -146,6 +162,21 @@ const kindsGuard = `CREATE TRIGGER IF NOT EXISTS leader_kinds BEFORE INSERT ON l
 				OR COALESCE(json_extract(payload, '$.delivery'), '') NOT IN ('', 'pr'))))
 	BEGIN SELECT RAISE(ABORT, 'this ak is older than the lanes in ak.db: some are report lanes or deliver by push or local, '
 		|| 'and it may run them as dev lanes that open a PR; supervise with a newer ak'); END`
+
+// verifyGuard is kindsGuard for verification: an ak older than verify_epoch
+// would deliver a lane waiting on checks or a review without them, run a
+// review lane as a dev lane that opens a PR, or open a PR for a no-mistakes
+// lane.
+const verifyGuard = `CREATE TRIGGER IF NOT EXISTS leader_verify BEFORE INSERT ON leader
+	WHEN NEW.verify_epoch != NEW.epoch AND (
+		EXISTS (SELECT 1 FROM lanes WHERE state NOT IN ('done', 'closed')
+			AND (pack = 'review' OR verify_step != '' OR delivery = 'no-mistakes'))
+		OR EXISTS (SELECT 1 FROM events WHERE status IN ('pending', 'claimed') AND (type IN ('kernel.checked', 'kernel.reviewed',
+			'captain.set_checks') OR (type = 'captain.submit' AND (json_extract(payload, '$.checks') IS NOT NULL
+				OR json_extract(payload, '$.no_checks') IS NOT NULL OR json_extract(payload, '$.review') IS NOT NULL
+				OR json_extract(payload, '$.delivery') = 'no-mistakes')))))
+	BEGIN SELECT RAISE(ABORT, 'this ak is older than the lanes in ak.db: some wait on checks or a review, or deliver '
+		|| 'through no-mistakes, and it would skip them or open a PR; supervise with a newer ak'); END`
 
 func (s *Store) Close() error { return s.DB.Close() }
 

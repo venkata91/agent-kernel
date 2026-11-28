@@ -1,0 +1,280 @@
+package supervisor
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+
+	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/lane"
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+// Verification steps a verifying lane waits on; see store.Lane.VerifyStep.
+const (
+	StepChecks = "checks"
+	StepReview = "review"
+)
+
+// plan is what verification runs for l: the lane's settings over the repo's
+// (in AK_HOME), else what the worktree shows.
+func (sv *Supervisor) plan(l *store.Lane) (devlane.Plan, error) {
+	rc, err := devlane.LoadRepoConfig(sv.cfg.Home, l.Repo)
+	if err != nil {
+		return devlane.Plan{}, err
+	}
+	return devlane.Resolve(rc, devlane.LaneChecks{Checks: l.Checks, NoChecks: l.NoChecks, Review: l.Review}, l.Worktree), nil
+}
+
+// advance takes a verifying lane whose worker reported complete one step on:
+// the worktree's own checks, then the repo's checks, then delivery. A step
+// that starts saves the lane and returns; its result comes back as an event
+// that queues the next kernel.deliver.
+func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (outcome, error) {
+	head, rej, err := devlane.Precheck(l)
+	if err != nil {
+		return outcome{}, err
+	}
+	if rej != "" {
+		return sv.verifyReject(ev, l, rej, rej)
+	}
+	p, err := sv.plan(l)
+	if err != nil {
+		return outcome{}, err
+	}
+	if len(p.Checks) > 0 && l.CheckedHead != head {
+		return outcome{"running checks: " + p.Describe(), func(tx *sql.Tx) error {
+			l.VerifyStep = StepChecks
+			l.VerifyRound++
+			if err := store.SaveLane(tx, l, sv.now()); err != nil {
+				return err
+			}
+			return sv.audit(tx, l, ev.RunID, ev.ID, "checks_started", p.Describe())
+		}}, nil
+	}
+	d, err := devlane.Deliver(sv.S, sv.now(), l, sv.cfg.Forge, summary)
+	if err != nil {
+		return outcome{}, err
+	}
+	if d.Reject != "" {
+		return sv.verifyReject(ev, l, d.Reject, d.Reject)
+	}
+	return outcome{"delivered " + d.Where, func(tx *sql.Tx) error {
+		if len(p.Checks) == 0 {
+			if err := sv.audit(tx, l, ev.RunID, ev.ID, "checks_skipped", p.Describe()); err != nil {
+				return err
+			}
+		}
+		l.PRURL, l.Feedback, l.VerifyStep = d.PRURL, "", ""
+		return sv.move(tx, l, lane.VerifyPass, lane.Kernel, ev.ID, ev.RunID, d.Where+" at "+d.Head)
+	}}, nil
+}
+
+// verifyReject returns a verifying lane to its worker with feedback, or past
+// the bound fails it, keeping the feedback as the evidence. reason is the
+// one-line cause for the audit trail and the failed lane.
+func (sv *Supervisor) verifyReject(ev *store.Event, l *store.Lane, feedback, reason string) (outcome, error) {
+	l.VerifyStep = ""
+	if l.VerifyAttempts < sv.cfg.MaxVerifyRejects {
+		return outcome{"returned to the worker: " + reason, func(tx *sql.Tx) error {
+			l.VerifyAttempts++
+			l.Feedback = feedback
+			return sv.move(tx, l, lane.VerifyReject, lane.Kernel, ev.ID, ev.RunID, reason)
+		}}, nil
+	}
+	return outcome{"failed verification: " + reason, func(tx *sql.Tx) error {
+		l.OutcomeReason, l.Feedback = "failed verification: "+reason, feedback
+		return sv.move(tx, l, lane.VerifyRejectFinal, lane.Kernel, ev.ID, ev.RunID, reason)
+	}}, nil
+}
+
+// queueDeliver queues the next kernel.deliver for l's current run after a
+// verification step. Each round has its own, so an earlier round's never
+// stands in for it.
+func (sv *Supervisor) queueDeliver(tx *sql.Tx, l *store.Lane) error {
+	_, _, err := store.InsertEvent(tx, sv.now(), store.NewEvent{Source: "kernel", Type: "kernel.deliver", LaneID: l.ID,
+		RunID: l.CurrentRunID, DedupKey: fmt.Sprintf("deliver:%s:%d:r%d", l.ID, l.CurrentRunID, l.VerifyRound),
+		Payload: deliverPayload{Summary: l.Summary}})
+	return err
+}
+
+// checkedPayload is how a lane's checks went.
+type checkedPayload struct {
+	Round  int                 `json:"round"`
+	Head   string              `json:"head"`
+	Result devlane.CheckResult `json:"result"`
+	Error  string              `json:"error,omitempty"` // the checks could not run at all
+}
+
+func (sv *Supervisor) checked(ev *store.Event) (outcome, error) {
+	l, err := store.GetLane(sv.S.DB, ev.LaneID)
+	if err != nil {
+		return outcome{}, err
+	}
+	var p checkedPayload
+	if err := json.Unmarshal(ev.Payload, &p); err != nil {
+		return outcome{}, reject("bad payload: %v", err)
+	}
+	if l.State != string(lane.Verifying) || l.VerifyStep != StepChecks || l.VerifyRound != p.Round || ev.RunID != l.CurrentRunID {
+		return outcome{}, reject("stale: checks of round %d; the lane is %s, step %q, round %d", p.Round, l.State,
+			l.VerifyStep, l.VerifyRound)
+	}
+	if p.Error != "" {
+		// Not the worker's to fix: fail the lane at once, for the captain to
+		// fix the cause and retry.
+		return outcome{"checks could not run: " + p.Error, func(tx *sql.Tx) error {
+			l.VerifyStep = ""
+			l.OutcomeReason = "checks could not run: " + p.Error
+			return sv.move(tx, l, lane.VerifyRejectFinal, lane.Kernel, ev.ID, ev.RunID, l.OutcomeReason)
+		}}, nil
+	}
+	if !p.Result.Passed {
+		return sv.verifyReject(ev, l, p.Result.Feedback(), p.Result.Summary())
+	}
+	return outcome{p.Result.Summary(), func(tx *sql.Tx) error {
+		l.CheckedHead, l.VerifyStep = p.Head, ""
+		if err := store.SaveLane(tx, l, sv.now()); err != nil {
+			return err
+		}
+		if err := sv.audit(tx, l, ev.RunID, ev.ID, "checks_passed", p.Result.Summary()); err != nil {
+			return err
+		}
+		return sv.queueDeliver(tx, l)
+	}}, nil
+}
+
+// checkJob is a lane's checks running in the background. It stays in
+// sv.checks after it ends, until its lane moves on, so a result the tick has
+// not handled yet does not start the same checks again.
+type checkJob struct {
+	round  int
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (j *checkJob) ended() bool {
+	select {
+	case <-j.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// startChecks starts the checks of each verifying lane that waits on them and
+// has none for its round: just asked for, or left by a supervisor that
+// stopped. They run off the tick, which must not wait minutes for a test
+// suite. Checks of a lane that moved on are stopped, and the lane's next ones
+// wait for them to end.
+func (sv *Supervisor) startChecks() error {
+	lanes, err := store.ListLanes(sv.S.DB, string(lane.Verifying))
+	if err != nil {
+		return err
+	}
+	want := map[string]*store.Lane{}
+	for i := range lanes {
+		if lanes[i].VerifyStep == StepChecks {
+			want[lanes[i].ID] = &lanes[i]
+		}
+	}
+	sv.checksMu.Lock()
+	defer sv.checksMu.Unlock()
+	for id, job := range sv.checks {
+		if l := want[id]; l != nil && l.VerifyRound == job.round {
+			continue
+		}
+		job.cancel()
+		if job.ended() {
+			delete(sv.checks, id)
+		}
+	}
+	for id, l := range want {
+		if sv.checks[id] != nil {
+			continue
+		}
+		r, err := store.GetRun(sv.S.DB, l.CurrentRunID)
+		if err != nil {
+			return err
+		}
+		sv.runChecks(l, filepath.Join(sv.runDir(l.ID, r.Incarnation), devlane.CheckLog))
+	}
+	return nil
+}
+
+// runChecks starts l's checks; sv.checksMu is held.
+func (sv *Supervisor) runChecks(l *store.Lane, logPath string) {
+	p, perr := sv.plan(l)
+	head, herr := devlane.Head(l.Worktree)
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &checkJob{round: l.VerifyRound, cancel: cancel, done: make(chan struct{})}
+	sv.checks[l.ID] = job
+	sv.logf("lane %s: running checks: %s", l.ID, p.Describe())
+	go func() {
+		defer close(job.done)
+		defer cancel()
+		out := checkedPayload{Round: l.VerifyRound, Head: head}
+		var err error
+		switch {
+		case perr != nil:
+			err = perr
+		case herr != nil:
+			err = herr
+		default:
+			out.Result, err = devlane.RunLaneChecks(ctx, l.Worktree, head, p.Checks, logPath, p.Timeout)
+		}
+		if ctx.Err() != nil {
+			return // stopped: the lane moved on, or the supervisor is closing
+		}
+		if err != nil {
+			out.Error = err.Error()
+		}
+		if _, _, err := store.InsertEvent(sv.S.DB, sv.now(), store.NewEvent{Source: "kernel", Type: "kernel.checked",
+			LaneID: l.ID, RunID: l.CurrentRunID, DedupKey: fmt.Sprintf("checked:%s:%d", l.ID, l.VerifyRound),
+			Payload: out}); err != nil {
+			sv.logf("lane %s: checks result lost, so they run again: %v", l.ID, err)
+			sv.checksMu.Lock()
+			if sv.checks[l.ID] == job {
+				delete(sv.checks, l.ID)
+			}
+			sv.checksMu.Unlock()
+		}
+	}()
+}
+
+// stopChecks stops lane id's checks, if any run, and waits for them to end,
+// so nothing writes in the worktree after.
+func (sv *Supervisor) stopChecks(id string) {
+	sv.checksMu.Lock()
+	job := sv.checks[id]
+	delete(sv.checks, id)
+	sv.checksMu.Unlock()
+	if job != nil {
+		job.cancel()
+		<-job.done
+	}
+}
+
+func (sv *Supervisor) stopAllChecks() {
+	sv.checksMu.Lock()
+	ids := make([]string, 0, len(sv.checks))
+	for id := range sv.checks {
+		ids = append(ids, id)
+	}
+	sv.checksMu.Unlock()
+	for _, id := range ids {
+		sv.stopChecks(id)
+	}
+}
+
+// VerifyActivity says what a verifying lane waits on.
+func VerifyActivity(l *store.Lane) string {
+	switch l.VerifyStep {
+	case StepChecks:
+		return "running checks"
+	case StepReview:
+		return "in review by lane " + l.ReviewLane
+	}
+	return "delivering"
+}

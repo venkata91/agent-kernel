@@ -104,6 +104,7 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 				l.Report, l.Feedback = d.Note, ""
 				break
 			}
+			l.Summary = d.Note
 			if _, _, err := store.InsertEvent(tx, sv.now(), store.NewEvent{Source: "kernel", Type: "kernel.deliver",
 				LaneID: l.ID, RunID: r.ID, DedupKey: fmt.Sprintf("deliver:%s:%d", l.ID, r.ID),
 				Payload: deliverPayload{NoChange: d.NoChange, Summary: d.Note}}); err != nil {

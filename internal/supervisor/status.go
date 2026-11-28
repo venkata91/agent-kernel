@@ -40,6 +40,9 @@ func Status(s *store.Store, now, busyStale int64) ([]LaneView, error) {
 			}
 			v.Activity = Activity(v.Run, now, busyStale)
 		}
+		if l.State == string(lane.Verifying) {
+			v.Activity = VerifyActivity(&l)
+		}
 		if v.Questions, err = store.Decisions(s.DB, l.ID, true); err != nil {
 			return nil, err
 		}

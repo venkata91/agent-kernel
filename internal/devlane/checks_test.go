@@ -194,3 +194,31 @@ func TestTailBuffer(t *testing.T) {
 }
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// What the checks change, even a commit, is undone; ignored files stay.
+func TestRunLaneChecksRestores(t *testing.T) {
+	f := newFixture(t)
+	wt := f.worktree(t, "c")
+	commit(t, wt, ".gitignore", "cache/\n")
+	head := commit(t, wt, "a.txt", "a\n")
+	log := filepath.Join(t.TempDir(), CheckLog)
+	res, err := RunLaneChecks(context.Background(), wt, head, []string{
+		"mkdir -p cache && touch cache/x out.txt && echo changed > a.txt",
+		"git -c user.name=x -c user.email=x@x add -A && git -c user.name=x -c user.email=x@x commit -qm sneaky",
+	}, log, time.Minute)
+	if err != nil || !res.Passed {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if got, _ := Head(wt); got != head {
+		t.Fatalf("HEAD %s, want %s", got, head)
+	}
+	if d, _ := Dirty(wt); d != "" {
+		t.Fatalf("dirty: %s", d)
+	}
+	if !exists(filepath.Join(wt, "cache", "x")) {
+		t.Fatal("removed an ignored file")
+	}
+	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "the kernel reset the worktree to "+head) {
+		t.Fatalf("log:\n%s", b)
+	}
+}

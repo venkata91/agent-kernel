@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
@@ -103,6 +104,9 @@ type Supervisor struct {
 	epoch  int64
 	owner  string
 	notify *notifier
+
+	checksMu sync.Mutex
+	checks   map[string]*checkJob // by lane id
 }
 
 // ErrNotLeader means this process lost the leader lock or a newer supervisor
@@ -149,7 +153,8 @@ func Open(cfg Config) (*Supervisor, error) {
 		lk.Release()
 		return nil, err
 	}
-	sv := &Supervisor{cfg: cfg, S: s, lock: lk, epoch: epoch, owner: claimOwner(o.PID, epoch, o.PIDStart)}
+	sv := &Supervisor{cfg: cfg, S: s, lock: lk, epoch: epoch, owner: claimOwner(o.PID, epoch, o.PIDStart),
+		checks: map[string]*checkJob{}}
 	sv.logf("leader epoch %d (pid %d)", epoch, o.PID)
 	// A database from before attention was recorded has open items that are
 	// not news; record them unannounced rather than notify each at once. This
@@ -252,6 +257,7 @@ func (sv *Supervisor) releaseClaims() error {
 // Close releases the lock and leaves sessions running, as a crash would.
 // The next supervisor adopts them.
 func (sv *Supervisor) Close() {
+	sv.stopAllChecks()
 	if sv.notify != nil {
 		sv.notify.stop()
 	}
@@ -296,9 +302,9 @@ func (sv *Supervisor) Run(ctx context.Context, interval time.Duration) error {
 	}
 }
 
-// Tick does one pass: fire due timers, handle pending events in order, check
-// live runs, launch queued lanes into free slots, then record what now needs
-// the captain.
+// Tick does one pass: fire due timers, handle pending events in order, start
+// checks that verification waits on, check live runs, launch queued lanes
+// into free slots, then record what now needs the captain.
 func (sv *Supervisor) Tick() error {
 	if err := sv.checkLeader(); err != nil {
 		return err
@@ -307,6 +313,9 @@ func (sv *Supervisor) Tick() error {
 		return err
 	}
 	if err := sv.drain(200); err != nil {
+		return err
+	}
+	if err := sv.startChecks(); err != nil {
 		return err
 	}
 	if err := sv.poll(); err != nil {

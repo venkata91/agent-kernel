@@ -300,6 +300,9 @@ func (c *Service) view(l *store.Lane) (supervisor.LaneView, error) {
 			v.Activity = supervisor.Activity(v.Run, c.now(), supervisor.DefaultBusyStale)
 		}
 	}
+	if l.State == string(lane.Verifying) {
+		v.Activity = supervisor.VerifyActivity(l)
+	}
 	ms, err := store.Messages(c.S.DB, l.ID, false)
 	if err != nil {
 		return v, err
