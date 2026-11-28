@@ -189,6 +189,9 @@ func TestAttentionUnreadMessage(t *testing.T) {
 	e.send(CmdSteer, r.Spec.LaneID, Command{Text: "stop and rebase"})
 	for i := 0; i < 4; i++ {
 		e.tick()
+		if all, _, _ := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale); i < 3 && len(all) != 0 {
+			t.Fatalf("listed after %d doorbell(s): %s", i+1, kinds(all))
+		}
 		e.clk.Add(120)
 		e.tick()
 	}
@@ -246,5 +249,67 @@ func TestAttentionDeadDelivery(t *testing.T) {
 	views, _ := Status(e.sv.S, e.clk.Now(), DefaultBusyStale)
 	if len(views) != 1 || len(views[0].Dead) != 1 || views[0].Dead[0].ID != n.Event {
 		t.Fatalf("status %+v", views)
+	}
+}
+
+// A message the worker never read before its lane finished is shown, not lost,
+// and nothing more can be sent to the done lane.
+func TestAttentionUnreadWhenLaneFinishes(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submitReport("Why?")
+	e.tick()
+	r := e.launches(1)
+	e.hook(r, adapter.HookBusy)
+	_, cur := e.fresh(0)
+	e.send(CmdSteer, id, Command{Text: "also check X"})
+	e.tick()
+	if items, _ := e.fresh(cur); len(items) != 0 {
+		t.Fatalf("listed before the lane ended: %s", kinds(items))
+	}
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "the findings"})
+	e.tick()
+	e.want(id, "done")
+	items, _ := e.fresh(cur)
+	if got := kinds(items); got != "report:findings: the findings,unread:the lane finished before the worker read message 1: also check X" {
+		t.Fatalf("items: %s", got)
+	}
+	if res := e.send(CmdSteer, id, Command{Text: "y"}); !strings.Contains(res, "no worker will run on it again") {
+		t.Fatalf("steer a done lane: %q", res)
+	}
+}
+
+// A message a relaunched run also ignores is news again.
+func TestAttentionUnreadAgainAfterRelaunch(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	e.hook(r1, adapter.HookBusy)
+	e.send(CmdSteer, id, Command{Text: "rebase"})
+	ignore := func() {
+		for i := 0; i < 5; i++ {
+			e.tick()
+			e.clk.Add(120)
+			e.tick()
+		}
+	}
+	ignore()
+	items, cur := e.fresh(0)
+	if len(items) != 1 || items[0].Kind != AttnUnread {
+		t.Fatalf("first give-up: %s", kinds(items))
+	}
+	crash(t, r1)
+	e.tick()
+	e.tick()
+	e.clk.Add(30)
+	e.tick()
+	r2 := e.launches(2)
+	e.hook(r2, adapter.HookBusy)
+	if items, _ := e.fresh(cur); len(items) != 0 {
+		t.Fatalf("listed while the new run has the message: %s", kinds(items))
+	}
+	ignore()
+	if items, _ := e.fresh(cur); len(items) != 1 || items[0].Kind != AttnUnread {
+		t.Fatalf("second give-up: %s", kinds(items))
 	}
 }

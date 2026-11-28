@@ -301,6 +301,15 @@ func writeQuestion(b *strings.Builder, q store.Decision) {
 
 // guidance says what the captain can do about a lane now.
 func (c *Service) guidance(v supervisor.LaneView) string {
+	g := c.nextStep(v)
+	if len(v.Unread) > 0 && lane.State(v.State) == lane.Done {
+		g = "the lane finished before the worker read your message, so the work does not include it; " +
+			"submit a follow-up task if it still matters. " + g
+	}
+	return g
+}
+
+func (c *Service) nextStep(v supervisor.LaneView) string {
 	if len(v.Dead) > 0 {
 		e := &v.Dead[0]
 		return fmt.Sprintf("%s. Fix the cause, then redrive_event %d.", supervisor.DeadText(e), e.ID)
@@ -566,7 +575,7 @@ func (c *Service) Show(laneID string) (string, error) {
 		return "", err
 	}
 	for _, m := range ms {
-		fmt.Fprintf(&b, "\nmessage %d (%s): %s\n", m.Seq, messageState(&m), clip(m.Text, 400))
+		fmt.Fprintf(&b, "\nmessage %d (%s): %s\n", m.Seq, messageState(l, &m), clip(m.Text, 400))
 	}
 	audit, err := store.AuditLog(c.S.DB, l.ID, 15)
 	if err != nil {
@@ -595,11 +604,7 @@ func (c *Service) Show(laneID string) (string, error) {
 	if v.Dead, err = store.ListEvents(c.S.DB, "dead", l.ID, 5); err != nil {
 		return "", err
 	}
-	for _, m := range ms {
-		if m.State() == "unacked" {
-			v.Unread = append(v.Unread, m)
-		}
-	}
+	v.Unread = supervisor.Unread(l, ms)
 	if live != nil {
 		v.Activity = supervisor.Activity(live, c.now(), supervisor.DefaultBusyStale)
 	}
@@ -610,7 +615,10 @@ func (c *Service) Show(laneID string) (string, error) {
 }
 
 // messageState says how far a steer message got.
-func messageState(m *store.Message) string {
+func messageState(l *store.Lane, m *store.Message) string {
+	if m.AckedAt == 0 && lane.State(l.State) == lane.Done {
+		return "NOT read; the lane finished first"
+	}
 	switch m.State() {
 	case "pending":
 		return "waiting for the next run"

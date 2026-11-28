@@ -75,6 +75,9 @@ func (it AttentionItem) Note() Note {
 	case AttnUnread:
 		m := v.Unread[len(v.Unread)-1]
 		n.Text = fmt.Sprintf("the worker has not read message %d: %s", m.Seq, m.Text)
+		if lane.State(v.State) == lane.Done {
+			n.Text = fmt.Sprintf("the lane finished before the worker read message %d: %s", m.Seq, m.Text)
+		}
 	case AttnSilent:
 		n.Text = v.Activity
 	case AttnStale:
@@ -141,8 +144,10 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 				kind = AttnSilent
 			}
 		}
-		if kind == "" && len(v.Unread) > 0 {
-			kind = AttnUnread
+		// A done lane's unread message gets its own item beside the review.
+		unread := len(v.Unread) > 0
+		if kind == "" && unread {
+			kind, unread = AttnUnread, false
 		}
 		if kind == "" {
 			// The dead event's own item covers the lane; it is not busy.
@@ -159,7 +164,7 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 		case kind == AttnQuestion && len(v.Questions) > 0:
 			key = fmt.Sprintf("question:%d", v.Questions[0].ID)
 		case kind == AttnUnread:
-			key = fmt.Sprintf("unread:%d", v.Unread[len(v.Unread)-1].ID)
+			key = unreadKey(v)
 		case kind == AttnSilent:
 			key = fmt.Sprintf("silent:%d:%d", v.Run.ID, v.Run.LastActivityAt)
 		default:
@@ -170,6 +175,9 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 			key = fmt.Sprintf("%s:%s:%d", kind, v.ID, move)
 		}
 		items = append(items, AttentionItem{Key: key, Kind: kind, Lane: v})
+		if unread {
+			items = append(items, AttentionItem{Key: unreadKey(v), Kind: AttnUnread, Lane: v})
+		}
 	}
 	dead, err := store.ListEvents(s.DB, "dead", "", 20)
 	if err != nil {
@@ -185,6 +193,13 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 			Lane: byID[e.LaneID]})
 	}
 	return items, busy, nil
+}
+
+// unreadKey names the newest unread message and when the doorbell gave up on
+// it, so a message a relaunched run also ignores is news again.
+func unreadKey(v *LaneView) string {
+	m := v.Unread[len(v.Unread)-1]
+	return fmt.Sprintf("unread:%d:%d", m.ID, m.GaveUpAt)
 }
 
 // NewAttention returns the open items recorded after cursor, oldest first,

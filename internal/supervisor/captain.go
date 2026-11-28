@@ -254,8 +254,11 @@ func (sv *Supervisor) steer(ev *store.Event, l *store.Lane, text string) (outcom
 	}
 	m := &store.Message{LaneID: l.ID, Text: text, CreatedAt: sv.now()}
 	result := "message queued; the worker gets it when the lane next runs"
-	if l.State == string(lane.Running) {
+	switch lane.State(l.State) {
+	case lane.Running:
 		result = "message queued; the running worker is told to read it"
+	case lane.Verifying:
+		result = "message queued; the worker finished, so it gets it only if verification sends the lane back"
 	}
 	return outcome{result, func(tx *sql.Tx) error {
 		if err := store.InsertMessage(tx, m); err != nil {

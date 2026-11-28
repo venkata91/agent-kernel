@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
@@ -15,7 +16,7 @@ type LaneView struct {
 	Run       *store.Run // the current run, if any
 	Activity  string     // derived from hooks and declared waits
 	Questions []store.Decision
-	Unread    []store.Message // captain messages the doorbell gave up on
+	Unread    []store.Message // captain messages no worker will read; see Unread
 	Dead      []store.Event   // the lane's events the supervisor gave up on, newest first
 }
 
@@ -46,17 +47,25 @@ func Status(s *store.Store, now, busyStale int64) ([]LaneView, error) {
 		if err != nil {
 			return nil, err
 		}
-		for _, m := range ms {
-			if m.GaveUpAt > 0 {
-				v.Unread = append(v.Unread, m)
-			}
-		}
+		v.Unread = Unread(&l, ms)
 		if v.Dead, err = store.ListEvents(s.DB, "dead", l.ID, 5); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// Unread picks the lane's captain messages that no worker will read: the
+// doorbell gave up on them, or the lane finished first.
+func Unread(l *store.Lane, ms []store.Message) []store.Message {
+	var out []store.Message
+	for _, m := range ms {
+		if m.AckedAt == 0 && (m.GaveUpAt > 0 || l.State == string(lane.Done)) {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // Activity describes what a run is doing. A worker busy for longer than
