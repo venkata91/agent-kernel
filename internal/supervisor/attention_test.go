@@ -674,16 +674,17 @@ func TestNotifyTimeoutKillsGroup(t *testing.T) {
 // nothing would then kill a command at its timeout.
 func TestNotifyStopKillsRunning(t *testing.T) {
 	pids := filepath.Join(t.TempDir(), "pids")
-	// The first command ends in time; the second starts during stop's wait,
-	// so only stop, not its own timeout, can end it in time.
-	n := startNotifier("echo $$ >> "+pids+`; if [ "$(wc -l < `+pids+`)" -eq 1 ]; then sleep 0.1; else sleep 30; fi`,
+	// The first command ends in time; the second starts about 1s in, during
+	// stop's 2s wait, so its own timeout (about 3s in) is past the limit: only
+	// stop can end it in time.
+	n := startNotifier("echo $$ >> "+pids+`; if [ "$(wc -l < `+pids+`)" -eq 1 ]; then sleep 1; else sleep 30; fi`,
 		2*time.Second, log.New(io.Discard, "", 0).Printf)
 	for i := int64(1); i <= 4; i++ {
 		n.send(Note{ID: i})
 	}
 	start := time.Now()
 	n.stop()
-	if d := time.Since(start); d > 3*time.Second {
+	if d := time.Since(start); d > 2600*time.Millisecond {
 		t.Fatalf("stop took %v", d)
 	}
 	select {
