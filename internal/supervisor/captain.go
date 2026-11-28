@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -203,6 +205,22 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		})}, nil
 
 	case CmdCleanup:
+		if _, err := os.Stat(l.Worktree); l.WorktreeState == "present" && errors.Is(err, fs.ErrNotExist) {
+			// A cleanup that died after removing the directory, or a removal by
+			// hand. Nothing can check a branch left behind, so keep it.
+			left, err := devlane.ForgetWorktree(l.Repo, l.Branch)
+			if err != nil {
+				return outcome{}, err
+			}
+			result := "worktree removed; lane closed"
+			if left {
+				result = fmt.Sprintf("worktree was already gone; branch %s kept; lane closed", l.Branch)
+			}
+			return outcome{result, move("", func(*sql.Tx) error {
+				l.WorktreeState = "removed"
+				return nil
+			})}, nil
+		}
 		if l.WorktreeState == "present" && l.Pack == lane.KindReport {
 			// No landed check: there is nothing to land. RemoveWorktree also
 			// deletes the branch, so anything the worker left must stop it.

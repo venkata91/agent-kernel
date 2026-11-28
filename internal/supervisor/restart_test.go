@@ -1,6 +1,8 @@
 package supervisor
 
 import (
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
@@ -19,6 +21,11 @@ func (e *env) claimAndDie(wantID int64, r interface{ Crash() }) {
 	r.Crash()
 	e.reopen()
 }
+
+// removeDir plays a cleanup that died after deleting the worktree directory.
+type removeDir string
+
+func (d removeDir) Crash() { os.RemoveAll(string(d)) }
 
 // An event the last supervisor was handling when it died runs again at once
 // on restart, ahead of the run_exited that reconcile adds for its run.
@@ -40,6 +47,31 @@ func TestRestartReplaysInFlightEvent(t *testing.T) {
 			t.Fatalf("complete event %s %q", ev.Status, ev.Result)
 		}
 		e.launches(1)
+	})
+	t.Run("cleanup", func(t *testing.T) {
+		e := newEnv(t, hooked, nil)
+		id := e.submit("x")
+		e.tick()
+		r := e.launches(1)
+		e.commit(r, "a.txt")
+		e.declare(r, worker.Declaration{Kind: worker.Complete})
+		e.tick()
+		l := e.want(id, "done")
+		evID, err := Send(e.sv.S, e.clk.Now(), CmdCleanup, id, Command{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.claimAndDie(evID, removeDir(l.Worktree))
+		e.tick()
+		if l = e.want(id, "closed"); l.WorktreeState != "removed" {
+			t.Fatalf("lane %+v", l)
+		}
+		if ev, _ := store.GetEvent(e.sv.S.DB, evID); !strings.Contains(ev.Result, "branch "+l.Branch+" kept") {
+			t.Fatalf("cleanup event %s %q", ev.Status, ev.Result)
+		}
+		if git(t, e.repo, "branch", "--list", l.Branch) == "" || strings.Contains(git(t, e.repo, "worktree", "list"), l.Worktree) {
+			t.Fatal("branch dropped, or the stale worktree entry kept")
+		}
 	})
 	t.Run("cancel", func(t *testing.T) {
 		e := newEnv(t, hooked, nil)

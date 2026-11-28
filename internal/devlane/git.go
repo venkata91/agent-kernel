@@ -119,6 +119,15 @@ func RemoveWorktree(repo, path, branch string, force bool) error {
 	return nil
 }
 
+// ForgetWorktree drops git's record of a worktree whose directory is gone
+// and reports whether its branch still exists.
+func ForgetWorktree(repo, branch string) (branchLeft bool, err error) {
+	if _, err := git(repo, "worktree", "prune"); err != nil {
+		return false, err
+	}
+	return gitOK(repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch), nil
+}
+
 // Dirty returns `git status --porcelain` output including untracked files.
 func Dirty(wt string) (string, error) {
 	return git(wt, "status", "--porcelain", "--untracked-files=all")
