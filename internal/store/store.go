@@ -57,6 +57,9 @@ func Open(path string) (*Store, error) {
 // records them without notifying, then clears it.
 const AttentionSeed = "attention_seed"
 
+// NotifyMeta is set while the leader has a notify command.
+const NotifyMeta = "notify_cmd"
+
 func (s *Store) applySchema(tx *sql.Tx) error {
 	var events, attention int
 	if err := tx.QueryRow(`SELECT COALESCE(SUM(name = 'events'), 0), COALESCE(SUM(name = 'attention'), 0)
@@ -78,6 +81,12 @@ func Meta(q Q, key string) (bool, error) {
 	var n int
 	err := q.QueryRow(`SELECT COUNT(*) FROM meta WHERE key = ?`, key).Scan(&n)
 	return n > 0, err
+}
+
+func SetMeta(q Q, key, value string) error {
+	_, err := q.Exec(`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		key, value)
+	return err
 }
 
 func ClearMeta(q Q, key string) error {

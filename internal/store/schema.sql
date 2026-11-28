@@ -178,3 +178,21 @@ CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- The captain's presence: present (the default, no row), away or quiet. The
+-- captain writes it directly; the supervisor only reads it, to hold routine
+-- notifications. One row, so it survives supervisor restarts.
+CREATE TABLE IF NOT EXISTS presence (
+  id           INTEGER PRIMARY KEY CHECK (id = 1),
+  mode         TEXT    NOT NULL,
+  since        INTEGER NOT NULL,
+  audit_mark   INTEGER NOT NULL DEFAULT 0,  -- the newest audit id when the mode was set
+  instructions TEXT    NOT NULL DEFAULT ''  -- away mode: the user's own words, verbatim
+);
+
+-- When each user last caught up, so a catch-up can say what happened since.
+CREATE TABLE IF NOT EXISTS seen (
+  user       TEXT    PRIMARY KEY,
+  at         INTEGER NOT NULL,
+  audit_mark INTEGER NOT NULL DEFAULT 0
+);
