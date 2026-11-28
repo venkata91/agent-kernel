@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
 )
@@ -198,5 +199,26 @@ func TestLoginScreen(t *testing.T) {
 	}
 	if _, ok := a.LoginScreen("> Try \"fix lint errors\"\n"); ok {
 		t.Fatal("matched a plain prompt")
+	}
+}
+
+// A launcher whose child keeps stdout open past the timeout does not hold up
+// the version or login check.
+func TestChecksBoundedWithLauncherChild(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "launcher")
+	os.WriteFile(bin, []byte("#!/bin/sh\nsleep 30 &\nsleep 30\n"), 0o755)
+	old := checkTimeout
+	checkTimeout = 300 * time.Millisecond
+	defer func() { checkTimeout = old }()
+	a := &Adapter{Bin: bin}
+	start := time.Now()
+	if _, err := a.Version(); err == nil {
+		t.Fatal("version: no error")
+	}
+	if l := a.CheckLogin(); l.State != adapter.LoginUnknown {
+		t.Fatalf("login %+v", l)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("checks took %s", d)
 	}
 }

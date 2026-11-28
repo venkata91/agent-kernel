@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -63,9 +62,9 @@ func clip(s string, n int) string {
 // supervisor's environment would be logged in. A key the API rejects still
 // counts as logged in here; the StopFailure hook catches that at run time.
 func (a *Adapter) CheckLogin() adapter.Login {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, a.bin(), "auth", "status", "--json")
+	cmd := bounded(ctx, a.bin(), "auth", "status", "--json")
 	cmd.Env = a.authEnv()
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -221,7 +220,7 @@ func (a *Adapter) ProbeLogin(timeout time.Duration) adapter.Login {
 	defer os.RemoveAll(dir)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, a.bin(), "-p", "--output-format", "json", "--strict-mcp-config",
+	cmd := bounded(ctx, a.bin(), "-p", "--output-format", "json", "--strict-mcp-config",
 		"--mcp-config", `{"mcpServers":{}}`, "--", "Reply with exactly: OK")
 	cmd.Dir, cmd.Env = dir, a.authEnv()
 	out, _ := cmd.Output()

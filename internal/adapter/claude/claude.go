@@ -81,10 +81,24 @@ func ResolveBin(bin string) (string, error) {
 	return filepath.Abs(p)
 }
 
+// checkTimeout bounds the version and login checks.
+var checkTimeout = 15 * time.Second
+
+// bounded makes a timeout kill cmd's whole process group and stop waiting for
+// output. A launcher's children (installers, a login flow) hold stdout open,
+// so killing only the direct child would leave Wait blocked on them.
+func bounded(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
+	return cmd
+}
+
 func (a *Adapter) Version() (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, a.bin(), "--version").Output()
+	out, err := bounded(ctx, a.bin(), "--version").Output()
 	if err != nil {
 		return "", fmt.Errorf("%s --version: %w", a.bin(), err)
 	}
