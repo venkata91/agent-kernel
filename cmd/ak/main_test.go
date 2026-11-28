@@ -489,7 +489,8 @@ func TestCatchUpAndModeCLI(t *testing.T) {
 		}
 	}
 	if err := json.Unmarshal([]byte(out), &b); err != nil || len(b.Open) != 1 || b.Open[0].Event != id ||
-		b.Open[0].Next != fmt.Sprintf("fix the cause, then ak redrive %d.", id) || !strings.Contains(b.SinceReason, "24 hours") {
+		b.Open[0].Next != fmt.Sprintf("fix the cause, then ak redrive %d.", id) || !strings.Contains(b.SinceReason, "24 hours") ||
+		!strings.Contains(out, `"landed": []`) {
 		t.Fatalf("catchup -json: %v\n%s", err, out)
 	}
 	out, _ = run(0, "catchup")

@@ -102,6 +102,12 @@ type Brief struct {
 	Answered     []BriefItem `json:"answered"`  // questions answered since
 }
 
+// newBrief has empty sections rather than nil, so JSON shows [] not null.
+func newBrief(user string, now int64, mode string) *Brief {
+	return &Brief{User: user, Now: now, Mode: mode, Landed: []BriefItem{}, Stopped: []BriefItem{},
+		Questions: []BriefItem{}, Open: []BriefItem{}, Running: []BriefItem{}, Answered: []BriefItem{}}
+}
+
 // Empty reports whether nothing happened, needs the user or runs.
 func (b *Brief) Empty() bool {
 	return len(b.Landed)+len(b.Stopped)+len(b.Questions)+len(b.Open)+len(b.Running)+len(b.Answered) == 0
@@ -122,7 +128,8 @@ func (c *Service) CatchUp(since string, keep bool) (*Brief, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &Brief{User: c.user(), Now: now, Mode: p.Mode, ModeSince: p.Since}
+	b := newBrief(c.user(), now, p.Mode)
+	b.ModeSince = p.Since
 	if p.Mode == store.Away {
 		b.Instructions = p.Instructions
 	}
@@ -528,7 +535,8 @@ func (c *Service) SetMode(mode, instructions string) (string, error) {
 	var out strings.Builder
 	if prev.Mode == store.Away && m != store.Away {
 		// The user is back: the brief covers the time away.
-		b := &Brief{User: c.user(), Now: now, Since: prev.Since, SinceReason: "when you went away", Mode: m}
+		b := newBrief(c.user(), now, m)
+		b.Since, b.SinceReason = prev.Since, "when you went away"
 		mark, err := store.MaxAudit(c.S.DB)
 		if err != nil {
 			return "", err
