@@ -107,24 +107,38 @@ start_build() {
   fi
 }
 
+# Each build is its own file and ak is a symlink to the newest. A running
+# supervisor resolved the symlink when it started, so its hooks and workers
+# keep the build it started with.
 build_main() {
-  local src=$1 go=$2 st=$3 tmp rc
+  local src=$1 go=$2 st=$3 out link rc
   echo $$ > "$lock/pid"
-  tmp=$bindir/ak.tmp.$$
+  out=$bindir/ak.$(date +%s).$$
+  link=$bindir/ak.link.$$
   {
     echo "building ak from $src with $go ($("$go" version 2>&1)) at $(date)"
     # A go.work above a marketplace clone would otherwise break the build.
-    (cd "$src" && CGO_ENABLED=0 GOWORK=off "$go" build -o "$tmp" ./cmd/ak)
+    (cd "$src" && CGO_ENABLED=0 GOWORK=off "$go" build -o "$out" ./cmd/ak)
   } > "$log" 2>&1
   rc=$?
-  if [ $rc -eq 0 ] && mv -f "$tmp" "$managed"; then
+  if [ $rc -eq 0 ] && ln -sf "${out##*/}" "$link" && mv -f "$link" "$managed"; then
     printf '%s\n' "$st" > "$stampf"
     echo ok > "$statusf"
+    prune
   else
-    rm -f "$tmp"
+    rm -f "$out" "$link"
     echo "failed $rc" > "$statusf"
   fi
   rm -rf "$lock"
+}
+
+# prune keeps the five newest builds.
+prune() {
+  local f
+  for f in $( (cd "$bindir" && ls -d ak.[0-9]*.[0-9]* 2>/dev/null) | sort -t. -k2,2n -k3,3n |
+    awk '{a[NR] = $0} END {for (i = 1; i <= NR - 5; i++) print a[i]}'); do
+    rm -f "$bindir/$f"
+  done
 }
 
 # resolve sets ak_bin and launched when a binary is ready, else why. It may

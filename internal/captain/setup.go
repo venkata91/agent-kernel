@@ -106,7 +106,7 @@ func (s *Setup) run(live, pr bool) []Check {
 		if how == "" {
 			how = "an older build"
 		}
-		info("ak", Pass, s.Bin+" ("+how+". A new build from the plugin's source is ready, and the next session uses it)", "")
+		info("ak", Pass, s.Bin+" ("+how+". A new build from the plugin's source is ready for the next session)", "")
 	case strings.HasPrefix(built, "failed"):
 		info("ak", Warn, fmt.Sprintf("%s: the background build of ak for the next session failed (%s), so sessions keep running this one", s.Bin, built),
 			"read "+filepath.Join(filepath.Dir(s.LaunchBuild), "build.log")+". An old Go (go.mod needs 1.26) or no network are the usual causes. "+

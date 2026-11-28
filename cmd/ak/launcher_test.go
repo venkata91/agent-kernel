@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -238,6 +239,16 @@ func (e *launchEnv) waitBuild(t *testing.T) {
 	}
 }
 
+// build is the file the plugin's ak symlink points at.
+func (e *launchEnv) build(t *testing.T) string {
+	t.Helper()
+	p, err := filepath.EvalSymlinks(filepath.Join(e.akHome, "bin", "ak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 func must(t *testing.T, s string, want ...string) {
 	t.Helper()
 	for _, w := range want {
@@ -285,6 +296,7 @@ func TestLauncher(t *testing.T) {
 		if !isErr {
 			t.Fatal("submit_task on the stub must be an error")
 		}
+
 	})
 
 	t.Run("no go", func(t *testing.T) {
@@ -312,7 +324,8 @@ func TestLauncher(t *testing.T) {
 		c.waitNote("notifications/tools/list_changed", 15*time.Second)
 		must(t, c.tools(), "submit_task", "answer_question")
 		out, _ = c.call("check_setup")
-		must(t, out, filepath.Join(e.akHome, "bin", "ak")+" (built by the plugin from "+e.src+")")
+		first := e.build(t)
+		must(t, out, first+" (built by the plugin from "+e.src+")")
 
 		// The next session runs the kept build at once.
 		c2 := e.start(t, "AK_SRC="+e.src)
@@ -332,6 +345,12 @@ func TestLauncher(t *testing.T) {
 			strings.Count(string(b), "GOWORK=off") != 2 {
 			t.Fatalf("go calls:\n%s", b)
 		}
+		// A supervisor started from the first build keeps running that file.
+		if second := e.build(t); second == first {
+			t.Fatalf("the rebuild reused %s", first)
+		} else if _, err := os.Stat(first); err != nil {
+			t.Fatalf("the rebuild removed the build a running supervisor uses: %v", err)
+		}
 
 		// A background build that fails is a warning in its own session and
 		// the next, until a retry succeeds.
@@ -344,9 +363,17 @@ func TestLauncher(t *testing.T) {
 		c5 := e.start(t, "AK_SRC="+e.src, "FAKE_GO_SLEEP=2")
 		out, _ = c5.call("check_setup")
 		must(t, out, "warn  ak", "the last rebuild from "+e.src+" failed (failed 1)", "AK_GO")
+		// Only the five newest builds are kept.
+		for i := 1; i <= 6; i++ {
+			os.WriteFile(filepath.Join(e.akHome, "bin", fmt.Sprintf("ak.1.%d", i)), nil, 0o755)
+		}
 		e.waitBuild(t)
 		out, _ = c5.call("check_setup")
-		must(t, out, "ok    ak", "(built by the plugin. A new build from the plugin's source is ready, and the next session uses it)")
+		must(t, out, "ok    ak", "(built by the plugin. A new build from the plugin's source is ready for the next session)")
+		builds, _ := filepath.Glob(filepath.Join(e.akHome, "bin", "ak.[0-9]*"))
+		if len(builds) != 5 || builds[0] != filepath.Join(e.akHome, "bin", "ak.1.5") {
+			t.Fatalf("kept %q", builds)
+		}
 
 		// Without Go a changed source can't be rebuilt, and check_setup says so.
 		os.WriteFile(filepath.Join(e.akHome, "bin", "ak.stamp"), []byte("old\n"), 0o644)
@@ -375,7 +402,7 @@ func TestLauncher(t *testing.T) {
 		must(t, out, "(found on PATH. A new build from the plugin's source is ready")
 		c2 := e.start(t, "AK_SRC="+e.src)
 		out, _ = c2.call("check_setup")
-		must(t, out, filepath.Join(e.akHome, "bin", "ak")+" (built by the plugin from "+e.src+")")
+		must(t, out, e.build(t)+" (built by the plugin from "+e.src+")")
 	})
 
 	t.Run("PATH ak without go", func(t *testing.T) {
