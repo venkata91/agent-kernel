@@ -18,11 +18,13 @@ type notifier struct {
 	timeout time.Duration
 	logf    func(string, ...any)
 	queue   chan Note
+	done    chan struct{}
 }
 
 func startNotifier(cmd string, timeout time.Duration, logf func(string, ...any)) *notifier {
-	n := &notifier{cmd: cmd, timeout: timeout, logf: logf, queue: make(chan Note, 64)}
+	n := &notifier{cmd: cmd, timeout: timeout, logf: logf, queue: make(chan Note, 64), done: make(chan struct{})}
 	go func() {
+		defer close(n.done)
 		for note := range n.queue {
 			n.run(note)
 		}
@@ -38,7 +40,17 @@ func (n *notifier) send(note Note) {
 	}
 }
 
-func (n *notifier) stop() { close(n.queue) }
+// stop lets queued notes run for up to one timeout. An item is recorded
+// before it is queued and never handed over again, so leaving at once would
+// drop it for good.
+func (n *notifier) stop() {
+	close(n.queue)
+	select {
+	case <-n.done:
+	case <-time.After(n.timeout):
+		n.logf("notify: stopped with %d attention item(s) not sent", len(n.queue))
+	}
+}
 
 func (n *notifier) run(note Note) {
 	payload, _ := json.Marshal(note)

@@ -355,3 +355,40 @@ func TestAttentionDeadEventOnLiveLane(t *testing.T) {
 		t.Fatalf("%d items, lane's dead event listed: %v", len(items), found)
 	}
 }
+
+// The first supervisor on a database with no attention rows yet records what
+// is already open without notifying it; later items notify, and ones queued
+// at shutdown still run.
+func TestNotifyFirstStartAndShutdown(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "notes")
+	e := newEnv(t, hooked, func(c *Config) { c.NotifyCmd = "sleep 0.3; cat >> " + out })
+	a := e.submit("a")
+	e.tick()
+	e.declare(e.launches(1), worker.Declaration{Kind: worker.Blocked, Note: "no creds"})
+	e.tick()
+	e.want(a, "parked/blocked")
+	waitFor(t, "the first note", func() bool { b, _ := os.ReadFile(out); return len(b) > 0 })
+	os.Remove(out)
+	if _, err := e.sv.S.DB.Exec(`DELETE FROM attention`); err != nil { // as before the table existed
+		t.Fatal(err)
+	}
+	e.reopen()
+	e.tick()
+	if items, _, _ := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale); len(items) != 1 {
+		t.Fatalf("items %s", kinds(items))
+	}
+	if n, _ := store.MaxAttention(e.sv.S.DB); n == 0 {
+		t.Fatal("open item not recorded")
+	}
+	b := e.submit("b")
+	e.tick()
+	e.declare(e.launches(2), worker.Declaration{Kind: worker.Blocked, Note: "no disk"})
+	e.tick()
+	e.want(b, "parked/blocked")
+	e.sv.Close() // must wait for the queued note
+	raw, _ := os.ReadFile(out)
+	e.open()
+	if lines := strings.Split(strings.TrimSpace(string(raw)), "\n"); len(lines) != 1 || !strings.Contains(lines[0], "no disk") {
+		t.Fatalf("notes %q", raw)
+	}
+}

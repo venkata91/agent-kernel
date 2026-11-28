@@ -152,6 +152,16 @@ func Open(cfg Config) (*Supervisor, error) {
 	if l, ok := sv.checkLogin(); ok && l.State != adapter.LoginOK {
 		sv.logf("worker login %s: %s", l.State, l.Detail)
 	}
+	// A database from before attention was recorded has open items that are
+	// not news; record them unannounced rather than notify each at once.
+	n, err := store.MaxAttention(s.DB)
+	if err == nil && n == 0 {
+		err = sv.noteAttention()
+	}
+	if err != nil {
+		sv.Close()
+		return nil, fmt.Errorf("attention: %w", err)
+	}
 	if cfg.NotifyCmd != "" {
 		sv.notify = startNotifier(cfg.NotifyCmd, cfg.NotifyTimeout, sv.logf)
 	}
