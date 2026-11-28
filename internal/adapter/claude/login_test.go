@@ -238,8 +238,12 @@ func TestLoginScreen(t *testing.T) {
 func TestVersionWithDetachedChild(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "launcher")
 	os.WriteFile(bin, []byte("#!/bin/sh\necho '2.1.332 (Claude Code)'\nsleep 30 &\nexit 0\n"), 0o755)
+	start := time.Now()
 	if v, err := (&Adapter{Bin: bin}).Version(); err != nil || v != "2.1.332" {
 		t.Fatalf("%q %v", v, err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("waited %s for the child", d)
 	}
 }
 
