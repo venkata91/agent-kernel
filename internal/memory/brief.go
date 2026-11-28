@@ -66,7 +66,12 @@ func (s Set) Section(now int64) string {
 	}
 	if len(s.User) > 0 {
 		b.WriteString("### From the user\n\nThese apply to every repo. Follow the ones that bear on your work.\n\n")
-		list(s.User, func(*store.Memory) string { return "" })
+		list(s.User, func(m *store.Memory) string {
+			if m.Tier == Perishable {
+				return "holds until: " + m.Until
+			}
+			return ""
+		})
 	}
 	if len(s.Approved) > 0 {
 		fmt.Fprintf(&b, "### About this repo (%s)\n\n", s.Repo)

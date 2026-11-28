@@ -252,6 +252,25 @@ func TestBudgetArchivesOldestThenRefuses(t *testing.T) {
 	}
 }
 
+// Confirming several notes never archives one of them to make room for
+// another, whatever their order.
+func TestConfirmKeepsEveryID(t *testing.T) {
+	s := open(t)
+	big := func(c string) string { return strings.Repeat(c, 900) }
+	var ids []int64
+	for i, c := range []string{"a", "b", "c", "d", "e", "f"} {
+		ids = append(ids, add(t, s, int64(100+i), Note{Scope: Repo, Repo: repo, Text: big(c)}).Note.ID)
+	}
+	w := add(t, s, 200, Note{Scope: Repo, Repo: repo, Text: big("w"), Source: FromWorker}).Note
+	res, err := Confirm(s.DB, 300, []int64{w.ID, ids[0]}, "")
+	if err != nil || len(res) != 2 || len(res[0].Archived) != 1 || res[0].Archived[0].ID != ids[1] {
+		t.Fatalf("confirm: %+v %v", res, err)
+	}
+	if get(t, s, ids[0]).Status != Active || get(t, s, w.ID).Status != Active {
+		t.Fatal("a confirmed note was archived")
+	}
+}
+
 func TestCurateAgesOut(t *testing.T) {
 	s := open(t)
 	const t0 = 1_000_000
@@ -433,6 +452,15 @@ func TestSection(t *testing.T) {
 	// Without a repo key the worker still gets the user's notes.
 	if set, _ := Load(s.DB, ""); set.Count() != 1 || strings.Contains(set.Section(t0), "About this repo") {
 		t.Fatalf("no repo: %+v", set)
+	}
+}
+
+func TestSectionUserUntil(t *testing.T) {
+	s := open(t)
+	add(t, s, 100, Note{Scope: User, Text: "Don't touch release/*.", Until: "the release ships"})
+	set, _ := Load(s.DB, "")
+	if got := set.Section(100); !strings.Contains(got, "- #1 (holds until: the release ships) Don't touch release/*.\n") {
+		t.Fatalf("section:\n%s", got)
 	}
 }
 

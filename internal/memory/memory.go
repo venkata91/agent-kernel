@@ -331,7 +331,7 @@ func Add(q store.Q, now int64, n Note) (Result, error) {
 			return res, err
 		}
 		res.Note, res.Existing = *same, true
-		arch, err := fit(q, now, n.Scope, n.Repo, same.ID)
+		arch, err := fit(q, now, n.Scope, n.Repo, []int64{same.ID})
 		res.Archived = append(res.Archived, arch...)
 		return res, err
 	}
@@ -345,7 +345,7 @@ func Add(q store.Q, now int64, n Note) (Result, error) {
 		return res, err
 	}
 	res.Note = m
-	res.Archived, err = fit(q, now, n.Scope, n.Repo, m.ID)
+	res.Archived, err = fit(q, now, n.Scope, n.Repo, []int64{m.ID})
 	return res, err
 }
 
@@ -379,9 +379,9 @@ func archive(q store.Q, now int64, m *store.Memory, reason string, by int64) err
 }
 
 // fit keeps a scope within its budgets, archiving notes that are not pinned,
-// least recently reinforced first, never keep. It refuses when that is not
+// least recently reinforced first, never one in keep. It refuses when that is not
 // enough, so the caller's transaction rolls back.
-func fit(q store.Q, now int64, scope, repo string, keep int64) ([]store.Memory, error) {
+func fit(q store.Q, now int64, scope, repo string, keep []int64) ([]store.Memory, error) {
 	statuses := []string{Active}
 	if scope == Repo {
 		statuses = append(statuses, Unreviewed)
@@ -403,7 +403,7 @@ func fit(q store.Q, now int64, scope, repo string, keep int64) ([]store.Memory, 
 
 // trim archives notes in one scope and status until they fit their budget,
 // and returns them and how many bytes remain over.
-func trim(q store.Q, now int64, scope, repo, status string, keep int64) ([]store.Memory, int, error) {
+func trim(q store.Q, now int64, scope, repo, status string, keep []int64) ([]store.Memory, int, error) {
 	ms, err := store.ListMemory(q, store.MemoryFilter{Scope: scope, Repo: repo, Statuses: []string{status}})
 	if err != nil {
 		return nil, 0, err
@@ -419,7 +419,7 @@ func trim(q store.Q, now int64, scope, repo, status string, keep int64) ([]store
 		if over <= 0 {
 			break
 		}
-		if m.Tier == Pinned || m.ID == keep {
+		if m.Tier == Pinned || has(keep, m.ID) {
 			continue
 		}
 		if err := archive(q, now, m, "over budget: least recently reinforced", 0); err != nil {
@@ -461,7 +461,7 @@ func Curate(q store.Q, now int64) ([]store.Memory, error) {
 			if k[0] == User && st == Unreviewed {
 				continue
 			}
-			arch, _, err := trim(q, now, k[0], k[1], st, 0)
+			arch, _, err := trim(q, now, k[0], k[1], st, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -579,7 +579,8 @@ func Confirm(q store.Q, now int64, ids []int64, tier string) ([]Result, error) {
 		if err := store.SaveMemory(q, m); err != nil {
 			return nil, err
 		}
-		arch, err := fit(q, now, m.Scope, m.Repo, m.ID)
+		// Every note in this call holds, so none of them makes room for another.
+		arch, err := fit(q, now, m.Scope, m.Repo, ids)
 		if err != nil {
 			return nil, err
 		}
@@ -725,7 +726,7 @@ func Revise(q store.Q, now int64, ids []int64, text, tier, until string) (Result
 		}
 		res.Archived = append(res.Archived, *old)
 	}
-	arch, err := fit(q, now, scope, repo, m.ID)
+	arch, err := fit(q, now, scope, repo, []int64{m.ID})
 	if err != nil {
 		return res, err
 	}
