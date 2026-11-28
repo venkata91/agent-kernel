@@ -127,6 +127,54 @@ func TestMemoryTools(t *testing.T) {
 	}
 }
 
+// A path names its checkout's notes even when it is also a repo key, as a
+// local origin's path is for its clones.
+func TestMemoryRepoPathFirst(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(filepath.Join(home, "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	c := connect(t, &Service{S: s, Home: home, Clock: func() int64 { return 1000 }})
+	repo := checkout(t)
+	if _, err := memory.Add(s.DB, 1000, memory.Note{Scope: memory.Repo, Repo: repo, Text: "A clone's note."}); err != nil {
+		t.Fatal(err)
+	}
+	c.ok("add_memory", map[string]any{"text": "Run make.", "repo": repo}, "saved #2 in memory for github.com/o/r")
+	if out := c.ok("list_memory", map[string]any{"repo": repo}, "- #2"); strings.Contains(out, "clone") {
+		t.Fatalf("listed the clone's notes:\n%s", out)
+	}
+	c.ok("list_memory", map[string]any{"repo": "github.com/o/r"}, "- #2")
+}
+
+// A worker's note that has aged out no longer asks for review on its lane.
+func TestLaneNotesAgeOut(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(filepath.Join(home, "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := int64(1000)
+	svc := &Service{S: s, Home: home, Clock: func() int64 { return now }}
+	if _, err := memory.Add(s.DB, now, memory.Note{Scope: memory.Repo, Repo: "github.com/o/r", Text: "Tests need Docker.",
+		Source: memory.FromWorker, LaneID: "l1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(svc.unreviewed("l1")) != 1 {
+		t.Fatal("a fresh note isn't awaiting review")
+	}
+	now += memory.UnreviewedDays * 86400
+	var b strings.Builder
+	svc.writeLaneNotes(&b, "l1")
+	got, _ := svc.LaneNotes("l1")
+	if len(svc.unreviewed("l1")) != 0 || b.Len() != 0 ||
+		!strings.Contains(got, "#1 (archived: unreviewed for 14 days) Tests need Docker.") || strings.Contains(got, "confirm_memory") {
+		t.Fatalf("aged-out note: %q\n%s", b.String(), got)
+	}
+}
+
 // A worker's note shows on its lane until the user decides, and the next
 // lane on the repo is told how many notes its worker gets.
 func TestMemoryOnLanes(t *testing.T) {
@@ -142,7 +190,7 @@ func TestMemoryOnLanes(t *testing.T) {
 	c := connect(t, svc)
 	c.ok("add_memory", map[string]any{"text": "Commit subjects in the imperative."}, "saved #1")
 	c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG"},
-		"memory: the worker's brief carries 1 note (1 from the user, 0 about this repo, 0 unreviewed).")
+		"memory: 1 note applies now (1 from the user, 0 about this repo, 0 unreviewed). The worker's brief carries the ones")
 	id := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "LEARN: add hello.txt"}))
 	att := c.until("needs_attention", nil, "memory note #2")
 	for _, w := range []string{"memory note #2 from the worker, unreviewed: Run ./gen.sh before ./test.sh.",
@@ -167,7 +215,7 @@ func TestMemoryOnLanes(t *testing.T) {
 	c.ok("show_lane", map[string]any{"lane": id}, "memory notes its workers saved:\n  #2 (unreviewed) Run ./gen.sh",
 		"until confirm_memory makes it one of the repo's notes or forget_memory drops it.", "memory_noted")
 	c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG"},
-		"memory: the worker's brief carries 2 notes (1 from the user, 0 about this repo, 1 unreviewed).")
+		"memory: 2 notes apply now (1 from the user, 0 about this repo, 1 unreviewed).")
 	c.ok("confirm_memory", map[string]any{"ids": []int64{2}}, "confirmed #2")
 	if att := c.ok("needs_attention", nil); strings.Contains(att, "memory note #2") {
 		t.Fatalf("a confirmed note still asks for review:\n%s", att)

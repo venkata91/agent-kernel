@@ -444,7 +444,7 @@ func Curate(q store.Q, now int64) ([]store.Memory, error) {
 	for i := range ms {
 		m := &ms[i]
 		scopes[[2]string{m.Scope, m.Repo}] = true
-		if reason := expired(m, now); reason != "" {
+		if reason := Expired(m, now); reason != "" {
 			if err := archive(q, now, m, reason, 0); err != nil {
 				return nil, err
 			}
@@ -471,8 +471,8 @@ func Curate(q store.Q, now int64) ([]store.Memory, error) {
 	return out, nil
 }
 
-// expired says why a live note should be archived now, or "".
-func expired(m *store.Memory, now int64) string {
+// Expired says why a live note should be archived now, or "".
+func Expired(m *store.Memory, now int64) string {
 	idle := now - m.ReinforcedAt
 	switch {
 	case m.Tier == Perishable && idle >= PerishableDays*day:

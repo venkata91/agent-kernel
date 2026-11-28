@@ -32,15 +32,19 @@ func (c *Service) memoryRepo(repo string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if slices.Contains(keys, repo) {
-		return repo, nil
-	}
+	// A checkout's own key comes first: a clone of a local origin is keyed by
+	// that origin's path, which can be a checkout with another key.
 	if fi, err := os.Stat(repo); err == nil && fi.IsDir() {
 		key, err := memory.RepoKey(repo)
-		if err != nil {
+		if err == nil {
+			return key, nil
+		}
+		if !slices.Contains(keys, repo) {
 			return "", fmt.Errorf("%s: %v. Repo notes are kept per repo by its origin remote, so pass a git checkout that has one", repo, err)
 		}
-		return key, nil
+	}
+	if slices.Contains(keys, repo) {
+		return repo, nil
 	}
 	return "", fmt.Errorf("no repo %q: pass the path of a local git checkout, or a repo key %s shows", repo,
 		c.tool("list_memory"))
@@ -366,10 +370,31 @@ func (c *Service) ReviseMemory(ids []int64, text, tier, until string) (string, e
 	return b.String(), nil
 }
 
+// laneMemory is the notes a lane's workers saved, those that have aged out
+// shown as archived, as the next memory call would leave them.
+func (c *Service) laneMemory(laneID string) ([]store.Memory, error) {
+	ms, err := store.ListMemory(c.S.DB, store.MemoryFilter{LaneID: laneID})
+	now := c.now()
+	for i := range ms {
+		if m := &ms[i]; m.Status != memory.Archived {
+			if why := memory.Expired(m, now); why != "" {
+				m.Status, m.ArchiveReason = memory.Archived, why
+			}
+		}
+	}
+	return ms, err
+}
+
+// unreviewed is a lane's worker notes still awaiting the user.
+func (c *Service) unreviewed(laneID string) []store.Memory {
+	ms, _ := c.laneMemory(laneID)
+	return slices.DeleteFunc(ms, func(m store.Memory) bool { return m.Status != memory.Unreviewed })
+}
+
 // writeLaneNotes lists a lane's worker notes still awaiting the user.
 func (c *Service) writeLaneNotes(b *strings.Builder, laneID string) {
-	ms, err := store.ListMemory(c.S.DB, store.MemoryFilter{LaneID: laneID, Statuses: []string{memory.Unreviewed}})
-	if err != nil || len(ms) == 0 {
+	ms := c.unreviewed(laneID)
+	if len(ms) == 0 {
 		return
 	}
 	for _, m := range ms {
@@ -386,7 +411,7 @@ func (c *Service) writeLaneNotes(b *strings.Builder, laneID string) {
 
 // laneNotes lists every note a lane's workers saved, for show_lane.
 func (c *Service) laneNotes(b *strings.Builder, laneID string) error {
-	ms, err := store.ListMemory(c.S.DB, store.MemoryFilter{LaneID: laneID})
+	ms, err := c.laneMemory(laneID)
 	if err != nil || len(ms) == 0 {
 		return err
 	}
@@ -432,8 +457,13 @@ func (c *Service) briefNotes(repo string) string {
 	}); err != nil || set.Count() == 0 {
 		return ""
 	}
-	return fmt.Sprintf("\nmemory: the worker's brief carries %s (%d from the user, %d about this repo, %d unreviewed).",
-		plural(set.Count(), "note"), len(set.User), len(set.Approved), len(set.Unreviewed))
+	apply := "apply"
+	if set.Count() == 1 {
+		apply = "applies"
+	}
+	return fmt.Sprintf("\nmemory: %s %s now (%d from the user, %d about this repo, %d unreviewed). The worker's brief "+
+		"carries the ones that still hold when it launches.",
+		plural(set.Count(), "note"), apply, len(set.User), len(set.Approved), len(set.Unreviewed))
 }
 
 func plural(n int, word string) string {

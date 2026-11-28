@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/venkata91/agent-kernel/internal/captain"
 	"github.com/venkata91/agent-kernel/internal/memory"
@@ -729,7 +730,7 @@ func TestMemoryCLI(t *testing.T) {
 	if err := store.InsertLane(s.DB, &store.Lane{ID: "l1", Pack: "dev", Title: "t", Repo: repo, State: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := memory.Add(s.DB, 1, memory.Note{Scope: memory.Repo, Repo: "github.com/o/r", Text: "Tests need Docker.",
+	if _, err := memory.Add(s.DB, time.Now().Unix(), memory.Note{Scope: memory.Repo, Repo: "github.com/o/r", Text: "Tests need Docker.",
 		Source: memory.FromWorker, LaneID: "l1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -740,7 +741,7 @@ func TestMemoryCLI(t *testing.T) {
 	}
 
 	// "5, 6" and "5 ,6" are one list of ids; after --, a flag-like word is note text.
-	run("saved #5 in memory for github.com/o/r", "add", "-repo", "github.com/o/r", "Tests need Docker.")
+	run("saved #5 in memory for github.com/o/r", "add", "-repo", "github.com/o/r", "Tests need a Docker daemon.")
 	run("saved #6 in memory for github.com/o/r", "add", "-repo", "github.com/o/r", "Tests run in CI too.")
 	fails("there is no note #98", "revise", "5", ",98", "x")
 	run("archived #6 (replaced by #7)", "revise", "5,", "6", "Tests need Docker, locally and in CI.")
