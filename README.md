@@ -122,6 +122,8 @@ The kernel never asks the model if it's alive. It reads Claude Code hooks and ch
 
 A lane that isn't running (queued, parked, paused, failed, cancelled) gets its unread messages in the next run's prompt. `ak show` and `show_lane` list every message with how it was delivered and whether it was read. Done and closed lanes refuse new messages, since no worker will run there again.
 
+On 2026-11-28 a real Claude Code 2.1.332 worker on tmux was steered six seconds into a `sleep 45` it had been told to run. It read the message four seconds later and added the file the message asked for before it committed.
+
 On start, the supervisor reconciles with the session backend. It adopts live runs, stops orphans and turns dead runs into exit events.
 
 | package | what it does |
@@ -225,7 +227,7 @@ The kernel also adds a workspace trust entry for each lane worktree to `~/.claud
 - Copilot CLI passing `AK_CLAUDE` or login variables to the server it starts hasn't been checked.
 - `ak doctor -live` waits up to 90 seconds for its test prompt. A proxy that hangs on a bad key shows up as unknown, not failed.
 - `busy-stale` is display only.
-- The steer doorbell has only reached fake-claude (tmux) and the fake `hc` in the tests. Whether a busy Claude Code picks the line up after its current step hasn't been checked live.
+- The steer doorbell has reached a real Claude Code only on tmux. On hc it has only reached the fake `hc` in the tests.
 - Each hook is a separate `ak` process start, and the tick is single-threaded and blocks on git and `gh` calls.
 - No outbox, attention budget, dashboard, memory or remote access.
 - Tests have never run under the race detector, which needs cgo.
