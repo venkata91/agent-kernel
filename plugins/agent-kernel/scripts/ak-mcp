@@ -16,6 +16,7 @@ self=$0
 case $self in /*) ;; *) self=$PWD/$self ;; esac
 plugin_root=${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-$(cd "$(dirname "$self")/.." && pwd)}}
 bindir=${AK_HOME:-$HOME/.agent-kernel}/bin
+case $bindir in /*) ;; *) bindir=$PWD/$bindir ;; esac
 managed=$bindir/ak
 stampf=$bindir/ak.stamp
 lock=$bindir/build.lock
@@ -75,7 +76,7 @@ find_go() {
 # stamp identifies the source a build came from, so a changed one is rebuilt.
 stamp() {
   printf '%s %s %s' "$1" "$(git -C "$1" rev-parse HEAD 2>/dev/null)" \
-    "$(git -C "$1" status --porcelain --untracked-files=no 2>/dev/null | cksum)"
+    "$(git -C "$1" --no-optional-locks status --porcelain --untracked-files=no 2>/dev/null | cksum)"
 }
 
 building() {
@@ -97,11 +98,12 @@ start_build() {
   building && return 0
   mkdir "$lock" 2>/dev/null || return 0
   rm -f "$statusf"
-  # Its own session, so the client stopping this server doesn't stop it.
+  # Out of this server's process tree and session, so a client that stops
+  # the server or its descendants (Copilot CLI does) doesn't stop it.
   if command -v setsid >/dev/null 2>&1; then
-    setsid bash "$self" --build "$src" "$go" "$(stamp "$src")" </dev/null >/dev/null 2>&1 &
+    (setsid bash "$self" --build "$src" "$go" "$(stamp "$src")" </dev/null >/dev/null 2>&1 &)
   else
-    nohup bash "$self" --build "$src" "$go" "$(stamp "$src")" </dev/null >/dev/null 2>&1 &
+    (nohup bash "$self" --build "$src" "$go" "$(stamp "$src")" </dev/null >/dev/null 2>&1 &)
   fi
 }
 
@@ -111,7 +113,8 @@ build_main() {
   tmp=$bindir/ak.tmp.$$
   {
     echo "building ak from $src with $go ($("$go" version 2>&1)) at $(date)"
-    cd "$src" && CGO_ENABLED=0 "$go" build -o "$tmp" ./cmd/ak
+    # A go.work above a marketplace clone would otherwise break the build.
+    (cd "$src" && CGO_ENABLED=0 GOWORK=off "$go" build -o "$tmp" ./cmd/ak)
   } > "$log" 2>&1
   rc=$?
   if [ $rc -eq 0 ] && mv -f "$tmp" "$managed"; then
@@ -150,11 +153,16 @@ resolve() {
     else
       local prev
       prev=$(cat "$statusf" 2>/dev/null)
-      start_build && launch_build=$statusf
-      launched="built by the plugin; $src has changed, so a new build for the next session is under way (log: $log)"
-      case $prev in failed*)
-        launch_warn="the last rebuild from $src failed ($prev), so this session runs an older build of ak, and the retry under way may fail the same way|read $log. An old Go (go.mod needs 1.26) or no network are the usual causes. If a newer Go is installed elsewhere, set AK_GO to it in the environment that starts this assistant. Then restart the session"
-      esac
+      if start_build; then
+        launch_build=$statusf
+        launched="built by the plugin; $src has changed, so a new build for the next session is under way (log: $log)"
+        case $prev in failed*)
+          launch_warn="the last rebuild from $src failed ($prev), so this session runs an older build of ak, and the retry under way may fail the same way|read $log. An old Go (go.mod needs 1.26) or no network are the usual causes. If a newer Go is installed elsewhere, set AK_GO to it in the environment that starts this assistant. Then restart the session"
+        esac
+      else
+        launched="built by the plugin from older source"
+        launch_warn="$src has changed since this ak was built, but the plugin can't write to $bindir to rebuild it, so this session runs an older build|make $bindir writable, or set AK_HOME to a writable directory in the environment that starts this assistant, then restart the session"
+      fi
     fi
     return 0
   fi
@@ -230,7 +238,9 @@ proxy() {
   AK_LAUNCHER=$launched AK_LAUNCH_WARN=$launch_warn AK_LAUNCH_BUILD=$launch_build "$ak_bin" mcp-captain "$@" < <(
     printf '%s\n' "$init_line" '{"jsonrpc":"2.0","method":"notifications/initialized"}'
     [ -z "$pending" ] || printf '%s\n' "$pending"
-    exec cat
+    # Not the client's stderr: the client hears the server is gone only when
+    # every copy of its stdout and stderr closes.
+    exec cat 2>/dev/null
   ) | {
     IFS= read -r _ || exit
     printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'

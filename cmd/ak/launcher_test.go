@@ -16,13 +16,14 @@ import (
 // lclient speaks JSON-RPC to the plugin's launcher, plugins/agent-kernel/scripts/ak-mcp,
 // and keeps the notifications it sees.
 type lclient struct {
-	t     *testing.T
-	in    io.WriteCloser
-	lines chan string
-	next  int
-	mu    sync.Mutex
-	notes []string
-	init  string
+	t      *testing.T
+	exited chan struct{}
+	in     io.WriteCloser
+	lines  chan string
+	next   int
+	mu     sync.Mutex
+	notes  []string
+	init   string
 }
 
 type launchEnv struct {
@@ -49,7 +50,7 @@ func newLaunchEnv(t *testing.T, bin string) *launchEnv {
 	os.MkdirAll(goBin, 0o755)
 	os.WriteFile(filepath.Join(goBin, "go"), []byte(`#!/bin/sh
 [ "$1" = version ] && { echo "go version fake"; exit 0; }
-echo "$*" >> "$FAKE_GO_LOG"
+echo "$* GOWORK=${GOWORK:-}" >> "$FAKE_GO_LOG"
 sleep "${FAKE_GO_SLEEP:-0}"
 [ -z "${FAKE_GO_FAIL:-}" ] || { echo "boom: compile error" >&2; exit 1; }
 cp "$FAKE_GO_BIN" "$3"
@@ -88,7 +89,10 @@ func (e *launchEnv) start(t *testing.T, extra ...string) *lclient {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	c := &lclient{t: t, in: in, lines: make(chan string, 100)}
+	c := &lclient{t: t, in: in, lines: make(chan string, 100), exited: make(chan struct{})}
+	// Wait returns once the launcher exits and every copy of its stdout and
+	// stderr is closed.
+	go func() { cmd.Wait(); close(c.exited) }()
 	go func() {
 		sc := bufio.NewScanner(out)
 		sc.Buffer(make([]byte, 1<<20), 1<<20)
@@ -99,10 +103,8 @@ func (e *launchEnv) start(t *testing.T, extra ...string) *lclient {
 	}()
 	t.Cleanup(func() {
 		in.Close()
-		done := make(chan struct{})
-		go func() { cmd.Wait(); close(done) }()
 		select {
-		case <-done:
+		case <-c.exited:
 		case <-time.After(10 * time.Second):
 			cmd.Process.Kill()
 			t.Error("launcher did not exit on EOF")
@@ -326,7 +328,8 @@ func TestLauncher(t *testing.T) {
 		if b, _ := os.ReadFile(filepath.Join(e.akHome, "bin", "ak.stamp")); !strings.HasPrefix(string(b), e.src+" ") {
 			t.Fatalf("stamp %q", b)
 		}
-		if b, _ := os.ReadFile(filepath.Join(e.dir, "go.log")); strings.Count(string(b), "build -o") != 2 {
+		if b, _ := os.ReadFile(filepath.Join(e.dir, "go.log")); strings.Count(string(b), "build -o") != 2 ||
+			strings.Count(string(b), "GOWORK=off") != 2 {
 			t.Fatalf("go calls:\n%s", b)
 		}
 
@@ -393,12 +396,31 @@ func TestLauncher(t *testing.T) {
 	t.Run("read-only AK_HOME", func(t *testing.T) {
 		e := newLaunchEnv(t, bin)
 		ro := filepath.Join(e.akHome, "bin")
-		os.MkdirAll(ro, 0o555)
+		os.MkdirAll(ro, 0o755)
 		os.Chmod(ro, 0o555)
 		t.Cleanup(func() { os.Chmod(ro, 0o755) })
 		c := e.start(t, "AK_SRC="+e.src, "AK_LAUNCH_WAIT=soon")
 		out, _ := c.call("check_setup")
 		must(t, out, "can't create or write to "+ro)
+
+		// A kept build whose source changed can't be rebuilt there either.
+		os.Chmod(ro, 0o755)
+		b, _ := os.ReadFile(bin)
+		os.WriteFile(filepath.Join(ro, "ak"), b, 0o755)
+		os.WriteFile(filepath.Join(ro, "ak.stamp"), []byte("old\n"), 0o644)
+		os.Chmod(ro, 0o555)
+		c2 := e.start(t, "AK_SRC="+e.src)
+		out, _ = c2.call("check_setup")
+		must(t, out, "warn  ak", "can't write to "+ro+" to rebuild it")
+	})
+
+	t.Run("relative AK_HOME", func(t *testing.T) {
+		e := newLaunchEnv(t, bin)
+		c := e.start(t, "AK_SRC="+e.src, "AK_HOME=rel")
+		must(t, c.init, realInstr)
+		if _, err := os.Stat(filepath.Join(e.dir, "rel", "bin", "ak")); err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	t.Run("AK_GO not executable", func(t *testing.T) {
@@ -421,6 +443,11 @@ func TestLauncher(t *testing.T) {
 			select {
 			case line, ok := <-c.lines:
 				if !ok {
+					select {
+					case <-c.exited:
+					case <-time.After(5 * time.Second):
+						t.Fatal("the launcher's stdout closed but its stderr stayed open")
+					}
 					return
 				}
 				if strings.Contains(line, "list_changed") {
