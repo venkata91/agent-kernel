@@ -404,6 +404,11 @@ func TestShowDropsControlCharacters(t *testing.T) {
 			t.Fatalf("%v: code %d %q\nout %q", args, code, stderr, out)
 		}
 	}
+	// Errors can carry git output, and so a worker's text.
+	if _, stderr, code := ak(t, env, "", "show", "x\x1b]52;c;eA==\x07"); code != 1 || strings.ContainsAny(stderr, "\x1b\x07") ||
+		!strings.Contains(stderr, "x]52;c;eA==") {
+		t.Fatalf("show: code %d %q", code, stderr)
+	}
 }
 
 // attention -json carries the cursor and CLI commands, not MCP tool names.

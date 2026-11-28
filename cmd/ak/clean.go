@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"io"
 	"os"
+	"strings"
 	"unicode"
 )
 
@@ -29,6 +30,14 @@ func dropControls(dst io.Writer, src io.Reader) error {
 			}
 		}
 	}
+}
+
+// clean is s through dropControls, for event results and errors, which can
+// carry git output and so text a worker wrote.
+func clean(s string) string {
+	var b strings.Builder
+	dropControls(&b, strings.NewReader(s))
+	return b.String()
 }
 
 // cleanStdout sends os.Stdout through dropControls, so text a worker wrote (a

@@ -127,7 +127,7 @@ func main() {
 	}
 	flush()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "ak:", err)
+		fmt.Fprintln(os.Stderr, "ak:", clean(err.Error()))
 		if errors.Is(err, worker.ErrStale) {
 			os.Exit(3)
 		}
@@ -396,14 +396,14 @@ func waitEvent(s *store.Store, id int64, timeout time.Duration) error {
 	}
 	switch v.Status {
 	case "done":
-		fmt.Println(v.Result)
+		fmt.Println(clean(v.Result))
 		return nil
 	case "rejected":
 		return errors.New("rejected: " + v.Result)
 	case "dead":
 		return fmt.Errorf("event %d is dead: %s", id, v.LastError)
 	}
-	fmt.Fprintf(os.Stderr, "ak: event %d still %s (last error: %s)\n", id, v.Status, v.LastError)
+	fmt.Fprintf(os.Stderr, "ak: event %d still %s (last error: %s)\n", id, v.Status, clean(v.LastError))
 	return nil
 }
 
