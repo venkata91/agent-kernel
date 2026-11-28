@@ -16,6 +16,12 @@ type LaneView struct {
 	Activity  string     // derived from hooks and declared waits
 	Questions []store.Decision
 	Unread    []store.Message // captain messages the doorbell gave up on
+	Dead      []store.Event   // the lane's events the supervisor gave up on, newest first
+}
+
+// DeadText says what went wrong with a dead event.
+func DeadText(e *store.Event) string {
+	return fmt.Sprintf("event %d %s went dead after %d attempts: %s", e.ID, e.Type, e.Attempts, e.LastError)
 }
 
 // Status is a read-only view for the CLI. It needs no leader lock.
@@ -44,6 +50,9 @@ func Status(s *store.Store, now, busyStale int64) ([]LaneView, error) {
 			if m.GaveUpAt > 0 {
 				v.Unread = append(v.Unread, m)
 			}
+		}
+		if v.Dead, err = store.ListEvents(s.DB, "dead", l.ID, 5); err != nil {
+			return nil, err
 		}
 		out = append(out, v)
 	}

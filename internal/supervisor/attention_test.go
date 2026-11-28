@@ -3,6 +3,7 @@ package supervisor
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -218,5 +219,32 @@ func TestAttentionLocalBranchReady(t *testing.T) {
 	items, _ := e.fresh(0)
 	if want := "review:ready for review: branch " + l.Branch + " in " + e.repo; kinds(items) != want {
 		t.Fatalf("got %s, want %s", kinds(items), want)
+	}
+}
+
+// A lane whose delivery went dead is not busy: its dead event is the item,
+// and the item names the lane.
+func TestAttentionDeadDelivery(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.MaxAttempts = 1 })
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.fg.fail = errors.New("forge down")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.want(id, "verifying")
+	items, busy, err := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale)
+	if err != nil || busy != 0 || len(items) != 1 {
+		t.Fatalf("busy %d, items %s, %v", busy, kinds(items), err)
+	}
+	n := items[0].Note()
+	if items[0].Kind != AttnDead || items[0].Lane == nil || n.Lane != id || n.Title != "task" ||
+		!strings.Contains(n.Text, "kernel.deliver went dead after 1 attempts: ") || !strings.Contains(n.Text, "forge down") {
+		t.Fatalf("item %+v", n)
+	}
+	views, _ := Status(e.sv.S, e.clk.Now(), DefaultBusyStale)
+	if len(views) != 1 || len(views[0].Dead) != 1 || views[0].Dead[0].ID != n.Event {
+		t.Fatalf("status %+v", views)
 	}
 }

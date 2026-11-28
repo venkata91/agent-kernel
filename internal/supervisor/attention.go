@@ -30,7 +30,7 @@ type AttentionItem struct {
 	ID    int64 // attention row id once the supervisor records it
 	Key   string
 	Kind  string
-	Lane  *LaneView    // nil for a dead event
+	Lane  *LaneView    // for a dead event, its lane if it has one
 	Event *store.Event // the dead event
 }
 
@@ -54,8 +54,10 @@ type Note struct {
 func (it AttentionItem) Note() Note {
 	n := Note{ID: it.ID, Kind: it.Kind}
 	if e := it.Event; e != nil {
-		n.Lane, n.Event = e.LaneID, e.ID
-		n.Text = fmt.Sprintf("event %d %s failed for good: %s", e.ID, e.Type, e.LastError)
+		n.Lane, n.Event, n.Text = e.LaneID, e.ID, DeadText(e)
+		if v := it.Lane; v != nil {
+			n.Title, n.Repo = v.Title, v.Repo
+		}
 		return n
 	}
 	v := it.Lane
@@ -120,6 +122,10 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 			kind = AttnUnread
 		}
 		if kind == "" {
+			// The dead event's own item covers the lane; it is not busy.
+			if len(v.Dead) > 0 {
+				continue
+			}
 			if s := lane.State(v.State); s == lane.Queued || s == lane.Running || s == lane.Verifying {
 				busy++
 			}
@@ -146,9 +152,14 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 	if err != nil {
 		return nil, 0, err
 	}
+	byID := map[string]*LaneView{}
+	for i := range views {
+		byID[views[i].ID] = &views[i]
+	}
 	for i := range dead {
 		e := &dead[i]
-		items = append(items, AttentionItem{Key: fmt.Sprintf("dead:%d:%d", e.ID, e.DoneAt), Kind: AttnDead, Event: e})
+		items = append(items, AttentionItem{Key: fmt.Sprintf("dead:%d:%d", e.ID, e.DoneAt), Kind: AttnDead, Event: e,
+			Lane: byID[e.LaneID]})
 	}
 	return items, busy, nil
 }
