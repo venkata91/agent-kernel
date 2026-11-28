@@ -213,6 +213,9 @@ func endToEnd(t *testing.T, extraEnv []string, banner, sessions func(home string
 	if v.PRURL != "https://example.invalid/pull/1" {
 		t.Fatalf("PR %q", v.PRURL)
 	}
+	if b, _ := os.ReadFile(filepath.Join(d.tmp, "gh", "prs", "ak_"+id+".body")); !strings.Contains(string(b), "## Summary\n\nadded GREETING.txt") {
+		t.Fatalf("PR body:\n%s", b)
+	}
 	if out := run(bin, "attention", "-wait", "-since", since, "-timeout", "30s"); !strings.Contains(out, id+"  done") ||
 		!strings.Contains(out, v.PRURL) || strings.Contains(out, "Which greeting?") {
 		t.Fatalf("attention -wait after the answer:\n%s", out)

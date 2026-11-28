@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Stand-in for the gh CLI, for tests and the local demo. It implements only
-# `pr list --head B` and `pr create --head B`, keeping PRs as files under
-# $FAKE_GH_DIR and reading the head commit from the worktree's origin.
+# `pr list --head B` and `pr create --head B`, keeping PRs (with their title
+# and body) as files under $FAKE_GH_DIR and reading the head commit from the
+# worktree's origin.
 set -euo pipefail
 dir=${FAKE_GH_DIR:?FAKE_GH_DIR must be set}
 mkdir -p "$dir/prs"
@@ -10,13 +11,14 @@ echo "$*" >> "$dir/calls.log"
 [ "${1:-}" = pr ] || { echo "fake-gh: unsupported: $*" >&2; exit 2; }
 sub=${2:-}
 shift 2
-head='' base='' title=''
+head='' base='' title='' body=''
 while [ $# -gt 0 ]; do
   case $1 in
     --head) head=$2; shift 2 ;;
     --base) base=$2; shift 2 ;;
     --title) title=$2; shift 2 ;;
-    --body|--state|--json|--limit) shift 2 ;;
+    --body) body=$2; shift 2 ;;
+    --state|--json|--limit) shift 2 ;;
     *) echo "fake-gh: unsupported flag $1" >&2; exit 2 ;;
   esac
 done
@@ -36,9 +38,10 @@ case $sub in
   create)
     [ ! -f "$dir/prs/$key" ] || { echo "fake-gh: a pull request for branch \"$head\" already exists" >&2; exit 1; }
     git ls-remote --exit-code origin "refs/heads/$head" >/dev/null || { echo "fake-gh: $head not pushed" >&2; exit 1; }
-    num=$(( $(find "$dir/prs" -type f ! -name "*.title" | wc -l) + 1 ))
+    num=$(( $(find "$dir/prs" -type f ! -name "*.title" ! -name "*.body" | wc -l) + 1 ))
     echo "$num OPEN" > "$dir/prs/$key"
     printf '%s\n' "$title" > "$dir/prs/$key.title"
+    printf '%s\n' "$body" > "$dir/prs/$key.body"
     echo "https://example.invalid/pull/$num base=$base" >&2
     echo "https://example.invalid/pull/$num" ;;
   *) echo "fake-gh: unsupported: pr $sub" >&2; exit 2 ;;

@@ -433,7 +433,7 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 		if p.NoChange {
 			d.Reject, err = devlane.ConfirmNoChange(l)
 		} else {
-			d, err = devlane.Deliver(sv.S, sv.now(), l, sv.cfg.Forge)
+			d, err = devlane.Deliver(sv.S, sv.now(), l, sv.cfg.Forge, p.Summary)
 		}
 		if err != nil {
 			return outcome{}, err

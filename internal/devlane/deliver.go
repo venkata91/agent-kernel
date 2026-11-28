@@ -49,8 +49,9 @@ type Delivery struct {
 // for pr and push it pushes the branch, and for pr it finds or creates the
 // PR. Each external step is an effect row: intent first, then an external
 // lookup, then create only if absent, so a crash or retry never duplicates a
-// push or a PR. A local lane has no external step.
-func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge) (Delivery, error) {
+// push or a PR. A local lane has no external step. summary is the worker's
+// complete summary, which goes into the PR body.
+func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge, summary string) (Delivery, error) {
 	wt := l.Worktree
 	dirty, err := Dirty(wt)
 	if err != nil {
@@ -120,7 +121,7 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge) (Delivery, e
 		return Delivery{}, err
 	}
 	if pr == nil {
-		if pr, err = forge.CreatePR(wt, l.BaseBranch, l.Branch, l.Title, prBody(l)); err != nil {
+		if pr, err = forge.CreatePR(wt, l.BaseBranch, l.Branch, l.Title, prBody(l, summary)); err != nil {
 			return Delivery{}, err
 		}
 	}
@@ -195,12 +196,22 @@ func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func prBody(l *store.Lane) string {
-	task := l.Task
-	if len(task) > 4000 {
-		task = task[:4000] + "\n..."
+func prBody(l *store.Lane, summary string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Opened by agent-kernel for lane %s.\n", l.ID)
+	// GitHub caps a PR body at 65536 characters.
+	if summary = strings.TrimSpace(summary); summary != "" {
+		fmt.Fprintf(&b, "\n## Summary\n\n%s\n", clipText(summary, 30000))
 	}
-	return fmt.Sprintf("Opened by agent-kernel for lane %s.\n\nTask:\n\n%s\n", l.ID, quote(task))
+	fmt.Fprintf(&b, "\n## Task\n\n%s\n", quote(clipText(l.Task, 20000)))
+	return b.String()
+}
+
+func clipText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "") + "\n..."
 }
 
 func quote(s string) string {

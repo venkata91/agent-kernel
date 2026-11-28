@@ -85,6 +85,7 @@ type fakeForge struct {
 	prs        map[string]*PR
 	creates    int
 	failCreate int
+	body       string // the last PR body created
 }
 
 func (f *fakeForge) FindPR(dir, branch string) (*PR, error) {
@@ -108,6 +109,7 @@ func (f *fakeForge) CreatePR(dir, base, branch, title, body string) (*PR, error)
 		return nil, errors.New("PR already exists")
 	}
 	f.creates++
+	f.body = body
 	f.prs[branch] = &PR{Number: f.creates, URL: "pr/" + branch, State: "OPEN"}
 	return f.FindPR(dir, branch)
 }
@@ -365,12 +367,12 @@ func TestDeliver(t *testing.T) {
 	wt := f.worktree(t, "d")
 	l := newLane(t, s, "d", wt)
 
-	d, err := Deliver(s, 1, l, forge)
+	d, err := Deliver(s, 1, l, forge, "")
 	if err != nil || !strings.Contains(d.Reject, "no commits") {
 		t.Fatalf("no commits: %+v %v", d, err)
 	}
 	write(t, filepath.Join(wt, "d.txt"), "d")
-	d, err = Deliver(s, 1, l, forge)
+	d, err = Deliver(s, 1, l, forge, "")
 	if err != nil || !strings.Contains(d.Reject, "uncommitted") {
 		t.Fatalf("dirty: %+v %v", d, err)
 	}
@@ -380,14 +382,14 @@ func TestDeliver(t *testing.T) {
 
 	// The forge fails after the push; the retry must not push or open twice.
 	forge.failCreate = 1
-	if _, err := Deliver(s, 2, l, forge); err == nil {
+	if _, err := Deliver(s, 2, l, forge, ""); err == nil {
 		t.Fatal("expected forge error")
 	}
 	if must(t, f.origin, "rev-parse", "refs/heads/ak/d") != head {
 		t.Fatal("branch not pushed")
 	}
 	for i := 0; i < 2; i++ {
-		d, err = Deliver(s, 3, l, forge)
+		d, err = Deliver(s, 3, l, forge, "Added d.txt.\nTests pass.")
 		if err != nil || d.PRURL != "pr/ak/d" || d.Head != head || d.Reject != "" {
 			t.Fatalf("deliver %d: %+v %v", i, d, err)
 		}
@@ -395,10 +397,13 @@ func TestDeliver(t *testing.T) {
 	if forge.creates != 1 {
 		t.Fatalf("created %d PRs", forge.creates)
 	}
+	if !strings.Contains(forge.body, "## Summary\n\nAdded d.txt.\nTests pass.\n") || !strings.Contains(forge.body, "> do d") {
+		t.Fatalf("PR body lacks the worker's summary or the task:\n%s", forge.body)
+	}
 
 	// A follow-up commit (after a verify reject) pushes again and reuses the PR.
 	head2 := commit(t, wt, "d2.txt", "d2")
-	d, err = Deliver(s, 4, l, forge)
+	d, err = Deliver(s, 4, l, forge, "")
 	if err != nil || d.Head != head2 || forge.creates != 1 {
 		t.Fatalf("second round: %+v %v creates=%d", d, err, forge.creates)
 	}
@@ -441,7 +446,7 @@ func TestDeliverModes(t *testing.T) {
 	lp.Delivery = DeliverPush
 	head := commit(t, wtp, "p.txt", "p")
 	for i := 0; i < 2; i++ {
-		d, err := Deliver(s, int64(i), lp, forge)
+		d, err := Deliver(s, int64(i), lp, forge, "")
 		if err != nil || d.Reject != "" || d.PRURL != "" || d.Head != head || d.Where != "origin/ak/p" {
 			t.Fatalf("push %d: %+v %v", i, d, err)
 		}
@@ -454,11 +459,11 @@ func TestDeliverModes(t *testing.T) {
 	wtl := f.worktree(t, "l")
 	ll := newLane(t, s, "l", wtl)
 	ll.Delivery, ll.Repo = DeliverLocal, f.repo
-	if d, err := Deliver(s, 1, ll, forge); err != nil || !strings.Contains(d.Reject, "no commits") {
+	if d, err := Deliver(s, 1, ll, forge, ""); err != nil || !strings.Contains(d.Reject, "no commits") {
 		t.Fatalf("local, no commits: %+v %v", d, err)
 	}
 	write(t, filepath.Join(wtl, "l.txt"), "l")
-	if d, err := Deliver(s, 1, ll, forge); err != nil || !strings.Contains(d.Reject, "uncommitted") {
+	if d, err := Deliver(s, 1, ll, forge, ""); err != nil || !strings.Contains(d.Reject, "uncommitted") {
 		t.Fatalf("local, dirty: %+v %v", d, err)
 	}
 	must(t, wtl, "add", ".")
@@ -466,7 +471,7 @@ func TestDeliverModes(t *testing.T) {
 	head = must(t, wtl, "rev-parse", "HEAD")
 	// No fetch either: a local lane delivers with origin out of reach.
 	must(t, wtl, "remote", "set-url", "origin", filepath.Join(f.tmp, "gone.git"))
-	d, err := Deliver(s, 2, ll, forge)
+	d, err := Deliver(s, 2, ll, forge, "")
 	if err != nil || d.Reject != "" || d.PRURL != "" || d.Head != head || d.Where != "branch ak/l in "+f.repo {
 		t.Fatalf("local: %+v %v", d, err)
 	}
@@ -507,14 +512,14 @@ func TestGHForgeWithFakeGH(t *testing.T) {
 	s := openStore(t)
 	l := newLane(t, s, "g", wt)
 	head := commit(t, wt, "g.txt", "g")
-	d, err := Deliver(s, 1, l, gh)
+	d, err := Deliver(s, 1, l, gh, "")
 	if err != nil || d.PRURL != "https://example.invalid/pull/1" || d.Head != head {
 		t.Fatalf("deliver: %+v %v", d, err)
 	}
 	if _, err := gh.CreatePR(wt, "main", "ak/g", "dup", ""); err == nil {
 		t.Fatal("fake gh allowed a duplicate PR")
 	}
-	if d, err = Deliver(s, 2, l, gh); err != nil || d.PRURL != "https://example.invalid/pull/1" {
+	if d, err = Deliver(s, 2, l, gh, ""); err != nil || d.PRURL != "https://example.invalid/pull/1" {
 		t.Fatalf("redeliver: %+v %v", d, err)
 	}
 
@@ -525,7 +530,7 @@ func TestGHForgeWithFakeGH(t *testing.T) {
 		l := newLane(t, s, id, wt)
 		l.Delivery = mode
 		commit(t, wt, id+".txt", id)
-		if d, err := Deliver(s, 3, l, gh); err != nil || d.Reject != "" || d.PRURL != "" {
+		if d, err := Deliver(s, 3, l, gh, ""); err != nil || d.Reject != "" || d.PRURL != "" {
 			t.Fatalf("%s: %+v %v", mode, d, err)
 		}
 		if pr, err := gh.FindPR(wt, "ak/"+id); err != nil || pr != nil {
