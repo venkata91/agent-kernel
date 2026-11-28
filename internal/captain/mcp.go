@@ -100,13 +100,15 @@ func NewServer(c *Service, version string) *mcp.Server {
 		func(_ context.Context, _ *mcp.CallToolRequest, in RepoTask) (*mcp.CallToolResult, any, error) {
 			return text(c.Submit(in.Repo, in.Task, in.Title, in.Base, in.Kind, in.Delivery))
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "needs_attention", Annotations: readOnly,
-		Description: "What needs the user now: questions from workers, blocked, stale or failed lanes, PRs ready for review, finished reports, silent workers and dead events, each with what to do next. Call it when the user asks how their tasks are going, and before ending a turn after submitting work."},
+	// The tools that start a supervisor if none runs can launch queued
+	// workers, so they are not read-only.
+	mcp.AddTool(srv, &mcp.Tool{Name: "needs_attention", Annotations: change,
+		Description: "What needs the user now: questions from workers, blocked, stale or failed lanes, PRs ready for review, finished reports, silent workers and dead events, each with what to do next. Call it when the user asks how their tasks are going, and before ending a turn after submitting work. Starts the kernel's supervisor if none is running."},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ NoArgs) (*mcp.CallToolResult, any, error) {
 			return text(c.Attention())
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "wait_attention", Annotations: readOnly,
-		Description: "Block until something new needs the user (a worker question, a blocked, stale or failed lane, a PR ready for review, a finished report, a silent worker or a dead event), or until timeout_seconds pass, and return the new items with what to do next. The first call returns whatever is already open; later calls return only items not shown yet. Call it after submitting work when the user waits for results or says they are stepping away."},
+	mcp.AddTool(srv, &mcp.Tool{Name: "wait_attention", Annotations: change,
+		Description: "Block until something new needs the user (a worker question, a blocked, stale or failed lane, a PR ready for review, a finished report, a silent worker or a dead event), or until timeout_seconds pass, and return the new items with what to do next. The first call returns whatever is already open; later calls return only items not shown yet. Call it after submitting work when the user waits for results or says they are stepping away. Starts the kernel's supervisor if none is running."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in WaitArg) (*mcp.CallToolResult, any, error) {
 			secs := in.TimeoutSeconds
 			if secs <= 0 {
@@ -114,8 +116,8 @@ func NewServer(c *Service, version string) *mcp.Server {
 			}
 			return text(c.WaitAttention(ctx, time.Duration(min(secs, 1800))*time.Second))
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "list_lanes", Annotations: readOnly,
-		Description: "List all lanes (tasks) with state, worker activity, open questions, PR links and the next step for each. Closed lanes are hidden unless all=true."},
+	mcp.AddTool(srv, &mcp.Tool{Name: "list_lanes", Annotations: change,
+		Description: "List all lanes (tasks) with state, worker activity, open questions, PR links and the next step for each. Closed lanes are hidden unless all=true. Starts the kernel's supervisor if none is running."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in ListArg) (*mcp.CallToolResult, any, error) {
 			return text(c.Lanes(in.All))
 		})

@@ -78,6 +78,14 @@ func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 
 // Send queues a captain command for an existing lane.
 func Send(s *store.Store, now int64, kind, laneID string, c Command) (int64, error) {
+	// Refused here too, so a command queued with no supervisor running is
+	// not reported as accepted.
+	switch {
+	case kind == CmdSteer && strings.TrimSpace(c.Text) == "":
+		return 0, errors.New("empty message")
+	case kind == CmdAnswer && strings.TrimSpace(c.Answer) == "":
+		return 0, errors.New("empty answer")
+	}
 	id, _, err := store.InsertEvent(s.DB, now, store.NewEvent{Source: "captain", Type: "captain." + kind,
 		LaneID: laneID, DedupKey: fmt.Sprintf("captain:%s:%s:%s", kind, laneID, randHex(8)), Payload: c})
 	return id, err

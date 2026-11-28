@@ -532,8 +532,8 @@ func TestDecisionAnswerResume(t *testing.T) {
 	if len(qs) != 1 || qs[0].Question != "Which API?" || len(qs[0].Options) != 2 {
 		t.Fatalf("decisions %+v", qs)
 	}
-	if res := e.send(CmdAnswer, id, Command{}); res != "rejected: empty answer" {
-		t.Fatalf("empty answer: %q", res)
+	if _, err := Send(e.sv.S, e.clk.Now(), CmdAnswer, id, Command{Answer: " "}); err == nil || err.Error() != "empty answer" {
+		t.Fatalf("empty answer: %v", err)
 	}
 	if res := e.send(CmdAnswer, id, Command{Answer: "use v2"}); res != "answered; lane requeued" {
 		t.Fatalf("answer: %q", res)
@@ -1029,8 +1029,8 @@ func TestSteerRunningWorker(t *testing.T) {
 	r1 := e.launches(1)
 	e.hook(r1, adapter.HookBusy)
 
-	if res := e.send(CmdSteer, id, Command{Text: "  "}); res != "rejected: empty message" {
-		t.Fatalf("empty steer: %q", res)
+	if _, err := Send(e.sv.S, e.clk.Now(), CmdSteer, id, Command{Text: "  "}); err == nil || err.Error() != "empty message" {
+		t.Fatalf("empty steer: %v", err)
 	}
 	if res := e.send(CmdSteer, id, Command{Text: "use v2\nnot v1"}); res != "message queued; the running worker is told to read it" {
 		t.Fatalf("steer: %q", res)

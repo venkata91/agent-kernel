@@ -99,3 +99,57 @@ func TestPushLogs(t *testing.T) {
 		t.Fatal("no log message for the question")
 	}
 }
+
+// A tool marked read-only never starts a supervisor, and an empty steer or
+// answer is refused before anything is queued.
+func TestReadOnlyToolsStartNothing(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(filepath.Join(home, "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := store.InsertLane(s.DB, &store.Lane{ID: "l1", Title: "t", State: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	starts := 0
+	c := connect(t, &Service{S: s, Home: home, Ensure: func() (int, error) { starts++; return 0, nil }})
+	tools, err := c.cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readOnly := 0
+	for _, tl := range tools.Tools {
+		if tl.Annotations == nil || !tl.Annotations.ReadOnlyHint {
+			continue
+		}
+		readOnly++
+		var schema struct{ Properties map[string]any }
+		raw, _ := json.Marshal(tl.InputSchema)
+		json.Unmarshal(raw, &schema)
+		args := map[string]any{}
+		for k, v := range map[string]any{"lane": "l1", "timeout_seconds": 1} {
+			if _, ok := schema.Properties[k]; ok {
+				args[k] = v
+			}
+		}
+		if out, isErr := c.call(tl.Name, args); isErr && tl.Name != "check_setup" { // no Setup in this service
+			t.Fatalf("%s: %s", tl.Name, out)
+		}
+		if starts != 0 {
+			t.Fatalf("read-only %s started a supervisor", tl.Name)
+		}
+	}
+	if readOnly < 3 {
+		t.Fatalf("only %d read-only tools", readOnly)
+	}
+	for tool, args := range map[string]map[string]any{"steer_lane": {"lane": "l1", "text": " "},
+		"answer_question": {"lane": "l1", "answer": ""}} {
+		if out, isErr := c.call(tool, args); !isErr || !strings.Contains(out, "empty") {
+			t.Fatalf("%s with no text: %s", tool, out)
+		}
+	}
+	if evs, _ := store.ListEvents(s.DB, "", "", 5); len(evs) != 0 {
+		t.Fatalf("queued %+v", evs)
+	}
+}
