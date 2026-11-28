@@ -34,11 +34,11 @@ Then start a session and ask for something:
 
 > Start a task on ~/src/app to fix the flaky retry test.
 
-You don't run any `ak` commands. The plugin's MCP server is a launcher script that finds an `ak` binary or builds one, and while it builds, the assistant sees a single `check_setup` tool that says what's going on. The first build downloads Go modules and can take a minute or two. When it finishes, the launcher hands the session over to the real server and tells the client its tool list changed, so the full tool set shows up mid-session in both Claude Code and Copilot CLI.
+You don't run any `ak` commands. The plugin's MCP server is a launcher script that finds an `ak` binary or builds one, and while it builds, the assistant sees a single `check_setup` tool that says what's going on. The first build downloads Go modules and can take a minute or two. When it finishes, the launcher hands the session over to the real server and tells the client its tool list changed, so the full tool set shows up mid-session in both Claude Code and Copilot CLI. (With bash older than 4, like macOS's `/bin/bash`, the hand-over waits for the assistant's next call to `check_setup`.)
 
-If something's missing (no Go, no tmux, no Claude login, `gh` not logged in), the assistant hears it from `check_setup` with a fix for each problem, and the plugin's setup skill has it fix what it can. It asks you before it installs anything, kills a process or clones a repo. A submit that would start the supervisor is refused while anything it needs is failing, and nothing is queued.
+`check_setup` says what's missing, with a fix for each problem. Until `ak` is built that's whatever stops the build (no Go, or no source to build from). After that it checks git, tmux, Claude Code and its version, whether a worker would be logged in, and `gh` for PR lanes. The plugin's setup skill has the assistant fix what it can, and it asks you before it installs anything, clones a repo, stops a process or spends a model call on a live login check. No tool starts the supervisor while a check it needs is failing, and a submit in that state is refused with nothing queued. A `gh` that isn't logged in is only a warning, since `gh`'s own check can fail while PRs still work.
 
-The first submit (or any other tool that needs one) starts a supervisor in the background, logging to `~/.agent-kernel/supervise.log`. It keeps running after the assistant exits, and every chat session on the machine shares it.
+The first submit (or most other lane tools) starts a supervisor in the background, logging to `~/.agent-kernel/supervise.log`. It keeps running after the assistant exits, and every chat session on the machine shares it.
 
 ## What a session looks like
 
@@ -80,7 +80,7 @@ The plugin's skill maps what people usually say to a tool:
 | "is agent-kernel set up?" | `check_setup` |
 
 - `wait_attention` blocks until a worker asks something, a lane blocks, goes stale or fails, or work is ready, then returns the items this chat session hasn't seen yet. The first call returns whatever's already open. It gives up after `timeout_seconds` (default 600, at most 1800).
-- `list_lanes`, `show_lane` and `recent_events` only read. `show_lane` prints the `tmux attach` command if you want to watch a worker live.
+- `list_lanes`, `show_lane` and `recent_events` only read lane state (`list_lanes`, like `needs_attention`, does start a supervisor if none is running). `show_lane` prints the `tmux attach` command if you want to watch a worker live.
 - `redrive_event` retries an event that failed 5 times, once you've fixed the cause (say `gh` can open PRs again). `needs_attention` lists those with their ids.
 - `cleanup_lane` and `discard_lane` are marked destructive in their MCP annotations.
 - Results carry `next:` lines that say what can be done about each lane now.
@@ -168,7 +168,7 @@ Without the plugin, build `ak` and register the server yourself:
 
 ```sh
 CGO_ENABLED=0 go build -o ~/.local/bin/ak ./cmd/ak
-claude mcp add agent-kernel -- ak mcp-captain
+claude mcp add -s user agent-kernel -- ak mcp-captain
 copilot mcp add agent-kernel -- ak mcp-captain
 ```
 
@@ -290,7 +290,7 @@ The kernel adds a workspace trust entry for each lane worktree to `~/.claude.jso
 
 ## Known gaps
 
-- One adapter, Claude Code. Only 2.1.332 is verified, and other versions are refused unless you set `AK_ALLOW_UNVERIFIED=1` (or pass `-allow-unverified`).
+- One adapter, Claude Code. Only 2.1.332 is verified. Workers on other versions are refused at launch, and `check_setup` fails, unless you set `AK_ALLOW_UNVERIFIED=1` (or pass `-allow-unverified` to `ak supervise`).
 - Nudges landed in a real idle Claude Code's TUI on tmux. On hc they were sent to a real core, but we haven't confirmed they land. On tmux a TUI can drop an Enter that arrives with pasted text, so the backend waits 300 ms first. On hc, newlines in a nudge become " - ". A nudge that doesn't land just leads to the next one and then a park.
 - The steer doorbell has reached a real Claude Code only on tmux.
 - After switching backends, a stray session on the old one stays until a supervisor runs there again. Runs themselves are handled on either.

@@ -5,7 +5,7 @@ description: Check and fix agent-kernel setup for the user. Use when they ask to
 
 # Set up agent-kernel
 
-The plugin sets itself up. Its MCP server is a launcher script that finds an `ak` binary or builds one from the plugin's own source with Go, then serves the full tool set. Your job is to find what's missing, tell the user in plain words, and fix what you can. Don't hand the user a list of commands to run; run them yourself, and ask only before something the steps below mark as needing a yes.
+The plugin sets itself up. Its MCP server is a launcher script that finds an `ak` binary or builds one from the plugin's own source with Go, then serves the full tool set. Your job is to find what's missing, tell the user in plain words, and fix what you can. Don't hand the user a list of commands to run; run them yourself. Ask before you install anything, clone anything, stop a process or run the live login check.
 
 ## 1. Ask the kernel
 
@@ -28,6 +28,10 @@ Once the full tool set is there, `check_setup` covers these too. Before that, or
 | `gh auth status` | PR lanes only | install the GitHub CLI and have the user run `gh auth login` (it's interactive). Push and local lanes and reports work without it |
 | `go version` | building `ak` | Go 1.26 or newer |
 
+Install a missing tool with the user's package manager once they say yes.
+
+If `check_setup` says the Claude Code version is outside the verified range, workers are refused at launch. Offer two ways out: install a verified version (`ak version` lists them), or have the user add `export AK_ALLOW_UNVERIFIED=1` to the shell profile that starts the front end and restart it. A supervisor that is already running keeps its old setting until it is restarted.
+
 A submit that would start the supervisor is refused while a check it needs fails; nothing is queued. Fix the listed problems and submit again.
 
 ## 3. Worker login
@@ -39,7 +43,7 @@ Workers are Claude Code sessions that log in with the supervisor's environment: 
 - **The login needs a variable outside that set** (a proxy port, say): the user exports `AK_PASS_ENV=<names>` (comma separated, `PREFIX_*` allowed) where the front end starts.
 - **A supervisor is already running without the login:** `check_setup` names its pid. It keeps the environment it started with. Stopping it stops nothing else (workers keep running and the next supervisor adopts them), but ask the user before you `kill <pid>`. The next submit starts a new one.
 
-`check_setup` with `live: true` sends Claude one tiny prompt to prove the login works. That costs one small model call, so say so before you run it.
+`check_setup` with `live: true` sends Claude one tiny prompt to prove the login works. That costs one small model call, so ask before you run it.
 
 Never print or write the values of these variables. Names are fine.
 
