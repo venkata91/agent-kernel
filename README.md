@@ -128,9 +128,11 @@ The kernel never asks the model if it's alive. It reads Claude Code hooks and ch
 
 - No hook within 120 seconds of launch: save the screen to `grace-capture.txt` in the run dir. If it shows a login prompt the lane fails with that reason, otherwise the run is lost.
 - A `StopFailure` hook saying the worker can't authenticate fails the lane.
-- Idle 60 seconds after a `Stop` without a report: nudge, up to twice, then park the lane as stale. A worker expecting a long silent stretch can report progress with `wait_minutes` (120 at most).
+- Idle 60 seconds after a `Stop` without a report: nudge, up to twice, then park the lane as stale. Before each nudge the kernel reads the bottom of the screen, and a login error there fails the lane instead. A worker expecting a long silent stretch can report progress with `wait_minutes` (120 at most).
 - Process gone: relaunch after 30 then 60 seconds, resuming the same Claude Code conversation when the dead run had taken a prompt, and fail the lane after 2 relaunches.
 - Busy 30 minutes with no hook shows as `busy-stale` in `ak status`. Nothing acts on it.
+
+Whenever the kernel ends a session the worker didn't report on (stale park, a failed login, pause, cancel), it first saves the screen to `exit-capture.txt` in the run dir. `ak show` and `show_lane` print the last 15 lines of the newest saved screen, this one or `grace-capture.txt`, with its path.
 
 ### Steering a worker
 
@@ -210,12 +212,13 @@ On 2026-11-28 two real workers on this kernel's dev box ran through maigent-clau
 
 ### When a worker can't log in
 
-The lane fails at once with `worker not logged in: <why>`, which `ak status`, `ak show` and `needs_attention` all show. The kernel doesn't nudge it or relaunch it. It looks in four places:
+The lane fails at once with `worker not logged in: <why>`, which `ak status`, `ak show`, `needs_attention` and the notify command all show. The kernel doesn't nudge it or relaunch it. It looks in five places:
 
 - Before each launch it runs `claude auth status` with the environment a worker would get. No login means no launch.
 - Claude Code asks once whether to use an `ANTHROPIC_API_KEY` it hasn't seen, and a worker can't answer. So before launch the kernel looks for an answer in `customApiKeyResponses` in `~/.claude.json`, keyed by the key's last 20 characters as Claude Code stores it. Through maigent-claude it checks the launcher's key instead. With no answer on record the launch is refused, and the fix is to run `claude` (or the launcher) once in a terminal and answer.
 - A key or token the API rejects makes Claude Code send `StopFailure` with `authentication_failed`, which fails the lane.
 - A worker still stuck at a login prompt when the launch grace check fires fails with what the screen said.
+- Claude Code fires its hooks even when it only shows `Not logged in`, so a worker can look like one that went idle. The idle check reads the last 8 lines of the screen before it nudges, and a login error there fails the lane.
 
 `submit_task` won't queue a task when it would start a supervisor whose workers can't log in. With a supervisor already running it queues the task, but warns if that supervisor's own login check failed.
 
@@ -242,6 +245,7 @@ The kernel also adds a workspace trust entry for each lane worktree to `~/.claud
 - The API key check reads `customApiKeyResponses` from `~/.claude.json`, which Claude Code doesn't document. It matches 2.1.332.
 - For a launcher other than maigent-claude the kernel can't see which key it sets. A worker stuck at the API key question is only caught by the launch grace check, 120 seconds in.
 - Login pass-through on hc has only run against the fake `hc` in the tests, not a real core.
+- The idle login check matches the screen captured from a logged-out Claude Code 2.1.332, but hasn't run against a live one.
 - Copilot CLI passing `AK_CLAUDE` or login variables to the server it starts hasn't been checked.
 - `ak doctor -live` waits up to 90 seconds for its test prompt. A proxy that hangs on a bad key shows up as unknown, not failed.
 - `busy-stale` is display only.
