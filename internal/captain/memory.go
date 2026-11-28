@@ -11,6 +11,7 @@ import (
 
 	"github.com/venkata91/agent-kernel/internal/memory"
 	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
 
 // tool names a captain tool as the reader knows it: the tool, or the ak
@@ -391,22 +392,37 @@ func (c *Service) unreviewed(laneID string) []store.Memory {
 	return slices.DeleteFunc(ms, func(m store.Memory) bool { return m.Status != memory.Unreviewed })
 }
 
-// writeLaneNotes lists a lane's worker notes still awaiting the user.
-func (c *Service) writeLaneNotes(b *strings.Builder, laneID string) {
-	ms := c.unreviewed(laneID)
-	if len(ms) == 0 {
-		return
+// laneMemoryNotes is a lane's worker notes still awaiting the user.
+func (c *Service) laneMemoryNotes(laneID string) []supervisor.MemoryNote {
+	var out []supervisor.MemoryNote
+	for _, m := range c.unreviewed(laneID) {
+		out = append(out, supervisor.MemoryNote{ID: m.ID, Text: m.Text, Corrects: m.Corrects})
 	}
+	return out
+}
+
+// noteLines says what each note is and what to ask the user about it.
+func (c *Service) noteLines(ms []supervisor.MemoryNote) []string {
+	if len(ms) == 0 {
+		return nil
+	}
+	var out []string
 	for _, m := range ms {
 		says := ""
 		if m.Corrects != 0 {
 			says = fmt.Sprintf(" (says #%d is wrong, so confirming it archives #%d)", m.Corrects, m.Corrects)
 		}
-		fmt.Fprintf(b, "  memory note #%d from the worker, unreviewed%s: %s\n", m.ID, says, clip(m.Text, 200))
+		out = append(out, fmt.Sprintf("memory note #%d from the worker, unreviewed%s: %s", m.ID, says, clip(m.Text, 200)))
 	}
-	fmt.Fprintf(b, "    later workers on this repo already get it, marked unreviewed. Ask the user: %s makes it one of "+
-		"the repo's notes, %s drops it.\n",
-		c.tool("confirm_memory"), c.tool("forget_memory"))
+	return append(out, fmt.Sprintf("  later workers on this repo already get it, marked unreviewed. Ask the user: %s "+
+		"makes it one of the repo's notes, %s drops it.", c.tool("confirm_memory"), c.tool("forget_memory")))
+}
+
+// writeLaneNotes lists a lane's worker notes still awaiting the user.
+func (c *Service) writeLaneNotes(b *strings.Builder, laneID string) {
+	for _, l := range c.noteLines(c.laneMemoryNotes(laneID)) {
+		fmt.Fprintf(b, "  %s\n", l)
+	}
 }
 
 // laneNotes lists every note a lane's workers saved, for show_lane.

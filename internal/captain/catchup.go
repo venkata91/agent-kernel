@@ -86,6 +86,8 @@ type BriefItem struct {
 	Event          int64    `json:"event,omitempty"`
 	At             int64    `json:"at,omitempty"` // when it happened; for a running lane, when its current run started
 	Next           string   `json:"next,omitempty"`
+	// UnreviewedMemory is notes the lane's workers saved that await the user.
+	UnreviewedMemory []supervisor.MemoryNote `json:"unreviewed_memory,omitempty"`
 }
 
 // Brief is a catch-up: what happened since a mark, what needs the user and
@@ -344,7 +346,8 @@ func (c *Service) fill(b *Brief, after int64) error {
 }
 
 func (c *Service) briefLane(v *supervisor.LaneView) BriefItem {
-	return BriefItem{Lane: v.ID, Title: v.Title, Repo: v.Repo, State: stateOf(&v.Lane), PRURL: v.PRURL, Next: c.guidance(*v)}
+	return BriefItem{Lane: v.ID, Title: v.Title, Repo: v.Repo, State: stateOf(&v.Lane), PRURL: v.PRURL, Next: c.guidance(*v),
+		UnreviewedMemory: c.laneMemoryNotes(v.ID)}
 }
 
 func landedText(v *supervisor.LaneView) string {
@@ -443,7 +446,7 @@ func (c *Service) FormatBrief(b *Brief) string {
 				head += fmt.Sprintf("  %q  (%s)", it.Title, filepath.Base(it.Repo))
 			}
 			fmt.Fprintf(&w, "  %s\n", head)
-			for _, line := range what(it) {
+			for _, line := range append(what(it), c.noteLines(it.UnreviewedMemory)...) {
 				fmt.Fprintf(&w, "    %s\n", line)
 			}
 			if it.Next != "" {
@@ -473,11 +476,24 @@ func (c *Service) FormatBrief(b *Brief) string {
 	for _, it := range append(b.Landed[:len(b.Landed):len(b.Landed)], b.Stopped...) {
 		waiting = waiting || it.Next != ""
 	}
+	notes := false
+	for _, items := range [][]BriefItem{b.Landed, b.Stopped, b.Questions, b.Open, b.Running} {
+		for _, it := range items {
+			notes = notes || len(it.UnreviewedMemory) > 0
+		}
+	}
 	switch {
 	case len(b.Questions) > 0:
 		w.WriteString("\nnext: give the user a short brief of the above, then take the open questions one at a time: " +
 			"show one with its options and the worker's recommendation, pass the user's reply to answer_question, " +
-			"then the next.\n")
+			"then the next.")
+		if notes {
+			w.WriteString(" Then ask about each memory note from a worker.")
+		}
+		w.WriteString("\n")
+	case notes:
+		w.WriteString("\nnext: give the user a short brief of the above, then act on each item that needs them, " +
+			"and ask about each memory note from a worker, one at a time.\n")
 	case waiting:
 		w.WriteString("\nnext: give the user a short brief of the above, then act on each item that needs them " +
 			"(each has its own next: line), one at a time.\n")

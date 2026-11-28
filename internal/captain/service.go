@@ -577,9 +577,7 @@ func (c *Service) Note(it supervisor.AttentionItem) supervisor.Note {
 	n := it.Note()
 	n.Next = c.next(it)
 	if n.Lane != "" {
-		for _, m := range c.unreviewed(n.Lane) {
-			n.UnreviewedMemory = append(n.UnreviewedMemory, supervisor.MemoryNote{ID: m.ID, Text: m.Text, Corrects: m.Corrects})
-		}
+		n.UnreviewedMemory = c.laneMemoryNotes(n.Lane)
 	}
 	return n
 }

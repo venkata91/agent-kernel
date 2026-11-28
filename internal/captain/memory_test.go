@@ -186,7 +186,7 @@ func TestMemoryOnLanes(t *testing.T) {
 		}
 		behave(r)
 	}
-	svc := &Service{S: s, Home: home, Wait: 10 * time.Second}
+	svc := &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"}
 	c := connect(t, svc)
 	c.ok("add_memory", map[string]any{"text": "Commit subjects in the imperative."}, "saved #1")
 	c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG"},
@@ -212,6 +212,21 @@ func TestMemoryOnLanes(t *testing.T) {
 	if len(got) != 1 || got[0].ID != 2 || got[0].Text != "Run ./gen.sh before ./test.sh." {
 		t.Fatalf("attention JSON memory: %+v", got)
 	}
+	c.ok("catch_up", map[string]any{"keep_mark": true}, "    memory note #2 from the worker, unreviewed: Run ./gen.sh",
+		"      later workers on this repo already get it", "ask about each memory note from a worker")
+	br, err := svc.CatchUp("", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notes []supervisor.MemoryNote
+	for _, it := range append(br.Landed, br.Open...) {
+		if it.Lane == id {
+			notes = append(notes, it.UnreviewedMemory...)
+		}
+	}
+	if len(notes) != 1 || notes[0].ID != 2 {
+		t.Fatalf("catch-up JSON memory: %+v", notes)
+	}
 	c.ok("show_lane", map[string]any{"lane": id}, "memory notes its workers saved:\n  #2 (unreviewed) Run ./gen.sh",
 		"until confirm_memory makes it one of the repo's notes or forget_memory drops it.", "memory_noted")
 	c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG"},
@@ -219,6 +234,9 @@ func TestMemoryOnLanes(t *testing.T) {
 	c.ok("confirm_memory", map[string]any{"ids": []int64{2}}, "confirmed #2")
 	if att := c.ok("needs_attention", nil); strings.Contains(att, "memory note #2") {
 		t.Fatalf("a confirmed note still asks for review:\n%s", att)
+	}
+	if cu := c.ok("catch_up", map[string]any{"keep_mark": true}); strings.Contains(cu, "memory note") {
+		t.Fatalf("catch-up still asks about a confirmed note:\n%s", cu)
 	}
 	if sh := c.ok("show_lane", map[string]any{"lane": id}, "#2 (active) Run ./gen.sh"); strings.Contains(sh, "marked as such") {
 		t.Fatalf("show_lane still asks for review:\n%s", sh)
