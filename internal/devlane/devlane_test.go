@@ -146,6 +146,19 @@ func TestWorktreeLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A removal cut short after the .git file went: only a discard finishes it.
+	wtc := f.worktree(t, "c")
+	os.Remove(filepath.Join(wtc, ".git"))
+	if err := RemoveWorktree(f.repo, wtc, "ak/c", false); err == nil {
+		t.Fatal("cleanup removed a worktree it could not check")
+	}
+	if err := RemoveWorktree(f.repo, wtc, "ak/c", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(wtc); !os.IsNotExist(err) || gitOK(f.repo, "show-ref", "--verify", "--quiet", "refs/heads/ak/c") {
+		t.Fatalf("half-removed worktree left: %v", err)
+	}
+
 	// An existing branch is reused, keeping its commits.
 	must(t, f.repo, "branch", "ak/b", "origin/main")
 	wtb := f.worktree(t, "b")

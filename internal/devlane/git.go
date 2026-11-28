@@ -107,7 +107,14 @@ func RemoveWorktree(repo, path, branch string, force bool) error {
 			args = []string{"worktree", "remove", "--force", path}
 		}
 		if _, err := git(repo, args...); err != nil {
-			return err
+			// A removal cut short (a crash, say) can take the .git file first,
+			// and git then refuses to remove the rest.
+			if _, serr := os.Lstat(filepath.Join(path, ".git")); !force || !os.IsNotExist(serr) {
+				return err
+			}
+			if err := os.RemoveAll(path); err != nil {
+				return err
+			}
 		}
 	}
 	git(repo, "worktree", "prune")
