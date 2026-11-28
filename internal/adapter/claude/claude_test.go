@@ -168,6 +168,20 @@ func TestHookKind(t *testing.T) {
 	}
 }
 
+func TestMain(m *testing.M) { os.Exit(privateTmux(m)) }
+
+// privateTmux gives this package's tmux servers their own socket directory:
+// tmux leaves a server's socket file behind after kill-server.
+func privateTmux(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "aktmux")
+	if err != nil {
+		return m.Run()
+	}
+	defer os.RemoveAll(dir)
+	os.Setenv("TMUX_TMPDIR", dir)
+	return m.Run()
+}
+
 // fakeClaude records how it was started, then waits like an interactive TUI.
 const fakeClaude = `#!/bin/sh
 if [ "$1" = --version ]; then echo "2.1.332 (Claude Code)"; exit 0; fi
