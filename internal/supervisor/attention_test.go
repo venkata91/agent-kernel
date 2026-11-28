@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -579,4 +580,22 @@ func TestNotifyTimeoutKillsGroup(t *testing.T) {
 		t.Fatalf("logs %q", logs.String())
 	}
 	waitFor(t, "the child of the timed-out command to die", func() bool { return exited(child) })
+}
+
+// No notify command outlives stop: the supervisor exits right after it, and
+// nothing would then kill a command at its timeout.
+func TestNotifyStopKillsRunning(t *testing.T) {
+	pids := filepath.Join(t.TempDir(), "pids")
+	n := startNotifier("echo $$ >> "+pids+"; sleep 30", 500*time.Millisecond, log.New(io.Discard, "", 0).Printf)
+	for i := int64(1); i <= 4; i++ {
+		n.send(Note{ID: i})
+	}
+	n.stop()
+	time.Sleep(200 * time.Millisecond)
+	b, _ := os.ReadFile(pids)
+	for _, pid := range strings.Fields(string(b)) {
+		if !exited(pid) {
+			t.Fatalf("command %s still runs after stop (ran %q)", pid, b)
+		}
+	}
 }
