@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
@@ -174,5 +175,48 @@ func TestAttentionSilentWorker(t *testing.T) {
 	e.tick()
 	if items, _ = e.fresh(cur); len(items) != 1 || items[0].Kind != AttnSilent {
 		t.Fatalf("second silence: %s", kinds(items))
+	}
+}
+
+func TestAttentionUnreadMessage(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.hook(r, adapter.HookBusy)
+	_, cur := e.fresh(0)
+	e.send(CmdSteer, r.Spec.LaneID, Command{Text: "stop and rebase"})
+	for i := 0; i < 4; i++ {
+		e.tick()
+		e.clk.Add(120)
+		e.tick()
+	}
+	items, cur := e.fresh(cur)
+	if kinds(items) != "unread:the worker has not read message 1: stop and rebase" {
+		t.Fatalf("after the doorbell gave up: %s", kinds(items))
+	}
+	worker.ReadMessages(e.sv.S, e.clk.Now(), r.Spec.Token)
+	e.tick()
+	if all, _, _ := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale); len(all) != 0 {
+		t.Fatalf("still listed after the read: %s", kinds(all))
+	}
+	if items, _ := e.fresh(cur); len(items) != 0 {
+		t.Fatalf("came back: %s", kinds(items))
+	}
+}
+
+func TestAttentionLocalBranchReady(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submitDelivery("task", devlane.DeliverLocal)
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	l := e.want(id, "done")
+	e.tick()
+	items, _ := e.fresh(0)
+	if want := "review:ready for review: branch " + l.Branch + " in " + e.repo; kinds(items) != want {
+		t.Fatalf("got %s, want %s", kinds(items), want)
 	}
 }
