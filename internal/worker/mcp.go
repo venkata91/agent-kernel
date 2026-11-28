@@ -26,8 +26,15 @@ type ReasonIn struct {
 }
 
 type SummaryIn struct {
-	Summary  string `json:"summary" jsonschema:"what you changed, in a few sentences; for a report task, your findings in full; with no_change, why no change is needed"`
-	NoChange bool   `json:"no_change,omitempty" jsonschema:"set when the task needs no change (already done, or not a real problem) and you committed nothing"`
+	Summary    string  `json:"summary" jsonschema:"what you changed, in a few sentences; for a report task, your findings in full; with no_change, why no change is needed"`
+	NoChange   bool    `json:"no_change,omitempty" jsonschema:"set when the task needs no change (already done, or not a real problem) and you committed nothing"`
+	MemoryUsed []int64 `json:"memory_used,omitempty" jsonschema:"ids of the memory notes in your brief that you relied on and found true"`
+}
+
+type RememberIn struct {
+	Note     string `json:"note" jsonschema:"one fact a later task on this repo should know, in a sentence or two"`
+	Until    string `json:"until,omitempty" jsonschema:"when the fact stops holding, if at a known point (a PR landing, say)"`
+	Corrects int64  `json:"corrects,omitempty" jsonschema:"the id of a memory note this one shows is wrong"`
 }
 
 type ApproveIn struct {
@@ -109,11 +116,20 @@ func NewServer(s *store.Store, token, version string, clock func() int64) *mcp.S
 	mcp.AddTool(srv, &mcp.Tool{Name: Complete, Description: "Report that the task is finished: your change is committed on the branch and the worktree is clean. " +
 		"For a report task, pass your findings as the summary. If the task needs no change, commit nothing and set no_change."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in SummaryIn) (*mcp.CallToolResult, Ack, error) {
-			return declare(Declaration{Kind: Complete, Note: in.Summary, NoChange: in.NoChange}, endTurn)
+			return declare(Declaration{Kind: Complete, Note: in.Summary, NoChange: in.NoChange, MemoryUsed: in.MemoryUsed}, endTurn)
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: Fail, Description: "Report that the task cannot be done, and why."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in ReasonIn) (*mcp.CallToolResult, Ack, error) {
 			return declare(Declaration{Kind: Fail, Note: in.Reason}, endTurn)
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: Remember, Description: "Save a fact about this repo for later tasks: how to build or test it, a gotcha, " +
+		"a convention, a decision the captain made. One fact per call. Never a secret. Later workers see it as unreviewed until the user confirms it."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in RememberIn) (*mcp.CallToolResult, Ack, error) {
+			id, err := Propose(s, clock(), token, Learning{Note: in.Note, Until: in.Until, Corrects: in.Corrects})
+			if err != nil {
+				return nil, Ack{}, err
+			}
+			return nil, Ack{Accepted: true, Event: id, Next: "Noted for this repo. Carry on."}, nil
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "read_messages", Description: "Read and acknowledge the captain's messages to you. Call it when agent-kernel says the captain sent you a message."},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ NoArgs) (*mcp.CallToolResult, Messages, error) {

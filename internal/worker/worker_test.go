@@ -129,7 +129,7 @@ func TestMCPServer(t *testing.T) {
 	}
 	text := func(res *mcp.CallToolResult) string { return res.Content[0].(*mcp.TextContent).Text }
 
-	if got := text(call(r.Token, "", nil)); got != "blocked,complete,fail,needs_decision,progress,read_messages" {
+	if got := text(call(r.Token, "", nil)); got != "blocked,complete,fail,needs_decision,progress,read_messages,remember" {
 		t.Fatalf("tools %s", got)
 	}
 	res := call(r.Token, "needs_decision", map[string]any{"question": "Which API?", "options": []string{"v1", "v2"}})
@@ -149,6 +149,31 @@ func TestMCPServer(t *testing.T) {
 	store.InsertMessage(s.DB, &store.Message{LaneID: "l1", Text: "use v2", CreatedAt: 9})
 	if res := call(r.Token, "read_messages", nil); res.IsError || !strings.Contains(text(res), `{"seq":1,"text":"use v2"}`) {
 		t.Fatalf("read_messages: %s", text(res))
+	}
+	res = call(r.Token, "remember", map[string]any{"note": "Run make gen before make test.", "corrects": 4})
+	if res.IsError || !strings.Contains(text(res), "Noted for this repo") {
+		t.Fatalf("remember: %s", text(res))
+	}
+	if res := call(r.Token, "remember", map[string]any{"note": "the token is ghp_" + strings.Repeat("x", 36)}); !res.IsError ||
+		!strings.Contains(text(res), "secret") {
+		t.Fatalf("secret remembered: %s", text(res))
+	}
+	if res := call(r.Token, "complete", map[string]any{"summary": "done", "memory_used": []int64{4, 7}}); res.IsError {
+		t.Fatalf("complete: %s", text(res))
+	}
+	evs, _ = store.ListEvents(s.DB, "", "l1", 10)
+	var learned Learning
+	var done Declaration
+	for _, ev := range evs {
+		switch ev.Type {
+		case "worker.remember":
+			json.Unmarshal(ev.Payload, &learned)
+		case "worker.complete":
+			json.Unmarshal(ev.Payload, &done)
+		}
+	}
+	if learned.Note != "Run make gen before make test." || learned.Corrects != 4 || len(done.MemoryUsed) != 2 {
+		t.Fatalf("payloads %+v %+v", learned, done)
 	}
 	newRun(t, s, l, 2)
 	if res := call(r.Token, "read_messages", nil); !res.IsError || !strings.Contains(text(res), "stale token") {
@@ -290,5 +315,32 @@ func TestReviewVerdicts(t *testing.T) {
 	if len(evs) != 1 || evs[0].Type != "worker.complete" || json.Unmarshal(evs[0].Payload, &d) != nil ||
 		d.Verdict != VerdictChanges || d.Note != "main.go:3 drops the error" {
 		t.Fatalf("events %+v", evs)
+	}
+}
+
+func TestPropose(t *testing.T) {
+	s, l, r := setup(t)
+	id1, err := Propose(s, 1, r.Token, Learning{Note: "  Run `make gen` first.  ", Until: " PR 9 lands "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same fact again in this run is the same event.
+	if id2, err := Propose(s, 2, r.Token, Learning{Note: "run make gen first"}); err != nil || id2 != id1 {
+		t.Fatalf("restated: %d %v, want %d", id2, err, id1)
+	}
+	ev, _ := store.GetEvent(s.DB, id1)
+	var n Learning
+	json.Unmarshal(ev.Payload, &n)
+	if ev.Type != "worker.remember" || ev.RunID != r.ID || n.Note != "Run `make gen` first." || n.Until != "PR 9 lands" {
+		t.Fatalf("event %+v payload %+v", ev, n)
+	}
+	for _, bad := range []Learning{{Note: " "}, {Note: strings.Repeat("x", 1001)}, {Note: "x", Corrects: -1}} {
+		if _, err := Propose(s, 3, r.Token, bad); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+	newRun(t, s, l, 2)
+	if _, err := Propose(s, 4, r.Token, Learning{Note: "late"}); !errors.Is(err, ErrStale) {
+		t.Fatalf("stale run: %v", err)
 	}
 }

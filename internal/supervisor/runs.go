@@ -305,7 +305,11 @@ func (sv *Supervisor) launch(l *store.Lane) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	spec.Prompt = devlane.Brief(l, inc, answered, unread)
+	mem, memIDs, err := sv.memoryFor(l)
+	if err != nil {
+		return false, err
+	}
+	spec.Prompt = devlane.Brief(l, inc, answered, unread, mem)
 	if err := a.Prepare(spec); err != nil {
 		return refuse("prepare: " + err.Error())
 	}
@@ -322,6 +326,9 @@ func (sv *Supervisor) launch(l *store.Lane) (bool, error) {
 		detail := fmt.Sprintf("run %d (incarnation %d, %s %s)", r.ID, inc, a.Name(), ver)
 		if spec.Resume {
 			detail += ", resuming " + spec.HarnessSessionID
+		}
+		if len(memIDs) > 0 {
+			detail += ", memory " + noteIDs(memIDs)
 		}
 		return sv.move(tx, l, lane.Launch, lane.Kernel, 0, r.ID, detail)
 	}); err != nil {

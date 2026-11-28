@@ -1,0 +1,111 @@
+package supervisor
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/venkata91/agent-kernel/internal/memory"
+	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/worker"
+)
+
+func auditDetail(rows []store.AuditRow, action string) string {
+	for _, r := range rows {
+		if r.Action == action {
+			return r.Detail
+		}
+	}
+	return ""
+}
+
+// A worker's learning reaches the next worker on the same repo, labeled as
+// unreviewed, and notes a worker relied on count as reinforced.
+func TestMemoryAcrossLanes(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	u, err := memory.Add(e.sv.S.DB, e.clk.Now(), memory.Note{Scope: memory.User, Text: "Commit subjects in the imperative."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := e.submit("Add hello.txt")
+	e.tick()
+	r := e.launches(1)
+	if !strings.Contains(r.Spec.Prompt, "### From the user") || !strings.Contains(r.Spec.Prompt, "- #1 Commit subjects") ||
+		strings.Contains(r.Spec.Prompt, "About this repo") || !strings.Contains(r.Spec.Prompt, "as memory_used") {
+		t.Fatalf("first brief:\n%s", r.Spec.Prompt)
+	}
+
+	if _, err := worker.Propose(e.sv.S, e.clk.Now(), r.Spec.Token,
+		worker.Learning{Note: "Run ./gen.sh before ./test.sh.", Corrects: 99}); err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	key, err := memory.RepoKey(e.repo)
+	if err != nil || key != strings.TrimSuffix(e.origin, ".git") {
+		t.Fatalf("key %q %v", key, err)
+	}
+	ms, _ := store.ListMemory(e.sv.S.DB, store.MemoryFilter{Scope: memory.Repo, Repo: key})
+	if len(ms) != 1 || ms[0].Status != memory.Unreviewed || ms[0].LaneID != id || ms[0].Source != memory.FromWorker ||
+		ms[0].Corrects != 0 {
+		t.Fatalf("notes %+v", ms)
+	}
+	note := ms[0]
+	audit, _ := store.AuditLog(e.sv.S.DB, id, 100)
+	if d := auditDetail(audit, "memory_noted"); d != "#2 Run ./gen.sh before ./test.sh." {
+		t.Fatalf("memory_noted %q", d)
+	}
+
+	e.clk.Add(3 * 86400)
+	e.commit(r, "hello.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "added", MemoryUsed: []int64{u.Note.ID, 42}})
+	e.tick()
+	e.want(id, "done")
+	if m, _ := store.GetMemory(e.sv.S.DB, u.Note.ID); m.Reinforced != 1 || m.ReinforcedAt != e.clk.Now() {
+		t.Fatalf("user note %+v", m)
+	}
+	audit, _ = store.AuditLog(e.sv.S.DB, id, 100)
+	if d := auditDetail(audit, "memory_used"); d != "#1" {
+		t.Fatalf("memory_used %q", d)
+	}
+
+	id2 := e.submit("Add bye.txt")
+	e.tick()
+	r2 := e.launches(2)
+	p := r2.Spec.Prompt
+	if !strings.Contains(p, "### Unreviewed notes from earlier workers") || strings.Contains(p, "About this repo") ||
+		!strings.Contains(p, "- #2 (lane "+id+", 3 days ago) Run ./gen.sh before ./test.sh.\n") {
+		t.Fatalf("second brief:\n%s", p)
+	}
+	audit, _ = store.AuditLog(e.sv.S.DB, id2, 100)
+	if d := auditDetail(audit, "launch"); !strings.HasSuffix(d, ", memory #1 #2") {
+		t.Fatalf("launch detail %q", d)
+	}
+
+	// The user confirms it; the next brief lists it as the repo's.
+	if _, err := memory.Confirm(e.sv.S.DB, e.clk.Now(), []int64{note.ID}, ""); err != nil {
+		t.Fatal(err)
+	}
+	e.declare(r2, worker.Declaration{Kind: worker.Fail, Note: "stop"})
+	e.tick()
+	e.submit("Add again.txt")
+	e.tick()
+	if p := e.launches(3).Spec.Prompt; !strings.Contains(p, "### About this repo ("+key+")\n\n- #2 Run ./gen.sh") ||
+		strings.Contains(p, "Unreviewed") {
+		t.Fatalf("third brief:\n%s", p)
+	}
+}
+
+// Notes age out at launch, before the brief is written.
+func TestMemoryCuratedAtLaunch(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	key, _ := memory.RepoKey(e.repo)
+	memory.Add(e.sv.S.DB, e.clk.Now(), memory.Note{Scope: memory.Repo, Repo: key, Text: "CI is red.", Until: "PR 9 lands"})
+	e.clk.Add(memory.PerishableDays * 86400)
+	e.submit("x")
+	e.tick()
+	if p := e.launches(1).Spec.Prompt; strings.Contains(p, "## Memory") {
+		t.Fatalf("expired note in brief:\n%s", p)
+	}
+	if m, _ := store.GetMemory(e.sv.S.DB, 1); m.Status != memory.Archived {
+		t.Fatalf("%+v", m)
+	}
+}

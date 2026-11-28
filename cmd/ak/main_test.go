@@ -176,7 +176,7 @@ func TestCLI(t *testing.T) {
 
 	// A worker's brief points it here when its MCP tools are unavailable.
 	if out, _, code := ak(t, env, "", "worker", "-h"); code != 0 || !strings.Contains(out, "read_messages") ||
-		!strings.Contains(out, "-no-change") {
+		!strings.Contains(out, "-no-change") || !strings.Contains(out, "remember -note TEXT") || !strings.Contains(out, "-used") {
 		t.Fatalf("worker -h: code %d\n%s", code, out)
 	}
 	if _, _, code := ak(t, env, "", "frobnicate"); code != 2 {
@@ -609,5 +609,48 @@ func TestCatchUpAndModeCLI(t *testing.T) {
 	has(out, "away mode is off", "catch-up since")
 	if p, _ := store.GetPresence(s.DB); p.Mode != store.Present {
 		t.Fatalf("mode %+v", p)
+	}
+}
+
+// The memory calls a worker makes without MCP.
+func TestWorkerMemoryCLI(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(supervisor.DBPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	l := &store.Lane{ID: "l1", Pack: "dev", State: "running"}
+	store.InsertLane(s.DB, l)
+	r := &store.Run{LaneID: "l1", Incarnation: 1, Token: "tok1", Phase: store.PhaseLive}
+	store.InsertRun(s.DB, r)
+	l.CurrentRunID = r.ID
+	store.SaveLane(s.DB, l, 1)
+	env := []string{"AK_HOME=" + home, "AK_TOKEN=tok1"}
+
+	out, stderr, code := ak(t, env, "", "worker", "remember", "-note", "Run ./gen.sh first.", "-until", "PR 9 lands",
+		"-corrects", "3")
+	if code != 0 || !strings.HasPrefix(out, "noted for this repo as event ") {
+		t.Fatalf("remember: code %d %s %s", code, out, stderr)
+	}
+	if _, stderr, code := ak(t, env, "", "worker", "remember", "-note", " "); code == 0 || !strings.Contains(stderr, "empty") {
+		t.Fatalf("empty note: code %d %s", code, stderr)
+	}
+	if _, stderr, code := ak(t, env, "", "worker", "complete", "-summary", "x", "-used", "3,x"); code == 0 ||
+		!strings.Contains(stderr, `"x" is not a note id`) {
+		t.Fatalf("bad -used: code %d %s", code, stderr)
+	}
+	if out, stderr, code := ak(t, env, "", "worker", "complete", "-summary", "done", "-used", "3, #5"); code != 0 {
+		t.Fatalf("complete: code %d %s %s", code, out, stderr)
+	}
+	evs, _ := store.ListEvents(s.DB, "", "l1", 10)
+	var got []string
+	for i := len(evs) - 1; i >= 0; i-- {
+		got = append(got, evs[i].Type+" "+string(evs[i].Payload))
+	}
+	want := `worker.remember {"note":"Run ./gen.sh first.","until":"PR 9 lands","corrects":3}|` +
+		`worker.complete {"kind":"complete","note":"done","memory_used":[3,5]}`
+	if strings.Join(got, "|") != want {
+		t.Fatalf("events:\n%s\nwant\n%s", strings.Join(got, "\n"), want)
 	}
 }

@@ -875,8 +875,9 @@ The worker MCP tools as commands, for this run ($AK_TOKEN):
   progress -note TEXT [-wait MINUTES]
   needs_decision -question TEXT [-option TEXT]... [-recommend TEXT]
   blocked -reason TEXT
-  complete -summary TEXT [-no-change]
+  complete -summary TEXT [-no-change] [-used ID,ID...]
   fail -reason TEXT
+  remember -note TEXT [-until TEXT] [-corrects ID]
   read                      read_messages: print and acknowledge the captain's messages
 
 A reviewer's instead of complete and needs_decision:
@@ -908,7 +909,13 @@ func workerCmd(args []string) error {
 	summary := fs.String("summary", "", "complete: what you changed; for a report task, your findings")
 	noChange := fs.Bool("no-change", false, "complete: the task needs no change; -summary says why")
 	findings := fs.String("findings", "", "request_changes: what the worker must fix")
+	used := fs.String("used", "", "complete: ids of memory notes you relied on and found true, comma-separated")
+	until := fs.String("until", "", "remember: when the fact stops holding")
+	corrects := fs.Int64("corrects", 0, "remember: the id of a memory note this one shows is wrong")
 	fs.Parse(args[1:])
+	if kind == worker.Remember {
+		return remember(*note, *until, *corrects)
+	}
 	d := worker.Declaration{Kind: kind}
 	switch kind {
 	case "approve":
@@ -923,6 +930,11 @@ func workerCmd(args []string) error {
 		d.Note = *reason
 	case worker.Complete:
 		d.Note, d.NoChange = *summary, *noChange
+		ids, err := parseIDs(*used)
+		if err != nil {
+			return err
+		}
+		d.MemoryUsed = ids
 	}
 	s, err := openStore()
 	if err != nil {
@@ -935,6 +947,33 @@ func workerCmd(args []string) error {
 	}
 	fmt.Printf("accepted as event %d\n", id)
 	return nil
+}
+
+func remember(note, until string, corrects int64) error {
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	id, err := worker.Propose(s, now(), os.Getenv("AK_TOKEN"), worker.Learning{Note: note, Until: until, Corrects: corrects})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("noted for this repo as event %d\n", id)
+	return nil
+}
+
+// parseIDs reads note ids such as "3,5", "#3 #5" or "".
+func parseIDs(s string) ([]int64, error) {
+	var ids []int64
+	for _, f := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' }) {
+		id, err := strconv.ParseInt(strings.TrimPrefix(f, "#"), 10, 64)
+		if err != nil || id <= 0 {
+			return nil, fmt.Errorf("%q is not a note id", f)
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 func readMessages() error {

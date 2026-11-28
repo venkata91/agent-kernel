@@ -38,6 +38,9 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 	if err != nil {
 		return outcome{}, err
 	}
+	if ev.Type == "worker."+worker.Remember {
+		return sv.handleRemember(ev, l, r)
+	}
 	if ev.Type == "worker."+worker.Read {
 		var p struct {
 			Through int `json:"through"`
@@ -79,6 +82,10 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 	if _, err := lane.Next(lane.State(l.State), le, lane.Worker); err != nil {
 		return outcome{}, reject("%v", err)
 	}
+	var key string
+	if kind == worker.Complete && len(d.MemoryUsed) > 0 {
+		key = sv.repoKey(l)
+	}
 	// Every other declaration ends the run. Stop the session first; the
 	// worktree stays.
 	if err := sv.cfg.Adapter.Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
@@ -87,6 +94,11 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 	return outcome{"run ended: " + kind, func(tx *sql.Tx) error {
 		if err := sv.endRun(tx, r, "worker reported "+kind); err != nil {
 			return err
+		}
+		if kind == worker.Complete {
+			if err := sv.reinforce(tx, l, r.ID, ev.ID, key, d.MemoryUsed); err != nil {
+				return err
+			}
 		}
 		detail := d.Note
 		switch kind {

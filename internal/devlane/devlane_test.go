@@ -615,7 +615,7 @@ func TestBrief(t *testing.T) {
 	l := &store.Lane{ID: "l1", Task: "Fix the bug", Repo: "/r", Worktree: "/w", Branch: "ak/l1", BaseBranch: "main",
 		Feedback: "no commits"}
 	b := Brief(l, 2, []store.Decision{{Question: "Which API?", Answer: "v2"}},
-		[]store.Message{{Seq: 3, Text: "Use the v2 client.\nSkip the docs."}})
+		[]store.Message{{Seq: 3, Text: "Use the v2 client.\nSkip the docs."}}, "")
 	for _, want := range []string{"Lane l1, run 2", "Fix the bug", "branch ak/l1", "origin/main", "no commits",
 		"Q: Which API?\nA: v2", "needs_decision", "stale", "Message 3:\n\n> Use the v2 client.\n> Skip the docs.",
 		"read_messages"} {
@@ -629,9 +629,24 @@ func TestBrief(t *testing.T) {
 	for mode, want := range map[string]string{"": "opens the PR", DeliverPR: "opens the PR",
 		DeliverPush: "pushes it. No PR is opened", DeliverLocal: "Nothing is pushed and no PR is opened"} {
 		l.Delivery = mode
-		if b := Brief(l, 1, nil, nil); !strings.Contains(b, want) {
+		if b := Brief(l, 1, nil, nil, ""); !strings.Contains(b, want) {
 			t.Errorf("%q brief lacks %q", mode, want)
 		}
+	}
+}
+
+// The memory section follows the workspace, and memory_used is asked for
+// only when there are notes to name; remember is always offered.
+func TestBriefMemory(t *testing.T) {
+	l := &store.Lane{ID: "l1", Task: "Fix the bug", Repo: "/r", Worktree: "/w", Branch: "ak/l1", BaseBranch: "main"}
+	bare := Brief(l, 1, nil, nil, "")
+	if !strings.Contains(bare, "- remember: a fact a later task") || strings.Contains(bare, "memory_used") {
+		t.Errorf("brief without memory:\n%s", bare)
+	}
+	b := Brief(l, 1, nil, nil, "## Memory\n\n- #4 Run make gen first.\n\n")
+	ws, mem, rep := strings.Index(b, "## Workspace"), strings.Index(b, "## Memory"), strings.Index(b, "## Reporting")
+	if ws < 0 || !(ws < mem && mem < rep) || !strings.Contains(b, "as memory_used") {
+		t.Errorf("brief with memory:\n%s", b)
 	}
 }
 
@@ -640,14 +655,14 @@ func TestBrief(t *testing.T) {
 func TestBriefByKind(t *testing.T) {
 	l := &store.Lane{ID: "l1", Pack: "dev", Task: "Why is the cache slow?", Repo: "/r", Worktree: "/w",
 		Branch: "ak/l1", BaseBranch: "main"}
-	dev := Brief(l, 1, nil, nil)
+	dev := Brief(l, 1, nil, nil, "")
 	for _, want := range []string{"coding worker", "Commit your finished change", "no_change", "opens the PR"} {
 		if !strings.Contains(dev, want) {
 			t.Errorf("dev brief lacks %q", want)
 		}
 	}
 	l.Pack, l.Delivery = "report", "none"
-	rep := Brief(l, 1, nil, nil)
+	rep := Brief(l, 1, nil, nil, "")
 	for _, want := range []string{"findings rather than a change", "Why is the cache slow?", "at /w, started from origin/main",
 		"findings in full as the summary", "Do not commit, push or open a PR", "needs_decision", "read_messages"} {
 		if !strings.Contains(rep, want) {
@@ -767,7 +782,7 @@ func TestPRBodyFits(t *testing.T) {
 func TestReviewBrief(t *testing.T) {
 	l := &store.Lane{ID: "l1-r1", Pack: "review", Task: "Fix the cache", Repo: "/r", Worktree: "/w",
 		BaseBranch: "main", StartAt: "abc123", ReviewOf: "l1", Summary: "the worker's summary", Feedback: "earlier feedback"}
-	b := Brief(l, 1, []store.Decision{{Question: "q?", Answer: "a"}}, []store.Message{{Text: "a steer"}})
+	b := Brief(l, 1, []store.Decision{{Question: "q?", Answer: "a"}}, []store.Message{{Text: "a steer"}}, "")
 	for _, want := range []string{"reviewer", "Fix the cache", "at the change's last commit abc123",
 		"git diff origin/main...HEAD", "Do not commit, push or open a PR", "approve:", "request_changes:", "blocked:"} {
 		if !strings.Contains(b, want) {

@@ -20,9 +20,9 @@ var afterComplete = map[string]string{
 
 // Brief is the prompt a worker starts with, written for the lane's kind.
 // answered carries the captain's answers to earlier questions, messages the
-// captain's messages no worker has acknowledged, and the lane's Feedback the
-// reason the kernel returned the last attempt.
-func Brief(l *store.Lane, incarnation int, answered []store.Decision, messages []store.Message) string {
+// captain's messages no worker has acknowledged, mem the memory section (or
+// ""), and the lane's Feedback the reason the kernel returned the last attempt.
+func Brief(l *store.Lane, incarnation int, answered []store.Decision, messages []store.Message, mem string) string {
 	if l.Pack == lane.KindReview {
 		return reviewBrief(l, incarnation)
 	}
@@ -39,6 +39,11 @@ func Brief(l *store.Lane, incarnation int, answered []store.Decision, messages [
 	if report {
 		// No commit, push or PR is ever asked of a report worker.
 		complete = "- complete: you have the answer. Pass your findings in full as the summary, then end your turn."
+	}
+	if mem != "" {
+		complete += " Pass the ids of memory notes you relied on and found true as memory_used."
+	}
+	if report {
 		fmt.Fprintf(&b, `## Workspace
 
 - You are in a git worktree of %s at %s, started from origin/%s, so you can read and run the code.
@@ -59,6 +64,7 @@ func Brief(l *store.Lane, incarnation int, answered []store.Decision, messages [
 `, l.Repo, l.Worktree, l.Branch, l.BaseBranch, l.Branch, afterComplete[modeOf(l)])
 	}
 
+	b.WriteString(mem)
 	if l.Feedback != "" {
 		fmt.Fprintf(&b, "## Returned by the kernel\n\nYour last attempt was not accepted:\n\n%s\n\nFix this, then report complete again.\n\n", quote(l.Feedback))
 	}
@@ -85,6 +91,7 @@ Report through the ak MCP tools. If they are unavailable, "$AK_BIN" worker -h li
 ` + complete + `
 - fail: the task cannot be done. Say why, then end your turn.
 - read_messages: read and acknowledge the captain's messages. When agent-kernel types that the captain sent you a message, call it at once and follow what it says.
+- remember: a fact a later task on this repo should know and would otherwise have to work out again: how to build or test it, a gotcha, a convention, a decision the captain made. One fact per call, in a sentence or two. Pass until when it stops holding at a known point (a PR landing, say), and corrects with a memory note's id when you found that note wrong. Never a secret, and not a summary of your task. Call it when you learn the fact, before you complete.
 
 Every call carries this run's token. If a call says the token is stale, another run has replaced you: stop at once and change nothing.
 `)

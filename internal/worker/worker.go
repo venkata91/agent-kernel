@@ -1,18 +1,21 @@
 // Package worker is the worker side of the protocol: declarations a worker
-// makes (progress, needs_decision, blocked, complete, fail) and the hook
-// reports its harness makes. Each one carries the run's incarnation token and
-// becomes an event; the supervisor checks the token again when it consumes
-// the event, since a run can be replaced in between.
+// makes (progress, needs_decision, blocked, complete, fail), the notes it
+// proposes for memory, and the hook reports its harness makes. Each one
+// carries the run's incarnation token and becomes an event; the supervisor
+// checks the token again when it consumes the event, since a run can be
+// replaced in between.
 package worker
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/lane"
+	"github.com/venkata91/agent-kernel/internal/memory"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
@@ -44,6 +47,9 @@ type Declaration struct {
 	Question       string   `json:"question,omitempty"`
 	Options        []string `json:"options,omitempty"`
 	Recommendation string   `json:"recommendation,omitempty"`
+	// MemoryUsed (complete): ids of memory notes the worker relied on that
+	// held. Each counts as reinforced, so it does not age out.
+	MemoryUsed []int64 `json:"memory_used,omitempty"`
 }
 
 // ErrStale means the token does not belong to the lane's current, unended
@@ -184,6 +190,39 @@ func Hook(s *store.Store, now int64, token, kind, harnessEvent, detail string) e
 		RunID: r.ID, Token: token, DedupKey: fmt.Sprintf("hook:%d:%s", r.ID, nonce()),
 		Payload: map[string]string{"event": harnessEvent, "detail": detail}})
 	return err
+}
+
+// Remember is the event a worker makes to propose a memory note.
+const Remember = "remember"
+
+// Learning is a note a worker proposes for its repo's memory.
+type Learning struct {
+	Note     string `json:"note"`
+	Until    string `json:"until,omitempty"`    // when it stops holding; makes the note perishable
+	Corrects int64  `json:"corrects,omitempty"` // a note this one says is wrong
+}
+
+// Propose records a learning for the supervisor to add to the repo's memory
+// as an unreviewed note. Text the rules would refuse is refused here, so the
+// worker can fix it; proposing the same text again in one run is a no-op.
+func Propose(s *store.Store, now int64, token string, n Learning) (int64, error) {
+	text, err := memory.CheckText(n.Note)
+	if err != nil {
+		return 0, err
+	}
+	n.Note, n.Until = text, strings.TrimSpace(n.Until)
+	if n.Corrects < 0 {
+		return 0, errors.New("corrects must be a note id")
+	}
+	r, err := CurrentRun(s.DB, token)
+	if err != nil {
+		return 0, err
+	}
+	sum := sha256.Sum256([]byte(memory.Normalize(text)))
+	id, _, err := store.InsertEvent(s.DB, now, store.NewEvent{Source: "worker", Type: "worker." + Remember,
+		LaneID: r.LaneID, RunID: r.ID, Token: token,
+		DedupKey: fmt.Sprintf("worker:%d:remember:%x", r.ID, sum[:8]), Payload: n})
+	return id, err
 }
 
 func nonce() string {
