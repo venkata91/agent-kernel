@@ -106,9 +106,11 @@ func TestCLI(t *testing.T) {
 		t.Fatalf("hook without env exited %d", code)
 	}
 
-	_, stderr, code := ak(t, append(env, "AK_TOKEN=nope"), "", "worker", "progress", "-note", "x")
-	if code != 3 || !strings.Contains(stderr, "stale token") {
-		t.Fatalf("worker with a stale token: code %d, stderr %q", code, stderr)
+	for _, args := range [][]string{{"worker", "progress", "-note", "x"}, {"worker", "read"}} {
+		_, stderr, code := ak(t, append(env, "AK_TOKEN=nope"), "", args...)
+		if code != 3 || !strings.Contains(stderr, "stale token") {
+			t.Fatalf("%v with a stale token: code %d, stderr %q", args, code, stderr)
+		}
 	}
 
 	if _, _, code := ak(t, env, "", "frobnicate"); code != 2 {

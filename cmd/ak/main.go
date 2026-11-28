@@ -53,6 +53,7 @@ Captain:
 
 Worker side (run by the kernel inside a session):
   worker progress|needs_decision|blocked|complete|fail [flags]
+  worker read               print and acknowledge the captain's messages
   mcp                       worker MCP server on stdio
   hook claude EVENT         Claude Code hook entry point
 
@@ -491,6 +492,9 @@ func workerCmd(args []string) error {
 		return fmt.Errorf("usage: ak worker %s [flags]", strings.Join(worker.Kinds, "|"))
 	}
 	kind := args[0]
+	if kind == worker.Read {
+		return readMessages()
+	}
 	fs := flag.NewFlagSet("worker "+kind, flag.ExitOnError)
 	note := fs.String("note", "", "progress: what you are doing now")
 	wait := fs.Int("wait", 0, "progress: minutes you expect to work without tool calls")
@@ -522,6 +526,25 @@ func workerCmd(args []string) error {
 		return err
 	}
 	fmt.Printf("accepted as event %d\n", id)
+	return nil
+}
+
+func readMessages() error {
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	ms, err := worker.ReadMessages(s, now(), os.Getenv("AK_TOKEN"))
+	if err != nil {
+		return err
+	}
+	if len(ms) == 0 {
+		fmt.Println("no new messages")
+	}
+	for _, m := range ms {
+		fmt.Printf("message %d from the captain:\n%s\n\n", m.Seq, m.Text)
+	}
 	return nil
 }
 

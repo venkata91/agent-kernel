@@ -129,7 +129,7 @@ func TestMCPServer(t *testing.T) {
 	}
 	text := func(res *mcp.CallToolResult) string { return res.Content[0].(*mcp.TextContent).Text }
 
-	if got := text(call(r.Token, "", nil)); got != "blocked,complete,fail,needs_decision,progress" {
+	if got := text(call(r.Token, "", nil)); got != "blocked,complete,fail,needs_decision,progress,read_messages" {
 		t.Fatalf("tools %s", got)
 	}
 	res := call(r.Token, "needs_decision", map[string]any{"question": "Which API?", "options": []string{"v1", "v2"}})
@@ -143,9 +143,45 @@ func TestMCPServer(t *testing.T) {
 	if res := call(r.Token, "fail", map[string]any{"reason": ""}); !res.IsError {
 		t.Fatal("empty fail reason accepted")
 	}
+	if res := call(r.Token, "read_messages", nil); res.IsError || !strings.Contains(text(res), `"messages":[]`) {
+		t.Fatalf("read_messages with none: %s", text(res))
+	}
+	store.InsertMessage(s.DB, &store.Message{LaneID: "l1", Text: "use v2", CreatedAt: 9})
+	if res := call(r.Token, "read_messages", nil); res.IsError || !strings.Contains(text(res), `{"seq":1,"text":"use v2"}`) {
+		t.Fatalf("read_messages: %s", text(res))
+	}
 	newRun(t, s, l, 2)
+	if res := call(r.Token, "read_messages", nil); !res.IsError || !strings.Contains(text(res), "stale token") {
+		t.Fatalf("stale read_messages: %s", text(res))
+	}
 	res = call(r.Token, "progress", map[string]any{"note": "still here"})
 	if !res.IsError || !strings.Contains(text(res), "stale token") {
 		t.Fatalf("stale call: %v %s", res.IsError, text(res))
+	}
+}
+
+func TestReadMessages(t *testing.T) {
+	s, l, r := setup(t)
+	if ms, err := ReadMessages(s, 5, r.Token); err != nil || len(ms) != 0 {
+		t.Fatalf("no messages: %v %v", ms, err)
+	}
+	if evs, _ := store.ListEvents(s.DB, "", "l1", 10); len(evs) != 0 {
+		t.Fatal("reading nothing recorded an event")
+	}
+	for _, txt := range []string{"a", "b\nc"} {
+		store.InsertMessage(s.DB, &store.Message{LaneID: "l1", Text: txt, CreatedAt: 1})
+	}
+	ms, err := ReadMessages(s, 6, r.Token)
+	if err != nil || len(ms) != 2 || ms[1].Text != "b\nc" {
+		t.Fatalf("read %+v %v", ms, err)
+	}
+	ReadMessages(s, 7, r.Token) // again before the supervisor applies it: same event
+	evs, _ := store.ListEvents(s.DB, "", "l1", 10)
+	if len(evs) != 1 || evs[0].Type != "worker.read" || evs[0].RunID != r.ID || string(evs[0].Payload) != `{"through":2}` {
+		t.Fatalf("events %+v", evs)
+	}
+	newRun(t, s, l, 2)
+	if _, err := ReadMessages(s, 8, r.Token); !errors.Is(err, ErrStale) {
+		t.Fatalf("stale token: %v", err)
 	}
 }

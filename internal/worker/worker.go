@@ -106,6 +106,33 @@ func Declare(s *store.Store, now int64, token string, d Declaration) (int64, err
 	return id, err
 }
 
+// Read is the event a worker makes when it reads its captain messages.
+const Read = "read"
+
+// Doorbell is typed into a running worker that has unread messages. It stays
+// one short line: session backends flatten newlines, and tmux can drop the
+// Enter after a long paste.
+const Doorbell = `agent-kernel: the captain sent you a message. Call the read_messages tool now (or run "$AK_BIN" worker read) and follow it.`
+
+// ReadMessages returns the lane's unacked messages and records an event that
+// acknowledges them. The supervisor applies the ack, so a message read by a
+// run that ended first is delivered again.
+func ReadMessages(s *store.Store, now int64, token string) ([]store.Message, error) {
+	r, err := CurrentRun(s.DB, token)
+	if err != nil {
+		return nil, err
+	}
+	ms, err := store.Messages(s.DB, r.LaneID, true)
+	if err != nil || len(ms) == 0 {
+		return nil, err
+	}
+	through := ms[len(ms)-1].Seq
+	_, _, err = store.InsertEvent(s.DB, now, store.NewEvent{Source: "worker", Type: "worker." + Read, LaneID: r.LaneID,
+		RunID: r.ID, Token: token, DedupKey: fmt.Sprintf("worker:%d:read:%d", r.ID, through),
+		Payload: map[string]int{"through": through}})
+	return ms, err
+}
+
 // Hook records a harness hook report; detail says why for a fatal one.
 // Reports from stale runs are dropped with ErrStale; callers in hook context
 // should ignore it.

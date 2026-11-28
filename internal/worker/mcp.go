@@ -34,6 +34,18 @@ type Ack struct {
 	Next     string `json:"next"`
 }
 
+type NoArgs struct{}
+
+type Message struct {
+	Seq  int    `json:"seq"`
+	Text string `json:"text"`
+}
+
+type Messages struct {
+	Messages []Message `json:"messages"`
+	Next     string    `json:"next"`
+}
+
 // NewServer returns the worker MCP server for one run. The token comes from
 // the server's environment, not from the model, so every call carries it.
 func NewServer(s *store.Store, token, version string, clock func() int64) *mcp.Server {
@@ -69,6 +81,21 @@ func NewServer(s *store.Store, token, version string, clock func() int64) *mcp.S
 	mcp.AddTool(srv, &mcp.Tool{Name: Fail, Description: "Report that the task cannot be done, and why."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in ReasonIn) (*mcp.CallToolResult, Ack, error) {
 			return declare(Declaration{Kind: Fail, Note: in.Reason}, endTurn)
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "read_messages", Description: "Read and acknowledge the captain's messages to you. Call it when agent-kernel says the captain sent you a message."},
+		func(_ context.Context, _ *mcp.CallToolRequest, _ NoArgs) (*mcp.CallToolResult, Messages, error) {
+			ms, err := ReadMessages(s, clock(), token)
+			if err != nil {
+				return nil, Messages{}, err
+			}
+			out := Messages{Messages: []Message{}, Next: "No new messages. Carry on."}
+			for _, m := range ms {
+				out.Messages = append(out.Messages, Message{Seq: m.Seq, Text: m.Text})
+			}
+			if len(ms) > 0 {
+				out.Next = "Acknowledged. Follow these instructions from the captain; they take precedence over your task where they conflict."
+			}
+			return nil, out, nil
 		})
 	return srv
 }
