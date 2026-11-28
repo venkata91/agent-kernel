@@ -66,3 +66,41 @@ func TestNoMistakesDelivery(t *testing.T) {
 	}
 	e.want(id, "closed")
 }
+
+// Checks run before the hand-off too, and a failure goes back to the worker
+// with nothing pushed to the gate.
+func TestNoMistakesAfterChecks(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	bin := t.TempDir()
+	os.WriteFile(filepath.Join(bin, "no-mistakes"), []byte("#!/bin/sh\nexit 1\n"), 0o755)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	gate := filepath.Join(e.tmp, "gate.git")
+	git(t, e.tmp, "init", "-q", "--bare", "-b", "main", gate)
+	git(t, e.repo, "remote", "add", devlane.NoMistakesRemote, gate)
+	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Delivery: devlane.DeliverNoMistakes,
+		Checks: []string{"test -f ok.txt"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.waitChecks()
+	e.tick()
+	l := e.want(id, "running")
+	if out := git(t, gate, "branch", "--list", l.Branch); out != "" || l.VerifyAttempts != 1 {
+		t.Fatalf("gate %q lane %+v", out, l)
+	}
+	r2 := e.launches(2)
+	e.commit(r2, "ok.txt")
+	e.declare(r2, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.waitChecks()
+	e.tick()
+	l = e.want(id, "done")
+	if got := git(t, gate, "rev-parse", "refs/heads/"+l.Branch); got != git(t, l.Worktree, "rev-parse", "HEAD") {
+		t.Fatalf("gate has %s", got)
+	}
+}

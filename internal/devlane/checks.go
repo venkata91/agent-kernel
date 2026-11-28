@@ -23,8 +23,11 @@ import (
 // DefaultCheckTimeout bounds one verification's checks, all commands together.
 const DefaultCheckTimeout = 15 * time.Minute
 
+// MaxTimeoutMinutes is the longest time limit a repo can set: a day.
+const MaxTimeoutMinutes = 24 * 60
+
 // RepoConfig is a repo's verification settings. They live in AK_HOME, not in
-// the repo, so they are the user's and no worker can change them.
+// the repo, so a worker's commits never carry or change them.
 type RepoConfig struct {
 	Checks         []string `json:"checks,omitempty"`    // nil: detect them
 	NoChecks       bool     `json:"no_checks,omitempty"` // run none
@@ -151,7 +154,7 @@ func (p Plan) Describe() string {
 func Resolve(rc RepoConfig, lc LaneChecks, dir string) Plan {
 	p := Plan{Timeout: DefaultCheckTimeout, Review: rc.Review}
 	if rc.TimeoutMinutes > 0 {
-		p.Timeout = time.Duration(rc.TimeoutMinutes) * time.Minute
+		p.Timeout = time.Duration(min(rc.TimeoutMinutes, MaxTimeoutMinutes)) * time.Minute
 	}
 	switch lc.Review {
 	case "on":
@@ -181,7 +184,9 @@ func Resolve(rc RepoConfig, lc LaneChecks, dir string) Plan {
 
 var lookPath = exec.LookPath
 
-var makeTarget = regexp.MustCompile(`(?m)^(test|lint)\s*:([^=]|$)`)
+// makeRule matches a rule's targets: one or two colons, not an assignment
+// (:=, ::=).
+var makeRule = regexp.MustCompile(`(?m)^([A-Za-z0-9_.-]+(?:[ \t]+[A-Za-z0-9_.-]+)*)[ \t]*::?(?:[^=:]|$)`)
 
 // Detect finds test and lint commands for common stacks at the top of dir. A
 // Makefile with a test or lint target wins, since it is how the repo says to
@@ -204,9 +209,11 @@ func Detect(dir string) (cmds, found, notes []string) {
 			continue
 		}
 		var c []string
-		for _, m := range makeTarget.FindAllStringSubmatch(read(mk), -1) {
-			if t := "make " + m[1]; !slices.Contains(c, t) {
-				c = append(c, t)
+		for _, m := range makeRule.FindAllStringSubmatch(read(mk), -1) {
+			for _, name := range strings.Fields(m[1]) {
+				if t := "make " + name; (name == "test" || name == "lint") && !slices.Contains(c, t) {
+					c = append(c, t)
+				}
 			}
 		}
 		if len(c) > 0 {

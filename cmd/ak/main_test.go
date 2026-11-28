@@ -509,6 +509,9 @@ func TestChecksCLI(t *testing.T) {
 	if out, _, code := ak(t, env, "", "checks", "-repo", repo, "-review", "on"); code != 0 || !strings.Contains(out, "review: on") {
 		t.Fatalf("checks -review on: code %d\n%s", code, out)
 	}
+	if _, stderr, code := ak(t, env, "", "checks", "-repo", repo, "-timeout", "1441"); code == 0 || !strings.Contains(stderr, "from 1 to 1440") {
+		t.Fatalf("long timeout: %d %s", code, stderr)
+	}
 	if _, stderr, code := ak(t, env, "", "checks", "-repo", repo, "-review", "maybe"); code == 0 || !strings.Contains(stderr, "on or off") {
 		t.Fatalf("checks -review maybe: code %d %q", code, stderr)
 	}

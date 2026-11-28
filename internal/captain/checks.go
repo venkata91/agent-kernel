@@ -37,8 +37,8 @@ func RepoChecks(home, repo string, ch RepoChange) (string, error) {
 	if ch.Review != "" && ch.Review != supervisor.ReviewOn && ch.Review != supervisor.ReviewOff {
 		return "", fmt.Errorf("review is on or off, not %q", ch.Review)
 	}
-	if ch.TimeoutMinutes < 0 {
-		return "", errors.New("timeout_minutes must be positive")
+	if ch.TimeoutMinutes < 0 || ch.TimeoutMinutes > devlane.MaxTimeoutMinutes {
+		return "", fmt.Errorf("timeout_minutes must be from 1 to %d", devlane.MaxTimeoutMinutes)
 	}
 	changed := set || ch.TimeoutMinutes > 0 || ch.Review != ""
 	var rc devlane.RepoConfig
