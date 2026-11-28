@@ -26,6 +26,7 @@ Running a few agent sessions in parallel by hand gets messy. You juggle terminal
 | Software development: a task goes from worktree to tests, lint, optional review and an opened PR | built, and what the rest of this README covers. It stops at the PR. Iterating on PR review comments until it merges isn't built |
 | Curated daily feed: interesting Slack discussions, design docs, PRs and ideas | planned, not built |
 | Personal daily feed: journal articles, engineering blogs, X, LinkedIn, Reddit and Hacker News threads | planned, not built |
+| Agent swarms: workers that coordinate through a shared discussion board (like Hugging Face's) to work on a long-horizon problem on their own | planned, not built |
 
 With the development app, you name a repo and what you want done. The lane gets its own git worktree and branch and a Claude Code worker in a private tmux session. When the worker says it's done, the kernel runs the repo's checks, pushes the branch and opens a PR. It never merges. It can also take a question instead of a change and come back with findings.
 
