@@ -1,27 +1,46 @@
 ---
 name: agent-kernel
-description: Hand coding tasks and investigations to agent-kernel background workers and manage them from chat. Use when the user wants work done in the background or in parallel ("have a worker do X", "kick off a task", "run this in the background", "have a worker find out why X"), asks how their background tasks or lanes are going, answers a worker's question, or says a kernel PR or branch merged.
+description: Hand coding tasks and investigations to agent-kernel background workers and manage them from chat. Use when the user wants work done in the background or in parallel ("have a worker do X", "start a task on ~/src/app to ...", "run this in the background", "have a worker find out why X"), asks how their background tasks or lanes are going, answers or changes a worker's task, wants one paused, stopped, retried or thrown away, or says a kernel PR or branch merged.
 ---
 
 # agent-kernel
 
-agent-kernel runs each task as a lane: its own git worktree and branch, a Claude Code worker in a private tmux session or Herdr Core terminal, and, when the worker finishes, a PR (or a pushed or local branch, by the lane's delivery). A report lane instead ends with the worker's findings and delivers nothing. The kernel never merges. You drive it with the `agent-kernel` MCP tools; the user never needs the `ak` CLI.
+agent-kernel runs each task as a lane: its own git worktree and branch, a Claude Code worker in a private tmux session, and, when the worker finishes, a PR (or a pushed or local branch, by the lane's delivery). A report lane ends with the worker's findings instead and delivers nothing. The kernel never merges. You drive it with the `agent-kernel` MCP tools. The user never needs the `ak` CLI or the tool names, so don't ask them to type commands; do it for them.
+
+If the only agent-kernel tool is `check_setup`, the plugin is still getting its `ak` binary ready. Call `check_setup`, tell the user what it says, and follow the agent-kernel-setup skill. The full tool set appears by itself once `ak` is ready.
+
+## What the user says, and what you do
+
+| The user says | You call |
+|---|---|
+| "start a task on ~/src/app to ...", "have a worker fix X" | `submit_task` (a dev lane) |
+| "find out why X", "explain", "review", any question with no change wanted | `submit_task` with `kind: report` |
+| "no PR, just push it" / "keep it local, nothing leaves the machine" | `submit_task` with `delivery: push` / `local` |
+| "how are my tasks going?", "anything need me?" | `needs_attention` |
+| "I'll be away", "tell me when it's done" | `wait_attention`, again after each result |
+| an answer to a worker's question | `answer_question` |
+| "also add tests", "use v2 instead" (about a lane) | `steer_lane` |
+| "pause that", "hold off" / "carry on" | `pause_lane` / `resume_lane` |
+| "stop it", "cancel" / "try it again" | `cancel_lane` / `retry_lane` |
+| "the PR merged", "I merged it", "done with that one" | `cleanup_lane` |
+| "throw it away", "delete that work" | confirm, then `discard_lane` |
+| "is agent-kernel set up?", or a refused submit | `check_setup` |
 
 ## Workflow
 
-1. **Submit.** `submit_task` with `repo` (absolute path of a local checkout that has an `origin` remote) and `task`. Write the task as a full brief: goal, constraints, how to verify. The worker sees only this text and the repo. Set `kind` to `report` when the user wants an answer rather than a change: a question, an investigation, a review, "find out why". The worker reports findings and commits nothing; don't set `delivery` for it. Otherwise leave `kind` unset (a dev lane). Leave `delivery` unset for the usual PR. Set it to `push` when the user wants the branch pushed with no PR, or `local` when nothing should leave the machine (no push, no PR). The call returns a lane id at once and starts the kernel's supervisor if it isn't running.
-2. **Watch.** After you submit work, or when the user steps away, call `wait_attention`. It blocks until a worker asks a question, a lane blocks or fails, or work is ready for review, then returns just those items, each once. Relay each one to the user, act on it, and call `wait_attention` again while lanes are still busy. When it returns "nothing new", say so briefly and wait again or stop, as the user prefers. `needs_attention` is the full list of what's open now; call it when the user asks how things are going. Don't loop on `needs_attention` or `list_lanes`.
-3. **Questions.** A worker that needs a decision stops and waits. Show the user the question, options and the worker's recommendation, then pass their reply to `answer_question`. Answer on the user's behalf only when they've told you to.
-4. **Steer.** When the user changes their mind about a lane's task ("also add tests", "use v2 instead"), pass it to `steer_lane` rather than cancelling and resubmitting. A running worker is told at once; any other lane gets it in its next run. `show_lane` says whether the worker has read it, and `needs_attention` flags a message the worker ignored.
-5. **Review.** A `done` lane has a PR link, a pushed branch, or for `local` a branch in the repo with the `git merge` that lands it. The user reviews and merges it; you don't. A finished report shows up in `wait_attention` and `needs_attention` with its findings: relay them (`show_lane` has them in full). A dev lane can also end done with "no change needed" and the worker's reason, and nothing to merge; tell the user why.
-6. **Clean up.** After the user says the work merged, or once you've relayed a report or a no-change reason, `cleanup_lane` removes the worktree. The kernel refuses if the work hasn't landed; a `local` lane lands only once its branch is merged into the base branch. A report lane needs no landing, but cleanup refuses if its worktree has changes or commits.
+1. **Submit.** `submit_task` with `repo` (absolute path of a local checkout that has an `origin` remote) and `task`. Write the task as a full brief: goal, constraints, how to verify. The worker sees only this text and the repo. Set `kind: report` when the user wants an answer rather than a change; the worker reports findings and commits nothing, so don't set `delivery`. Leave `delivery` unset for the usual PR. The call returns a lane id at once and starts the kernel's supervisor if none is running. If it refuses ("not submitted"), relay each listed problem and its fix; the agent-kernel-setup skill covers them.
+2. **Watch.** After you submit work, or when the user steps away, call `wait_attention`. It blocks until a worker asks a question, a lane blocks or fails, or work is ready, then returns those items, each once. Relay each one, act on it, and call `wait_attention` again while lanes are still busy. `needs_attention` is the full list of what's open now. Don't poll `needs_attention` or `list_lanes` in a loop.
+3. **Questions.** A worker that needs a decision stops and waits. Show the user the question, the options and the worker's recommendation, then pass their reply to `answer_question`. Answer for the user only when they told you to.
+4. **Steer.** When the user changes a lane's task, pass it to `steer_lane` rather than cancelling and resubmitting. A running worker is told at once; any other lane gets it in its next run.
+5. **Review.** A `done` lane has a PR link, a pushed branch, or for `local` a branch in the repo and the `git merge` that lands it. The user reviews and merges; you don't. Relay a finished report's findings (`show_lane` has them in full). A dev lane can also end done with "no change needed" and the worker's reason; tell the user why.
+6. **Clean up.** When the user says the work merged or they're done with it, or after you relay a report or a no-change reason, call `cleanup_lane`. For `pr` and `push` lanes it checks only that the branch is on origin (or already in the base branch); it doesn't check that a PR merged, so never tell the user the kernel confirmed a merge. A `local` lane must be merged into its base branch first. A report lane is refused if its worktree has changes.
 
-## Other tools
+## Fixing things
 
-- `list_lanes`: every lane with state and next step. `show_lane`: one lane's runs, the last screen of a run the kernel stopped, questions, history, and the tmux or hc attach command for watching the worker live in a terminal.
-- `pause_lane`, `resume_lane`, `cancel_lane`, `retry_lane`: follow the `next:` line in tool results.
-- `discard_lane` deletes the worktree and branch even when the work never landed. Use it only when the user explicitly asks to throw the work away, and confirm first.
-- `check_setup`: whether this machine can run lanes, with a fix for each failure. If `submit_task` refuses work or a lane fails with "worker not logged in", call it and follow the agent-kernel-setup skill.
-- `recent_events`, `redrive_event`: debugging. A dead event shows up in `needs_attention` with its redrive id.
+- **Paused, blocked or stale lane:** `resume_lane` runs it again. If it has an open question, `answer_question` instead.
+- **Failed or cancelled lane:** `retry_lane` runs it again from its worktree. For "worker not logged in", fix the login first (`check_setup` says how).
+- **Dead event:** `needs_attention` lists it with an id. Once its cause is fixed (for example gh can open PRs again), `redrive_event` with that id.
+- **Throwing work away:** `discard_lane` deletes the worktree and local branch even if nothing landed. A pushed branch or open PR stays; tell the user it's theirs to close. It works on queued, parked and finished lanes; cancel a running one first. Confirm with the user before you call it.
+- **Watching a worker:** `show_lane` gives the `tmux attach` command for the user to watch it live, plus runs, questions and history.
 
-Every tool result ends with a `next:` line per lane. Prefer it over guessing at the lane state machine.
+Results carry `next:` lines that say what can be done about each lane now. Follow them rather than guessing at the lane state machine.

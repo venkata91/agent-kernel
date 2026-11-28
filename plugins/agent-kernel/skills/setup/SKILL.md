@@ -1,48 +1,56 @@
 ---
 name: agent-kernel-setup
-description: Install and check agent-kernel for the user. Use when they ask to set up, install or fix agent-kernel, when the agent-kernel MCP tools are missing or won't start, or when a lane fails with "worker not logged in".
+description: Check and fix agent-kernel setup for the user. Use when they ask to set up, install, check or fix agent-kernel, when the only agent-kernel tool is check_setup, when the agent-kernel tools are missing or fail to start, when a submit is refused with "not submitted", or when a lane fails with "worker not logged in".
 ---
 
 # Set up agent-kernel
 
-The goal is an `ak` binary the front end can start, the `agent-kernel` MCP server registered, and a supervisor whose workers can log in to Claude. Do the steps yourself and ask the user only where a step says so.
+The plugin sets itself up. Its MCP server is a launcher script that finds an `ak` binary or builds one from the plugin's own source with Go, then serves the full tool set. Your job is to find what's missing, tell the user in plain words, and fix what you can. Don't hand the user a list of commands to run; run them yourself, and ask only before something the steps below mark as needing a yes.
 
-## 1. Find or build `ak`
+## 1. Ask the kernel
 
-Run `command -v ak && ak version`. If there's no `ak`, build it from a checkout of agent-kernel (this plugin sits at `plugins/agent-kernel` in one) with Go 1.26 or later:
+Call `check_setup`. Relay every FAIL and warn line with its fix, in a sentence each, then act on them.
+
+- **Only `check_setup` exists, and it says the build is under way:** the first build downloads Go modules and can take a minute or two. Tell the user, wait about a minute, and call `check_setup` again. When the build is done the server tells the client its tool list changed, and the full tool set appears (Claude Code and Copilot CLI both pick it up mid-session). If the tools still don't show, ask the user to restart the session.
+- **No go command:** check with `go version`. If Go 1.26 or newer is missing, tell the user it's needed once, to build `ak`, and offer to install it with their package manager (`brew install go`, or the tarball from https://go.dev/dl). Install only with their yes. Then call `check_setup` again; it builds `ak` by itself.
+- **The build failed:** `check_setup` shows the end of the build log. An old Go (`go.mod requires go >= 1.26`) means upgrading Go. A network error while downloading modules means retrying once the network is back. Calling `check_setup` again retries the build.
+- **It can't find its own source:** the plugin was installed in a way that left no checkout of agent-kernel next to it. Ask the user before you clone `https://github.com/venkata91/agent-kernel`, then ask them to set `AK_SRC` to the clone in the shell that starts the front end and restart it.
+
+## 2. Check the tools workers need
+
+Once the full tool set is there, `check_setup` covers these too. Before that, or to confirm a fix, check from the shell:
+
+| Check | Needed for | Fix |
+|---|---|---|
+| `git --version` | everything | install git |
+| `tmux -V` | everything: each worker runs in a tmux session | install tmux (`brew install tmux`, `apt install tmux`) |
+| `claude --version` | everything: workers are Claude Code | install Claude Code |
+| `gh auth status` | PR lanes only | install the GitHub CLI and have the user run `gh auth login` (it's interactive). Push and local lanes and reports work without it |
+| `go version` | building `ak` | Go 1.26 or newer |
+
+A submit that would start the supervisor is refused while a check it needs fails; nothing is queued. Fix the listed problems and submit again.
+
+## 3. Worker login
+
+Workers are Claude Code sessions that log in with the supervisor's environment: the `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, cloud provider and proxy variables, or Claude Code's stored login. The supervisor that `submit_task` starts gets the front end's environment.
+
+- **No login anywhere:** ask the user to run `claude /login`, or to export their key or proxy variables in the shell that starts the front end, then restart the front end.
+- **maigent-claude:** if `check_setup` warns that `maigent-claude` is on PATH but workers start claude directly, ask the user whether workers should log in through it. If yes, they add `export AK_CLAUDE=maigent-claude` to the shell profile that starts the front end and restart it. If the check then says Claude Code has no answer on record for the key, ask them to run `maigent-claude` once in a terminal and answer its API key question.
+- **The login needs a variable outside that set** (a proxy port, say): the user exports `AK_PASS_ENV=<names>` (comma separated, `PREFIX_*` allowed) where the front end starts.
+- **A supervisor is already running without the login:** `check_setup` names its pid. It keeps the environment it started with. Stopping it stops nothing else (workers keep running and the next supervisor adopts them), but ask the user before you `kill <pid>`. The next submit starts a new one.
+
+`check_setup` with `live: true` sends Claude one tiny prompt to prove the login works. That costs one small model call, so say so before you run it.
+
+Never print or write the values of these variables. Names are fine.
+
+## Without the plugin
+
+To register the server by hand (another MCP client, say), build `ak` from a checkout and register `ak mcp-captain`:
 
 ```sh
 ( cd <checkout> && CGO_ENABLED=0 go build -o ~/.local/bin/ak ./cmd/ak )
-```
-
-Make sure the directory is on PATH. Without a checkout, ask the user before cloning `https://github.com/venkata91/agent-kernel`.
-
-## 2. Register the MCP server
-
-If this plugin is installed, it already registers the server as `ak mcp-captain`, and the server starts once `ak` is on PATH (reconnect it with `/mcp` in Claude Code, or restart the session). Otherwise add it for the user:
-
-```sh
 claude mcp add -s user agent-kernel -- ak mcp-captain
 copilot mcp add agent-kernel -- ak mcp-captain
 ```
 
-The kernel keeps its state in `~/.agent-kernel`. Only if the user wants another place, add `-e AK_HOME=<dir>` (Claude Code) or `--env AK_HOME=<dir>` (Copilot CLI) before `--`.
-
-If `command -v maigent-claude` finds it, workers should start through it: it brings up the local maigent proxy and logs Claude Code in to it. Register the server with `-e AK_CLAUDE=maigent-claude` (Claude Code) or `--env AK_CLAUDE=maigent-claude` (Copilot CLI) before `--`. With the plugin's own registration, ask the user to add `export AK_CLAUDE=maigent-claude` to the shell profile that starts the front end instead. `check_setup` shows a `launcher` warning until one of these is done.
-
-## 3. Check
-
-Call the `check_setup` tool. It runs in the MCP server's environment, which is the one a supervisor it starts would get, so it's the check that matters. Before the server is up, `ak doctor` runs the same checks from your shell. Every FAIL line comes with a fix.
-
-`check_setup` with `live: true` (or `ak doctor -live`) also sends Claude one tiny prompt, which proves the key or token works. It costs one small model call, so say so before you run it.
-
-## When a worker can't log in
-
-Workers get their login from the supervisor's environment: the `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, cloud provider and proxy variables, or Claude's stored login. A supervisor that `ak mcp-captain` starts has the front end's environment.
-
-- No login anywhere: ask the user to run `claude /login`, or to export their key or proxy variables in the shell that starts the front end, then restart the front end.
-- Workers start through maigent-claude and the check says Claude Code has no answer on record for the key: the launcher's proxy key is new to Claude Code. Ask the user to run `maigent-claude` once in a terminal and answer the API key question, then check again.
-- The login needs a variable outside that set (a proxy port, say): register the server with `AK_PASS_ENV=<names>` in its env, comma separated, `PREFIX_*` allowed.
-- A supervisor is already running without the login: `check_setup` names its pid. It keeps its environment until it restarts, and stopping it stops nothing else (workers keep running and the next supervisor adopts them). Still, ask the user before you `kill <pid>`. The next tool call starts a new one.
-
-Never print or write the values of these variables. Names are fine.
+`ak doctor` runs the same checks as `check_setup` from a shell. State lives in `~/.agent-kernel` unless `AK_HOME` says otherwise.
