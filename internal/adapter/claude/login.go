@@ -37,13 +37,18 @@ func LoginFailure(event string, payload []byte) (string, bool) {
 	return "worker not logged in: " + clip(detail, 200), true
 }
 
+var loginMarks = []string{"Not logged in", "Invalid API key", "Please run /login", "OAuth token has expired"}
+
 func loginText(s string) bool {
-	for _, m := range []string{"Not logged in", "Invalid API key", "Please run /login", "OAuth token has expired"} {
-		if strings.Contains(s, m) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(loginMarks, func(m string) bool { return strings.Contains(s, m) })
+}
+
+// loginLine is loginText for a screen line, which may be the worker's own
+// words: the harness's error starts its line or ends in "· run /login".
+func loginLine(line string) bool {
+	t := strings.TrimLeft(line, " \t⎿❯>│")
+	return strings.Contains(t, "· Please run /login") || strings.Contains(t, "· run /login") ||
+		slices.ContainsFunc(loginMarks, func(m string) bool { return strings.HasPrefix(t, m) })
 }
 
 func firstLine(s string) string {
@@ -165,7 +170,7 @@ func (a *Adapter) LoginScreen(screen string) (string, bool) {
 		return "worker not logged in: " + a.keyPromptDetail(), true
 	}
 	for _, line := range strings.Split(screen, "\n") {
-		if loginText(line) {
+		if loginLine(line) {
 			return "worker not logged in: " + clip(strings.TrimLeft(line, " \t⎿❯>│"), 200), true
 		}
 	}

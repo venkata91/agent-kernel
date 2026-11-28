@@ -200,6 +200,13 @@ func TestLoginScreen(t *testing.T) {
 	if _, ok := a.LoginScreen("> Try \"fix lint errors\"\n"); ok {
 		t.Fatal("matched a plain prompt")
 	}
+	// The worker's own words about a login error are not one.
+	if r, ok := a.LoginScreen(`⏺ Fixed. Users who hit it see: "Invalid API key. Check ANTHROPIC_API_KEY."` + "\n❯ \n"); ok {
+		t.Fatalf("matched the worker's text: %q", r)
+	}
+	if r, ok := a.LoginScreen("  ⎿  Invalid API key · Fix external API key\n"); !ok || r != "worker not logged in: Invalid API key · Fix external API key" {
+		t.Fatalf("%v %q", ok, r)
+	}
 }
 
 // A launcher whose child keeps stdout open past the timeout does not hold up
