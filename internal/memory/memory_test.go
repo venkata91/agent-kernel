@@ -67,6 +67,13 @@ func TestNormalizeAndCheckText(t *testing.T) {
 		_, err = CheckText(s)
 		refused(t, err, "secret")
 	}
+	if got, err := CheckUntil(" PR 9\n## lands\x1b "); err != nil || got != "PR 9 ## lands" {
+		t.Fatalf("until %q %v", got, err)
+	}
+	_, err = CheckUntil(strings.Repeat("y", MaxUntil+1))
+	refused(t, err, "under 200")
+	_, err = CheckUntil("rotating ghp_" + strings.Repeat("a", 36))
+	refused(t, err, "secret")
 	for _, s := range []string{"export GH_TOKEN from the keychain; the sk-learn version is pinned",
 		"Run make disk-image-for-integration-tests before go test.", "Use the risk-assessment-integration-suite.",
 		"Flask-sqlalchemy-migrations live in db/."} {
@@ -323,15 +330,19 @@ func TestConfirmForget(t *testing.T) {
 		t.Fatalf("pin: %+v %v", res, err)
 	}
 	_, err = Confirm(s.DB, 300, []int64{fix.ID}, Perishable)
-	refused(t, err, "needs until")
+	refused(t, err, "revise it with an until")
 	_, err = Confirm(s.DB, 300, []int64{old.ID}, "")
 	refused(t, err, "archived (replaced by #2)")
 	_, err = Confirm(s.DB, 300, []int64{42}, "")
 	refused(t, err, "no note #42")
+	// Confirming a correction and the note it corrects together is a contradiction.
+	yarn := add(t, s, 300, Note{Scope: Repo, Repo: repo, Text: "Tests use yarn.", Source: FromWorker, Corrects: fix.ID}).Note
+	_, err = Confirm(s.DB, 300, []int64{fix.ID, yarn.ID}, "")
+	refused(t, err, "says #2 is wrong; confirm one of them")
 
 	w := add(t, s, 400, Note{Scope: Repo, Repo: repo, Text: "Wrong.", Source: FromWorker}).Note
-	gone, err := Forget(s.DB, 500, []int64{w.ID, fix.ID}, "no longer true")
-	if err != nil || len(gone) != 2 {
+	gone, err := Forget(s.DB, 500, []int64{w.ID, fix.ID, w.ID, yarn.ID}, "no longer true")
+	if err != nil || len(gone) != 3 {
 		t.Fatal(err)
 	}
 	if m := get(t, s, w.ID); m.ArchiveReason != "rejected by the user: no longer true" {

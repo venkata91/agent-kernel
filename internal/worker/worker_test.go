@@ -339,7 +339,16 @@ func TestPropose(t *testing.T) {
 	if ev.Type != "worker.remember" || ev.RunID != r.ID || n.Note != "Run `make gen` first." || n.Until != "PR 9 lands" {
 		t.Fatalf("event %+v payload %+v", ev, n)
 	}
-	for _, bad := range []Learning{{Note: " "}, {Note: strings.Repeat("x", 1001)}, {Note: "x", Corrects: -1}} {
+	u := store.Memory{Scope: "user", Text: "Use make.", Norm: "use make", Tier: "pinned", Status: "active", Source: "user"}
+	if err := store.InsertMemory(s.DB, &u); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Propose(s, 3, r.Token, Learning{Note: "Use ./build.sh here.", Corrects: u.ID}); err == nil ||
+		!strings.Contains(err.Error(), "is a note from the user") {
+		t.Fatalf("corrects on a user note: %v", err)
+	}
+	for _, bad := range []Learning{{Note: " "}, {Note: strings.Repeat("x", 1001)}, {Note: "x", Corrects: -1},
+		{Note: "x", Until: strings.Repeat("y", 201)}} {
 		if _, err := Propose(s, 3, r.Token, bad); err == nil {
 			t.Errorf("accepted %+v", bad)
 		}

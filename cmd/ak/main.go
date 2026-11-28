@@ -1048,7 +1048,7 @@ func workerCmd(args []string) error {
 	findings := fs.String("findings", "", "request_changes: what the worker must fix")
 	used := fs.String("used", "", "complete: ids of memory notes you relied on and found true, comma-separated")
 	until := fs.String("until", "", "remember: when the fact stops holding")
-	corrects := fs.Int64("corrects", 0, "remember: the id of a memory note this one shows is wrong")
+	corrects := fs.Int64("corrects", 0, "remember: the id of a note about this repo that this one shows is wrong")
 	fs.Parse(args[1:])
 	if kind == worker.Remember {
 		return remember(*note, *until, *corrects)

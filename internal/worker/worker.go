@@ -210,9 +210,18 @@ func Propose(s *store.Store, now int64, token string, n Learning) (int64, error)
 	if err != nil {
 		return 0, err
 	}
-	n.Note, n.Until = text, strings.TrimSpace(n.Until)
+	if n.Until, err = memory.CheckUntil(n.Until); err != nil {
+		return 0, err
+	}
+	n.Note = text
 	if n.Corrects < 0 {
 		return 0, errors.New("corrects must be a note id")
+	}
+	if n.Corrects > 0 {
+		if m, err := store.GetMemory(s.DB, n.Corrects); err == nil && m.Scope == memory.User {
+			return 0, fmt.Errorf("#%d is a note from the user, and corrects takes only a note about this repo. Say in "+
+				"your note that #%d doesn't hold here, and leave corrects out", m.ID, m.ID)
+		}
 	}
 	r, err := CurrentRun(s.DB, token)
 	if err != nil {

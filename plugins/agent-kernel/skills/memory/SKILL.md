@@ -23,7 +23,7 @@ Every worker's brief carries the user's notes and its repo's notes, so a task ne
 | "that note's wrong, it's actually ..." | `revise_memory` with its id and the corrected text |
 | "yes, keep that" about a worker's note | `confirm_memory` |
 | "never let that expire" | `confirm_memory` with `tier: pinned` |
-| "what did you forget?", "bring that back" | `list_memory` with `archived: true`, then `add_memory` with the same text |
+| "what did you forget?", "bring that back" | `list_memory` with `archived: true`, then `add_memory` with its text, and its repo unless the listing calls it a user note |
 
 ## User note or repo note
 
@@ -35,7 +35,7 @@ Every worker's brief carries the user's notes and its repo's notes, so a task ne
 - One fact per note, in a sentence or two, under 1000 bytes.
 - Write what a worker can act on: "Run ./tools/gen-version.sh before ./test.sh, or the build fails on a missing version.go." Not "the build is tricky".
 - Never a secret. The kernel refuses text that looks like a token or private key. Name where the secret lives instead.
-- Something that stops holding at a known point (CI is red until PR 42 lands, a release freeze) gets `until`. That makes it perishable.
+- Something that stops holding at a known point (CI is red until PR 42 lands, a release freeze) gets `until`, one line under 200 bytes. That makes it perishable.
 - Saving a note whose text matches a live one confirms that one instead of adding a copy. Matching ignores case, spacing, quotes and trailing punctuation, nothing more. Near-duplicates are yours to merge.
 
 Tiers decide how long a note lasts:

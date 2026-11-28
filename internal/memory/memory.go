@@ -52,6 +52,7 @@ const (
 // notes have their own, so workers cannot crowd out what the user approved.
 const (
 	MaxText          = 1000
+	MaxUntil         = 200
 	UserBudget       = 3000
 	RepoBudget       = 6000
 	UnreviewedBudget = 2000
@@ -152,6 +153,19 @@ func CheckText(s string) (string, error) {
 	case hasSecret(s):
 		return "", refuse("the note looks like it holds a secret (a token or private key), and notes go into every " +
 			"later brief; name where the secret lives instead, such as an environment variable")
+	}
+	return s, nil
+}
+
+// CheckUntil puts an until on one line (it is printed as a tag) and refuses
+// a long or secret-bearing one.
+func CheckUntil(s string) (string, error) {
+	s = strings.Join(strings.FieldsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
+	switch {
+	case len(s) > MaxUntil:
+		return "", refuse("until is %d bytes; say when the note stops holding in under %d", len(s), MaxUntil)
+	case hasSecret(s):
+		return "", refuse("until looks like it holds a secret (a token or private key); say when the note stops holding")
 	}
 	return s, nil
 }
@@ -264,7 +278,9 @@ func Add(q store.Q, now int64, n Note) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	n.Until = strings.TrimSpace(n.Until)
+	if n.Until, err = CheckUntil(n.Until); err != nil {
+		return res, err
+	}
 	switch n.Scope {
 	case User:
 		if n.Source == FromWorker {
@@ -513,7 +529,7 @@ func getLive(q store.Q, id int64) (*store.Memory, error) {
 		return nil, err
 	}
 	if m.Status == Archived {
-		return nil, refuse("note #%d is archived (%s); add its text again to bring it back", id, m.ArchiveReason)
+		return nil, refuse("note #%d is archived (%s); add its text again to save it as a new note", id, m.ArchiveReason)
 	}
 	return m, nil
 }
@@ -524,6 +540,20 @@ func getLive(q store.Q, id int64) (*store.Memory, error) {
 func Confirm(q store.Q, now int64, ids []int64, tier string) ([]Result, error) {
 	if len(ids) == 0 {
 		return nil, refuse("name the notes to confirm by id")
+	}
+	ids = uniq(ids)
+	for _, id := range ids {
+		m, err := getLive(q, id)
+		if err != nil {
+			return nil, err
+		}
+		// Confirming both would archive one of them, depending on order.
+		if m.Status == Unreviewed && has(ids, m.Corrects) {
+			return nil, refuse("#%d says #%d is wrong; confirm one of them", m.ID, m.Corrects)
+		}
+		if tier == Perishable && m.Tier != Perishable {
+			return nil, refuse("confirming can't give #%d an until; revise it with an until to make it perishable", m.ID)
+		}
 	}
 	var out []Result
 	for _, id := range ids {
@@ -579,6 +609,16 @@ func activate(q store.Q, now int64, m *store.Memory) ([]store.Memory, error) {
 	return []store.Memory{*old}, nil
 }
 
+func uniq(ids []int64) []int64 {
+	var out []int64
+	for _, id := range ids {
+		if !has(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // untilFor keeps a note's until only for a perishable tier.
 func untilFor(tier, until string) string {
 	if tier == Perishable {
@@ -594,7 +634,7 @@ func Forget(q store.Q, now int64, ids []int64, why string) ([]store.Memory, erro
 		return nil, refuse("name the notes to forget by id")
 	}
 	var out []store.Memory
-	for _, id := range ids {
+	for _, id := range uniq(ids) {
 		m, err := getLive(q, id)
 		if err != nil {
 			return nil, err
@@ -647,7 +687,9 @@ func Revise(q store.Q, now int64, ids []int64, text, tier, until string) (Result
 		reinforced += m.Reinforced
 	}
 	scope, repo := olds[0].Scope, olds[0].Repo
-	until = strings.TrimSpace(until)
+	if until, err = CheckUntil(until); err != nil {
+		return res, err
+	}
 	if tier == "" && until == "" {
 		for _, m := range olds {
 			if tier == "" || tierRank[m.Tier] > tierRank[tier] {

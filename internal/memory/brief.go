@@ -50,7 +50,8 @@ func (s Set) Section(now int64) string {
 	}
 	var b strings.Builder
 	b.WriteString("## Memory\n\nNotes agent-kernel keeps between tasks, outside the repo. Do not copy them into repo files. " +
-		"The #ids are what memory_used and corrects take.\n\n")
+		"The #ids are what memory_used takes. corrects takes only a note about this repo: if a note from the user " +
+		"doesn't hold here, say so in your own note.\n\n")
 	omitted := 0
 	list := func(ms []store.Memory, tag func(m *store.Memory) string) {
 		for i := range ms {
