@@ -304,7 +304,7 @@ func TestLaneRunRoundTrip(t *testing.T) {
 	}
 	gl, _ := GetLane(s.DB, "l1")
 	gr, _ := GetRunByToken(s.DB, "tok")
-	if gl.State != "running" || gl.CurrentRunID != r.ID || gl.UpdatedAt != 3 {
+	if gl.State != "running" || gl.CurrentRunID != r.ID || gl.UpdatedAt != 3 || gl.Delivery != "pr" {
 		t.Fatalf("lane: %+v", gl)
 	}
 	if gr.PID != 42 || gr.Phase != PhaseLive || !gr.ExitConfirmed {
@@ -353,5 +353,37 @@ func TestMessages(t *testing.T) {
 	}
 	if ms, _ = Messages(s.DB, "l1", true); len(ms) != 1 || ms[0].Seq != 2 {
 		t.Fatalf("unacked %+v", ms)
+	}
+}
+
+// A database made before the delivery column gains it on open, and its lanes
+// read as delivering by PR.
+func TestOpenAddsMissingColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ak.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertLane(s.DB, &Lane{ID: "old", Pack: "dev", Title: "t", Task: "do", Repo: "/r", BaseBranch: "main",
+		Branch: "ak/old", State: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`ALTER TABLE lanes DROP COLUMN delivery`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if l, err := GetLane(s.DB, "old"); err != nil || l.Delivery != "pr" {
+		t.Fatalf("old lane: %+v %v", l, err)
+	}
+	if err := InsertLane(s.DB, &Lane{ID: "new", Pack: "dev", Title: "t", Task: "do", Repo: "/r", BaseBranch: "main",
+		Branch: "ak/new", State: "queued", Delivery: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := GetLane(s.DB, "new"); err != nil || l.Delivery != "local" {
+		t.Fatalf("new lane: %+v %v", l, err)
 	}
 }

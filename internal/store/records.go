@@ -26,19 +26,20 @@ type Lane struct {
 	NotBefore      int64
 	Feedback       string
 	PRURL          string
+	Delivery       string // pr | push | local; see devlane.Deliver
 	OutcomeReason  string
 	CreatedAt      int64
 	UpdatedAt      int64
 }
 
 const laneCols = `id, pack, title, task, repo, base_branch, branch, worktree, worktree_state, state, parked_reason,
-	current_run_id, relaunches, verify_attempts, not_before, feedback, pr_url, outcome_reason, created_at, updated_at`
+	current_run_id, relaunches, verify_attempts, not_before, feedback, pr_url, outcome_reason, created_at, updated_at, delivery`
 
 func scanLane(sc interface{ Scan(...any) error }) (*Lane, error) {
 	var l Lane
 	err := sc.Scan(&l.ID, &l.Pack, &l.Title, &l.Task, &l.Repo, &l.BaseBranch, &l.Branch, &l.Worktree, &l.WorktreeState,
 		&l.State, &l.ParkedReason, &l.CurrentRunID, &l.Relaunches, &l.VerifyAttempts, &l.NotBefore, &l.Feedback,
-		&l.PRURL, &l.OutcomeReason, &l.CreatedAt, &l.UpdatedAt)
+		&l.PRURL, &l.OutcomeReason, &l.CreatedAt, &l.UpdatedAt, &l.Delivery)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -46,10 +47,13 @@ func scanLane(sc interface{ Scan(...any) error }) (*Lane, error) {
 }
 
 func InsertLane(q Q, l *Lane) error {
-	_, err := q.Exec(`INSERT INTO lanes (`+laneCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	if l.Delivery == "" {
+		l.Delivery = "pr"
+	}
+	_, err := q.Exec(`INSERT INTO lanes (`+laneCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		l.ID, l.Pack, l.Title, l.Task, l.Repo, l.BaseBranch, l.Branch, l.Worktree, l.WorktreeState, l.State,
 		l.ParkedReason, l.CurrentRunID, l.Relaunches, l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL,
-		l.OutcomeReason, l.CreatedAt, l.UpdatedAt)
+		l.OutcomeReason, l.CreatedAt, l.UpdatedAt, l.Delivery)
 	return err
 }
 

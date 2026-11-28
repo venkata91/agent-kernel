@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS lanes (
   not_before      INTEGER NOT NULL DEFAULT 0,      -- relaunch backoff
   feedback        TEXT    NOT NULL DEFAULT '',     -- carried into the next run's prompt
   pr_url          TEXT    NOT NULL DEFAULT '',
+  delivery        TEXT    NOT NULL DEFAULT 'pr',   -- pr | push | local
   outcome_reason  TEXT    NOT NULL DEFAULT '',
   created_at      INTEGER NOT NULL,
   updated_at      INTEGER NOT NULL

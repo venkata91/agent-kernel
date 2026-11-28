@@ -44,7 +44,37 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
-	return &Store{DB: db}, nil
+	s := &Store{DB: db}
+	if err := s.addColumns(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("upgrade schema: %w", err)
+	}
+	return s, nil
+}
+
+// added lists columns introduced after a table was first created. CREATE
+// TABLE IF NOT EXISTS leaves an older database without them, so Open adds
+// any that are missing.
+var added = []struct{ table, column, def string }{
+	{"lanes", "delivery", "TEXT NOT NULL DEFAULT 'pr'"},
+}
+
+func (s *Store) addColumns() error {
+	return s.Tx(func(tx *sql.Tx) error { // IMMEDIATE, so two opens cannot both add one
+		for _, c := range added {
+			var n int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).
+				Scan(&n); err != nil {
+				return err
+			}
+			if n == 0 {
+				if _, err := tx.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, c.table, c.column, c.def)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }
 
 func (s *Store) Close() error { return s.DB.Close() }
