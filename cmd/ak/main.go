@@ -39,8 +39,11 @@ const usage = `usage: ak <command> [flags] [args]
 
 Captain:
   supervise                 run the supervisor (holds the leader lock)
-  submit -repo DIR [-deliver pr|push|local] TASK...
+  submit -repo DIR [-base B] [-deliver pr|push|local] TASK...
                             queue a coding task (TASK "-" reads stdin)
+  submit -repo DIR -kind report TASK...
+                            queue a question; the worker reports findings
+                            and commits nothing
   status [-json]            list lanes
   show LANE                 lane detail: runs, questions, audit trail
   attention [-json]         what needs you now, and a cursor for -wait
@@ -583,6 +586,15 @@ func attention(args []string) error {
 	timeout := fs.Duration("timeout", 10*time.Minute, "with -wait: give up after this long")
 	asJSON := fs.Bool("json", false, "print JSON")
 	fs.Parse(args)
+	var err error
+	fs.Visit(func(f *flag.Flag) {
+		if !*wait && (f.Name == "since" || f.Name == "timeout") {
+			err = fmt.Errorf("-%s needs -wait", f.Name)
+		}
+	})
+	if err != nil {
+		return err
+	}
 	s, err := openStore()
 	if err != nil {
 		return err

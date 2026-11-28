@@ -181,6 +181,9 @@ func TestCLI(t *testing.T) {
 		!strings.Contains(out, "cursor 0") {
 		t.Fatalf("attention: code %d\n%s", code, out)
 	}
+	if _, stderr, code := ak(t, env, "", "attention", "-since", "5"); code != 1 || !strings.Contains(stderr, "-since needs -wait") {
+		t.Fatalf("attention -since without -wait: code %d, stderr %q", code, stderr)
+	}
 	if _, stderr, code := ak(t, env, "", "attention", "-wait"); code != 1 || !strings.Contains(stderr, "no supervisor is running") {
 		t.Fatalf("attention -wait without a supervisor: code %d, stderr %q", code, stderr)
 	}
