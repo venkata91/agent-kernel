@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
@@ -135,8 +136,22 @@ func Open(cfg Config) (*Supervisor, error) {
 		lk.Release()
 		return nil, err
 	}
-	sv := &Supervisor{cfg: cfg, S: s, lock: lk, epoch: epoch, owner: fmt.Sprintf("sup-%d-e%d", o.PID, epoch)}
+	sv := &Supervisor{cfg: cfg, S: s, lock: lk, epoch: epoch, owner: claimOwner(o.PID, epoch, o.PIDStart)}
 	sv.logf("leader epoch %d (pid %d)", epoch, o.PID)
+	// A database from before attention was recorded has open items that are
+	// not news; record them unannounced rather than notify each at once. This
+	// runs before claims are released and runs reconciled, so what those find
+	// is still news.
+	seed, err := store.Meta(s.DB, store.AttentionSeed)
+	if err == nil && seed {
+		if err = sv.noteAttention(); err == nil {
+			err = store.ClearMeta(s.DB, store.AttentionSeed)
+		}
+	}
+	if err != nil {
+		sv.Close()
+		return nil, fmt.Errorf("attention: %w", err)
+	}
 	if err := sv.releaseClaims(); err != nil {
 		sv.Close()
 		return nil, err
@@ -148,22 +163,33 @@ func Open(cfg Config) (*Supervisor, error) {
 	if l, ok := sv.checkLogin(); ok && l.State != adapter.LoginOK {
 		sv.logf("worker login %s: %s", l.State, l.Detail)
 	}
-	// A database from before attention was recorded has open items that are
-	// not news; record them unannounced rather than notify each at once.
-	seed, err := store.Meta(s.DB, store.AttentionSeed)
-	if err == nil && seed {
-		if err = sv.noteAttention(); err == nil {
-			err = store.ClearMeta(s.DB, store.AttentionSeed)
-		}
-	}
-	if err != nil {
-		sv.Close()
-		return nil, fmt.Errorf("attention: %w", err)
-	}
 	if cfg.NotifyCmd != "" {
 		sv.notify = startNotifier(cfg.NotifyCmd, cfg.NotifyTimeout, sv.logf)
 	}
 	return sv, nil
+}
+
+// claimOwner names a supervisor's event claims. The pid's start time tells a
+// supervisor that still runs from a process that reused its pid; spaces
+// (ps's lstart on macOS) would end the name early when it is parsed.
+func claimOwner(pid int, epoch int64, start string) string {
+	return fmt.Sprintf("sup-%d-e%d-%s", pid, epoch, strings.ReplaceAll(start, " ", "_"))
+}
+
+// ownerRuns reports whether the supervisor that claimed as owner still runs.
+// An owner without a start time (from an older ak) is matched by pid alone.
+func ownerRuns(owner string) bool {
+	var pid int
+	var epoch int64
+	var start string
+	n, _ := fmt.Sscanf(owner, "sup-%d-e%d-%s", &pid, &epoch, &start)
+	switch {
+	case n < 2 || pid == os.Getpid():
+		return false
+	case n == 3:
+		return proc.Alive(pid, strings.ReplaceAll(start, "_", " "))
+	}
+	return proc.StartTime(pid) != ""
 }
 
 // releaseClaims voids the claims of supervisors that are gone. Left to
@@ -177,19 +203,31 @@ func (sv *Supervisor) releaseClaims() error {
 		return err
 	}
 	for _, o := range owners {
-		var pid int
-		var epoch int64
-		if _, err := fmt.Sscanf(o, "sup-%d-e%d", &pid, &epoch); err == nil && epoch < sv.epoch &&
-			pid != os.Getpid() && proc.StartTime(pid) != "" {
-			sv.logf("events claimed by %s wait for their claim to expire: pid %d still runs", o, pid)
+		if o != sv.owner && ownerRuns(o) {
+			sv.logf("events claimed by %s wait for their claim to expire: it still runs", o)
 			continue
 		}
-		n, dead, err := store.ReleaseClaims(sv.S.DB, o, sv.now(), sv.cfg.MaxAttempts)
+		err := sv.S.Tx(func(tx *sql.Tx) error {
+			n, dead, err := store.ReleaseClaims(tx, o, sv.now(), sv.cfg.MaxAttempts)
+			if err != nil {
+				return err
+			}
+			if n+int64(len(dead)) > 0 {
+				sv.logf("requeued %d event(s) %s was handling; %d more went dead", n, o, len(dead))
+			}
+			for _, ev := range dead {
+				if ev.LaneID == "" {
+					continue
+				}
+				if err := sv.auditLane(tx, ev.LaneID, ev.RunID, ev.ID, "event_dead",
+					fmt.Sprintf("event %d %s went dead: %s", ev.ID, ev.Type, ev.LastError)); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
 		if err != nil {
 			return err
-		}
-		if n+dead > 0 {
-			sv.logf("requeued %d event(s) %s was handling; %d more went dead", n, o, dead)
 		}
 	}
 	return nil
@@ -294,15 +332,7 @@ func (sv *Supervisor) drain(max int) error {
 			sv.logf("event %d %s rejected: %s", ev.ID, ev.Type, re.msg)
 			err = store.Ack(sv.S.DB, ev.ID, sv.owner, now, "rejected: "+re.msg)
 		case herr != nil:
-			err = sv.S.Tx(func(tx *sql.Tx) error {
-				dead, err := store.Fail(tx, ev.ID, sv.owner, now, herr.Error(), sv.cfg.MaxAttempts)
-				sv.logf("event %d %s failed (dead=%v): %v", ev.ID, ev.Type, dead, herr)
-				if err != nil || !dead || ev.LaneID == "" {
-					return err
-				}
-				return sv.auditLane(tx, ev.LaneID, ev.RunID, ev.ID, "event_dead",
-					fmt.Sprintf("event %d %s went dead after %d attempts: %s", ev.ID, ev.Type, ev.Attempts, herr))
-			})
+			err = sv.fail(ev, now, herr)
 		default:
 			err = sv.S.Tx(func(tx *sql.Tx) error {
 				if out.apply != nil {
@@ -312,12 +342,30 @@ func (sv *Supervisor) drain(max int) error {
 				}
 				return store.Ack(tx, ev.ID, sv.owner, now, out.result)
 			})
+			// A change that cannot commit is retried and goes dead like a
+			// handler error, rather than sitting claimed until its claim expires.
+			if err != nil && !errors.Is(err, store.ErrClaimLost) {
+				err = sv.fail(ev, now, fmt.Errorf("commit: %w", err))
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("event %d: %w", ev.ID, err)
 		}
 	}
 	return nil
+}
+
+// fail releases ev for a retry after herr, or marks it dead and audits that.
+func (sv *Supervisor) fail(ev *store.Event, now int64, herr error) error {
+	return sv.S.Tx(func(tx *sql.Tx) error {
+		dead, err := store.Fail(tx, ev.ID, sv.owner, now, herr.Error(), sv.cfg.MaxAttempts)
+		sv.logf("event %d %s failed (dead=%v): %v", ev.ID, ev.Type, dead, herr)
+		if err != nil || !dead || ev.LaneID == "" {
+			return err
+		}
+		return sv.auditLane(tx, ev.LaneID, ev.RunID, ev.ID, "event_dead",
+			fmt.Sprintf("event %d %s went dead after %d attempts: %s", ev.ID, ev.Type, ev.Attempts, herr))
+	})
 }
 
 func (sv *Supervisor) handle(ev *store.Event) (outcome, error) {

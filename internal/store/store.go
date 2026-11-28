@@ -249,18 +249,29 @@ func ClaimOwners(q Q) ([]string, error) {
 // anything reconcile adds about the same run. An event that has used up its
 // attempts goes dead instead: one that kills its handler would otherwise be
 // the first thing every restart runs.
-func ReleaseClaims(q Q, from string, now int64, maxAttempts int) (released, dead int64, err error) {
-	res, err := q.Exec(`UPDATE events SET status = 'dead', done_at = ?,
+func ReleaseClaims(q Q, from string, now int64, maxAttempts int) (released int64, dead []Event, err error) {
+	rows, err := q.Query(`UPDATE events SET status = 'dead', done_at = ?,
 		last_error = 'the supervisor stopped while handling it, ' || attempts || ' time(s)'
-		WHERE status = 'claimed' AND claimed_by = ? AND attempts >= ?`, now, from, maxAttempts)
+		WHERE status = 'claimed' AND claimed_by = ? AND attempts >= ? RETURNING `+eventCols, now, from, maxAttempts)
 	if err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
-	dead, _ = res.RowsAffected()
-	res, err = q.Exec(`UPDATE events SET status = 'pending', claimed_by = '', claim_expires_at = 0
+	for rows.Next() {
+		e, err := scanEvent(rows)
+		if err != nil {
+			rows.Close()
+			return 0, nil, err
+		}
+		dead = append(dead, *e)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+	res, err := q.Exec(`UPDATE events SET status = 'pending', claimed_by = '', claim_expires_at = 0
 		WHERE status = 'claimed' AND claimed_by = ?`, from)
 	if err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	released, _ = res.RowsAffected()
 	return released, dead, nil

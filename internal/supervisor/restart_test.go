@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/adapter/stub"
+	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
@@ -113,40 +115,89 @@ func TestRestartPoisonEventGoesDead(t *testing.T) {
 	if ev, _ := store.GetEvent(e.sv.S.DB, evID); ev.Status != "dead" || !strings.Contains(ev.LastError, "stopped while handling") {
 		t.Fatalf("event %s %q", ev.Status, ev.LastError)
 	}
+	if rows, _ := store.AuditLog(e.sv.S.DB, id, 50); !hasAction(rows, "event_dead") {
+		t.Fatalf("no event_dead in the lane's history: %+v", rows)
+	}
 	e.tick()
 	e.want(id, "running")
 }
 
-// A claim held by a process that still runs is left to expire rather than
-// handed to a second supervisor.
-func TestRestartKeepsClaimOfLiveProcess(t *testing.T) {
-	e := newEnv(t, hooked, nil)
-	id := e.submit("x")
-	e.tick()
-	e.launches(1)
-	evID, err := Send(e.sv.S, e.clk.Now(), CmdCancel, id, Command{})
-	if err != nil {
-		t.Fatal(err)
+func hasAction(rows []store.AuditRow, action string) bool {
+	for _, r := range rows {
+		if r.Action == action {
+			return true
+		}
 	}
+	return false
+}
+
+// A claim held by a process that still runs is left to expire rather than
+// handed to a second supervisor; one whose pid another process now has is
+// released at once.
+func TestRestartKeepsClaimOfLiveProcess(t *testing.T) {
 	other := exec.Command("sleep", "60")
 	if err := other.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { other.Process.Kill(); other.Wait() })
-	owner := fmt.Sprintf("sup-%d-e%d", other.Process.Pid, e.sv.epoch)
-	if _, err := store.Claim(e.sv.S.DB, owner, e.clk.Now(), e.sv.cfg.Visibility); err != nil {
+	pid := other.Process.Pid
+	for _, c := range []struct {
+		name, start string
+		kept        bool
+	}{
+		{"live", proc.StartTime(pid), true},
+		{"pid reused", proc.StartTime(pid) + "0", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t, hooked, nil)
+			id := e.submit("x")
+			e.tick()
+			e.launches(1)
+			evID, err := Send(e.sv.S, e.clk.Now(), CmdCancel, id, Command{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner := claimOwner(pid, e.sv.epoch, c.start)
+			if _, err := store.Claim(e.sv.S.DB, owner, e.clk.Now(), e.sv.cfg.Visibility); err != nil {
+				t.Fatal(err)
+			}
+			e.reopen()
+			e.tick()
+			if !c.kept {
+				e.want(id, "cancelled")
+				return
+			}
+			if ev, _ := store.GetEvent(e.sv.S.DB, evID); ev.Status != "claimed" || ev.ClaimedBy != owner {
+				t.Fatalf("event %s by %q", ev.Status, ev.ClaimedBy)
+			}
+		})
+	}
+}
+
+// Claim owners from before the start time was recorded match by pid.
+func TestOwnerRuns(t *testing.T) {
+	other := exec.Command("sleep", "60")
+	if err := other.Start(); err != nil {
 		t.Fatal(err)
 	}
-	e.reopen()
-	e.tick()
-	if ev, _ := store.GetEvent(e.sv.S.DB, evID); ev.Status != "claimed" || ev.ClaimedBy != owner {
-		t.Fatalf("event %s by %q", ev.Status, ev.ClaimedBy)
+	pid := other.Process.Pid
+	start := proc.StartTime(pid)
+	for owner, want := range map[string]bool{
+		claimOwner(pid, 3, start):             true,
+		claimOwner(pid, 3, "Mon Nov 28 1:00"): false,
+		fmt.Sprintf("sup-%d-e3", pid):         true,
+		claimOwner(os.Getpid(), 3, start):     false,
+		"someone":                             false,
+	} {
+		if got := ownerRuns(owner); got != want {
+			t.Errorf("%q: %v, want %v", owner, got, want)
+		}
 	}
 	other.Process.Kill()
 	other.Wait()
-	e.reopen()
-	e.tick()
-	e.want(id, "cancelled")
+	if ownerRuns(claimOwner(pid, 3, start)) || ownerRuns(fmt.Sprintf("sup-%d-e3", pid)) {
+		t.Error("a gone process still runs")
+	}
 }
 
 // exitAfterSave plays a check that saved the screen and ended the session,
@@ -214,5 +265,63 @@ func TestRestartLoginCheckUsesSavedScreen(t *testing.T) {
 			t.Fatalf("lane %+v", l)
 		}
 		e.launches(1)
+	})
+}
+
+// A state change that cannot commit is retried like a handler error and goes
+// dead after its attempts, instead of staying claimed.
+func TestCommitFailureGoesDead(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.MaxAttempts = 2 })
+	id := e.submit("x")
+	e.tick()
+	e.launches(1)
+	if _, err := e.sv.S.DB.Exec(`CREATE TRIGGER no_steer BEFORE INSERT ON audit WHEN NEW.action = 'steer'
+		BEGIN SELECT RAISE(ABORT, 'no steer'); END`); err != nil {
+		t.Fatal(err)
+	}
+	evID, err := Send(e.sv.S, e.clk.Now(), CmdSteer, id, Command{Text: "v2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	if ev, _ := store.GetEvent(e.sv.S.DB, evID); ev.Status != "pending" || !strings.Contains(ev.LastError, "no steer") {
+		t.Fatalf("after one try: %s %q", ev.Status, ev.LastError)
+	}
+	e.clk.Add(10)
+	e.tick()
+	if ev, _ := store.GetEvent(e.sv.S.DB, evID); ev.Status != "dead" {
+		t.Fatalf("after two tries: %s %q", ev.Status, ev.LastError)
+	}
+}
+
+// On the first start after an upgrade, what releasing claims finds is still
+// news: only what was open before is recorded silently.
+func TestSeedBeforeRelease(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "notes")
+	e := newEnv(t, hooked, func(c *Config) { c.MaxAttempts = 1; c.NotifyCmd = "cat >> " + out })
+	id := e.submit("x")
+	e.tick()
+	e.launches(1)
+	evID, err := Send(e.sv.S, e.clk.Now(), CmdCancel, id, Command{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Claim(e.sv.S.DB, "sup-999999999-e1", // no such pid
+		e.clk.Now(), e.sv.cfg.Visibility); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP TABLE attention`, `INSERT INTO meta (key, value) VALUES ('attention_seed', '1')`} {
+		if _, err := e.sv.S.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.reopen()
+	if ev, _ := store.GetEvent(e.sv.S.DB, evID); ev.Status != "dead" {
+		t.Fatalf("event %s", ev.Status)
+	}
+	e.tick()
+	waitFor(t, "the dead event's note", func() bool {
+		b, _ := os.ReadFile(out)
+		return strings.Contains(string(b), fmt.Sprintf(`"event":%d`, evID))
 	})
 }
