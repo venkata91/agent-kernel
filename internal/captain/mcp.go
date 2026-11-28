@@ -27,7 +27,7 @@ Workflow:
 - When a report lane finishes, relay its findings to the user (show_lane has them in full), then cleanup_lane removes its worktree.
 - After the user says the work merged (the PR, or a local branch merged into the base branch), cleanup_lane removes the lane's worktree. discard_lane deletes unmerged work; use it only when the user asks to throw the work away.
 - check_setup says whether this machine can run lanes (binaries, harness, and whether a worker would be logged in). Call it when the user asks to set up agent-kernel, or when a lane fails with "worker not logged in".
-Results that describe a lane give a "next:" line saying what can be done about it now.`
+Results that describe an open lane give a "next:" line saying what can be done about it now.`
 
 type RepoTask struct {
 	Repo  string `json:"repo" jsonschema:"path of a local git checkout with an origin remote; prefer an absolute path (a relative one resolves against the assistant's working directory)"`

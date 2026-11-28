@@ -441,6 +441,8 @@ func TestMessageState(t *testing.T) {
 		{"done", store.Message{Via: "prompt", DeliveredAt: 1}, "in the run's prompt; never acknowledged before the lane finished"},
 		{"done", store.Message{Via: "doorbell", DeliveredAt: 1, Rings: 1}, "NOT read; the lane finished first"},
 		{"done", store.Message{Via: "prompt", DeliveredAt: 1, AckedAt: 2}, "read by the worker"},
+		{"running", store.Message{Via: "prompt", DeliveredAt: 1}, "in the run's prompt, not yet read"},
+		{"running", store.Message{Via: "prompt", DeliveredAt: 1, Rings: 2}, "worker rung 2 time(s), not yet read"},
 	} {
 		if got := messageState(&store.Lane{State: c.state}, &c.m); got != c.want {
 			t.Errorf("%s %+v: %q, want %q", c.state, c.m, got, c.want)

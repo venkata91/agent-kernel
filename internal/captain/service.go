@@ -674,7 +674,7 @@ func messageState(l *store.Lane, m *store.Message) string {
 		}
 		return "waiting for the next run"
 	case "delivered":
-		if m.Via == "prompt" {
+		if m.Via == "prompt" && m.Rings == 0 {
 			return "in the run's prompt, not yet read"
 		}
 		return fmt.Sprintf("worker rung %d time(s), not yet read", m.Rings)
