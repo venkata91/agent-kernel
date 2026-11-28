@@ -3,13 +3,17 @@ package devlane
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/venkata91/agent-kernel/internal/proc"
 )
 
 func TestDetect(t *testing.T) {
@@ -179,6 +183,70 @@ func TestRunChecks(t *testing.T) {
 	go func() { time.Sleep(200 * time.Millisecond); cancel() }()
 	if _, err := RunChecks(ctx, dir, []string{"sleep 30"}, log, time.Minute); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled: %v", err)
+	}
+}
+
+// A command that passes but leaves a child running passes at once, and the
+// child is killed. A command the shell cannot run is marked so.
+func TestRunChecksLeftovers(t *testing.T) {
+	isolateGit(t)
+	dir := t.TempDir()
+	log := filepath.Join(t.TempDir(), "run", CheckLog)
+	start := time.Now()
+	res, err := RunChecks(context.Background(), dir, []string{"(sleep 2; touch late) & echo started"}, log, time.Minute)
+	if err != nil || !res.Passed || time.Since(start) > 2*time.Second {
+		t.Fatalf("%+v %v after %v", res, err, time.Since(start))
+	}
+	time.Sleep(3 * time.Second)
+	if exists(filepath.Join(dir, "late")) {
+		t.Fatal("background child outlived its check")
+	}
+	if exists(filepath.Join(filepath.Dir(log), CheckPID)) {
+		t.Fatal("pid file left")
+	}
+
+	for _, c := range []string{"no-such-command-ak test", "./not-executable"} {
+		os.WriteFile(filepath.Join(dir, "not-executable"), []byte("echo hi"), 0o600)
+		res, err = RunChecks(context.Background(), dir, []string{c}, log, time.Minute)
+		if err != nil || res.Passed || !res.NotRun || !strings.Contains(res.Summary(), "could not run") ||
+			!strings.Contains(res.Feedback(), "could not run") {
+			t.Fatalf("%s: %+v %v", c, res, err)
+		}
+	}
+	res, _ = RunChecks(context.Background(), dir, []string{"exit 2"}, log, time.Minute)
+	if res.NotRun {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// A check group recorded by a supervisor that died is killed, and a pid
+// reused by another process is left alone.
+func TestKillLeftoverChecks(t *testing.T) {
+	pidPath := filepath.Join(t.TempDir(), CheckPID)
+	cmd := exec.Command("/bin/sh", "-c", "sleep 60 & sleep 60")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pg := cmd.Process.Pid
+	defer syscall.Kill(-pg, syscall.SIGKILL)
+	exited := make(chan struct{})
+	go func() { cmd.Wait(); close(exited) }()
+
+	os.WriteFile(pidPath, []byte(fmt.Sprintf("%d %s\n", pg, "another-start")), 0o600)
+	KillLeftoverChecks(pidPath)
+	if !proc.Alive(pg, proc.StartTime(pg)) || exists(pidPath) {
+		t.Fatal("killed a group whose leader has another start time, or kept the file")
+	}
+	os.WriteFile(pidPath, []byte(fmt.Sprintf("%d %s\n", pg, proc.StartTime(pg))), 0o600)
+	KillLeftoverChecks(pidPath)
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("leftover check still running")
+	}
+	if err := syscall.Kill(-pg, 0); err == nil {
+		t.Fatal("a process of the group is still there")
 	}
 }
 

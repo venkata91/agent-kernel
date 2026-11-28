@@ -55,4 +55,14 @@ func TestNoMistakesDelivery(t *testing.T) {
 	if exists(called) {
 		t.Fatal("the kernel ran no-mistakes itself")
 	}
+
+	// Cleanup waits for the pipeline to put the branch on origin.
+	if res := e.send(CmdCleanup, id, Command{}); !strings.Contains(res, "not landed") {
+		t.Fatalf("cleanup before the pipeline pushed: %q", res)
+	}
+	git(t, l.Worktree, "push", "-q", "origin", "HEAD:refs/heads/"+l.Branch)
+	if res := e.send(CmdCleanup, id, Command{}); !strings.Contains(res, "worktree removed") {
+		t.Fatalf("cleanup after the pipeline pushed: %q", res)
+	}
+	e.want(id, "closed")
 }

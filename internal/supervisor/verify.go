@@ -245,12 +245,23 @@ func (sv *Supervisor) checked(ev *store.Event) (outcome, error) {
 		return outcome{}, reject("stale: checks of round %d; the lane is %s, step %q, round %d", p.Round, l.State,
 			l.VerifyStep, l.VerifyRound)
 	}
-	if p.Error != "" {
+	ran := p.Result.Command != ""
+	if p.Error != "" || p.Result.NotRun {
 		// Not the worker's to fix: fail the lane at once, for the captain to
 		// fix the cause and retry.
-		return outcome{"checks could not run: " + p.Error, func(tx *sql.Tx) error {
+		why := p.Result.Summary()
+		if p.Error != "" {
+			why = p.Error
+			if ran {
+				why += "; before that, " + p.Result.Summary()
+			}
+		}
+		return outcome{"checks could not run: " + why, func(tx *sql.Tx) error {
 			l.VerifyStep = ""
-			l.OutcomeReason = "checks could not run: " + p.Error
+			l.OutcomeReason = "checks could not run: " + why
+			if ran {
+				l.Feedback = p.Result.Feedback()
+			}
 			return sv.move(tx, l, lane.VerifyRejectFinal, lane.Kernel, ev.ID, ev.RunID, l.OutcomeReason)
 		}}, nil
 	}

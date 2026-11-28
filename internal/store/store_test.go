@@ -373,6 +373,8 @@ func TestPreVerifyLeaderRefused(t *testing.T) {
 		func(l *Lane) { l.VerifyStep = "checks" },
 		func(l *Lane) { l.Pack, l.Delivery = "review", "none" },
 		func(l *Lane) { l.Delivery = "no-mistakes" },
+		func(l *Lane) { l.State, l.Checks = "running", []string{"make test"} },
+		func(l *Lane) { l.State, l.Review = "queued", "on" },
 	} {
 		s := open(t)
 		l := &Lane{ID: "l1", Pack: "dev", Title: "t", Task: "do", Repo: "/r", BaseBranch: "main", Branch: "ak/l1",

@@ -3,12 +3,15 @@ package supervisor
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
@@ -124,6 +127,49 @@ func TestChecksFailFinal(t *testing.T) {
 	items, _, _ := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale)
 	if len(items) != 1 || items[0].Kind != AttnFailed {
 		t.Fatalf("attention %+v", items)
+	}
+}
+
+// A check the shell cannot run fails the lane at once, with its output kept.
+func TestChecksNotRun(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.repoChecks(devlane.RepoConfig{Checks: []string{"mak-ak-test test"}})
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.waitChecks()
+	e.tick()
+	l := e.want(id, "failed")
+	if l.VerifyAttempts != 0 || !strings.HasPrefix(l.OutcomeReason, "checks could not run: check `mak-ak-test test` could not run (exit 127") ||
+		!strings.Contains(l.Feedback, "not found") || len(e.ad.Launches()) != 1 {
+		t.Fatalf("lane %+v", l)
+	}
+}
+
+// Checks left running by a supervisor that died are killed by the next one.
+func TestChecksLeftoverKilled(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.sv.Close()
+	dir := filepath.Join(RunDir(e.cfg.Home, "lgone", 1))
+	os.MkdirAll(dir, 0o700)
+	cmd := exec.Command("/bin/sh", "-c", "sleep 60 & sleep 60")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pg := cmd.Process.Pid
+	defer syscall.Kill(-pg, syscall.SIGKILL)
+	exited := make(chan struct{})
+	go func() { cmd.Wait(); close(exited) }()
+	os.WriteFile(filepath.Join(dir, devlane.CheckPID), []byte(fmt.Sprintf("%d %s\n", pg, proc.StartTime(pg))), 0o600)
+	e.open()
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("leftover checks still running")
 	}
 }
 

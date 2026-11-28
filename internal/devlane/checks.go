@@ -12,9 +12,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/venkata91/agent-kernel/internal/proc"
 )
 
 // DefaultCheckTimeout bounds one verification's checks, all commands together.
@@ -242,9 +245,12 @@ type CheckResult struct {
 	Command  string `json:"command,omitempty"` // the command that failed
 	Exit     int    `json:"exit,omitempty"`
 	TimedOut bool   `json:"timed_out,omitempty"`
-	Tail     string `json:"tail,omitempty"` // the end of the failed command's output
-	Log      string `json:"log,omitempty"`
-	Seconds  int    `json:"seconds,omitempty"`
+	// NotRun is set when the shell could not run the command (exit 126 or
+	// 127): not the worker's to fix.
+	NotRun  bool   `json:"not_run,omitempty"`
+	Tail    string `json:"tail,omitempty"` // the end of the failed command's output
+	Log     string `json:"log,omitempty"`
+	Seconds int    `json:"seconds,omitempty"`
 }
 
 // Summary says in one line how the checks went and where the log is.
@@ -254,6 +260,9 @@ func (r CheckResult) Summary() string {
 		return fmt.Sprintf("checks passed in %ds; log %s", r.Seconds, r.Log)
 	case r.TimedOut:
 		return fmt.Sprintf("checks timed out after %ds in `%s`; log %s", r.Seconds, r.Command, r.Log)
+	case r.NotRun:
+		return fmt.Sprintf("check `%s` could not run (exit %d: a command not found or not executable); log %s",
+			r.Command, r.Exit, r.Log)
 	}
 	return fmt.Sprintf("check `%s` failed with exit %d; log %s", r.Command, r.Exit, r.Log)
 }
@@ -261,8 +270,11 @@ func (r CheckResult) Summary() string {
 // Feedback is what the worker is told when its checks fail.
 func (r CheckResult) Feedback() string {
 	what := fmt.Sprintf("`%s` failed with exit %d", r.Command, r.Exit)
-	if r.TimedOut {
+	switch {
+	case r.TimedOut:
 		what = fmt.Sprintf("`%s` was still running when the checks' time limit ran out", r.Command)
+	case r.NotRun:
+		what = fmt.Sprintf("`%s` could not run (exit %d: a command not found or not executable)", r.Command, r.Exit)
 	}
 	return fmt.Sprintf("The kernel ran the repo's checks on your commits, and %s. The end of its output:\n\n%s\n\n"+
 		"The full log is %s. Fix the cause, commit, and make sure the check passes before you report complete.",
@@ -274,15 +286,41 @@ const (
 	tailBytes = 6 << 10
 )
 
+// CheckPID is the file in a run dir that names the process group of the
+// check running there, so a supervisor that starts after a crash can stop it.
+const CheckPID = "checks.pid"
+
+// KillLeftoverChecks stops the process group recorded in pidPath, if it is
+// still there, and removes the file.
+func KillLeftoverChecks(pidPath string) {
+	b, err := os.ReadFile(pidPath)
+	if err != nil {
+		return
+	}
+	f := strings.SplitN(strings.TrimSpace(string(b)), " ", 2)
+	if pg, err := strconv.Atoi(f[0]); err == nil && pg > 1 && len(f) == 2 {
+		// A live leader with another start time means the pid was reused. A
+		// dead leader's id stays reserved while its group has members.
+		if st := proc.StartTime(pg); st == "" || st == f[1] {
+			syscall.Kill(-pg, syscall.SIGKILL)
+		}
+	}
+	os.Remove(pidPath)
+}
+
 // RunChecks runs cmds one by one with /bin/sh in dir, stopping at the first
-// failure, with all their output in logPath. A command that outlives timeout,
-// or ctx, is killed with its whole process group. It returns an error only
-// when the checks could not be run at all, or ctx ended them.
+// failure, with all their output in logPath. Each command runs in a process
+// group of its own, killed when the command ends, so nothing it started in
+// the background outlives it, and killed with the command when it outlives
+// timeout or ctx. It returns an error only when the checks could not be run
+// at all, or ctx ended them.
 func RunChecks(ctx context.Context, dir string, cmds []string, logPath string, timeout time.Duration) (res CheckResult, err error) {
 	res.Log = logPath
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
 		return res, err
 	}
+	pidPath := filepath.Join(filepath.Dir(logPath), CheckPID)
+	KillLeftoverChecks(pidPath)
 	f, err := os.Create(logPath)
 	if err != nil {
 		return res, err
@@ -294,18 +332,28 @@ func RunChecks(ctx context.Context, dir string, cmds []string, logPath string, t
 	defer func() { res.Seconds = int(time.Since(start).Seconds()) }()
 	for _, c := range cmds {
 		fmt.Fprintf(f, "$ %s\n", c)
-		tail := &tailBuffer{max: tailBytes}
-		w := io.MultiWriter(f, tail)
+		off, err := f.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return res, err
+		}
 		cmd := exec.CommandContext(tctx, "/bin/sh", "-c", c)
 		cmd.Dir = dir
 		// CI makes test runners exit instead of watching, and keeps colour
 		// codes out of the output the worker reads.
 		cmd.Env = env("CI=true", "NO_COLOR=1", "GIT_TERMINAL_PROMPT=0")
-		cmd.Stdout, cmd.Stderr = w, w
+		// The file, not a pipe: Wait would otherwise wait on anything the
+		// command left running that holds its output.
+		cmd.Stdout, cmd.Stderr = f, f
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-		cmd.WaitDelay = 5 * time.Second
-		err := cmd.Run()
+		if err := cmd.Start(); err != nil {
+			return res, err
+		}
+		pg := cmd.Process.Pid
+		os.WriteFile(pidPath, []byte(fmt.Sprintf("%d %s\n", pg, proc.StartTime(pg))), 0o600)
+		err = cmd.Wait()
+		syscall.Kill(-pg, syscall.SIGKILL)
+		os.Remove(pidPath)
 		if ctx.Err() != nil {
 			fmt.Fprintf(f, "\n[stopped: the lane stopped verifying]\n")
 			return res, ctx.Err()
@@ -314,7 +362,7 @@ func RunChecks(ctx context.Context, dir string, cmds []string, logPath string, t
 			fmt.Fprintf(f, "\n[exit 0]\n\n")
 			continue
 		}
-		res.Command, res.Tail = c, tail.lines(tailLines)
+		res.Command, res.Tail = c, fileTail(f, off)
 		var ee *exec.ExitError
 		switch {
 		case tctx.Err() != nil:
@@ -322,6 +370,7 @@ func RunChecks(ctx context.Context, dir string, cmds []string, logPath string, t
 			fmt.Fprintf(f, "\n[killed: the checks' time limit of %s ran out]\n", timeout)
 		case errors.As(err, &ee):
 			res.Exit = ee.ExitCode()
+			res.NotRun = res.Exit == 126 || res.Exit == 127
 			fmt.Fprintf(f, "\n[exit %d]\n", res.Exit)
 		default:
 			res.Exit = -1
@@ -332,6 +381,20 @@ func RunChecks(ctx context.Context, dir string, cmds []string, logPath string, t
 	}
 	res.Passed = true
 	return res, nil
+}
+
+// fileTail is the end of what f holds past off, as tailBuffer.lines gives it.
+func fileTail(f *os.File, off int64) string {
+	end, err := f.Seek(0, io.SeekCurrent)
+	if err != nil || end <= off {
+		return ""
+	}
+	from := max(off, end-2*tailBytes)
+	b := make([]byte, end-from)
+	n, _ := f.ReadAt(b, from)
+	t := &tailBuffer{max: tailBytes}
+	t.Write(b[:n])
+	return t.lines(tailLines)
 }
 
 // RunLaneChecks runs cmds as RunChecks does in worktree wt, clean at commit

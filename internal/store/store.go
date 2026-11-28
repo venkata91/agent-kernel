@@ -144,6 +144,10 @@ func (s *Store) addColumns() error {
 		if _, err := tx.Exec(kindsGuard); err != nil {
 			return err
 		}
+		// Dropped first, so a database made before the guard last changed gets this one.
+		if _, err := tx.Exec(`DROP TRIGGER IF EXISTS leader_verify`); err != nil {
+			return err
+		}
 		_, err := tx.Exec(verifyGuard)
 		return err
 	})
@@ -164,13 +168,13 @@ const kindsGuard = `CREATE TRIGGER IF NOT EXISTS leader_kinds BEFORE INSERT ON l
 		|| 'and it may run them as dev lanes that open a PR; supervise with a newer ak'); END`
 
 // verifyGuard is kindsGuard for verification: an ak older than verify_epoch
-// would deliver a lane waiting on checks or a review without them, run a
-// review lane as a dev lane that opens a PR, or open a PR for a no-mistakes
-// lane.
+// would deliver a lane waiting on checks or a review, or one that asked for
+// them, without them, run a review lane as a dev lane that opens a PR, or open
+// a PR for a no-mistakes lane.
 const verifyGuard = `CREATE TRIGGER IF NOT EXISTS leader_verify BEFORE INSERT ON leader
 	WHEN NEW.verify_epoch != NEW.epoch AND (
 		EXISTS (SELECT 1 FROM lanes WHERE state NOT IN ('done', 'closed')
-			AND (pack = 'review' OR verify_step != '' OR delivery = 'no-mistakes'))
+			AND (pack = 'review' OR verify_step != '' OR delivery = 'no-mistakes' OR checks != '' OR review = 'on'))
 		OR EXISTS (SELECT 1 FROM events WHERE status IN ('pending', 'claimed') AND (type IN ('kernel.checked', 'kernel.reviewed',
 			'captain.set_checks') OR (type = 'captain.submit' AND (json_extract(payload, '$.checks') IS NOT NULL
 				OR json_extract(payload, '$.no_checks') IS NOT NULL OR json_extract(payload, '$.review') IS NOT NULL

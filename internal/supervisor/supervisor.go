@@ -178,6 +178,12 @@ func Open(cfg Config) (*Supervisor, error) {
 		sv.Close()
 		return nil, fmt.Errorf("reconcile: %w", err)
 	}
+	// Checks a supervisor that died left running; the lanes that still want
+	// them start them again.
+	left, _ := filepath.Glob(filepath.Join(cfg.Home, "runs", "*", "*", devlane.CheckPID))
+	for _, p := range left {
+		devlane.KillLeftoverChecks(p)
+	}
 	if l, ok := sv.checkLogin(); ok && l.State != adapter.LoginOK {
 		sv.logf("worker login %s: %s", l.State, l.Detail)
 	}
