@@ -32,13 +32,15 @@ const (
 )
 
 type Command struct {
-	Title  string `json:"title,omitempty"`
-	Task   string `json:"task,omitempty"`
-	Repo   string `json:"repo,omitempty"`
-	Base   string `json:"base,omitempty"`
-	Answer string `json:"answer,omitempty"`
-	Text   string `json:"text,omitempty"` // a steer message
-	Event  int64  `json:"event,omitempty"`
+	Title string `json:"title,omitempty"`
+	Task  string `json:"task,omitempty"`
+	Repo  string `json:"repo,omitempty"`
+	Base  string `json:"base,omitempty"`
+	// Delivery is pr, push or local; empty means pr.
+	Delivery string `json:"delivery,omitempty"`
+	Answer   string `json:"answer,omitempty"`
+	Text     string `json:"text,omitempty"` // a steer message
+	Event    int64  `json:"event,omitempty"`
 }
 
 var laneIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
@@ -48,6 +50,10 @@ func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 	c.Task = strings.TrimSpace(c.Task)
 	if c.Task == "" {
 		return "", 0, errors.New("empty task")
+	}
+	var err error
+	if c.Delivery, err = devlane.ParseDelivery(c.Delivery); err != nil {
+		return "", 0, err
 	}
 	repo, err := filepath.Abs(c.Repo)
 	if err != nil {
@@ -234,6 +240,10 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	if strings.TrimSpace(c.Task) == "" {
 		return outcome{}, reject("empty task")
 	}
+	delivery, err := devlane.ParseDelivery(c.Delivery)
+	if err != nil {
+		return outcome{}, reject("%v", err)
+	}
 	root, err := devlane.RepoRoot(c.Repo)
 	if err != nil {
 		return outcome{}, reject("%v", err)
@@ -244,12 +254,13 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	}
 	l := &store.Lane{ID: ev.LaneID, Pack: "dev", Title: c.Title, Task: c.Task, Repo: root, BaseBranch: base,
 		Branch: "ak/" + ev.LaneID, Worktree: filepath.Join(sv.cfg.Home, "worktrees", ev.LaneID),
-		WorktreeState: "none", CreatedAt: sv.now()}
+		WorktreeState: "none", Delivery: delivery, CreatedAt: sv.now()}
 	return outcome{"queued lane " + l.ID, func(tx *sql.Tx) error {
 		if err := store.InsertLane(tx, l); err != nil {
 			return err
 		}
-		return sv.move(tx, l, lane.Submit, lane.Captain, ev.ID, 0, fmt.Sprintf("%s onto %s", root, base))
+		return sv.move(tx, l, lane.Submit, lane.Captain, ev.ID, 0,
+			fmt.Sprintf("%s onto %s, delivery %s", root, base, delivery))
 	}}, nil
 }
 

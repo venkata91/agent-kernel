@@ -325,6 +325,140 @@ func TestSubmitRejectsBadRepo(t *testing.T) {
 	}
 }
 
+func (e *env) submitDelivery(task, delivery string) string {
+	e.t.Helper()
+	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: task, Repo: e.repo, Delivery: delivery})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return id
+}
+
+func TestSubmitRejectsUnknownDelivery(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Delivery: "merge"}); err == nil ||
+		!strings.Contains(err.Error(), `unknown delivery "merge"`) {
+		t.Fatalf("submit: %v", err)
+	}
+	// An event written past Submit's check is refused by the supervisor too.
+	evID, _, err := store.InsertEvent(e.sv.S.DB, e.clk.Now(), store.NewEvent{Source: "captain", Type: "captain.submit",
+		LaneID: "lbad", DedupKey: "submit:lbad", Payload: Command{Task: "x", Repo: e.repo, Delivery: "merge"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	if ev, _ := store.GetEvent(e.sv.S.DB, evID); !strings.Contains(ev.Result, "rejected: unknown delivery") {
+		t.Fatalf("result %q", ev.Result)
+	}
+	if _, err := store.GetLane(e.sv.S.DB, "lbad"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("lane created with an unknown delivery")
+	}
+}
+
+// A push lane pushes its branch and opens no PR. A failed push retries and,
+// once dead, redrives like a PR delivery.
+func TestDeliverPush(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.MaxAttempts = 2 })
+	id := e.submitDelivery("task", devlane.DeliverPush)
+	e.tick()
+	if l := e.lane(id); l.Delivery != "push" {
+		t.Fatalf("delivery %q", l.Delivery)
+	}
+	r := e.launches(1)
+	if !strings.Contains(r.Spec.Prompt, "No PR is opened") || strings.Contains(r.Spec.Prompt, "opens the PR") {
+		t.Fatalf("prompt %s", r.Spec.Prompt)
+	}
+	e.commit(r, "a.txt")
+	git(t, e.repo, "remote", "set-url", "origin", filepath.Join(e.tmp, "gone.git"))
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.clk.Add(10)
+	e.tick()
+	e.want(id, "verifying")
+	dead, _ := store.ListEvents(e.sv.S.DB, "dead", id, 10)
+	if len(dead) != 1 || dead[0].Type != "kernel.deliver" {
+		t.Fatalf("dead %+v", dead)
+	}
+
+	git(t, e.repo, "remote", "set-url", "origin", e.origin)
+	if res := e.send(CmdRedrive, "", Command{Event: dead[0].ID}); !strings.Contains(res, "requeued") {
+		t.Fatalf("redrive: %q", res)
+	}
+	l := e.want(id, "done")
+	if l.PRURL != "" || e.fg.creates != 0 || len(e.fg.prs) != 0 {
+		t.Fatalf("push lane opened a PR: %+v creates %d", l, e.fg.creates)
+	}
+	if git(t, e.origin, "rev-parse", "refs/heads/"+l.Branch) != git(t, l.Worktree, "rev-parse", "HEAD") {
+		t.Fatal("branch not pushed")
+	}
+	effs, _ := store.LaneEffects(e.sv.S.DB, id)
+	if len(effs) != 1 || effs[0].Kind != "push" || effs[0].Status != "done" {
+		t.Fatalf("effects %+v", effs)
+	}
+	if res := e.send(CmdCleanup, id, Command{}); res != "worktree removed; lane closed" {
+		t.Fatalf("cleanup: %s", res)
+	}
+}
+
+// A local lane pushes nothing. Cleanup waits until the branch is merged into
+// the base branch; discard still throws unmerged work away.
+func TestDeliverLocal(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submitDelivery("task", devlane.DeliverLocal)
+	e.tick()
+	r1 := e.launches(1)
+	if !strings.Contains(r1.Spec.Prompt, "Nothing is pushed") {
+		t.Fatalf("prompt %s", r1.Spec.Prompt)
+	}
+	// The usual checks still apply: no commits returns the work to the worker.
+	e.declare(r1, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	r2 := e.launches(2)
+	if !strings.Contains(r2.Spec.Prompt, "no commits beyond origin/main") {
+		t.Fatalf("prompt %s", r2.Spec.Prompt)
+	}
+	e.commit(r2, "a.txt")
+	e.declare(r2, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	l := e.want(id, "done")
+	if l.PRURL != "" || e.fg.creates != 0 || git(t, e.origin, "branch", "--list", l.Branch) != "" {
+		t.Fatalf("local lane left the repo: %+v creates %d", l, e.fg.creates)
+	}
+	if effs, _ := store.LaneEffects(e.sv.S.DB, id); len(effs) != 0 {
+		t.Fatalf("effects %+v", effs)
+	}
+	audit, _ := store.AuditLog(e.sv.S.DB, id, 1)
+	if !strings.HasPrefix(audit[0].Detail, "branch "+l.Branch+" in "+e.repo+" at ") {
+		t.Fatalf("verify_pass detail %q", audit[0].Detail)
+	}
+
+	if res := e.send(CmdCleanup, id, Command{}); !strings.Contains(res, "not in main yet") {
+		t.Fatalf("cleanup before merge: %q", res)
+	}
+	git(t, e.repo, "merge", "-q", "--ff-only", l.Branch)
+	if res := e.send(CmdCleanup, id, Command{}); res != "worktree removed; lane closed" {
+		t.Fatalf("cleanup after merge: %s", res)
+	}
+	if git(t, e.repo, "log", "-1", "--format=%s", "main") != "add a.txt" {
+		t.Fatal("merged work lost from main")
+	}
+
+	id2 := e.submitDelivery("task 2", devlane.DeliverLocal)
+	e.tick()
+	r3 := e.launches(3)
+	e.commit(r3, "b.txt")
+	e.declare(r3, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.want(id2, "done")
+	if res := e.send(CmdCleanup, id2, Command{}); !strings.Contains(res, "not landed") {
+		t.Fatalf("cleanup: %q", res)
+	}
+	if res := e.send(CmdDiscard, id2, Command{}); !strings.HasPrefix(res, "worktree and branch discarded") {
+		t.Fatalf("discard: %q", res)
+	}
+	e.want(id2, "closed")
+}
+
 func TestCrashRelaunchAndStaleTokens(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")

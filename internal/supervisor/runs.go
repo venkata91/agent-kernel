@@ -321,9 +321,9 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 				return sv.move(tx, l, lane.VerifyRejectFinal, lane.Kernel, ev.ID, ev.RunID, d.Reject)
 			}}, nil
 		}
-		return outcome{"delivered " + d.PRURL, func(tx *sql.Tx) error {
+		return outcome{"delivered " + d.Where, func(tx *sql.Tx) error {
 			l.PRURL, l.Feedback = d.PRURL, ""
-			return sv.move(tx, l, lane.VerifyPass, lane.Kernel, ev.ID, ev.RunID, d.PRURL+" at "+d.Head)
+			return sv.move(tx, l, lane.VerifyPass, lane.Kernel, ev.ID, ev.RunID, d.Where+" at "+d.Head)
 		}}, nil
 	}
 	return outcome{}, reject("unknown kernel event %q", ev.Type)
