@@ -57,8 +57,9 @@ func Open(path string) (*Store, error) {
 // records them without notifying, then clears it.
 const AttentionSeed = "attention_seed"
 
-// NotifyMeta is "1" while the leader has a notify command and "0" while it
-// has none. A supervisor built before away and quiet modes never writes it.
+// NotifyMeta is "<epoch>:1" while the leader of that epoch has a notify
+// command and "<epoch>:0" while it has none. A supervisor built before away
+// and quiet modes never writes it; see LeaderNotify.
 const NotifyMeta = "notify_cmd"
 
 func (s *Store) applySchema(tx *sql.Tx) error {

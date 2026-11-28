@@ -3,6 +3,8 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"strconv"
+	"strings"
 )
 
 // Presence modes.
@@ -110,4 +112,27 @@ func AnsweredSince(q Q, at int64) ([]Decision, error) {
 		}
 	}
 	return out, nil
+}
+
+// LeaderNotify reads what the current leader recorded when it started: known
+// is false for a leader from a build that predates away and quiet modes (it
+// records nothing for its epoch), and notify says whether it has a notify
+// command.
+func LeaderNotify(q Q) (known, notify bool, err error) {
+	l, err := CurrentLeader(q)
+	if errors.Is(err, ErrNotFound) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	v, ok, err := MetaValue(q, NotifyMeta)
+	if err != nil || !ok {
+		return false, false, err
+	}
+	epoch, on, _ := strings.Cut(v, ":")
+	if epoch != strconv.FormatInt(l.Epoch, 10) {
+		return false, false, nil
+	}
+	return true, on == "1", nil
 }

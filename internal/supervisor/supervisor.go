@@ -137,6 +137,18 @@ func Open(cfg Config) (*Supervisor, error) {
 		lk.Release()
 		return nil, err
 	}
+	// Captain tools say whether a notification can reach the user away, and
+	// that this leader holds silent items back in away and quiet modes. The
+	// epoch tells this leader's record from one an older leader left.
+	notify := "0"
+	if cfg.NotifyCmd != "" {
+		notify = "1"
+	}
+	if err = store.SetMeta(s.DB, store.NotifyMeta, fmt.Sprintf("%d:%s", epoch, notify)); err != nil {
+		s.Close()
+		lk.Release()
+		return nil, err
+	}
 	sv := &Supervisor{cfg: cfg, S: s, lock: lk, epoch: epoch, owner: claimOwner(o.PID, epoch, o.PIDStart)}
 	sv.logf("leader epoch %d (pid %d)", epoch, o.PID)
 	// A database from before attention was recorded has open items that are
@@ -163,16 +175,6 @@ func Open(cfg Config) (*Supervisor, error) {
 	}
 	if l, ok := sv.checkLogin(); ok && l.State != adapter.LoginOK {
 		sv.logf("worker login %s: %s", l.State, l.Detail)
-	}
-	// Captain tools say whether a notification can reach the user away, and
-	// that this supervisor holds silent items back in away and quiet modes.
-	notify := "0"
-	if cfg.NotifyCmd != "" {
-		notify = "1"
-	}
-	if err = store.SetMeta(s.DB, store.NotifyMeta, notify); err != nil {
-		sv.Close()
-		return nil, err
 	}
 	if cfg.NotifyCmd != "" {
 		sv.notify = startNotifier(cfg.NotifyCmd, cfg.NotifyTimeout, sv.logf)

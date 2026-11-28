@@ -609,7 +609,7 @@ func (c *Service) FormatNew(items []supervisor.AttentionItem, waited time.Durati
 		}
 	}
 	if shown > 0 {
-		fmt.Fprintf(&b, "%d item(s) shown before still need you; needs_attention lists them.\n", shown)
+		fmt.Fprintf(&b, "%d earlier item(s) still need you; needs_attention lists them.\n", shown)
 	}
 	if held > 0 {
 		fmt.Fprintf(&b, "%d silent worker(s) held back in %s mode; needs_attention and catch_up list them.\n", held, p.Mode)

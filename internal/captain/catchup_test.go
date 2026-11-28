@@ -112,6 +112,16 @@ func TestCatchUpRunningAndStopped(t *testing.T) {
 	c.ok("catch_up", nil, "running now:\n  "+hang, "running for", "wait_attention tells you")
 	c.ok("cancel_lane", map[string]any{"lane": hang}, "cancelled")
 	c.ok("catch_up", nil, "stopped since then:\n  "+hang, "cancelled", "retry_lane")
+	// A cancelled lane cleaned up is still stopped work, not landed.
+	other := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG"}))
+	c.until("list_lanes", nil, other+"  running")
+	c.ok("cancel_lane", map[string]any{"lane": other}, "cancelled")
+	c.ok("cleanup_lane", map[string]any{"lane": other})
+	c.until("show_lane", map[string]any{"lane": other}, "closed")
+	if out := c.ok("catch_up", nil, "stopped since then:\n  "+other, "cancelled, then cleaned up"); strings.Contains(out,
+		"landed since then") {
+		t.Fatalf("a cancelled lane landed:\n%s", out)
+	}
 	c.ok("discard_lane", map[string]any{"lane": hang}, "discarded")
 	c.until("show_lane", map[string]any{"lane": hang}, "closed")
 	c.ok("catch_up", nil, "stopped since then:\n  "+hang, "discarded: the worktree and local branch were deleted")
@@ -187,6 +197,40 @@ func TestAwayWithOldSupervisor(t *testing.T) {
 		t.Fatalf("claims no notify command:\n%s", out)
 	}
 	c.ok("set_mode", map[string]any{"mode": "quiet"}, "older build")
+	// A record an earlier leader left doesn't vouch for this one.
+	store.SetMeta(s.DB, store.NotifyMeta, "0:1")
+	c.ok("set_mode", map[string]any{"mode": "away"}, "older build")
+}
+
+// A since later than the mark leaves the mark, so nothing between is lost.
+func TestNarrowSinceKeepsMark(t *testing.T) {
+	home, _, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, User: "ann"})
+	store.MarkSeen(s.DB, "ann", time.Now().Unix()-3*3600, 0)
+	before, _ := store.GetSeen(s.DB, "ann")
+	c.ok("catch_up", map[string]any{"since": "1h"}, "still starts from the last one")
+	if after, _ := store.GetSeen(s.DB, "ann"); after != before {
+		t.Fatalf("mark moved: %+v to %+v", before, after)
+	}
+	c.ok("catch_up", map[string]any{"since": "4h"}, "the next catch-up starts from now")
+	if after, _ := store.GetSeen(s.DB, "ann"); after == before {
+		t.Fatal("a wider since left the mark")
+	}
+}
+
+// A catch-up while away covers the whole time away, even after one taken
+// while away moved the mark.
+func TestCatchUpWhileAway(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"})
+	c.ok("set_mode", map[string]any{"mode": "away"})
+	ask := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "ASK FIRST: add hello.txt"}))
+	c.until("needs_attention", nil, "Which greeting?")
+	c.ok("answer_question", map[string]any{"lane": ask, "answer": "hi"}, "answered")
+	c.until("needs_attention", nil, "https://example.invalid/pull/1")
+	c.ok("catch_up", nil, "when you went away", "landed since then:\n  "+ask)
+	c.ok("catch_up", nil, "when you went away", "landed since then:\n  "+ask, "Which greeting? -> hi")
+	c.ok("set_mode", map[string]any{"mode": "present"}, "when you went away", "landed since then:\n  "+ask)
 }
 
 // Away keeps questions for the user and records their instructions; coming

@@ -30,7 +30,7 @@ func TestWaitAttention(t *testing.T) {
 	ask := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "ASK FIRST: add hello.txt"}, "wait_attention"))
 	c.ok("wait_attention", map[string]any{"timeout_seconds": 30}, ask+"  parked/decision", "Which greeting?",
 		"answer_question", "ask the user")
-	c.ok("wait_attention", wait, "nothing new in 1s", "1 item(s) shown before still need you")
+	c.ok("wait_attention", wait, "nothing new in 1s", "1 earlier item(s) still need you")
 	c.ok("needs_attention", nil, "Which greeting?") // still open, so still listed
 
 	c.ok("answer_question", map[string]any{"lane": ask, "answer": "hi"}, "answered")
@@ -48,7 +48,7 @@ func TestWaitAttention(t *testing.T) {
 	c.until("list_lanes", nil, hang+"  running")
 	c.ok("pause_lane", map[string]any{"lane": hang}, "now parked/paused")
 	c.ok("needs_attention", nil, hang+"  parked/paused")
-	if out := c.ok("wait_attention", wait, "nothing new in 1s", "1 item(s) shown before"); strings.Contains(out, hang) {
+	if out := c.ok("wait_attention", wait, "nothing new in 1s", "1 earlier item(s)"); strings.Contains(out, hang) {
 		t.Fatalf("the paused lane was pushed:\n%s", out)
 	}
 

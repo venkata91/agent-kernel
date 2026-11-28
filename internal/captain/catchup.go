@@ -92,6 +92,8 @@ type Brief struct {
 	Now          int64       `json:"now"`
 	Since        int64       `json:"since"`
 	SinceReason  string      `json:"since_reason"`
+	LastSeen     int64       `json:"last_seen,omitempty"` // the user's last catch-up before this one
+	MarkMoved    bool        `json:"mark_moved"`          // the next catch-up starts from Now
 	Mode         string      `json:"mode"`
 	ModeSince    int64       `json:"mode_since,omitempty"`
 	Instructions string      `json:"away_instructions,omitempty"`
@@ -116,7 +118,8 @@ func (b *Brief) Empty() bool {
 
 // CatchUp builds the catch-up. since is empty for the user's last-seen mark
 // (or the time away mode started), else as ParseSince reads it. Unless keep,
-// it moves the user's mark to now.
+// it moves the user's mark to now, but not past events it didn't show: a
+// since later than the mark leaves the mark where it is.
 func (c *Service) CatchUp(since string, keep bool) (*Brief, error) {
 	now := c.now()
 	// Read the mark first: a move recorded while the brief is built shows
@@ -134,10 +137,13 @@ func (c *Service) CatchUp(since string, keep bool) (*Brief, error) {
 	if p.Mode == store.Away {
 		b.Instructions = p.Instructions
 	}
-	var after int64
-	switch seen, err := store.GetSeen(c.S.DB, b.User); {
-	case err != nil:
+	seen, err := store.GetSeen(c.S.DB, b.User)
+	if err != nil {
 		return nil, err
+	}
+	b.LastSeen = seen.At
+	var after int64
+	switch {
 	case since != "":
 		if b.Since, err = ParseSince(since, now); err != nil {
 			return nil, err
@@ -159,10 +165,11 @@ func (c *Service) CatchUp(since string, keep bool) (*Brief, error) {
 	if err := c.fill(b, after); err != nil {
 		return nil, err
 	}
-	if !keep {
+	if !keep && (seen.At == 0 || b.Since <= seen.At) {
 		if err := store.MarkSeen(c.S.DB, b.User, now, mark); err != nil {
 			return nil, err
 		}
+		b.MarkMoved = true
 	}
 	return b, nil
 }
@@ -203,11 +210,18 @@ func (c *Service) fill(b *Brief, after int64) error {
 			it.Text = landedText(v)
 			b.Landed = append(b.Landed, it)
 		case lane.Closed:
-			if m.Action == string(lane.Discard) {
+			switch {
+			case m.Action == string(lane.Discard):
 				it.Text = "discarded: the worktree and local branch were deleted"
 				b.Stopped = append(b.Stopped, it)
-			} else {
-				it.Text = "cleaned up: the worktree and local branch were removed"
+			case m.Before == string(lane.Failed) || m.Before == string(lane.Cancelled):
+				it.Text = m.Before + ", then cleaned up"
+				if m.Before == string(lane.Failed) && v.OutcomeReason != "" {
+					it.Text = "failed (" + v.OutcomeReason + "), then cleaned up"
+				}
+				b.Stopped = append(b.Stopped, it)
+			default:
+				it.Text = "cleaned up and closed"
 				if v.PRURL != "" {
 					it.Text += "; PR " + v.PRURL
 				}
@@ -288,7 +302,7 @@ func (c *Service) fill(b *Brief, after int64) error {
 		if err != nil {
 			return err
 		}
-		if len(runs) > 0 {
+		if len(runs) > 0 && v.State != string(lane.Queued) {
 			bi.At = runs[len(runs)-1].StartedAt
 		}
 		bi.Text = runningText(v, runs, b.Now)
@@ -460,8 +474,12 @@ func (c *Service) CatchUpText(since string, keep bool) (string, error) {
 		return "", err
 	}
 	out := note + "\n" + c.modeLine() + c.FormatBrief(b)
-	if !keep {
+	switch {
+	case b.MarkMoved:
 		out += fmt.Sprintf("(the next catch-up starts from now, %s.)\n", clock(b.Now, b.Now))
+	case !keep:
+		out += fmt.Sprintf("(the next catch-up still starts from the last one, %s: this one looked back less far.)\n",
+			clock(b.LastSeen, b.Now))
 	}
 	return out, nil
 }
@@ -497,7 +515,8 @@ func (c *Service) modeLine() string {
 		s += fmt.Sprintf("The user's away instructions, verbatim: %q. Answer a worker's question only when these words "+
 			"answer that exact question; leave every other question parked.", p.Instructions)
 	}
-	return s + " If the user is writing to you now, they are back: run set_mode present first; it returns the catch-up.\n"
+	return s + " If a new message from the user arrives after the one that set away mode, they are back: run " +
+		"set_mode present first; it returns the catch-up.\n"
 }
 
 // Mode reports the current presence mode.
@@ -623,7 +642,7 @@ func (c *Service) quietText() string {
 // oldSupervisor warns when the running supervisor predates away and quiet
 // modes, so its notify command still sends a silent worker.
 func (c *Service) oldSupervisor() string {
-	if _, ok, err := store.MetaValue(c.S.DB, store.NotifyMeta); err != nil || ok || Leader(c.Home) == nil {
+	if known, _, err := store.LeaderNotify(c.S.DB); err != nil || known || Leader(c.Home) == nil {
 		return ""
 	}
 	return "- The running supervisor is an older build that doesn't know away or quiet mode, so its notify command, " +
@@ -640,12 +659,12 @@ func (c *Service) awayText() string {
 		fmt.Fprintf(&b, "- The user's instructions, recorded verbatim: %q. The assistant may answer a question only "+
 			"when these words answer that exact question; anything else waits. The kernel never reads them.\n", p.Instructions)
 	}
-	switch v, ok, err := store.MetaValue(c.S.DB, store.NotifyMeta); {
+	switch known, notify, err := store.LeaderNotify(c.S.DB); {
 	case Leader(c.Home) == nil:
 		b.WriteString("- No supervisor is running, so nothing is notified until one starts.\n")
-	case err == nil && !ok:
+	case err == nil && !known:
 		b.WriteString(c.oldSupervisor())
-	case v == "1":
+	case notify:
 		b.WriteString("- The supervisor's notify command runs only for worker questions, failures and finished work.\n")
 	default:
 		b.WriteString("- The supervisor has no notify command (AK_NOTIFY_CMD), so nothing reaches the user outside " +

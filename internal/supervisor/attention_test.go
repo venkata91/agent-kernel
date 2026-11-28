@@ -723,8 +723,8 @@ func TestNewAttentionOldestFirst(t *testing.T) {
 func TestNotifyHoldsSilentWhileAway(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "notes")
 	e := newEnv(t, hooked, func(c *Config) { c.NotifyCmd = "cat >> " + out })
-	if v, ok, err := store.MetaValue(e.sv.S.DB, store.NotifyMeta); err != nil || !ok || v != "1" {
-		t.Fatalf("notify meta: %q %v %v", v, ok, err)
+	if known, on, err := store.LeaderNotify(e.sv.S.DB); err != nil || !known || !on {
+		t.Fatalf("notify meta: %v %v %v", known, on, err)
 	}
 	if err := store.SetPresence(e.sv.S.DB, store.Presence{Mode: store.Away, Since: e.clk.Now()}); err != nil {
 		t.Fatal(err)
@@ -775,7 +775,12 @@ func TestNotifyHoldsSilentWhileAway(t *testing.T) {
 // can tell one that knows away mode from an older build.
 func TestNotifyMetaWithoutCommand(t *testing.T) {
 	e := newEnv(t, hooked, nil)
-	if v, ok, err := store.MetaValue(e.sv.S.DB, store.NotifyMeta); err != nil || !ok || v != "0" {
-		t.Fatalf("notify meta: %q %v %v", v, ok, err)
+	if known, on, err := store.LeaderNotify(e.sv.S.DB); err != nil || !known || on {
+		t.Fatalf("notify meta: %v %v %v", known, on, err)
+	}
+	// A later leader that writes nothing (an older build) is not this one.
+	store.BumpEpoch(e.sv.S.DB, store.Leader{PID: 1})
+	if known, _, err := store.LeaderNotify(e.sv.S.DB); err != nil || known {
+		t.Fatalf("an older leader taken for this one: %v %v", known, err)
 	}
 }
