@@ -173,7 +173,7 @@ const fakeClaude = `#!/bin/sh
 if [ "$1" = --version ]; then echo "2.1.332 (Claude Code)"; exit 0; fi
 for a in "$@"; do printf '%s\n' "$a"; done > "$AK_RUN_DIR/args"
 pwd > "$AK_RUN_DIR/cwd"
-echo "token=$AK_TOKEN claudecode=${CLAUDECODE-unset} child=${CLAUDE_CODE_CHILD_SESSION-unset} suggest=$CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION autoupdate=${DISABLE_AUTOUPDATER-unset} hc=${HC_SESSION-unset}${HC_TERMINAL_ID-unset}" > "$AK_RUN_DIR/env"
+echo "token=$AK_TOKEN claudecode=${CLAUDECODE-unset} child=${CLAUDE_CODE_CHILD_SESSION-unset} suggest=$CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION autoupdate=${DISABLE_AUTOUPDATER-unset} hc=${HC_SESSION-unset}${HC_TERMINAL_ID-unset} git=${GIT_DIR-unset}" > "$AK_RUN_DIR/env"
 printf 'key=%s tok=%s port=%s\n' "${ANTHROPIC_API_KEY-unset}" "${ANTHROPIC_AUTH_TOKEN-unset}" "${MY_PROXY_PORT-unset}" > "$AK_RUN_DIR/login"
 exec sleep 600
 `
@@ -188,6 +188,8 @@ func TestLaunchWithTmux(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_CHILD_SESSION", "1")
 	t.Setenv("HC_SESSION", "default")
 	t.Setenv("HC_TERMINAL_ID", "t1")
+	// As from a git hook or rebase -x: trust and the worker must still see the worktree.
+	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), ".git"))
 	bin := filepath.Join(t.TempDir(), "claude")
 	os.WriteFile(bin, []byte(fakeClaude), 0o755)
 	tm := session.Tmux{Socket: fmt.Sprintf("ak-claude-test-%d", os.Getpid())}
@@ -246,7 +248,7 @@ func TestLaunchWithTmux(t *testing.T) {
 	}
 	cwd, _ := os.ReadFile(filepath.Join(runDir, "cwd"))
 	env, _ := os.ReadFile(filepath.Join(runDir, "env"))
-	if strings.TrimSpace(string(cwd)) != wt || string(env) != "token=tok'1 claudecode=unset child=unset suggest=false autoupdate=1 hc=unsetunset\n" {
+	if strings.TrimSpace(string(cwd)) != wt || string(env) != "token=tok'1 claudecode=unset child=unset suggest=false autoupdate=1 hc=unsetunset git=unset\n" {
 		t.Fatalf("cwd %q env %q", cwd, env)
 	}
 	if !trusted(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json"), wt) {

@@ -83,8 +83,13 @@ func linkedWorktree(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out, err := exec.Command("git", "-C", real, "rev-parse", "--show-toplevel", "--absolute-git-dir",
-		"--git-common-dir").Output()
+	cmd := exec.Command("git", "-C", real, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); !matches(k, gitRepoVars) {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("%s is not a git worktree: %w", real, err)
 	}

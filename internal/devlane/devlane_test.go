@@ -649,3 +649,18 @@ func TestLandLocalQuotes(t *testing.T) {
 		t.Fatalf("sh split it as %q %v", out, err)
 	}
 }
+
+// ak started from a git hook or `git rebase -x` inherits another repository's
+// GIT_DIR; its git must still act on the worktree it names.
+func TestGitIgnoresRepoEnv(t *testing.T) {
+	f := newFixture(t)
+	wt := f.worktree(t, "g")
+	other := t.TempDir()
+	must(t, other, "init", "-q")
+	write(t, filepath.Join(other, "stray.txt"), "x")
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_WORK_TREE", other)
+	if got, err := Changes(wt, "main"); err != nil || got != "" {
+		t.Fatalf("changes %q %v", got, err)
+	}
+}
