@@ -174,6 +174,7 @@ if [ "$1" = --version ]; then echo "2.1.332 (Claude Code)"; exit 0; fi
 for a in "$@"; do printf '%s\n' "$a"; done > "$AK_RUN_DIR/args"
 pwd > "$AK_RUN_DIR/cwd"
 echo "token=$AK_TOKEN claudecode=${CLAUDECODE-unset} child=${CLAUDE_CODE_CHILD_SESSION-unset} suggest=$CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION hc=${HC_SESSION-unset}${HC_TERMINAL_ID-unset}" > "$AK_RUN_DIR/env"
+printf 'key=%s tok=%s port=%s\n' "${ANTHROPIC_API_KEY-unset}" "${ANTHROPIC_AUTH_TOKEN-unset}" "${MY_PROXY_PORT-unset}" > "$AK_RUN_DIR/login"
 exec sleep 600
 `
 
@@ -191,7 +192,20 @@ func TestLaunchWithTmux(t *testing.T) {
 	os.WriteFile(bin, []byte(fakeClaude), 0o755)
 	tm := session.Tmux{Socket: fmt.Sprintf("ak-claude-test-%d", os.Getpid())}
 	t.Cleanup(func() { exec.Command("tmux", "-L", tm.Socket, "kill-server").Run() })
-	a := &Adapter{Backend: tm, Bin: bin}
+	// A tmux server started earlier, from an environment with another login,
+	// must not hand that login to the worker.
+	keep := exec.Command("tmux", "-L", tm.Socket, "new-session", "-d", "-s", "keep", "sleep 600")
+	keep.Env = append(os.Environ(), "ANTHROPIC_AUTH_TOKEN=stale-token", "MY_PROXY_PORT=1")
+	if out, err := keep.CombinedOutput(); err != nil {
+		t.Fatalf("tmux: %v %s", err, out)
+	}
+	const secret = "sk-secret 'quoted' $HOME\nline2"
+	t.Setenv("ANTHROPIC_API_KEY", secret)
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "") // registers the restore
+	os.Unsetenv("ANTHROPIC_AUTH_TOKEN")
+	t.Setenv("MY_PROXY_PORT", "8080")
+	pass, _ := PassPatterns("MY_PROXY_PORT")
+	a := &Adapter{Backend: tm, Bin: bin, Pass: pass}
 
 	if v, err := a.Version(); err != nil || v != "2.1.332" || !a.Verified(v) || a.Verified("2.2.0") {
 		t.Fatalf("version %q %v", v, err)
@@ -218,6 +232,18 @@ func TestLaunchWithTmux(t *testing.T) {
 	if string(args) != want {
 		t.Fatalf("args:\n%s\nwant:\n%s", args, want)
 	}
+	login, _ := os.ReadFile(filepath.Join(runDir, "login"))
+	if string(login) != "key="+secret+" tok=unset port=8080\n" {
+		t.Fatalf("login env %q", login)
+	}
+	for _, f := range []string{"launch.sh", "settings.json", "mcp.json", "prompt.md"} {
+		if b, _ := os.ReadFile(filepath.Join(runDir, f)); strings.Contains(string(b), "sk-secret") {
+			t.Errorf("%s holds the secret", f)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(runDir, envPipe)); !os.IsNotExist(err) {
+		t.Errorf("env pipe left behind: %v", err)
+	}
 	cwd, _ := os.ReadFile(filepath.Join(runDir, "cwd"))
 	env, _ := os.ReadFile(filepath.Join(runDir, "env"))
 	if strings.TrimSpace(string(cwd)) != wt || string(env) != "token=tok'1 claudecode=unset child=unset suggest=false hc=unsetunset\n" {
@@ -226,7 +252,7 @@ func TestLaunchWithTmux(t *testing.T) {
 	if !trusted(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json"), wt) {
 		t.Fatal("worktree not trusted")
 	}
-	if l, _ := a.Sessions(); len(l) != 1 || l[0] != "ak-l1-1" {
+	if l, _ := a.Sessions(); strings.Join(l, ",") != "ak-l1-1,keep" {
 		t.Fatalf("sessions %v", l)
 	}
 	if err := a.Exit(h, 3*time.Second); err != nil {

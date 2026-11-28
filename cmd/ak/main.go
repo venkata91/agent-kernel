@@ -54,7 +54,8 @@ Worker side (run by the kernel inside a session):
   hook claude EVENT         Claude Code hook entry point
 
 Environment: AK_HOME (default ~/.agent-kernel), AK_CLAUDE, AK_GH, AK_ALLOW_UNVERIFIED=1,
-AK_SESSION_BACKEND (tmux or hc), AK_HC, AK_HC_SESSION, AK_HC_SOCKET.
+AK_SESSION_BACKEND (tmux or hc), AK_HC, AK_HC_SESSION, AK_HC_SOCKET,
+AK_PASS_ENV (extra variables workers get from the supervisor, e.g. "MAIGENT_*").
 `
 
 func main() {
@@ -173,7 +174,13 @@ func supervise(args []string) error {
 	claudeBin := fs.String("claude", envOr("AK_CLAUDE", "claude"), "claude binary")
 	gh := fs.String("gh", envOr("AK_GH", "gh"), "gh binary")
 	backend := fs.String("session-backend", envOr("AK_SESSION_BACKEND", "tmux"), "where new runs start: tmux or hc")
+	passEnv := fs.String("pass-env", os.Getenv("AK_PASS_ENV"),
+		"more variables (NAME or PREFIX*, comma separated) to pass to workers besides the Claude login set")
 	fs.Parse(args)
+	pass, bad := claude.PassPatterns(*passEnv)
+	if len(bad) > 0 {
+		return fmt.Errorf("-pass-env: not a variable name or PREFIX*: %s", strings.Join(bad, ", "))
+	}
 
 	h := home()
 	self, err := os.Executable()
@@ -184,7 +191,7 @@ func supervise(args []string) error {
 		return err
 	}
 	bs := backends(h)
-	ad := &claude.Adapter{Backend: bs[*backend], Bin: *claudeBin}
+	ad := &claude.Adapter{Backend: bs[*backend], Bin: *claudeBin, Pass: pass}
 	if ad.Backend == nil {
 		return fmt.Errorf("unknown session backend %q (want tmux or hc)", *backend)
 	}
@@ -209,6 +216,11 @@ func supervise(args []string) error {
 		where = "hc session " + hc.Session
 	}
 	fmt.Fprintf(os.Stderr, "ak: supervising %s (%s)\n", h, where)
+	if names := ad.LoginEnvNames(); len(names) > 0 {
+		fmt.Fprintf(os.Stderr, "ak: workers get %s from this environment\n", strings.Join(names, " "))
+	} else {
+		fmt.Fprintln(os.Stderr, "ak: no login variables in this environment; workers rely on a stored claude login")
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return sv.Run(ctx, *interval)
