@@ -409,7 +409,8 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 				"After it lands, cleanup_lane removes the worktree; discard_lane throws the work away.",
 				devlane.Ready(&v.Lane), devlane.LandLocal(&v.Lane))
 		}
-		return "ready for review in the PR. The kernel never merges; after the PR merges, cleanup_lane removes the worktree."
+		return "ready for review in the PR. The kernel never merges and does not check whether the PR merged; the branch is safe on origin, " +
+			"so cleanup_lane can remove the worktree once the user is done with it."
 	case lane.Failed:
 		if strings.HasPrefix(reason, "worker not logged in") {
 			return fmt.Sprintf("%s. Retrying won't help until the login is fixed: check_setup says how, then retry_lane.", reason)

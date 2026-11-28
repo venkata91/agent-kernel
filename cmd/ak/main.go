@@ -52,7 +52,13 @@ Captain:
   answer LANE TEXT...       answer the lane's open question
   steer LANE TEXT...        send the lane's worker new instructions (TEXT "-"
                             reads stdin); a running worker is told at once
-  pause|resume|cancel|retry|cleanup|discard LANE
+  pause|resume|cancel|retry LANE
+  cleanup LANE              remove a finished lane's worktree and branch; refused
+                            unless the work is safe: pushed to origin or in the
+                            base branch (pr, push), merged into the base branch
+                            (local); no PR merge check
+  discard LANE              delete the worktree and branch even if unlanded
+                            (queued, parked or finished lanes; cancel a running one)
   redrive EVENT             requeue a dead event
   events [-status S] [-lane L] [-n N]
   mcp-captain [-no-autostart] [-session-backend B]

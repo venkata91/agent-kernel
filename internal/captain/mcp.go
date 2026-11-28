@@ -25,7 +25,7 @@ Workflow:
 - When a worker asks a question, show it to the user and pass their reply to answer_question. Don't answer for the user unless they told you to.
 - steer_lane sends the user's new instructions to a lane's worker while it runs (or to its next run).
 - When a report lane finishes, relay its findings to the user (show_lane has them in full), then cleanup_lane removes its worktree.
-- After the user says the work merged (the PR, or a local branch merged into the base branch), cleanup_lane removes the lane's worktree. discard_lane deletes unmerged work; use it only when the user asks to throw the work away.
+- After the user says the work merged (the PR, or a local branch merged into the base branch), cleanup_lane removes the lane's worktree. For pr and push lanes it only checks that the branch is on origin, not that a PR merged, so never tell the user the kernel confirmed a merge. discard_lane deletes unmerged work; use it only when the user asks to throw the work away.
 - check_setup says whether this machine can run lanes (binaries, harness, and whether a worker would be logged in). Call it when the user asks to set up agent-kernel, or when a lane fails with "worker not logged in".
 Results that describe an open lane give a "next:" line saying what can be done about it now.`
 
@@ -147,8 +147,8 @@ func NewServer(c *Service, version string) *mcp.Server {
 	laneCmd(supervisor.CmdResume, "Resume a parked lane (paused, blocked or stale) so a worker picks it up again. An unanswered question is withdrawn; use answer_question to answer it instead.", change)
 	laneCmd(supervisor.CmdCancel, "Cancel a lane: stops its worker. A worktree and branch it made are kept, so retry_lane can run it again.", change)
 	laneCmd(supervisor.CmdRetry, "Run a failed or cancelled lane again from its current worktree, with fresh relaunch and verify budgets.", change)
-	laneCmd(supervisor.CmdCleanup, "DESTRUCTIVE: removes the lane's worktree and local branch and closes the lane. Refused unless the work has landed: for pr and push lanes, pushed or already in the base branch; for local lanes, merged into the base branch. A report lane is refused only if its worktree has changes. If the worktree is already gone, the lane closes and the branch is kept. Use after the user says the work merged.", destroy)
-	laneCmd(supervisor.CmdDiscard, "DESTRUCTIVE: deletes the lane's worktree and local branch even if the work never landed, and closes the lane. Unpushed work is lost. Only when the user explicitly asks to throw the work away.", destroy)
+	laneCmd(supervisor.CmdCleanup, "DESTRUCTIVE: removes the lane's worktree and local branch and closes the lane. Refused unless the work is safe: for pr and push lanes, the branch is on origin or already in the base branch (it does not check that a PR merged); for local lanes, the branch is merged into the base branch. A report lane is refused only if its worktree has changes. If the worktree is already gone, the lane closes and the branch is kept. Use after the user says the work merged or they are done with it.", destroy)
+	laneCmd(supervisor.CmdDiscard, "DESTRUCTIVE: deletes the lane's worktree and local branch even if the work never landed, and closes the lane. Unpushed work is lost. Works on queued, parked, done, failed and cancelled lanes; cancel a running lane first. Only when the user explicitly asks to throw the work away.", destroy)
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "check_setup", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Check that agent-kernel can run lanes here: the ak binary, AK_HOME, git, gh, the session backend, the Claude Code version, the supervisor, and whether a worker would be logged in. Each failure comes with a fix. Use it to set agent-kernel up for the user and when a lane fails with \"worker not logged in\"."},
