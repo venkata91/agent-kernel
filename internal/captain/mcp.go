@@ -264,7 +264,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 		})
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "list_memory", Annotations: readOnly,
-		Description: "List the notes agent-kernel keeps between tasks: the user's (every worker gets them, and you should follow them too) and, with repo, that repo's, including unreviewed notes workers saved. Each note has an id the other memory tools take. Notes that aged out are archived first, as a worker's launch would."},
+		Description: "List the notes agent-kernel keeps between tasks: the user's (every worker gets them, and you should follow them too) and, with repo, that repo's, including unreviewed notes workers saved. Each note has an id the other memory tools take. Notes that aged out are shown as archived, as a worker's launch would leave them; listing changes nothing."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in MemoryListArg) (*mcp.CallToolResult, any, error) {
 			return text(c.ListMemory(in.Repo, in.Archived))
 		})

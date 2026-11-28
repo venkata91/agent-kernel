@@ -60,6 +60,14 @@ func TestMemoryTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got, _ := svc.LaneNotes("l1"); !strings.Contains(got, "#4 (unreviewed, says #2 is wrong) Tests need Docker.") {
+		t.Fatalf("lane notes:\n%s", got)
+	}
+	var lb strings.Builder
+	svc.writeLaneNotes(&lb, "l1")
+	if !strings.Contains(lb.String(), "memory note #4 from the worker, unreviewed (says #2 is wrong, so confirming it archives #2): Tests") {
+		t.Fatalf("lane listing:\n%s", lb.String())
+	}
 	c.ok("list_memory", nil, "user memory, for every repo (36 of 3000 bytes):\n- #1 (pinned) Use local delivery",
 		"- github.com/o/r: 1 note (30 of 6000 bytes), 1 unreviewed (#4)", "next: revise_memory corrects")
 	out := c.ok("list_memory", map[string]any{"repo": repo},
@@ -99,10 +107,12 @@ func TestMemoryTools(t *testing.T) {
 		"#8 said #7 is wrong, and #7 still stands. If the user agrees it's wrong, forget_memory drops it.")
 
 	// The server's instructions carry the user's notes as it started.
+	c.ok("add_memory", map[string]any{"text": "Don't touch release/*.", "until": "the release ships"}, "saved #10")
 	if ins := connect(t, svc).cs.InitializeResult().Instructions; !strings.Contains(ins, "Memory: the kernel keeps notes") ||
 		!strings.Contains(ins, "Before your first submit_task on a repo in a conversation, call list_memory with that repo") ||
 		!strings.Contains(ins, "so leave them out of the tasks you write") ||
-		!strings.Contains(ins, "- #1 Use local delivery for agent-kernel.") {
+		!strings.Contains(ins, "- #1 Use local delivery for agent-kernel.") ||
+		!strings.Contains(ins, "- #10 (holds until: the release ships) Don't touch release/*.") {
 		t.Fatalf("instructions:\n%s", ins)
 	}
 

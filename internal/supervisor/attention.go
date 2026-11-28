@@ -63,8 +63,9 @@ type Note struct {
 }
 
 type MemoryNote struct {
-	ID   int64  `json:"id"`
-	Text string `json:"text"`
+	ID       int64  `json:"id"`
+	Text     string `json:"text"`
+	Corrects int64  `json:"corrects,omitempty"` // a note this one says is wrong; confirming it archives that one
 }
 
 func (it AttentionItem) Note() Note {

@@ -50,7 +50,7 @@ A worker that relied on a note and found it true reports it as used when it comp
 
 A lane can show "memory note #N from the worker, unreviewed". Later workers on the repo already get it, marked unreviewed. Tell the user what the worker wants remembered, along with the lane's result, and ask whether it should become one of the repo's notes. Then:
 
-- yes: `confirm_memory`. If the note says another note is wrong, confirming it archives that one.
+- yes: `confirm_memory`. If the lane says the note calls another note wrong, confirming it archives that one, so tell the user which before they answer.
 - no: `forget_memory`, with their reason if they gave one.
 - partly: `revise_memory` with the user's wording. If the worker's note said another note is wrong and the user agrees, drop that one too with `forget_memory`. The result of `revise_memory` reminds you.
 
@@ -66,7 +66,7 @@ When `list_memory` shows something to fix, suggest it to the user and do what th
 
 ## Following the notes yourself
 
-Before your first `submit_task` on a repo in a conversation, call `list_memory` with that repo. It shows the user's notes and the repo's. A note that names a delivery mode or base branch decides those `submit_task` arguments, unless the user says otherwise for this task. Don't paste notes into the task text, since the worker gets them anyway.
+Before your first `submit_task` on a repo in a conversation, call `list_memory` with that repo. It shows the user's notes and the repo's. A note that names a delivery mode or base branch decides those `submit_task` arguments, unless the user says otherwise for this task. Don't paste notes into the task text, since the worker gets them anyway. If there's no `list_memory` tool, the session runs an `ak` from before memory: submit as usual, and tell the user the next session will have it.
 
 The server's instructions also list the user's notes as they were when it started (unless the plugin was still building `ak` then). Follow them whenever you talk to the user.
 

@@ -14,8 +14,9 @@ import (
 )
 
 // tool names a captain tool as the reader knows it: the tool, or the ak
-// command when the service answers the CLI. Memory output is not passed
-// through ForCLI as a whole, so note text is printed as written.
+// command when the service answers the CLI. ak memory output is not passed
+// through ForCLI as a whole, so note text is printed as written there. ak
+// attention and ak status do pass theirs, lane notes included.
 func (c *Service) tool(name string) string {
 	if c.CLI {
 		return ForCLI(name)
@@ -372,7 +373,11 @@ func (c *Service) writeLaneNotes(b *strings.Builder, laneID string) {
 		return
 	}
 	for _, m := range ms {
-		fmt.Fprintf(b, "  memory note #%d from the worker, unreviewed: %s\n", m.ID, clip(m.Text, 200))
+		says := ""
+		if m.Corrects != 0 {
+			says = fmt.Sprintf(" (says #%d is wrong, so confirming it archives #%d)", m.Corrects, m.Corrects)
+		}
+		fmt.Fprintf(b, "  memory note #%d from the worker, unreviewed%s: %s\n", m.ID, says, clip(m.Text, 200))
 	}
 	fmt.Fprintf(b, "    later workers on this repo already get it, marked unreviewed. Ask the user: %s makes it one of "+
 		"the repo's notes, %s drops it.\n",
@@ -392,6 +397,9 @@ func (c *Service) laneNotes(b *strings.Builder, laneID string) error {
 		state := m.Status
 		if m.Status == memory.Archived {
 			state = "archived: " + m.ArchiveReason
+		}
+		if m.Status == memory.Unreviewed && m.Corrects != 0 {
+			state += fmt.Sprintf(", says #%d is wrong", m.Corrects)
 		}
 		unreviewed = unreviewed || m.Status == memory.Unreviewed
 		fmt.Fprintf(b, "  #%d (%s) %s\n", m.ID, state, clip(m.Text, 300))
@@ -448,7 +456,11 @@ func userNotes(s *store.Store, now int64) string {
 	var b strings.Builder
 	b.WriteString("\n\nThe user's notes when this server started (list_memory has the current ones):\n")
 	for _, m := range set.User {
-		fmt.Fprintf(&b, "- #%d %s\n", m.ID, strings.ReplaceAll(m.Text, "\n", "\n  "))
+		until := ""
+		if m.Tier == memory.Perishable {
+			until = "(holds until: " + m.Until + ") "
+		}
+		fmt.Fprintf(&b, "- #%d %s%s\n", m.ID, until, strings.ReplaceAll(m.Text, "\n", "\n  "))
 	}
 	return b.String()
 }

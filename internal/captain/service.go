@@ -580,7 +580,7 @@ func (c *Service) Note(it supervisor.AttentionItem) supervisor.Note {
 	if n.Lane != "" {
 		ms, _ := store.ListMemory(c.S.DB, store.MemoryFilter{LaneID: n.Lane, Statuses: []string{memory.Unreviewed}})
 		for _, m := range ms {
-			n.UnreviewedMemory = append(n.UnreviewedMemory, supervisor.MemoryNote{ID: m.ID, Text: m.Text})
+			n.UnreviewedMemory = append(n.UnreviewedMemory, supervisor.MemoryNote{ID: m.ID, Text: m.Text, Corrects: m.Corrects})
 		}
 	}
 	return n
