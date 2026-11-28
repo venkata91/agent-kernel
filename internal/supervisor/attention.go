@@ -40,6 +40,12 @@ type AttentionItem struct {
 // about it. A lane the captain paused is listed but is no news.
 func (it AttentionItem) Pushed() bool { return it.Kind != AttnPaused }
 
+// Held reports whether, in presence mode, the item waits for needs_attention
+// and the catch-up instead of reaching the notify command and wait_attention.
+// Away and quiet push only decisions, failures and finished work; a silent
+// worker is none of those.
+func (it AttentionItem) Held(mode string) bool { return mode != store.Present && it.Kind == AttnSilent }
+
 // Note is the item as the notify command and `ak attention -json` see it.
 type Note struct {
 	ID    int64  `json:"id,omitempty"`
@@ -279,6 +285,7 @@ func (sv *Supervisor) noteAttention() error {
 	if err != nil {
 		return err
 	}
+	mode := ""
 	for _, it := range items {
 		if !it.Pushed() {
 			continue
@@ -291,7 +298,19 @@ func (sv *Supervisor) noteAttention() error {
 		if err != nil {
 			return err
 		}
-		if added && sv.notify != nil {
+		if !added || sv.notify == nil {
+			continue
+		}
+		if mode == "" {
+			p, err := store.GetPresence(sv.S.DB)
+			if err != nil {
+				return err
+			}
+			mode = p.Mode
+		}
+		// A held item is recorded all the same, so it is never sent later:
+		// the catch-up lists it instead.
+		if !it.Held(mode) {
 			it.ID = id
 			sv.notify.send(it.Note())
 		}

@@ -716,3 +716,57 @@ func TestNewAttentionOldestFirst(t *testing.T) {
 		t.Fatalf("%v %s", err, kinds(items))
 	}
 }
+
+// Away and quiet modes keep a silent worker from the notify command; it is
+// recorded all the same, so it never arrives late. The mode lives in the
+// store, so a restarted supervisor keeps it.
+func TestNotifyHoldsSilentWhileAway(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "notes")
+	e := newEnv(t, hooked, func(c *Config) { c.NotifyCmd = "cat >> " + out })
+	if on, err := store.Meta(e.sv.S.DB, store.NotifyMeta); err != nil || !on {
+		t.Fatalf("notify meta: %v %v", on, err)
+	}
+	if err := store.SetPresence(e.sv.S.DB, store.Presence{Mode: store.Away, Since: e.clk.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	e.submit("quiet one")
+	e.submit("asks")
+	e.tick()
+	ra, rb := e.launches(2), e.ad.Launches()[0]
+	silent, ask := ra, rb
+	if strings.Contains(ra.Spec.Prompt, "asks") {
+		silent, ask = rb, ra
+	}
+	e.declare(ask, worker.Declaration{Kind: worker.NeedsDecision, Question: "Which API?"})
+	e.tick()
+	e.hook(silent, adapter.HookBusy)
+	e.clk.Add(DefaultBusyStale + 60)
+	e.tick()
+	waitFor(t, "the question", func() bool { b, _ := os.ReadFile(out); return strings.Contains(string(b), "Which API?") })
+
+	e.reopen()
+	e.hook(silent, adapter.HookBusy)
+	e.tick()
+	e.clk.Add(DefaultBusyStale + 60)
+	e.tick()
+	if err := store.SetPresence(e.sv.S.DB, store.Presence{Mode: store.Present}); err != nil {
+		t.Fatal(err)
+	}
+	e.hook(silent, adapter.HookBusy)
+	e.tick()
+	e.clk.Add(DefaultBusyStale + 60)
+	e.tick()
+	waitFor(t, "the silence after the user is back", func() bool {
+		b, _ := os.ReadFile(out)
+		return strings.Contains(string(b), `"kind":"silent"`)
+	})
+	raw, _ := os.ReadFile(out)
+	if n := strings.Count(string(raw), `"kind":"silent"`); n != 1 || strings.Count(string(raw), "\n") != 2 {
+		t.Fatalf("want the question and one silence, got:\n%s", raw)
+	}
+	var silences int
+	e.sv.S.DB.QueryRow(`SELECT COUNT(*) FROM attention WHERE kind = 'silent'`).Scan(&silences)
+	if silences != 3 {
+		t.Fatalf("recorded %d silences, want 3", silences)
+	}
+}

@@ -164,6 +164,16 @@ func Open(cfg Config) (*Supervisor, error) {
 	if l, ok := sv.checkLogin(); ok && l.State != adapter.LoginOK {
 		sv.logf("worker login %s: %s", l.State, l.Detail)
 	}
+	// Captain tools say whether a notification can reach the user away.
+	if cfg.NotifyCmd != "" {
+		err = store.SetMeta(s.DB, store.NotifyMeta, "1")
+	} else {
+		err = store.ClearMeta(s.DB, store.NotifyMeta)
+	}
+	if err != nil {
+		sv.Close()
+		return nil, err
+	}
 	if cfg.NotifyCmd != "" {
 		sv.notify = startNotifier(cfg.NotifyCmd, cfg.NotifyTimeout, sv.logf)
 	}
