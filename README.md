@@ -1,6 +1,6 @@
 # agent-kernel
 
-agent-kernel runs coding tasks in the background with Claude Code and hands you back a PR. You give it a task and a git repo. It makes a worktree and branch, starts Claude Code there in a private tmux session (or a Herdr Core terminal) and watches it. When the worker says it's done, the kernel pushes the branch and opens a PR. It never merges.
+agent-kernel runs coding tasks in the background with Claude Code and hands you back a PR. You give it a task and a git repo. It makes a worktree and branch, starts Claude Code there in a private tmux session (or a Herdr Core terminal) and watches it. When the worker says it's done, the kernel pushes the branch and opens a PR. It never merges. If you don't want a PR, a lane can just push its branch, or keep everything on your machine and leave the branch for you to merge.
 
 There's no LLM in the kernel itself. Whether a worker is alive, stuck, waiting on you or finished comes from Claude Code hooks, process checks and a small state machine, not from asking a model. The design keeps the agent behind an adapter so other models and agent CLIs can plug in later, but v0 ships only the Claude Code one.
 
@@ -36,7 +36,7 @@ The plugin also has an `agent-kernel-setup` skill, so you can just ask your assi
 
 The tools:
 
-- `submit_task` starts a lane (one task, one worktree) and returns its id right away.
+- `submit_task` starts a lane (one task, one worktree) and returns its id right away. Its `delivery` option is `pr`, `push` or `local`, same as `ak submit -deliver` below.
 - `needs_attention` lists worker questions, blocked, stale and failed lanes, PRs ready for review and dead events, each with a next step. The server sends no MCP notifications, so this call is how a worker's question reaches you. The skill tells the model to call it after submitting work and whenever you ask how things are going.
 - `list_lanes`, `show_lane`, `recent_events` and `check_setup` only read. `show_lane` includes the command to watch a worker live.
 - `steer_lane` sends a worker new instructions while it runs, without stopping it. See [Steering a worker](#steering-a-worker).
@@ -66,7 +66,9 @@ The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` 
 
 `AK_HOME` holds `ak.db`, `leader.lock`, `worktrees/<lane>` and `runs/<lane>/<n>` (each run's launch script, settings, MCP config and prompt). `AK_CLAUDE` and `AK_GH` point at other `claude` and `gh` binaries. `AK_CLAUDE` can also name a launcher, see [Worker login](#worker-login).
 
-`cancel` stops the worker and keeps the worktree and branch. `cleanup` removes them only once the work has landed: a clean tree whose HEAD is on origin, in a merged PR, or already in the base branch by content. `discard` removes them anyway.
+`ak submit -deliver` picks what happens to the branch when the worker's done. `pr` is the default: push it and open a PR. `push` pushes it and opens nothing. `local` pushes nothing at all. The kernel still checks the branch is clean and has commits, then marks the lane done and leaves the branch in your repo. `ak show` says where it is and the `git merge` that lands it. `ak status` has a DELIVERY column.
+
+`cancel` stops the worker and keeps the worktree and branch. `cleanup` removes them only once the work has landed: a clean tree whose HEAD is on origin, in a merged PR, or already in the base branch by content. A `local` lane only counts as landed once its work is in the base branch, locally or on origin, by ancestry or content. `discard` removes them anyway.
 
 ## Herdr Core instead of tmux
 
@@ -104,7 +106,7 @@ running ──run_lost──> queued          (at most 2 relaunches, then failed
 verifying ──verify_reject──> queued   (at most 2, then failed)
 ```
 
-plus pause, cancel, retry, cleanup and discard. `internal/lane/lane.go` has the full table, with which actor may fire each event. Anything not in it is rejected. `verifying` is where the kernel checks the worktree is clean and has commits, then pushes and opens the PR.
+plus pause, cancel, retry, cleanup and discard. `internal/lane/lane.go` has the full table, with which actor may fire each event. Anything not in it is rejected. `verifying` is where the kernel checks the worktree is clean and has commits, then delivers it the way the lane asked (PR, push, or nothing).
 
 Workers talk back through five calls: `progress`, `needs_decision`, `blocked`, `complete` and `fail`, served over MCP (`ak mcp`) and as `ak worker <call>`. A sixth, `read_messages` (`ak worker read`), fetches the captain's messages. Each run gets a fresh token in `AK_TOKEN`, and a call from an ended or replaced run is refused (the CLI exits 3). Every call except `progress` ends the run and keeps the worktree.
 
@@ -141,7 +143,7 @@ On start, the supervisor reconciles with the session backend. It adopts live run
 
 ## Tests and the demo
 
-`go test ./...` runs offline. It covers the store, the lane table, the lock, the landed check against local bare repos, the Claude Code adapter launching a fake `claude` in real tmux, and the supervisor over a stub adapter (crash and relaunch, decisions, nudges, delivery retry, cancel, cleanup, reconcile and more). `internal/captain` drives every captain tool. `internal/adapter/claude` also tests the login checks, including output from a launcher, and runs the env pipe through bash. `cmd/ak` runs the real binary end to end over tmux with `demo/fake-claude` and `demo/fake-gh` (once directly and once through a stand-in for maigent-claude), runs login failures and `ak doctor` the same way, and smoke-tests `ak mcp-captain` over stdio. `go test ./cmd/ak -run EndToEnd` is the quickest demo.
+`go test ./...` runs offline. It covers the store, the lane table, the lock, the landed check against local bare repos, the Claude Code adapter launching a fake `claude` in real tmux, and the supervisor over a stub adapter (crash and relaunch, decisions, nudges, each delivery mode, delivery retry, cancel, cleanup, reconcile and more). `internal/captain` drives every captain tool. `internal/adapter/claude` also tests the login checks, including output from a launcher, and runs the env pipe through bash. `cmd/ak` runs the real binary end to end over tmux with `demo/fake-claude` and `demo/fake-gh` (once directly and once through a stand-in for maigent-claude), runs login failures and `ak doctor` the same way, and smoke-tests `ak mcp-captain` over stdio. `go test ./cmd/ak -run EndToEnd` is the quickest demo.
 
 The hc backend is tested against a fake `hc`. `TestHcLive` and `TestEndToEndHc` need a real core and skip unless `AK_HC_LIVE_SESSION` and `AK_HC_LIVE_SOCKET` name one. Use a throwaway core with its own XDG dirs, never one you work in.
 
