@@ -38,8 +38,11 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 		// The run was live when the note was sent. A complete sent with it
 		// may be consumed first, and the note still stands.
 		r, err := store.GetRunByToken(sv.S.DB, ev.Token)
-		if err != nil || r.ID != ev.RunID {
+		if errors.Is(err, store.ErrNotFound) || err == nil && r.ID != ev.RunID {
 			return outcome{}, reject("stale: unknown token")
+		}
+		if err != nil {
+			return outcome{}, err
 		}
 		l, err := store.GetLane(sv.S.DB, r.LaneID)
 		if err != nil {
