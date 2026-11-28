@@ -255,7 +255,8 @@ func (a *Adapter) Prepare(s adapter.LaunchSpec) error {
 		brief := filepath.Join(s.RunDir, "brief.md")
 		files["brief.md"] = []byte(s.Prompt)
 		files["prompt.md"] = []byte(fmt.Sprintf("Your brief is too long for the command line, so it is in %s. "+
-			"Read all of that file before doing anything else: it is your task and your instructions, "+
+			"Read all of that file, in parts if it is too long for one read, before doing anything else: "+
+			"it is your task and your instructions, "+
 			"exactly as if it were this message.", brief))
 	}
 	for name, data := range files {

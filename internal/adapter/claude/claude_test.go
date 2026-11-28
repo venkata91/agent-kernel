@@ -370,7 +370,7 @@ func TestPrepareLongBrief(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	a := &Adapter{Bin: "/bin/true"}
 	runDir := filepath.Join(t.TempDir(), "run")
-	long := strings.Repeat("a line of a pasted log\n", 8000)
+	long := strings.Repeat("a line of a pasted log\n", 5700) // just over MAX_ARG_STRLEN
 	for _, prompt := range []string{"Do it.", long} {
 		if err := a.Prepare(adapter.LaunchSpec{LaneID: "l1", Incarnation: 1, Worktree: wt, RunDir: runDir,
 			Prompt: prompt, HarnessSessionID: "s"}); err != nil {
@@ -384,7 +384,8 @@ func TestPrepareLongBrief(t *testing.T) {
 		}
 		brief, _ := os.ReadFile(filepath.Join(runDir, "brief.md"))
 		switch {
-		case prompt == long && (string(brief) != long || !strings.Contains(string(out), filepath.Join(runDir, "brief.md"))):
+		case prompt == long && (string(brief) != long || !strings.Contains(string(out), filepath.Join(runDir, "brief.md")) ||
+			!strings.Contains(string(out), "in parts")):
 			t.Fatalf("long brief: prompt %q, brief.md %d bytes", out, len(brief))
 		case prompt != long && string(out) != prompt+"\n":
 			t.Fatalf("short brief: prompt %q", out)
