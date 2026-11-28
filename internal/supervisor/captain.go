@@ -36,7 +36,9 @@ type Command struct {
 	Task  string `json:"task,omitempty"`
 	Repo  string `json:"repo,omitempty"`
 	Base  string `json:"base,omitempty"`
-	// Delivery is pr, push or local; empty means pr.
+	// Kind is dev or report; empty means dev.
+	Kind string `json:"kind,omitempty"`
+	// Delivery is pr, push or local; empty means pr. A report lane takes none.
 	Delivery string `json:"delivery,omitempty"`
 	Answer   string `json:"answer,omitempty"`
 	Text     string `json:"text,omitempty"` // a steer message
@@ -45,14 +47,14 @@ type Command struct {
 
 var laneIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
-// Submit queues a new dev lane. It returns the lane id and the event id.
+// Submit queues a new lane. It returns the lane id and the event id.
 func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 	c.Task = strings.TrimSpace(c.Task)
 	if c.Task == "" {
 		return "", 0, errors.New("empty task")
 	}
 	var err error
-	if c.Delivery, err = devlane.ParseDelivery(c.Delivery); err != nil {
+	if c.Kind, c.Delivery, err = kindDelivery(c.Kind, c.Delivery); err != nil {
 		return "", 0, err
 	}
 	repo, err := filepath.Abs(c.Repo)
@@ -74,6 +76,23 @@ func Send(s *store.Store, now int64, kind, laneID string, c Command) (int64, err
 	id, _, err := store.InsertEvent(s.DB, now, store.NewEvent{Source: "captain", Type: "captain." + kind,
 		LaneID: laneID, DedupKey: fmt.Sprintf("captain:%s:%s:%s", kind, laneID, randHex(8)), Payload: c})
 	return id, err
+}
+
+// kindDelivery checks a lane kind and its delivery mode. A report lane
+// delivers nothing, so it takes no delivery.
+func kindDelivery(kind, delivery string) (string, string, error) {
+	kind, err := lane.ParseKind(kind)
+	if err != nil {
+		return "", "", err
+	}
+	if kind == lane.KindReport {
+		if delivery != "" && delivery != devlane.DeliverNone {
+			return "", "", fmt.Errorf("a report lane delivers nothing; drop delivery %q", delivery)
+		}
+		return kind, devlane.DeliverNone, nil
+	}
+	delivery, err = devlane.ParseDelivery(delivery)
+	return kind, delivery, err
 }
 
 func randHex(n int) string {
@@ -181,7 +200,20 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		})}, nil
 
 	case CmdCleanup:
-		if l.WorktreeState == "present" {
+		if l.WorktreeState == "present" && l.Pack == lane.KindReport {
+			// No landed check: there is nothing to land. RemoveWorktree also
+			// deletes the branch, so anything the worker left must stop it.
+			changes, err := devlane.Changes(l.Worktree, l.BaseBranch)
+			if err != nil {
+				return outcome{}, reject("%v; fix that, or discard the lane to remove it anyway", err)
+			}
+			if changes != "" {
+				return outcome{}, reject("the worktree has %s; discard the lane to remove it anyway", changes)
+			}
+			if err := devlane.RemoveWorktree(l.Repo, l.Worktree, l.Branch, false); err != nil {
+				return outcome{}, err
+			}
+		} else if l.WorktreeState == "present" {
 			res, err := devlane.CheckLanded(l.Worktree, l.BaseBranch, l.Branch, l.Delivery, sv.cfg.Forge)
 			if err != nil {
 				return outcome{}, reject("%v; fix that, or discard the lane to remove it anyway", err)
@@ -243,7 +275,7 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	if strings.TrimSpace(c.Task) == "" {
 		return outcome{}, reject("empty task")
 	}
-	delivery, err := devlane.ParseDelivery(c.Delivery)
+	kind, delivery, err := kindDelivery(c.Kind, c.Delivery)
 	if err != nil {
 		return outcome{}, reject("%v", err)
 	}
@@ -255,7 +287,7 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	if base == "" {
 		base = devlane.DefaultBranch(root)
 	}
-	l := &store.Lane{ID: ev.LaneID, Pack: "dev", Title: c.Title, Task: c.Task, Repo: root, BaseBranch: base,
+	l := &store.Lane{ID: ev.LaneID, Pack: kind, Title: c.Title, Task: c.Task, Repo: root, BaseBranch: base,
 		Branch: "ak/" + ev.LaneID, Worktree: filepath.Join(sv.cfg.Home, "worktrees", ev.LaneID),
 		WorktreeState: "none", Delivery: delivery, CreatedAt: sv.now()}
 	return outcome{"queued lane " + l.ID, func(tx *sql.Tx) error {
@@ -263,7 +295,7 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 			return err
 		}
 		return sv.move(tx, l, lane.Submit, lane.Captain, ev.ID, 0,
-			fmt.Sprintf("%s onto %s, delivery %s", root, base, delivery))
+			fmt.Sprintf("%s lane, %s onto %s, delivery %s", kind, root, base, delivery))
 	}}, nil
 }
 

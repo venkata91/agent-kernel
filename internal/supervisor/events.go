@@ -59,6 +59,10 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 	}
 	kind := strings.TrimPrefix(ev.Type, "worker.")
 	le := lane.Event(kind)
+	report := kind == worker.Complete && l.Pack == lane.KindReport
+	if report {
+		le = lane.Report
+	}
 
 	if kind == worker.Progress {
 		return outcome{"ok", func(tx *sql.Tx) error {
@@ -95,8 +99,14 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 		case worker.Blocked, worker.Fail:
 			l.OutcomeReason = d.Note
 		case worker.Complete:
+			if report {
+				// Nothing to verify or deliver: the findings are the result.
+				l.Report, l.Feedback = d.Note, ""
+				break
+			}
 			if _, _, err := store.InsertEvent(tx, sv.now(), store.NewEvent{Source: "kernel", Type: "kernel.deliver",
-				LaneID: l.ID, RunID: r.ID, DedupKey: fmt.Sprintf("deliver:%s:%d", l.ID, r.ID)}); err != nil {
+				LaneID: l.ID, RunID: r.ID, DedupKey: fmt.Sprintf("deliver:%s:%d", l.ID, r.ID),
+				Payload: deliverPayload{NoChange: d.NoChange, Summary: d.Note}}); err != nil {
 				return err
 			}
 		}
@@ -153,4 +163,10 @@ func (sv *Supervisor) handleHook(ev *store.Event) (outcome, error) {
 		}
 		return nil
 	}}, nil
+}
+
+// deliverPayload carries a worker's no_change claim to kernel.deliver.
+type deliverPayload struct {
+	NoChange bool   `json:"no_change,omitempty"`
+	Summary  string `json:"summary,omitempty"`
 }

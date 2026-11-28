@@ -18,6 +18,7 @@ const (
 	AttnPaused   = "paused"
 	AttnFailed   = "failed"
 	AttnReview   = "review"
+	AttnReport   = "report" // a lane ended with a report instead of a delivery
 	AttnSilent   = "silent"
 	AttnUnread   = "unread" // the doorbell gave up on a captain message
 	AttnDead     = "dead"
@@ -69,6 +70,8 @@ func (it AttentionItem) Note() Note {
 		}
 	case AttnReview:
 		n.Text = "ready for review: " + firstNonEmpty(v.PRURL, devlane.Ready(&v.Lane))
+	case AttnReport:
+		n.Text = ReportHeading(&v.Lane) + ": " + clipLine(v.Report, 200)
 	case AttnUnread:
 		m := v.Unread[len(v.Unread)-1]
 		n.Text = fmt.Sprintf("the worker has not read message %d: %s", m.Seq, m.Text)
@@ -82,6 +85,23 @@ func (it AttentionItem) Note() Note {
 		n.Text = v.OutcomeReason
 	}
 	return n
+}
+
+// ReportHeading names what a lane's Report holds.
+func ReportHeading(l *store.Lane) string {
+	if l.Pack == lane.KindReport {
+		return "findings"
+	}
+	return "no change needed"
+}
+
+// clipLine flattens s to one line of at most n runes.
+func clipLine(s string, n int) string {
+	r := []rune(strings.Join(strings.Fields(s), " "))
+	if len(r) > n {
+		return string(r[:n-3]) + "..."
+	}
+	return string(r)
 }
 
 func firstNonEmpty(a, b string) string {
@@ -112,6 +132,9 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 		case lane.Done:
 			if v.WorktreeState == "present" {
 				kind = AttnReview
+				if v.Report != "" {
+					kind = AttnReport
+				}
 			}
 		case lane.Running:
 			if strings.HasPrefix(v.Activity, "busy-stale") {

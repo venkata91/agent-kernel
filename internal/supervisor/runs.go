@@ -20,9 +20,22 @@ import (
 
 const leaseTTL = 300
 
-// NudgeText is typed into an idle worker that has not reported.
-const NudgeText = "agent-kernel: you are idle without reporting. If the task is finished, commit and call the complete tool. " +
-	"If you need the captain, call needs_decision. If you are stuck, call blocked. Otherwise continue."
+// NudgeText is typed into an idle dev worker that has not reported;
+// ReportNudgeText into a report worker, who must not commit.
+const (
+	NudgeText = "agent-kernel: you are idle without reporting. If the task is finished, commit and call the complete tool. " +
+		"If you need the captain, call needs_decision. If you are stuck, call blocked. Otherwise continue."
+	ReportNudgeText = "agent-kernel: you are idle without reporting. If you have the answer, call the complete tool " +
+		"with your findings as the summary. If you need the captain, call needs_decision. If you are stuck, call blocked. " +
+		"Otherwise continue."
+)
+
+func nudgeText(l *store.Lane) string {
+	if l.Pack == lane.KindReport {
+		return ReportNudgeText
+	}
+	return NudgeText
+}
 
 func handleOf(r *store.Run) adapter.Handle {
 	return adapter.Handle{Backend: r.Backend, SessionName: r.SessionName, PID: r.PID, PIDStart: r.PIDStart}
@@ -375,9 +388,20 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 		if l.State != string(lane.Verifying) {
 			return outcome{}, reject("lane is %s, not verifying", l.State)
 		}
+		var p deliverPayload
+		if len(ev.Payload) > 0 {
+			if err := json.Unmarshal(ev.Payload, &p); err != nil {
+				return outcome{}, reject("bad payload: %v", err)
+			}
+		}
 		// Infrastructure errors return as errors, so the event retries with
 		// backoff and goes dead for the captain to redrive.
-		d, err := devlane.Deliver(sv.S, sv.now(), l, sv.cfg.Forge)
+		var d devlane.Delivery
+		if p.NoChange {
+			d.Reject, err = devlane.ConfirmNoChange(l)
+		} else {
+			d, err = devlane.Deliver(sv.S, sv.now(), l, sv.cfg.Forge)
+		}
 		if err != nil {
 			return outcome{}, err
 		}
@@ -392,6 +416,12 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 			return outcome{"failed verification: " + d.Reject, func(tx *sql.Tx) error {
 				l.OutcomeReason = "failed verification: " + d.Reject
 				return sv.move(tx, l, lane.VerifyRejectFinal, lane.Kernel, ev.ID, ev.RunID, d.Reject)
+			}}, nil
+		}
+		if p.NoChange {
+			return outcome{"no change needed", func(tx *sql.Tx) error {
+				l.Report, l.Feedback = p.Summary, ""
+				return sv.move(tx, l, lane.NoChange, lane.Kernel, ev.ID, ev.RunID, p.Summary)
 			}}, nil
 		}
 		return outcome{"delivered " + d.Where, func(tx *sql.Tx) error {
@@ -463,7 +493,7 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 			return sv.loginFailed(l, r, ev.ID, reason, path), nil
 		}
 		if r.Nudges < sv.cfg.MaxNudges {
-			if err := a.Send(h, NudgeText); err != nil {
+			if err := a.Send(h, nudgeText(l)); err != nil {
 				return outcome{}, err
 			}
 			return outcome{"nudged", func(tx *sql.Tx) error {

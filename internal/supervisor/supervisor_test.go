@@ -16,6 +16,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/adapter/stub"
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/lock"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -1190,5 +1191,141 @@ func TestSteerDeliveredInNextPrompt(t *testing.T) {
 	e.send(CmdDiscard, id, Command{})
 	if res := e.send(CmdSteer, id, Command{Text: "x"}); !strings.Contains(res, "no worker will run on it again") {
 		t.Fatalf("steer a closed lane: %q", res)
+	}
+}
+
+func (e *env) submitReport(task string) string {
+	e.t.Helper()
+	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: task, Repo: e.repo, Kind: lane.KindReport})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return id
+}
+
+// A report lane ends done with its findings: nothing is verified, pushed or
+// opened. Cleanup needs no landed check but refuses a worktree with changes.
+func TestReportLane(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Kind: lane.KindReport,
+		Delivery: devlane.DeliverPR}); err == nil || !strings.Contains(err.Error(), "delivers nothing") {
+		t.Fatalf("report with a delivery: %v", err)
+	}
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Kind: "review"}); err == nil {
+		t.Fatal("unknown kind accepted")
+	}
+	id := e.submitReport("Why is the cache slow?")
+	e.tick()
+	l := e.want(id, "running")
+	r := e.launches(1)
+	if l.Pack != lane.KindReport || l.Delivery != devlane.DeliverNone || !strings.Contains(r.Spec.Prompt, "Do not commit") {
+		t.Fatalf("lane %+v prompt %s", l, r.Spec.Prompt)
+	}
+	e.hook(r, adapter.HookIdle)
+	e.tick()
+	e.clk.Add(61)
+	e.tick()
+	if s := r.Sent(); len(s) != 1 || s[0] != ReportNudgeText {
+		t.Fatalf("sent %q", s)
+	}
+
+	findings := "The cache key includes a timestamp.\nSo every lookup misses."
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: findings})
+	e.tick()
+	l = e.want(id, "done")
+	if l.Report != findings || l.PRURL != "" || alive(r) || !exists(l.Worktree) {
+		t.Fatalf("lane %+v alive=%v", l, alive(r))
+	}
+	if e.fg.creates != 0 || git(t, e.origin, "branch", "--list", l.Branch) != "" {
+		t.Fatal("a report lane delivered something")
+	}
+	if effs, _ := store.LaneEffects(e.sv.S.DB, id); len(effs) != 0 {
+		t.Fatalf("effects %+v", effs)
+	}
+	if evs, _ := store.ListEvents(e.sv.S.DB, "", id, 50); len(evs) == 0 {
+		t.Fatal("no events")
+	} else {
+		for _, ev := range evs {
+			if ev.Type == "kernel.deliver" {
+				t.Fatal("a report lane queued a delivery")
+			}
+		}
+	}
+	e.tick()
+	items, _ := e.fresh(0)
+	if want := "report:findings: The cache key includes a timestamp. So every lookup misses."; kinds(items) != want {
+		t.Fatalf("attention %s, want %s", kinds(items), want)
+	}
+
+	scratch := filepath.Join(l.Worktree, "notes.txt")
+	os.WriteFile(scratch, []byte("x"), 0o644)
+	if res := e.send(CmdCleanup, id, Command{}); !strings.Contains(res, "uncommitted changes") {
+		t.Fatalf("cleanup of a dirty worktree: %q", res)
+	}
+	os.Remove(scratch)
+	if res := e.send(CmdCleanup, id, Command{}); res != "worktree removed; lane closed" {
+		t.Fatalf("cleanup: %q", res)
+	}
+	if l = e.want(id, "closed"); exists(l.Worktree) || l.Report != findings {
+		t.Fatalf("lane %+v", l)
+	}
+
+	// A commit left on a report branch also blocks cleanup, since removing
+	// the worktree deletes the branch.
+	id2 := e.submitReport("Another question")
+	e.tick()
+	r2 := e.launches(2)
+	e.commit(r2, "oops.txt")
+	e.declare(r2, worker.Declaration{Kind: worker.Complete, Note: "answer"})
+	e.tick()
+	e.want(id2, "done")
+	if res := e.send(CmdCleanup, id2, Command{}); !strings.Contains(res, "1 commit(s) beyond origin/main") {
+		t.Fatalf("cleanup with a commit: %q", res)
+	}
+	e.want(id2, "done")
+}
+
+// A dev lane may finish with no commits when its worker says no change is
+// needed. Claiming that with changes in the worktree goes back to the worker.
+func TestDevNoChange(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("Fix the typo in README")
+	e.tick()
+	r1 := e.launches(1)
+	e.commit(r1, "a.txt")
+	e.declare(r1, worker.Declaration{Kind: worker.Complete, NoChange: true, Note: "already fixed"})
+	e.tick()
+	l := e.want(id, "running")
+	r2 := e.launches(2)
+	if l.VerifyAttempts != 1 || !strings.Contains(r2.Spec.Prompt, "you reported that no change is needed") {
+		t.Fatalf("lane %+v prompt %s", l, r2.Spec.Prompt)
+	}
+	git(t, r2.Spec.Worktree, "reset", "-q", "--hard", "origin/main")
+	e.declare(r2, worker.Declaration{Kind: worker.Complete, NoChange: true, Note: "already fixed upstream"})
+	e.tick()
+	l = e.want(id, "done")
+	if l.Report != "already fixed upstream" || l.Feedback != "" || l.PRURL != "" || e.fg.creates != 0 {
+		t.Fatalf("lane %+v creates %d", l, e.fg.creates)
+	}
+	if effs, _ := store.LaneEffects(e.sv.S.DB, id); len(effs) != 0 {
+		t.Fatalf("effects %+v", effs)
+	}
+	e.tick()
+	items, _ := e.fresh(0)
+	if want := "report:no change needed: already fixed upstream"; kinds(items) != want {
+		t.Fatalf("attention %s, want %s", kinds(items), want)
+	}
+	if res := e.send(CmdCleanup, id, Command{}); res != "worktree removed; lane closed" {
+		t.Fatalf("cleanup: %q", res)
+	}
+	audit, _ := store.AuditLog(e.sv.S.DB, id, 100)
+	var moves []string
+	for i := len(audit) - 1; i >= 0; i-- {
+		if a := audit[i]; a.Before != a.After {
+			moves = append(moves, a.Action)
+		}
+	}
+	if got := strings.Join(moves, ","); got != "submit,launch,complete,verify_reject,launch,complete,no_change,cleanup" {
+		t.Fatalf("transitions %s", got)
 	}
 }

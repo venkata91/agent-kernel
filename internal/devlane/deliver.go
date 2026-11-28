@@ -13,6 +13,7 @@ const (
 	DeliverPR    = "pr"    // push the branch and open a PR
 	DeliverPush  = "push"  // push the branch, open no PR
 	DeliverLocal = "local" // push nothing; the branch waits in the repo
+	DeliverNone  = "none"  // a report lane: nothing is delivered
 )
 
 // ParseDelivery checks a delivery mode. Empty means DeliverPR.
