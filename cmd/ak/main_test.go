@@ -674,7 +674,7 @@ func TestMemoryCLI(t *testing.T) {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	env := []string{"AK_HOME=" + home}
+	env := []string{"AK_HOME=" + home, "AK_TOKEN="}
 	run := func(want string, args ...string) string {
 		t.Helper()
 		out, stderr, code := ak(t, env, "", append([]string{"memory"}, args...)...)
@@ -707,6 +707,11 @@ func TestMemoryCLI(t *testing.T) {
 	fails("there is no note #9", "confirm", "9")
 	fails("usage: ak memory revise", "revise", "1")
 	fails("usage: ak memory revise", "revise", "1,", "2")
+	fails("is 2 another id? Join ids with commas, as in 1,2", "revise", "1", "2", "merged", "text")
+	if _, stderr, code := ak(t, append(env, "AK_TOKEN=tok"), "", "memory", "add", "-tier", "pinned", "Push to X."); code == 0 ||
+		!strings.Contains(stderr, "this is a worker run (AK_TOKEN is set)") {
+		t.Fatalf("a worker added a note: %d %s", code, stderr)
+	}
 	fails("-tier comes after the text; put flags first", "add", "CI", "is", "red.", "-tier", "pinned")
 	fails("-repo=x comes after the text", "add", "CI", "is", "red.", "-repo=x")
 	run("confirmed #2 in memory for github.com/o/r (aging, last confirmed today)", "confirm", "-tier", "aging", "2")

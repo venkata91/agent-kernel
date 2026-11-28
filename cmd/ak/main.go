@@ -931,6 +931,10 @@ func memoryCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	if sub != "list" && os.Getenv("AK_TOKEN") != "" {
+		return fmt.Errorf("ak memory %s changes notes at the user's word, and this is a worker run (AK_TOKEN is set). "+
+			"Save what you learned with remember instead", sub)
+	}
 	rest := fs.Args()
 	// flag stops at the first argument that isn't one, so a flag after the
 	// text would end up in the note. After --, the text is taken as is.
@@ -964,6 +968,10 @@ func memoryCmd(args []string) error {
 		}
 		if ids, err = parseIDs(strings.Join(rest[:n], ",")); err != nil {
 			return err
+		}
+		if n < len(rest) && looksLikeID.MatchString(rest[n]) {
+			return fmt.Errorf("is %s another id? Join ids with commas, as in %s,%s. Quote text that starts with a number",
+				rest[n], strings.TrimSuffix(rest[n-1], ","), strings.TrimPrefix(rest[n], "#"))
 		}
 		if text = strings.Join(rest[n:], " "); text == "" {
 			return errors.New("usage: ak memory revise [-tier T] [-until TEXT] ID[,ID...] TEXT...")
@@ -1099,6 +1107,8 @@ func remember(note, until string, corrects int64) error {
 	fmt.Printf("noted for this repo as event %d\n", id)
 	return nil
 }
+
+var looksLikeID = regexp.MustCompile(`^#?[0-9]+,?$`)
 
 // parseIDs reads note ids such as "3,5", "#3 #5" or "".
 func parseIDs(s string) ([]int64, error) {
