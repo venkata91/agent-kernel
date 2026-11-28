@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/devlane"
@@ -27,8 +28,64 @@ func handleOf(r *store.Run) adapter.Handle {
 	return adapter.Handle{Backend: r.Backend, SessionName: r.SessionName, PID: r.PID, PIDStart: r.PIDStart}
 }
 
-func (sv *Supervisor) runDir(laneID string, inc int) string {
-	return filepath.Join(sv.cfg.Home, "runs", laneID, strconv.Itoa(inc))
+// Screens the kernel saves in a run dir when it ends a run the worker did not
+// report on: at launch grace, or at any later exit.
+const (
+	GraceCapture = "grace-capture.txt"
+	ExitCapture  = "exit-capture.txt"
+)
+
+// RunDir is where a run keeps its files.
+func RunDir(home, laneID string, inc int) string {
+	return filepath.Join(home, "runs", laneID, strconv.Itoa(inc))
+}
+
+func (sv *Supervisor) runDir(laneID string, inc int) string { return RunDir(sv.cfg.Home, laneID, inc) }
+
+// keepScreen saves a captured screen in the run dir and returns its path, or
+// "" if there was nothing to save or the write failed. It never fails the
+// caller: losing the screen must not stop the exit that follows.
+func (sv *Supervisor) keepScreen(r *store.Run, name, screen string) string {
+	if strings.TrimSpace(screen) == "" {
+		return ""
+	}
+	dir := sv.runDir(r.LaneID, r.Incarnation)
+	path := filepath.Join(dir, name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		sv.logf("lane %s: save screen: %v", r.LaneID, err)
+		return ""
+	}
+	if err := os.WriteFile(path, []byte(screen), 0o600); err != nil {
+		sv.logf("lane %s: save screen: %v", r.LaneID, err)
+		return ""
+	}
+	return path
+}
+
+// captureExit saves the run's screen before the kernel ends its session.
+func (sv *Supervisor) captureExit(r *store.Run) string {
+	return sv.keepScreen(r, ExitCapture, sv.cfg.Adapter.Capture(handleOf(r)))
+}
+
+func savedTo(path string) string {
+	if path == "" {
+		return "no screen saved"
+	}
+	return "screen saved to " + path
+}
+
+// ScreenTail returns the last n lines of a screen, ignoring blank ones at the end.
+func ScreenTail(screen string, n int) string {
+	lines := strings.Split(strings.TrimRight(screen, " \t\n"), "\n")
+	return strings.Join(lines[max(0, len(lines)-n):], "\n")
+}
+
+// loginScreen reports whether the adapter reads screen as a login failure.
+func loginScreen(a adapter.Adapter, screen string) (string, bool) {
+	if ls, ok := a.(adapter.LoginScreen); ok {
+		return ls.LoginScreen(screen)
+	}
+	return "", false
 }
 
 // exitCurrent ends the lane's session if it has one, returning the run so the
@@ -41,6 +98,7 @@ func (sv *Supervisor) exitCurrent(l *store.Lane) (*store.Run, error) {
 	if err != nil || r.Phase == store.PhaseExited {
 		return nil, err
 	}
+	sv.captureExit(r)
 	if err := sv.cfg.Adapter.Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
 		return nil, fmt.Errorf("exit run %d: %w", r.ID, err)
 	}
@@ -353,30 +411,15 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 		if r.LastHookAt > 0 {
 			return outcome{result: "hooks seen"}, nil
 		}
-		dir := sv.runDir(l.ID, r.Incarnation)
-		path := filepath.Join(dir, "grace-capture.txt")
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return outcome{}, err
-		}
 		screen := a.Capture(h)
-		if err := os.WriteFile(path, []byte(screen), 0o600); err != nil {
-			return outcome{}, err
-		}
+		path := sv.keepScreen(r, GraceCapture, screen)
 		if err := a.Exit(h, sv.cfg.ExitTimeout); err != nil {
 			return outcome{}, err
 		}
-		if ls, ok := a.(adapter.LoginScreen); ok {
-			if reason, ok := ls.LoginScreen(screen); ok {
-				return outcome{"failed: " + reason, func(tx *sql.Tx) error {
-					if err := sv.endRun(tx, r, reason); err != nil {
-						return err
-					}
-					l.OutcomeReason = reason
-					return sv.move(tx, l, lane.HarnessFailed, lane.Kernel, ev.ID, r.ID, reason+"; screen saved to "+path)
-				}}, nil
-			}
+		if reason, ok := loginScreen(a, screen); ok {
+			return sv.loginFailed(l, r, ev.ID, reason, path), nil
 		}
-		cause := fmt.Sprintf("no hook within %ds of launch; screen saved to %s", sv.cfg.LaunchGrace, path)
+		cause := fmt.Sprintf("no hook within %ds of launch; %s", sv.cfg.LaunchGrace, savedTo(path))
 		return outcome{cause, func(tx *sql.Tx) error { return sv.runLost(tx, l, r, ev.ID, cause) }}, nil
 
 	case "timer.idle_check":
@@ -391,6 +434,18 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 			return outcome{"declared wait", func(tx *sql.Tx) error {
 				return sv.armIdle(tx, r, p.HookEvent, r.WaitUntil, fmt.Sprintf("wait%d", r.WaitUntil))
 			}}, nil
+		}
+		// The hooks fire even when the harness only shows a login error, so
+		// look at the screen before nudging into it. Only its foot counts: the
+		// error and status line sit there, while a login string higher up may
+		// be the worker's own output.
+		screen := a.Capture(h)
+		if reason, ok := loginScreen(a, ScreenTail(screen, 8)); ok {
+			path := sv.keepScreen(r, ExitCapture, screen)
+			if err := a.Exit(h, sv.cfg.ExitTimeout); err != nil {
+				return outcome{}, err
+			}
+			return sv.loginFailed(l, r, ev.ID, reason, path), nil
 		}
 		if r.Nudges < sv.cfg.MaxNudges {
 			if err := a.Send(h, NudgeText); err != nil {
@@ -407,6 +462,7 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 				return sv.audit(tx, l, r.ID, ev.ID, "nudge", fmt.Sprintf("%d of %d", r.Nudges, sv.cfg.MaxNudges))
 			}}, nil
 		}
+		path := sv.keepScreen(r, ExitCapture, screen)
 		if err := a.Exit(h, sv.cfg.ExitTimeout); err != nil {
 			return outcome{}, err
 		}
@@ -416,10 +472,22 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 				return err
 			}
 			l.OutcomeReason = cause
-			return sv.move(tx, l, lane.StalePark, lane.Kernel, ev.ID, r.ID, cause)
+			return sv.move(tx, l, lane.StalePark, lane.Kernel, ev.ID, r.ID, cause+"; "+savedTo(path))
 		}}, nil
 	}
 	return outcome{}, reject("unknown timer %q", ev.Type)
+}
+
+// loginFailed fails a lane whose worker cannot log in: relaunching or nudging
+// it would only meet the same screen.
+func (sv *Supervisor) loginFailed(l *store.Lane, r *store.Run, eventID int64, reason, path string) outcome {
+	return outcome{"failed: " + reason, func(tx *sql.Tx) error {
+		if err := sv.endRun(tx, r, reason); err != nil {
+			return err
+		}
+		l.OutcomeReason = reason
+		return sv.move(tx, l, lane.HarnessFailed, lane.Kernel, eventID, r.ID, reason+"; "+savedTo(path))
+	}}
 }
 
 // armIdle schedules an idle check tied to the idle hook event that started it,

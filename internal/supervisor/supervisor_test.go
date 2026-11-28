@@ -576,12 +576,56 @@ func TestIdleNudgesThenPark(t *testing.T) {
 	if alive(r1) || !strings.Contains(l.OutcomeReason, "after 2 nudges") {
 		t.Fatalf("lane %+v alive=%v", l, alive(r1))
 	}
+	capture := filepath.Join(e.cfg.Home, "runs", id, "1", ExitCapture)
+	if b, _ := os.ReadFile(capture); string(b) != "stub screen" {
+		t.Fatalf("stale park saved %q", b)
+	}
 	if res := e.send(CmdResume, id, Command{}); res != "lane requeued" {
 		t.Fatalf("resume: %q", res)
 	}
 	e.want(id, "running")
 	if r2 := e.launches(2); !r2.Spec.Resume {
 		t.Fatal("resume did not continue the harness session")
+	}
+}
+
+// The hooks fire even when Claude Code only shows "Not logged in", so the idle
+// check reads the screen and fails the lane instead of nudging into it.
+func TestIdleLoginScreenFails(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.ad.Screen = "Not logged in LOGIN PROMPT"
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	e.hook(r1, adapter.HookBusy)
+	e.hook(r1, adapter.HookIdle)
+	e.tick()
+	e.clk.Add(61)
+	e.tick()
+	l := e.want(id, "failed")
+	if l.OutcomeReason != "worker not logged in: login prompt on screen" || alive(r1) || len(r1.Sent()) != 0 {
+		t.Fatalf("lane %+v alive=%v sent %q", l, alive(r1), r1.Sent())
+	}
+	if b, _ := os.ReadFile(filepath.Join(e.cfg.Home, "runs", id, "1", ExitCapture)); string(b) != e.ad.Screen {
+		t.Fatalf("capture %q", b)
+	}
+}
+
+// Login text above the screen's foot is the worker's own output, not an error.
+func TestIdleLoginTextHigherUpNudges(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.ad.Screen = "LOGIN PROMPT" + strings.Repeat("\nwork", 10)
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	e.hook(r1, adapter.HookBusy)
+	e.hook(r1, adapter.HookIdle)
+	e.tick()
+	e.clk.Add(61)
+	e.tick()
+	e.want(id, "running")
+	if len(r1.Sent()) != 1 {
+		t.Fatalf("sent %q", r1.Sent())
 	}
 }
 
@@ -613,7 +657,7 @@ func TestLaunchGrace(t *testing.T) {
 	e.clk.Add(121)
 	e.tick()
 	l := e.want(id, "queued")
-	capture := filepath.Join(e.cfg.Home, "runs", id, "1", "grace-capture.txt")
+	capture := filepath.Join(e.cfg.Home, "runs", id, "1", GraceCapture)
 	if b, _ := os.ReadFile(capture); string(b) != "stub screen" || alive(r1) || l.Relaunches != 1 {
 		t.Fatalf("capture %q alive=%v lane %+v", b, alive(r1), l)
 	}
@@ -714,8 +758,8 @@ func TestPauseCancelCleanupDiscard(t *testing.T) {
 		t.Fatalf("pause: %q", res)
 	}
 	e.want(id, "parked/paused")
-	if alive(r1) {
-		t.Fatal("paused session still running")
+	if alive(r1) || !exists(filepath.Join(e.cfg.Home, "runs", id, "1", ExitCapture)) {
+		t.Fatal("paused session still running, or its screen was not saved")
 	}
 	e.send(CmdResume, id, Command{})
 	r2 := e.launches(2)
@@ -899,8 +943,8 @@ func TestLoginFailureFailsFast(t *testing.T) {
 	}
 	e.tick()
 	l := e.want(id, "failed")
-	if l.OutcomeReason != why || alive(r1) {
-		t.Fatalf("reason %q alive=%v", l.OutcomeReason, alive(r1))
+	if l.OutcomeReason != why || alive(r1) || !exists(filepath.Join(e.cfg.Home, "runs", id, "1", ExitCapture)) {
+		t.Fatalf("reason %q alive=%v, or no screen saved", l.OutcomeReason, alive(r1))
 	}
 	run := e.run(l.CurrentRunID)
 	if run.Phase != store.PhaseExited || run.EndCause != why {

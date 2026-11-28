@@ -61,6 +61,7 @@ func (sv *Supervisor) reconcile() error {
 			}
 			sv.logf("lane %s: adopted run %d (pid %d)", l.ID, r.ID, r.PID)
 		default:
+			sv.captureExit(r)
 			if err := a.Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
 				return err
 			}

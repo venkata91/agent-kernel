@@ -119,6 +119,7 @@ func (sv *Supervisor) handleHook(ev *store.Event) (outcome, error) {
 	case adapter.HookFatal:
 		// Nudges and relaunches cannot fix this (a missing login, say), so
 		// stop the session and fail the lane; retry after fixing the cause.
+		sv.captureExit(r)
 		if err := sv.cfg.Adapter.Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
 			return outcome{}, err
 		}
