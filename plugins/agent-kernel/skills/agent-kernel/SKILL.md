@@ -20,6 +20,7 @@ agent-kernel runs each task as a lane: its own git worktree and branch, a Claude
 - `list_lanes`: every lane with state and next step. `show_lane`: one lane's runs, questions, history, and the tmux or hc attach command for watching the worker live in a terminal.
 - `pause_lane`, `resume_lane`, `cancel_lane`, `retry_lane`: follow the `next:` line in tool results.
 - `discard_lane` deletes the worktree and branch even when the work never landed. Use it only when the user explicitly asks to throw the work away, and confirm first.
+- `check_setup`: whether this machine can run lanes, with a fix for each failure. If `submit_task` refuses work or a lane fails with "worker not logged in", call it and follow the agent-kernel-setup skill.
 - `recent_events`, `redrive_event`: debugging. A dead event shows up in `needs_attention` with its redrive id.
 
 Every tool result ends with a `next:` line per lane. Prefer it over guessing at the lane state machine.
