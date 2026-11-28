@@ -28,6 +28,7 @@ const (
 	CmdCleanup = "cleanup"
 	CmdDiscard = "discard"
 	CmdRedrive = "redrive"
+	CmdSteer   = "steer"
 )
 
 type Command struct {
@@ -36,6 +37,7 @@ type Command struct {
 	Repo   string `json:"repo,omitempty"`
 	Base   string `json:"base,omitempty"`
 	Answer string `json:"answer,omitempty"`
+	Text   string `json:"text,omitempty"` // a steer message
 	Event  int64  `json:"event,omitempty"`
 }
 
@@ -99,6 +101,9 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 	}
 	if err != nil {
 		return outcome{}, err
+	}
+	if kind == CmdSteer {
+		return sv.steer(ev, l, c.Text)
 	}
 	// Check the transition before any side effect.
 	le := lane.Event(kind)
@@ -194,6 +199,29 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		})}, nil
 	}
 	return outcome{}, reject("unknown command %q", kind)
+}
+
+// steer stores a captain message for the lane's worker. A running worker is
+// rung to read it (see ring); any other lane gets it in its next run's prompt.
+func (sv *Supervisor) steer(ev *store.Event, l *store.Lane, text string) (outcome, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return outcome{}, reject("empty message")
+	}
+	if l.State == string(lane.Done) || l.State == string(lane.Closed) {
+		return outcome{}, reject("lane %s is %s; no worker will run on it again", l.ID, l.State)
+	}
+	m := &store.Message{LaneID: l.ID, Text: text, CreatedAt: sv.now()}
+	result := "message queued; the worker gets it when the lane next runs"
+	if l.State == string(lane.Running) {
+		result = "message queued; the running worker is told to read it"
+	}
+	return outcome{result, func(tx *sql.Tx) error {
+		if err := store.InsertMessage(tx, m); err != nil {
+			return err
+		}
+		return sv.audit(tx, l, l.CurrentRunID, ev.ID, "steer", fmt.Sprintf("message %d: %s", m.Seq, text))
+	}}, nil
 }
 
 func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {

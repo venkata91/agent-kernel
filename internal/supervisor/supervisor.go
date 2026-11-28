@@ -33,6 +33,8 @@ type Config struct {
 	LaunchGrace      int64 // seconds a launch may go without any hook
 	IdleAfter        int64 // seconds idle before a nudge
 	MaxNudges        int
+	RingEvery        int64 // seconds between doorbells for an unread captain message
+	MaxRings         int   // doorbells before an unread message goes to the captain
 	BusyStale        int64 // seconds busy without hooks before the status overlay
 	MaxRelaunches    int
 	RelaunchBackoff  int64 // seconds before the first relaunch, doubling after
@@ -59,8 +61,10 @@ func (c *Config) defaults() {
 	def(&c.BusyStale, 30*60)
 	def(&c.Visibility, 600)
 	def(&c.RelaunchBackoff, 30)
+	def(&c.RingEvery, 120)
 	defInt(&c.MaxLive, 2)
 	defInt(&c.MaxNudges, 2)
+	defInt(&c.MaxRings, 3)
 	defInt(&c.MaxRelaunches, 2)
 	defInt(&c.MaxVerifyRejects, 2)
 	defInt(&c.MaxAttempts, 5)

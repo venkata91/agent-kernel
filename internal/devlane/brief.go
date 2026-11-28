@@ -8,9 +8,10 @@ import (
 )
 
 // Brief is the prompt a dev-lane worker starts with. answered carries the
-// captain's answers to earlier questions, and the lane's Feedback carries the
-// reason the kernel returned the last attempt.
-func Brief(l *store.Lane, incarnation int, answered []store.Decision) string {
+// captain's answers to earlier questions, messages the captain's messages no
+// worker has acknowledged, and the lane's Feedback the reason the kernel
+// returned the last attempt.
+func Brief(l *store.Lane, incarnation int, answered []store.Decision, messages []store.Message) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are a coding worker run by agent-kernel. Lane %s, run %d.\n\n", l.ID, incarnation)
 	fmt.Fprintf(&b, "## Task\n\n%s\n\n", strings.TrimSpace(l.Task))
@@ -32,6 +33,12 @@ func Brief(l *store.Lane, incarnation int, answered []store.Decision) string {
 			fmt.Fprintf(&b, "Q: %s\nA: %s\n\n", d.Question, d.Answer)
 		}
 	}
+	if len(messages) > 0 {
+		b.WriteString("## Messages from the captain\n\nCall read_messages first to acknowledge these, then follow them. Where they conflict with the task, they win.\n\n")
+		for _, m := range messages {
+			fmt.Fprintf(&b, "Message %d:\n\n%s\n\n", m.Seq, quote(m.Text))
+		}
+	}
 
 	b.WriteString(`## Reporting
 
@@ -42,6 +49,7 @@ Report through the ak MCP tools. If they are unavailable, run the same command a
 - blocked: you cannot go on (missing access, broken environment). Say what you need, then end your turn.
 - complete: your change is committed on the branch. Give a short summary, then end your turn.
 - fail: the task cannot be done. Say why, then end your turn.
+- read_messages: read and acknowledge the captain's messages. When agent-kernel types that the captain sent you a message, call it at once and follow what it says.
 
 Every call carries this run's token. If a call says the token is stale, another run has replaced you: stop at once and change nothing.
 `)

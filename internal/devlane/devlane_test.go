@@ -387,9 +387,11 @@ func TestPickPR(t *testing.T) {
 func TestBrief(t *testing.T) {
 	l := &store.Lane{ID: "l1", Task: "Fix the bug", Repo: "/r", Worktree: "/w", Branch: "ak/l1", BaseBranch: "main",
 		Feedback: "no commits"}
-	b := Brief(l, 2, []store.Decision{{Question: "Which API?", Answer: "v2"}})
+	b := Brief(l, 2, []store.Decision{{Question: "Which API?", Answer: "v2"}},
+		[]store.Message{{Seq: 3, Text: "Use the v2 client.\nSkip the docs."}})
 	for _, want := range []string{"Lane l1, run 2", "Fix the bug", "branch ak/l1", "origin/main", "no commits",
-		"Q: Which API?\nA: v2", "needs_decision", "stale"} {
+		"Q: Which API?\nA: v2", "needs_decision", "stale", "Message 3:\n\n> Use the v2 client.\n> Skip the docs.",
+		"read_messages"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("brief lacks %q", want)
 		}

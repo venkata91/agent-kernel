@@ -38,6 +38,21 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 	if err != nil {
 		return outcome{}, err
 	}
+	if ev.Type == "worker."+worker.Read {
+		var p struct {
+			Through int `json:"through"`
+		}
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			return outcome{}, reject("bad payload: %v", err)
+		}
+		return outcome{fmt.Sprintf("messages through %d read", p.Through), func(tx *sql.Tx) error {
+			n, err := store.AckMessages(tx, sv.now(), l.ID, p.Through)
+			if err != nil || n == 0 {
+				return err
+			}
+			return sv.audit(tx, l, r.ID, ev.ID, "messages_read", fmt.Sprintf("through %d", p.Through))
+		}}, nil
+	}
 	var d worker.Declaration
 	if err := json.Unmarshal(ev.Payload, &d); err != nil {
 		return outcome{}, reject("bad payload: %v", err)

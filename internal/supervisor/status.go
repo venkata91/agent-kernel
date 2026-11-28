@@ -15,6 +15,7 @@ type LaneView struct {
 	Run       *store.Run // the current run, if any
 	Activity  string     // derived from hooks and declared waits
 	Questions []store.Decision
+	Unread    []store.Message // captain messages the doorbell gave up on
 }
 
 // Status is a read-only view for the CLI. It needs no leader lock.
@@ -34,6 +35,15 @@ func Status(s *store.Store, now, busyStale int64) ([]LaneView, error) {
 		}
 		if v.Questions, err = store.Decisions(s.DB, l.ID, true); err != nil {
 			return nil, err
+		}
+		ms, err := store.Messages(s.DB, l.ID, true)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range ms {
+			if m.GaveUpAt > 0 {
+				v.Unread = append(v.Unread, m)
+			}
 		}
 		out = append(out, v)
 	}

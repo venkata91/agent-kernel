@@ -168,7 +168,11 @@ func (sv *Supervisor) launch(l *store.Lane) (bool, error) {
 			answered = append(answered, d)
 		}
 	}
-	spec.Prompt = devlane.Brief(l, inc, answered)
+	unread, err := store.Messages(sv.S.DB, l.ID, true)
+	if err != nil {
+		return false, err
+	}
+	spec.Prompt = devlane.Brief(l, inc, answered, unread)
 	if err := a.Prepare(spec); err != nil {
 		return refuse("prepare: " + err.Error())
 	}
@@ -203,6 +207,14 @@ func (sv *Supervisor) launch(l *store.Lane) (bool, error) {
 	return true, sv.S.Tx(func(tx *sql.Tx) error {
 		if err := store.SaveRun(tx, r); err != nil {
 			return err
+		}
+		// The prompt carries these; ring only if the worker does not read them.
+		for i := range unread {
+			m := &unread[i]
+			m.RunID, m.Via, m.DeliveredAt, m.Rings, m.RungAt, m.GaveUpAt = r.ID, "prompt", r.StartedAt, 0, r.StartedAt, 0
+			if err := store.SaveMessage(tx, m); err != nil {
+				return err
+			}
 		}
 		if a.Caps().HookLiveness {
 			if err := store.ArmTimer(tx, r.StartedAt, store.NewTimer{FireAt: r.StartedAt + sv.cfg.LaunchGrace,
@@ -242,6 +254,9 @@ func (sv *Supervisor) poll() error {
 			}
 			continue
 		}
+		if err := sv.pollRing(r, now); err != nil {
+			return err
+		}
 		if r.LeaseOwner != sv.epoch || r.LeaseExpiresAt-now < leaseTTL/2 {
 			r.LeaseOwner, r.LeaseExpiresAt = sv.epoch, now+leaseTTL
 			if err := store.SaveRun(sv.S.DB, r); err != nil {
@@ -275,6 +290,9 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 			cause += " (last hook " + r.LastHook + ")"
 		}
 		return outcome{cause, func(tx *sql.Tx) error { return sv.runLost(tx, l, r, ev.ID, cause) }}, nil
+
+	case "kernel.ring":
+		return sv.ring(ev)
 
 	case "kernel.deliver":
 		l, err := store.GetLane(sv.S.DB, ev.LaneID)

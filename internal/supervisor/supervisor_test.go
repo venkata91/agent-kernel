@@ -815,3 +815,184 @@ func TestLaunchRefusedWithoutLogin(t *testing.T) {
 	e.send(CmdRetry, id, Command{})
 	e.want(id, "running")
 }
+
+func messages(t *testing.T, e *env, id string) []store.Message {
+	t.Helper()
+	ms, err := store.Messages(e.sv.S.DB, id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ms
+}
+
+func TestSteerRunningWorker(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	e.hook(r1, adapter.HookBusy)
+
+	if res := e.send(CmdSteer, id, Command{Text: "  "}); res != "rejected: empty message" {
+		t.Fatalf("empty steer: %q", res)
+	}
+	if res := e.send(CmdSteer, id, Command{Text: "use v2\nnot v1"}); res != "message queued; the running worker is told to read it" {
+		t.Fatalf("steer: %q", res)
+	}
+	e.tick() // the ring event queued by the last poll
+	if s := r1.Sent(); len(s) != 1 || s[0] != worker.Doorbell {
+		t.Fatalf("sent %q", s)
+	}
+	ms := messages(t, e, id)
+	if len(ms) != 1 || ms[0].Seq != 1 || ms[0].Text != "use v2\nnot v1" || ms[0].State() != "delivered" ||
+		ms[0].Via != "doorbell" || ms[0].Rings != 1 {
+		t.Fatalf("messages %+v", ms)
+	}
+	// A second message before the next ring waits for it; one doorbell covers both.
+	e.send(CmdSteer, id, Command{Text: "also add tests"})
+	e.tick()
+	if s := r1.Sent(); len(s) != 2 {
+		t.Fatalf("sent %q", s)
+	}
+	e.tick()
+	if s := r1.Sent(); len(s) != 2 {
+		t.Fatalf("rang again before RingEvery: %q", s)
+	}
+
+	got, err := worker.ReadMessages(e.sv.S, e.clk.Now(), r1.Spec.Token)
+	if err != nil || len(got) != 2 || got[1].Text != "also add tests" {
+		t.Fatalf("read %+v %v", got, err)
+	}
+	e.tick()
+	for _, m := range messages(t, e, id) {
+		if m.State() != "acked" {
+			t.Fatalf("message %d is %s", m.Seq, m.State())
+		}
+	}
+	e.clk.Add(1000)
+	e.tick()
+	e.tick()
+	if s := r1.Sent(); len(s) != 2 {
+		t.Fatalf("rang after the ack: %q", s)
+	}
+	e.want(id, "running")
+}
+
+func TestSteerReRingThenAttention(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	e.hook(r1, adapter.HookBusy)
+	e.send(CmdSteer, id, Command{Text: "stop and rebase"})
+	for i := 0; i < 3; i++ {
+		e.tick()
+		if s := r1.Sent(); len(s) != i+1 {
+			t.Fatalf("ring %d: sent %q", i+1, s)
+		}
+		e.clk.Add(120)
+		e.tick() // poll queues the next ring
+	}
+	e.tick()
+	if s := r1.Sent(); len(s) != 3 {
+		t.Fatalf("rang past MaxRings: %q", s)
+	}
+	ms := messages(t, e, id)
+	if len(ms) != 1 || ms[0].State() != "unacked" || ms[0].Rings != 3 {
+		t.Fatalf("messages %+v", ms)
+	}
+	views, _ := Status(e.sv.S, e.clk.Now(), DefaultBusyStale)
+	if len(views) != 1 || len(views[0].Unread) != 1 || views[0].Unread[0].Seq != 1 {
+		t.Fatalf("status %+v", views)
+	}
+	e.clk.Add(1000)
+	e.tick()
+	e.tick()
+	if s := r1.Sent(); len(s) != 3 {
+		t.Fatalf("rang after giving up: %q", s)
+	}
+	// A late read still acknowledges it.
+	worker.ReadMessages(e.sv.S, e.clk.Now(), r1.Spec.Token)
+	e.tick()
+	if views, _ := Status(e.sv.S, e.clk.Now(), DefaultBusyStale); len(views[0].Unread) != 0 {
+		t.Fatalf("still unread: %+v", views[0].Unread)
+	}
+}
+
+func TestSteerDeliveredInNextPrompt(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	e.hook(r1, adapter.HookBusy)
+	run1 := e.lane(id).CurrentRunID
+	e.send(CmdPause, id, Command{})
+	e.want(id, "parked/paused")
+	if res := e.send(CmdSteer, id, Command{Text: "switch to plan B"}); res != "message queued; the worker gets it when the lane next runs" {
+		t.Fatalf("steer: %q", res)
+	}
+	e.tick()
+	if s := r1.Sent(); len(s) != 0 {
+		t.Fatalf("rang a stopped worker: %q", s)
+	}
+	if ms := messages(t, e, id); ms[0].State() != "pending" {
+		t.Fatalf("message %+v", ms[0])
+	}
+
+	e.send(CmdResume, id, Command{})
+	r2 := e.launches(2)
+	e.hook(r2, adapter.HookBusy)
+	if !strings.Contains(r2.Spec.Prompt, "## Messages from the captain") || !strings.Contains(r2.Spec.Prompt, "> switch to plan B") {
+		t.Fatalf("prompt lacks the message:\n%s", r2.Spec.Prompt)
+	}
+	run2 := e.lane(id).CurrentRunID
+	if m := messages(t, e, id)[0]; m.State() != "delivered" || m.Via != "prompt" || m.RunID != run2 || m.Rings != 0 {
+		t.Fatalf("message %+v", m)
+	}
+	e.tick()
+	if s := r2.Sent(); len(s) != 0 {
+		t.Fatalf("rang at once for a message in the prompt: %q", s)
+	}
+	e.clk.Add(120)
+	e.tick()
+	e.tick()
+	if s := r2.Sent(); len(s) != 1 || s[0] != worker.Doorbell {
+		t.Fatalf("no doorbell for an unread prompt message: %q", s)
+	}
+
+	// The old run's token cannot acknowledge, and its stale ack event is refused.
+	if _, err := worker.ReadMessages(e.sv.S, e.clk.Now(), r1.Spec.Token); !errors.Is(err, worker.ErrStale) {
+		t.Fatalf("stale read: %v", err)
+	}
+	evID, _, _ := store.InsertEvent(e.sv.S.DB, e.clk.Now(), store.NewEvent{Source: "worker", Type: "worker.read",
+		LaneID: id, RunID: run1, Token: r1.Spec.Token, DedupKey: "late-read", Payload: map[string]int{"through": 1}})
+	e.tick()
+	if ev, _ := store.GetEvent(e.sv.S.DB, evID); !strings.HasPrefix(ev.Result, "rejected: stale") {
+		t.Fatalf("stale ack: %q", ev.Result)
+	}
+	if m := messages(t, e, id)[0]; m.State() != "delivered" {
+		t.Fatalf("stale ack applied: %+v", m)
+	}
+	worker.ReadMessages(e.sv.S, e.clk.Now(), r2.Spec.Token)
+	e.tick()
+	if m := messages(t, e, id)[0]; m.State() != "acked" {
+		t.Fatalf("message %+v", m)
+	}
+
+	// A message to a running lane that ends before it is read goes in the next prompt.
+	e.send(CmdSteer, id, Command{Text: "one more thing"})
+	crash(t, r2)
+	e.tick()
+	e.tick()
+	e.clk.Add(30)
+	e.tick()
+	r3 := e.launches(3)
+	if !strings.Contains(r3.Spec.Prompt, "> one more thing") || strings.Contains(r3.Spec.Prompt, "plan B") {
+		t.Fatalf("relaunch prompt:\n%s", r3.Spec.Prompt)
+	}
+
+	e.send(CmdCancel, id, Command{})
+	e.send(CmdDiscard, id, Command{})
+	if res := e.send(CmdSteer, id, Command{Text: "x"}); !strings.Contains(res, "no worker will run on it again") {
+		t.Fatalf("steer a closed lane: %q", res)
+	}
+}
