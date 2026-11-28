@@ -182,12 +182,13 @@ func Ready(l *store.Lane) string {
 // LandLocal says how to land a local lane's branch. The kernel never runs it,
 // but the captain pastes it into a shell.
 func LandLocal(l *store.Lane) string {
-	return fmt.Sprintf("with %s checked out in %s, run git -C %s merge %s", l.BaseBranch, l.Repo, shq(l.Repo), shq(l.Branch))
+	return fmt.Sprintf("with %s checked out in %s, run git -C %s merge %s", l.BaseBranch, l.Repo, ShellQuote(l.Repo), ShellQuote(l.Branch))
 }
 
 var shSafe = regexp.MustCompile(`^[A-Za-z0-9._/=:@+-]+$`)
 
-func shq(s string) string {
+// ShellQuote quotes s for a command the captain may paste into a shell.
+func ShellQuote(s string) string {
 	if shSafe.MatchString(s) {
 		return s
 	}

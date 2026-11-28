@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
 
@@ -69,7 +70,7 @@ func (s *Setup) Run(live bool) []Check {
 	switch self, _ := filepath.EvalSymlinks(s.Bin); {
 	case err != nil:
 		add("ak", Warn, s.Bin+"; no ak on PATH",
-			"the plugin's MCP server runs `ak`: put this binary on PATH (cp "+s.Bin+" ~/.local/bin/ak), or register the server with its absolute path")
+			"the plugin's MCP server runs `ak`: put this binary on PATH (cp "+devlane.ShellQuote(s.Bin)+" ~/.local/bin/ak), or register the server with its absolute path")
 	case resolve(onPath) != self:
 		add("ak", Warn, fmt.Sprintf("%s, but PATH's ak is %s", s.Bin, onPath), "make PATH's ak the same build, or register the absolute path")
 	default:

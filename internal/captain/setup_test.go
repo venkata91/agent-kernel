@@ -109,6 +109,11 @@ func TestSetupBinAndHome(t *testing.T) {
 	if c := status(cs, "ak"); c.Status != Warn || !strings.Contains(c.Detail, "no ak on PATH") {
 		t.Fatalf("%+v", c)
 	}
+	s.Bin = "/opt/My Tools/ak"
+	if c := status(s.Run(false), "ak"); !strings.Contains(c.Fix, "cp '/opt/My Tools/ak' ~/.local/bin/ak") {
+		t.Fatalf("%+v", c)
+	}
+	s.Bin = self
 	if c := status(cs, "home"); c.Status != Fail || !strings.Contains(c.Detail, "is not a directory") || Healthy(cs) {
 		t.Fatalf("%+v", c)
 	}
