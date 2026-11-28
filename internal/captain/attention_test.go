@@ -43,6 +43,15 @@ func TestWaitAttention(t *testing.T) {
 	other := connect(t, &Service{S: s, Home: home, Poll: 20 * time.Millisecond})
 	other.ok("wait_attention", wait, "https://example.invalid/pull/1")
 
+	// A paused lane is no news: needs_attention lists it, a wait does not.
+	hang := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG please"}, "queued lane"))
+	c.until("list_lanes", nil, hang+"  running")
+	c.ok("pause_lane", map[string]any{"lane": hang}, "now parked/paused")
+	c.ok("needs_attention", nil, hang+"  parked/paused")
+	if out := c.ok("wait_attention", wait, "nothing new in 1s"); strings.Contains(out, hang) {
+		t.Fatalf("the paused lane was pushed:\n%s", out)
+	}
+
 	// A cancelled call returns at once.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

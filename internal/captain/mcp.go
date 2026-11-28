@@ -108,7 +108,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 			return text(c.Attention())
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "wait_attention", Annotations: change,
-		Description: "Block until something new needs the user (a worker question, a blocked, stale or failed lane, a PR ready for review, a finished report, a silent worker or a dead event), or until timeout_seconds pass, and return the new items with what to do next. The first call returns whatever is already open; later calls return only items not shown yet. Call it after submitting work when the user waits for results or says they are stepping away. Starts the kernel's supervisor if none is running."},
+		Description: "Block until something new needs the user (a worker question, a blocked, stale or failed lane, a PR ready for review, a finished report, a silent worker or a dead event), or until timeout_seconds pass, and return the new items with what to do next. The first call returns every open item the supervisor has recorded (a paused lane is no news, so only needs_attention lists it); later calls return only items not shown yet. Call it after submitting work when the user waits for results or says they are stepping away. Starts the kernel's supervisor if none is running."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in WaitArg) (*mcp.CallToolResult, any, error) {
 			secs := in.TimeoutSeconds
 			if secs <= 0 {
