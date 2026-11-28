@@ -323,8 +323,9 @@ func TestParseVersion(t *testing.T) {
 	for in, want := range map[string]string{
 		"2.1.332 (Claude Code)\n": "2.1.332",
 		"✓ Claude Code v2.1.332 is at or above the floor v2.1.281; leaving as-is.\nCopilot token ready.\n2.1.332 (Claude Code)\n": "2.1.332",
-		"note\n2.1.400\n": "2.1.400",
-		"":                "",
+		"note\n2.1.400\n":                         "2.1.400",
+		"2.1.332 (Claude Code)\nlauncher: done\n": "2.1.332",
+		"": "",
 	} {
 		if got := ParseVersion([]byte(in)); got != want {
 			t.Errorf("%q: got %q", in, got)

@@ -18,6 +18,7 @@ func TestPassEnv(t *testing.T) {
 	environ := []string{
 		"ANTHROPIC_BASE_URL=http://proxy", "ANTHROPIC_API_KEY=k=1", "MAIGENT_PORT=9", "MY_PORT=8",
 		"MY_PORT2=x", "HOME=/h", "CLAUDE_CODE_USE_BEDROCK=1", "CLAUDECODE=1", "https_proxy=p", "noequals",
+		"MAIGENT_A-B=1", // matches MAIGENT_* but is no shell name, so export would fail
 	}
 	got := PassEnv(environ, pats)
 	want := "ANTHROPIC_API_KEY=k=1,ANTHROPIC_BASE_URL=http://proxy,CLAUDE_CODE_USE_BEDROCK=1,MAIGENT_PORT=9,MY_PORT=8,https_proxy=p"
@@ -76,5 +77,25 @@ func TestSendEnv(t *testing.T) {
 	start := time.Now()
 	if err := sendEnv(pipe, []byte("x"), pid, 5*time.Second); err == nil || time.Since(start) > 3*time.Second {
 		t.Fatalf("err %v after %s", err, time.Since(start))
+	}
+
+	// Nor must a live session that never opens it.
+	live := exec.Command("sleep", "5")
+	live.Start()
+	defer func() { live.Process.Kill(); live.Wait() }()
+	start = time.Now()
+	if err := sendEnv(pipe, []byte("x"), live.Process.Pid, 200*time.Millisecond); err == nil ||
+		!strings.Contains(err.Error(), "did not read") || time.Since(start) > 3*time.Second {
+		t.Fatalf("err %v after %s", err, time.Since(start))
+	}
+
+	// A reader that goes away before reading it all fails the send.
+	quit := exec.Command("bash", "-c", `exec 3<"$1"; sleep 0.2`, "x", pipe)
+	if err := quit.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer quit.Wait()
+	if err := sendEnv(pipe, make([]byte, 1<<20), quit.Process.Pid, 5*time.Second); err == nil {
+		t.Fatal("a write nobody read succeeded")
 	}
 }

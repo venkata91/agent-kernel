@@ -22,6 +22,8 @@ func TestLoginFailure(t *testing.T) {
 		{"StopFailure", `{"error":"authentication_failed"}`, "worker not logged in: authentication_failed"},
 		{"StopFailure", `{"error":"unknown","last_assistant_message":"OAuth token has expired. Please run /login"}`,
 			"worker not logged in: OAuth token has expired. Please run /login"},
+		{"StopFailure", `{"error":"authentication_failed","last_assistant_message":"Not logged in\nsecond line"}`,
+			"worker not logged in: Not logged in"},
 		{"StopFailure", `{"error":"rate_limit","last_assistant_message":"API Error: 429"}`, ""},
 		{"StopFailure", `not json`, ""},
 		// A finished turn that talks about keys is not a failure.
@@ -132,13 +134,23 @@ echo '{"loggedIn": true, "authMethod": "oauth_token"}'
 	}
 	fileKey := "sk-maigent-file-key-aaaaaaaaaaaaaaaaaaaa"
 	os.MkdirAll(filepath.Join(home, ".config", "maigent"), 0o700)
-	os.WriteFile(filepath.Join(home, ".config", "maigent", "api-key"), []byte(fileKey), 0o600)
+	os.WriteFile(filepath.Join(home, ".config", "maigent", "api-key"), []byte(fileKey+"\n"), 0o600) // as echo writes it
 	if l := a.CheckLogin(); l.State != adapter.LoginMissing {
 		t.Fatalf("file key unanswered: %+v", l)
 	}
 	answer(fileKey)
 	if l := a.CheckLogin(); l.State != adapter.LoginOK || l.Detail != "logged in via oauth_token" {
 		t.Fatalf("%+v", l)
+	}
+	xdg := t.TempDir() // XDG_CONFIG_HOME moves the key file
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	if l := a.CheckLogin(); l.State != adapter.LoginMissing || !strings.Contains(l.Detail, "Run maigent-claude once") {
+		t.Fatalf("XDG_CONFIG_HOME without a key file: %+v", l)
+	}
+	os.MkdirAll(filepath.Join(xdg, "maigent"), 0o700)
+	os.WriteFile(filepath.Join(xdg, "maigent", "api-key"), []byte(fileKey), 0o600)
+	if l := a.CheckLogin(); l.State != adapter.LoginOK {
+		t.Fatalf("key file under XDG_CONFIG_HOME: %+v", l)
 	}
 	t.Setenv("MAIGENT_API_KEY", "sk-maigent-env-key-bbbbbbbbbbbbbbbbbbbb")
 	if l := a.CheckLogin(); l.State != adapter.LoginMissing {
