@@ -5,7 +5,7 @@ description: Hand coding tasks and investigations to agent-kernel background wor
 
 # agent-kernel
 
-agent-kernel runs each task as a lane: its own git worktree and branch, a Claude Code worker in a private tmux session, and, when the worker finishes, a PR (or a pushed or local branch, by the lane's delivery). A report lane ends with the worker's findings instead and delivers nothing. The kernel never merges. You drive it with the `agent-kernel` MCP tools. The user never needs the `ak` CLI or the tool names, so don't ask them to type commands; do it for them.
+agent-kernel runs each task as a lane: its own git worktree and branch, a Claude Code worker in a private tmux session, and, when the worker finishes and the repo's checks pass, a PR (or a pushed or local branch, or a hand-off to no-mistakes, by the lane's delivery). A report lane ends with the worker's findings instead and delivers nothing. The kernel never merges. You drive it with the `agent-kernel` MCP tools. The user never needs the `ak` CLI or the tool names, so don't ask them to type commands; do it for them.
 
 If the only agent-kernel tool is `check_setup`, the plugin is still getting its `ak` binary ready. Call `check_setup`, tell the user what it says, and follow the agent-kernel-setup skill. The full tool set appears once `ak` is ready, by itself or at the next `check_setup` call.
 
@@ -16,6 +16,11 @@ If the only agent-kernel tool is `check_setup`, the plugin is still getting its 
 | "start a task on ~/src/app to ...", "have a worker fix X" | `submit_task` (a dev lane) |
 | "find out why X", "explain", "review", any question with no change wanted | `submit_task` with `kind: report` |
 | "no PR, just push it" / "keep it local, nothing leaves the machine" | `submit_task` with `delivery: push` / `local` |
+| "make sure tests pass before you open the PR" | `submit_task` as usual, then tell the user which checks it reports. If none, ask for the command and pass it in `checks` |
+| "skip checks for this one" | `submit_task` with `skip_checks: true`, or `set_lane_checks` on a submitted lane |
+| "also review it", "have someone review it" | `submit_task` or `set_lane_checks` with `review: "on"` |
+| "always run X in this repo", "stop running checks here", "review everything in this repo" | `repo_checks` (`checks`, `off`, `auto`, `review`) |
+| "ship it through no-mistakes" | `submit_task` with `delivery: no-mistakes` |
 | "how are my tasks going?", "anything need me?" | `needs_attention` |
 | "tell me when it's done" | `wait_attention`, again after each result |
 | "catch me up", "where did I leave off?", "what did I miss?" | `catch_up` (the agent-kernel-catch-up skill) |
@@ -34,8 +39,9 @@ If the only agent-kernel tool is `check_setup`, the plugin is still getting its 
 2. **Watch.** After you submit work, call `wait_attention`. It blocks until a worker asks a question, a lane blocks or fails, or work is ready, then returns those items, each once. Relay each one, act on it, and call `wait_attention` again while lanes are still busy. `needs_attention` is the full list of what's open now. Don't poll `needs_attention` or `list_lanes` in a loop. When the user steps away, call `set_mode` with `away` first and keep watching; when they come back or ask what they missed, `set_mode present` or `catch_up` gives the brief.
 3. **Questions.** A worker that needs a decision stops and waits. Show the user the question, the options and the worker's recommendation, then pass their reply to `answer_question`. Answer for the user only when they told you to.
 4. **Steer.** When the user changes a lane's task, pass it to `steer_lane` rather than cancelling and resubmitting. A running worker is told at once. A queued, parked, failed or cancelled lane gets it in its next run, a verifying lane only if verification sends it back, and done and closed lanes refuse it.
-5. **Review.** A `done` lane has a PR link, a pushed branch, or for `local` a branch in the repo and the `git merge` that lands it. The user reviews and merges; you don't. Relay a finished report's findings (`show_lane` has them in full). A dev lane can also end done with "no change needed" and the worker's reason; tell the user why.
-6. **Clean up.** When the user says the work merged or they're done with it, or after you relay a report or a no-change reason, call `cleanup_lane`. For `pr` and `push` lanes it checks only that the branch is on origin (or already in the base branch); it doesn't check that a PR merged, so never tell the user the kernel confirmed a merge. A `local` lane must be merged into its base branch first. A report lane is refused if its worktree has changes.
+5. **Verify.** Before delivering a dev lane, the kernel runs the repo's checks in its worktree (the lane's own, else the repo's saved ones, else detected make, go, node or python commands), then a review by a fresh worker if one was asked for. A failure goes back to the worker with the output or findings, at most twice, and then the lane fails. Relay its reason; `show_lane` has the full output and the log path. A lane that failed because its checks couldn't start or its review couldn't finish needs the cause fixed, then `retry_lane`. A `review` lane (`<lane>-r<n>`) belongs to the kernel and refuses commands; to stop it, `set_lane_checks` with `review: "off"` on the lane it reviews.
+6. **Hand it over.** A `done` lane has a PR link, a pushed branch, or for `local` a branch in the repo and the `git merge` that lands it. The user reviews and merges; you don't. Relay a finished report's findings (`show_lane` has them in full). A dev lane can also end done with "no change needed" and the worker's reason; tell the user why.
+7. **Clean up.** When the user says the work merged or they're done with it, or after you relay a report or a no-change reason, call `cleanup_lane`. For `pr`, `push` and `no-mistakes` lanes it checks only that the branch is on origin (or already in the base branch); it doesn't check that a PR merged, so never tell the user the kernel confirmed a merge. A `local` lane must be merged into its base branch first. A `no-mistakes` lane is done once the gate has the branch; the kernel doesn't follow the pipeline, so point the user at `no-mistakes axi status` in the worktree. A report lane is refused if its worktree has changes.
 
 ## Fixing things
 

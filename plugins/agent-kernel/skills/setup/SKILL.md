@@ -35,6 +35,8 @@ If `check_setup` says the Claude Code version is outside the verified range, wor
 
 A submit that would start the supervisor is refused while a check it needs fails; nothing is queued. Fix the listed problems and submit again.
 
+Before delivery the kernel runs each repo's test and lint commands with the supervisor's PATH. A detected stack whose tool isn't on that PATH (say `npm` or `ruff`) is skipped, and `repo_checks` with only `repo` says so. Install the tool or save the commands with `repo_checks`. `delivery: no-mistakes` also needs the `no-mistakes` command on PATH and `no-mistakes init` run in the repo; a submit says which is missing.
+
 ## 3. Worker login
 
 Workers are Claude Code sessions that log in with the supervisor's environment: the `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, cloud provider and proxy variables, or Claude Code's stored login. The supervisor the plugin starts gets the front end's environment.

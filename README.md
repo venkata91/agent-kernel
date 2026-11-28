@@ -2,7 +2,7 @@
 
 Hand a coding task to a background Claude Code worker from the chat you already use, and get a PR back.
 
-You tell Claude Code or Copilot CLI what you want done and in which repo. agent-kernel gives the task its own git worktree and branch, starts a Claude Code worker there in a private tmux session and watches it. When the worker says it's done, the kernel pushes the branch and opens a PR. It never merges. You can keep asking how things are going, answer a worker's questions, change its task or throw the work away, all in plain words.
+You tell Claude Code or Copilot CLI what you want done and in which repo. agent-kernel gives the task its own git worktree and branch, starts a Claude Code worker there in a private tmux session and watches it. When the worker says it's done, the kernel runs the repo's tests and lint, then pushes the branch and opens a PR. It never merges. You can keep asking how things are going, answer a worker's questions, change its task or throw the work away, all in plain words.
 
 It's a v0 prototype: one static Go binary, `ak`, with all state in one SQLite database.
 
@@ -71,6 +71,11 @@ The plugin's skill maps what people usually say to a tool:
 | "start a task on ~/src/app to ...", "have a worker fix X" | `submit_task`, a dev lane that ends in a PR |
 | "find out why X", "review this", any question with no change wanted | `submit_task` with `kind: report`, which ends with findings and no commit |
 | "no PR, just push it", "keep it local" | `submit_task` with `delivery: push` or `local` |
+| "make sure tests pass before you open the PR" | `submit_task` as usual, since checks run whenever the kernel finds some. It says which ones, and `checks` names them when it finds none |
+| "skip checks for this one" | `submit_task` with `skip_checks`, or `set_lane_checks` once it's submitted |
+| "also review it" | `submit_task` or `set_lane_checks` with `review: on` |
+| "always run `make ci` in this repo", "review everything in this repo" | `repo_checks` |
+| "ship it through no-mistakes" | `submit_task` with `delivery: no-mistakes` |
 | "how are my tasks going?", "anything need me?" | `needs_attention` |
 | "tell me when it's done" | `wait_attention`, again after each result |
 | "catch me up", "what did I miss?" | `catch_up` |
@@ -127,9 +132,43 @@ running ──run_lost──> queued          (at most 2 relaunches, then failed
 verifying ──verify_reject──> queued   (at most 2, then failed)
 ```
 
-plus pause, cancel, retry, cleanup and discard. `internal/lane/lane.go` has the full table, including which actor may fire each event, and rejects anything not in it. In `verifying` the kernel checks the worktree is clean and has commits, then delivers it the way the lane asked.
+plus pause, cancel, retry, cleanup and discard. `internal/lane/lane.go` has the full table, including which actor may fire each event, and rejects anything not in it. In `verifying` the kernel checks the worktree is clean and has commits, runs the repo's checks and, if the lane asked for one, a review (both below), then delivers it the way the lane asked.
 
 A report lane ends straight in `done` with the worker's findings stored in the database, and nothing is pushed. A dev lane can end with nothing to deliver too. A worker that finds the task already done calls `complete` with `no_change` and says why, and the kernel confirms the branch really has no changes or commits before it accepts that.
+
+### Checks before delivery
+
+A dev lane's work has to pass the repo's checks before the kernel pushes it. When the worker reports `complete`, the kernel runs each check command in the lane's worktree with `/bin/sh` and stops at the first failure. The commands come from the first of these that's set:
+
+1. The lane's own, from `submit_task` (`checks`, or `skip_checks` for none) or `set_lane_checks`.
+2. The repo's, saved with `repo_checks` or `ak checks`. They live in `$AK_HOME/repos.json`, keyed by the repo's path, and never go into the repo.
+3. What the kernel finds at the top of the worktree. A Makefile with `test` or `lint` targets gives `make test` and `make lint`, and nothing else is looked at. Without one, a `go.mod` gives `go vet ./...` and `go test ./...`, `package.json` gives its `test` and `lint` scripts (run with npm, pnpm, yarn or bun, going by the lockfile), pytest config gives `python3 -m pytest -q` and ruff config gives `ruff check .`. A stack whose tool isn't on the supervisor's PATH is skipped with a note saying so.
+
+So a new user gets checks wherever the kernel finds some, and none where it doesn't. `submit_task` says which checks the lane will run, so if you asked for passing tests and it found nothing, the assistant asks you for the command.
+
+All the checks of one verification get 15 minutes together. Change that per repo with `timeout_minutes` on `repo_checks` or `ak checks -timeout`. A command still running at the limit is killed with its whole process group. Commands run with `CI=true` and `NO_COLOR=1`, and their output goes to `checks.log` in the run dir, whose path `ak show` and `show_lane` print. Afterwards the kernel resets the worktree to the commit it checked, so build output the repo doesn't ignore never reaches the delivery. Checks run off the supervisor's tick, so a slow test suite doesn't hold up other lanes, and a commit that passed isn't checked again.
+
+The checks run the worker's tree. A detected `make test` is the worker's Makefile, and so is a saved one. That gives the worker no new power (it already runs anything it likes as you), but a worker could weaken the check it's meant to pass, which a review is more likely to catch.
+
+### Review by a fresh worker
+
+Review is off unless you ask for it, per lane or for every lane of a repo, because each round costs a second Claude Code session and a worker slot. With it on, once the checks pass the kernel starts a review lane `<lane>-r<round>`: a new session in a new worktree at the commit under review. Its prompt has the task and the git commands that show the change, and nothing from the first worker's session or its report. It can run the tests or read anything in the repo, and it answers with `approve` or `request_changes`, which replace `complete` and `needs_decision` for a reviewer. The kernel then closes the review lane and removes its worktree and branch.
+
+Review lanes launch ahead of queued lanes, since a finished lane is waiting on them, but they count against `-max-live`. They show in `ak status` and stay out of `needs_attention`. Commands to a review lane are refused. To stop one, turn the review off on the lane it reviews, or cancel that lane.
+
+### When verification fails
+
+A failed check or a request for changes sends the lane back to its worker (`verify_reject`) with the evidence: the failed command, its exit code and up to the last 60 lines of its output, or the reviewer's findings. The worker fixes it and reports `complete` again, and its new commit is checked and reviewed from scratch. After 2 returns the next failure fails the lane. Its reason (the failed command and the log path, or what the reviewer asked for) shows in `ak status`, `needs_attention` and the notify command, and `ak show` and `show_lane` print the full feedback.
+
+Two failures aren't the worker's to fix, so they fail the lane at once without counting as a return: checks that couldn't start at all, and a review that ended without a verdict (a reviewer that called `blocked`, say). Fix the cause and retry the lane.
+
+`set_lane_checks` (`ak lane-checks`) changes a lane's checks or review until the lane is done. Checks running at that moment stop and start again with the new setting, and turning review off stops a running review.
+
+### Handing off to no-mistakes
+
+`delivery: no-mistakes` (`ak submit -deliver no-mistakes`) is for a repo already set up with `no-mistakes init`. The kernel's checks and review run as usual. Then, instead of pushing to origin, the kernel pushes the lane's branch to the repo's `no-mistakes` remote, the gate that `init` adds, and the lane is done. The no-mistakes pipeline takes it from there: it reviews and tests the branch, pushes it and opens the PR, stopping wherever it asks for your approval.
+
+The kernel never runs the `no-mistakes` command and doesn't follow the pipeline. `no-mistakes axi status` in the lane's worktree shows how it's going. A submit is refused unless `no-mistakes` is on PATH and the repo has that remote. `cleanup_lane` passes once the branch is on origin, so after the pipeline pushes it. If the pipeline changed the branch, run `no-mistakes sync` in the worktree first.
 
 ### Workers
 
@@ -164,11 +203,11 @@ On 2026-11-28 a real Claude Code 2.1.332 worker on tmux was steered six seconds 
 | `internal/store` | SQLite schema and queries |
 | `internal/lane` | the transition table |
 | `internal/lock` | leader lock |
-| `internal/supervisor` | event handling, launches, liveness, reconcile, captain commands |
+| `internal/supervisor` | event handling, launches, liveness, reconcile, checks and review, captain commands |
 | `internal/adapter/claude` | launch script, hook mapping, workspace trust, version check |
 | `internal/session` | tmux and hc backends, each private to `AK_HOME` |
 | `internal/worker` | worker protocol, as a CLI and an MCP server |
-| `internal/devlane` | worktrees, the task brief, delivery, landed check, `gh` |
+| `internal/devlane` | worktrees, the task brief, check detection and running, delivery, landed check, `gh` |
 | `internal/captain` | captain MCP server, setup checks and supervisor autostart |
 | `cmd/ak` | the CLI |
 | `plugins/agent-kernel` | the Claude Code and Copilot CLI plugin: launcher and skills |
@@ -214,13 +253,18 @@ bin/ak cleanup <lane>              # after the work has landed
 bin/ak catchup                     # what happened since your last catch-up
 bin/ak mode away -note "if it asks which license, say MIT"
 bin/ak mode present                # back, with the catch-up for the time away
+bin/ak checks -repo ~/src/app      # the checks this repo's lanes run, and whether they're reviewed
+bin/ak checks -repo ~/src/app -set 'make ci' -review on
+bin/ak lane-checks <lane> -off     # no checks for this one lane
 ```
 
 The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` and `events`. Each command is written to the database as an event, and the CLI waits for the supervisor's verdict. With no supervisor running it stays queued. `catchup` and `mode` are the exceptions: they write to the database directly and need no supervisor.
 
 `ak catchup -since 3h` looks back from a time you name, `-keep-mark` leaves your mark where it was, and `-json` prints the brief as JSON. `ak mode` with no mode prints the current one, and `-note` records away instructions.
 
-`ak submit -kind report` asks a question instead of asking for a change. `ak submit -deliver` picks what happens to a dev lane's branch: `pr` (the default) pushes it and opens a PR, `push` pushes it and opens nothing, and `local` pushes nothing and leaves the branch in your repo. `ak show` says where a local branch is and prints the `git merge` that lands it. `ak status` has a DELIVERY column.
+`ak submit -kind report` asks a question instead of asking for a change. `ak submit -deliver` picks what happens to a dev lane's branch: `pr` (the default) pushes it and opens a PR, `push` pushes it and opens nothing, `local` pushes nothing and leaves the branch in your repo, and `no-mistakes` hands it to the repo's no-mistakes gate. `ak show` says where a local branch is and prints the `git merge` that lands it. `ak status` has a DELIVERY column.
+
+`ak submit -check CMD` (repeatable) sets the lane's own checks, `-no-checks` runs none, and `-review` or `-no-review` overrides the repo's review setting. `ak checks` shows a repo's settings, with what detection finds right now, and changes them with `-set CMD` (repeatable), `-off`, `-auto` (back to detection), `-timeout MIN` and `-review on|off`. `ak lane-checks <lane>` takes `-set`, `-off`, `-auto` and `-review on|off|repo`.
 
 `ak attention` lists what needs you now. `ak attention -wait` blocks until something new does, or until `-timeout` (default 10m). Each answer ends with a cursor (plain `ak attention` gives none while no supervisor runs, since nothing new gets recorded). Pass it as `-since` next time to hear only about newer items. `-json` always prints the cursor and the items.
 
@@ -228,7 +272,7 @@ The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` 
 
 ## Configuration
 
-State lives in `AK_HOME` (default `~/.agent-kernel`): `ak.db`, `leader.lock`, `supervise.log`, `worktrees/<lane>`, `runs/<lane>/<n>` (each run's launch script, settings, MCP config and prompt) and the plugin's `bin/`.
+State lives in `AK_HOME` (default `~/.agent-kernel`): `ak.db`, `leader.lock`, `supervise.log`, `repos.json` (each repo's check and review settings), `worktrees/<lane>`, `runs/<lane>/<n>` (each run's launch script, settings, MCP config, prompt and `checks.log`) and the plugin's `bin/`.
 
 | Variable | What it does |
 |---|---|
@@ -335,6 +379,9 @@ The kernel adds a workspace trust entry for each lane worktree to `~/.claude.jso
 - Each hook is a separate `ak` process start, and the tick is single-threaded and blocks on git and `gh` calls.
 - No outbox, attention budget, dashboard, memory or remote access.
 - Tests have never run under the race detector, which needs cgo.
+- The reviewer isn't sandboxed. It's told only the task and the change, but it runs as you and could find the first worker's session on disk.
+- Check detection looks only at the top of the repo. A monorepo whose tests live in subdirectories needs its commands saved with `repo_checks`.
+- The no-mistakes hand-off has only run against a bare repo standing in for the gate, never a real no-mistakes daemon. The advice about `no-mistakes axi status` and `sync` comes from no-mistakes' help text.
 
 ## Development
 
@@ -343,6 +390,7 @@ The kernel adds a workspace trust entry for each lane worktree to `~/.claude.jso
 - the store, the lane table, the lock, and the landed check against local bare repos
 - the Claude Code adapter launching a fake `claude` in real tmux, its login checks (including a launcher's output) and the env pipe through bash
 - the supervisor over a stub adapter: crash and relaunch, decisions, nudges, each delivery mode, delivery retry, cancel, cleanup, reconcile and more
+- check detection for each stack, the time limit and the worktree reset, and verification end to end: failing checks, review rounds, the failure bound, settings changed mid-check, and no-mistakes delivery with a fake `no-mistakes` on PATH that must never run
 - every captain tool, setup check and the submit preflight in `internal/captain`
 - in `cmd/ak`, the real binary end to end over tmux with `demo/fake-claude` and `demo/fake-gh` (once directly and once through a stand-in for maigent-claude), login failures, `ak doctor`, `ak mcp-captain` over stdio, and the plugin launcher (finding, building and handing over, with a fake `go`)
 
