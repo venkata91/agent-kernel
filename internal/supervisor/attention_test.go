@@ -600,6 +600,22 @@ func TestAttentionBusyCount(t *testing.T) {
 			}
 		})
 	}
+	for _, seen := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dead launch check, hook seen %v", seen), func(t *testing.T) {
+			e := newEnv(t, hooked, nil)
+			id := e.submit("task")
+			e.tick()
+			r := e.launches(1)
+			e.killEventType(id, e.lane(id).CurrentRunID, "timer.launch_grace", "dead-grace")
+			if seen {
+				e.hook(r, adapter.HookBusy)
+				e.tick()
+			}
+			if n, want := busy(e), map[bool]int{false: 0, true: 1}[seen]; n != want {
+				t.Fatalf("busy %d, want %d", n, want)
+			}
+		})
+	}
 	t.Run("running worker with an unread message", func(t *testing.T) {
 		e := newEnv(t, hooked, nil)
 		id := e.submit("task")
