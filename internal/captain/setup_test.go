@@ -1,6 +1,7 @@
 package captain
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -92,6 +93,37 @@ func TestSetupChecks(t *testing.T) {
 	}
 }
 
+// The ak check warns unless PATH's ak is this build, and a home that is a
+// file fails.
+func TestSetupBinAndHome(t *testing.T) {
+	self, err := filepath.EvalSymlinks(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	file := filepath.Join(t.TempDir(), "home")
+	os.WriteFile(file, nil, 0o600)
+	s := &Setup{Home: file, Bin: self, Harness: &harness{ver: "2.1.332", login: loggedIn}}
+	cs := s.Run(false)
+	if c := status(cs, "ak"); c.Status != Warn || !strings.Contains(c.Detail, "no ak on PATH") {
+		t.Fatalf("%+v", c)
+	}
+	if c := status(cs, "home"); c.Status != Fail || !strings.Contains(c.Detail, "is not a directory") || Healthy(cs) {
+		t.Fatalf("%+v", c)
+	}
+	s.Home = t.TempDir()
+	os.WriteFile(filepath.Join(dir, "ak"), []byte("#!/bin/sh\n"), 0o755)
+	if c := status(s.Run(false), "ak"); c.Status != Warn || !strings.Contains(c.Detail, "but PATH's ak is") {
+		t.Fatalf("another ak on PATH: %+v", c)
+	}
+	os.Remove(filepath.Join(dir, "ak"))
+	os.Symlink(self, filepath.Join(dir, "ak"))
+	if c := status(s.Run(false), "ak"); c.Status != Pass {
+		t.Fatalf("this build on PATH: %+v", c)
+	}
+}
+
 // A launcher on PATH is suggested until AK_CLAUDE picks a harness.
 func TestSetupLauncher(t *testing.T) {
 	dir := t.TempDir()
@@ -131,6 +163,44 @@ func TestSubmitRefusedWithoutLogin(t *testing.T) {
 	}
 	if evs, _ := store.ListEvents(s.DB, "", "", 10); len(evs) != 0 {
 		t.Fatalf("queued %d events", len(evs))
+	}
+}
+
+// With no supervisor and none to start (-no-autostart), whoever starts it
+// decides its environment, so this process's missing login refuses nothing.
+func TestSubmitWithoutAutostartSkipsLogin(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(filepath.Join(home, "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &harness{ver: "2.1.332", login: noLogin}
+	c := connect(t, &Service{S: s, Home: home, Setup: &Setup{Home: home, Harness: h}})
+	c.ok("submit_task", map[string]any{"repo": home, "task": "x"}, "queued as event")
+	if h.calls != 0 {
+		t.Fatal("checked this process's login")
+	}
+}
+
+// A login record is the running supervisor's only if it wrote it; otherwise
+// the answer is this environment's, and says so.
+func TestWorkerLoginRecord(t *testing.T) {
+	home, _, _ := kernel(t)
+	own := func() adapter.Login { return adapter.Login{State: adapter.LoginMissing, Detail: "own"} }
+	if l, src := WorkerLogin(home, own); l.Detail != "stub" || !strings.HasPrefix(src, "running supervisor (pid") {
+		t.Fatalf("own record: %+v %q", l, src)
+	}
+	rec, _ := supervisor.ReadLogin(home)
+	rec.PID++
+	b, _ := json.Marshal(rec)
+	os.WriteFile(supervisor.LoginPath(home), b, 0o600)
+	if l, src := WorkerLogin(home, own); l.Detail != "own" || !strings.Contains(src, "recorded no login check") {
+		t.Fatalf("another process's record: %+v %q", l, src)
+	}
+	os.Remove(supervisor.LoginPath(home))
+	if l, src := WorkerLogin(home, own); l.Detail != "own" || !strings.Contains(src, "recorded no login check") {
+		t.Fatalf("no record: %+v %q", l, src)
 	}
 }
 

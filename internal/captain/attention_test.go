@@ -70,9 +70,20 @@ func TestWaitAttentionNoSupervisor(t *testing.T) {
 	connect(t, &Service{S: s, Home: home}).ok("wait_attention", nil, "supervisor: NOT running", "don't wait on it")
 }
 
+// pushLogs sends each item recorded after it starts, once.
 func TestPushLogs(t *testing.T) {
 	home, repo, s := kernel(t)
 	svc := &Service{S: s, Home: home, Wait: 10 * time.Second}
+	old := laneID(t, must(svc.Submit(repo, "ASK FIRST: add hello.txt", "", "", "", "")))
+	for deadline := time.Now().Add(15 * time.Second); ; {
+		if n, _ := store.MaxAttention(s.DB); n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the first question was never recorded")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	srv := NewServer(svc, "test")
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
@@ -95,18 +106,29 @@ func TestPushLogs(t *testing.T) {
 	if err := cs.SetLoggingLevel(ctx, &mcp.SetLoggingLevelParams{Level: "info"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Submit(repo, "ASK FIRST: add hello.txt", "", "", "", ""); err != nil {
-		t.Fatal(err)
-	}
+	id := laneID(t, must(svc.Submit(repo, "ASK FIRST: add hello.txt", "", "", "", "")))
 	select {
 	case m := <-got:
 		b, _ := json.Marshal(m.Data)
-		if !strings.Contains(string(b), `"kind":"question"`) || !strings.Contains(string(b), "Which greeting?") {
-			t.Fatalf("log message %s", b)
+		if !strings.Contains(string(b), `"kind":"question"`) || !strings.Contains(string(b), `"lane":"`+id+`"`) {
+			t.Fatalf("log message %s, want lane %s's question, not %s's", b, id, old)
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("no log message for the question")
 	}
+	select {
+	case m := <-got:
+		b, _ := json.Marshal(m.Data)
+		t.Fatalf("sent again: %s", b)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func must(s string, err error) string {
+	if err != nil {
+		panic(err)
+	}
+	return s
 }
 
 // A tool marked read-only never starts a supervisor, and an empty steer or
