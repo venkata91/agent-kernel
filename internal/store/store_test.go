@@ -317,3 +317,41 @@ func TestLaneRunRoundTrip(t *testing.T) {
 		t.Fatalf("max incarnation %d", n)
 	}
 }
+
+func TestMessages(t *testing.T) {
+	s := open(t)
+	for i, txt := range []string{"first\nline two", "second", "third"} {
+		lane := "l1"
+		if i == 2 {
+			lane = "l2"
+		}
+		m := &Message{LaneID: lane, Text: txt, CreatedAt: 10}
+		if err := InsertMessage(s.DB, m); err != nil {
+			t.Fatal(err)
+		}
+		if want := map[int]int{0: 1, 1: 2, 2: 1}[i]; m.Seq != want || m.ID == 0 {
+			t.Fatalf("message %d: seq %d id %d", i, m.Seq, m.ID)
+		}
+	}
+	ms, err := Messages(s.DB, "l1", true)
+	if err != nil || len(ms) != 2 || ms[0].Text != "first\nline two" || ms[0].State() != "pending" {
+		t.Fatalf("messages %+v %v", ms, err)
+	}
+	ms[0].DeliveredAt, ms[0].Rings, ms[0].Via = 11, 1, "doorbell"
+	if err := SaveMessage(s.DB, &ms[0]); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := AckMessages(s.DB, 12, "l1", 1); err != nil || n != 1 {
+		t.Fatalf("ack %d %v", n, err)
+	}
+	if n, _ := AckMessages(s.DB, 13, "l1", 1); n != 0 {
+		t.Fatal("acking twice changed rows")
+	}
+	ms, _ = Messages(s.DB, "l1", false)
+	if len(ms) != 2 || ms[0].State() != "acked" || ms[0].AckedAt != 12 || ms[0].Rings != 1 || ms[1].State() != "pending" {
+		t.Fatalf("after ack %+v", ms)
+	}
+	if ms, _ = Messages(s.DB, "l1", true); len(ms) != 1 || ms[0].Seq != 2 {
+		t.Fatalf("unacked %+v", ms)
+	}
+}

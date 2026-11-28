@@ -395,3 +395,82 @@ func AuditLog(q Q, laneID string, limit int) ([]AuditRow, error) {
 	}
 	return out, rows.Err()
 }
+
+// ---- messages ----
+
+type Message struct {
+	ID          int64
+	LaneID      string
+	Seq         int
+	Text        string
+	CreatedAt   int64
+	RunID       int64
+	Via         string
+	DeliveredAt int64
+	Rings       int
+	RungAt      int64
+	GaveUpAt    int64
+	AckedAt     int64
+}
+
+// State is pending (no worker has it yet), delivered, unacked (the doorbell
+// ran out of rings) or acked.
+func (m *Message) State() string {
+	switch {
+	case m.AckedAt > 0:
+		return "acked"
+	case m.GaveUpAt > 0:
+		return "unacked"
+	case m.DeliveredAt > 0:
+		return "delivered"
+	}
+	return "pending"
+}
+
+const messageCols = `id, lane_id, seq, text, created_at, run_id, via, delivered_at, rings, rung_at, gave_up_at, acked_at`
+
+// InsertMessage stores m as the lane's next message and sets its ID and Seq.
+func InsertMessage(q Q, m *Message) error {
+	err := q.QueryRow(`INSERT INTO messages (lane_id, seq, text, created_at)
+		VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE lane_id = ?), ?, ?) RETURNING id, seq`,
+		m.LaneID, m.LaneID, m.Text, m.CreatedAt).Scan(&m.ID, &m.Seq)
+	return err
+}
+
+// SaveMessage writes every mutable message column.
+func SaveMessage(q Q, m *Message) error {
+	_, err := q.Exec(`UPDATE messages SET run_id = ?, via = ?, delivered_at = ?, rings = ?, rung_at = ?, gave_up_at = ?,
+		acked_at = ? WHERE id = ?`, m.RunID, m.Via, m.DeliveredAt, m.Rings, m.RungAt, m.GaveUpAt, m.AckedAt, m.ID)
+	return err
+}
+
+// Messages lists a lane's messages in order, optionally only unacked ones.
+func Messages(q Q, laneID string, unackedOnly bool) ([]Message, error) {
+	rows, err := q.Query(`SELECT `+messageCols+` FROM messages WHERE lane_id = ? AND (? = 0 OR acked_at = 0)
+		ORDER BY seq`, laneID, unackedOnly)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.ID, &m.LaneID, &m.Seq, &m.Text, &m.CreatedAt, &m.RunID, &m.Via, &m.DeliveredAt,
+			&m.Rings, &m.RungAt, &m.GaveUpAt, &m.AckedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// AckMessages marks a lane's messages up to seq through acked and returns how
+// many it changed.
+func AckMessages(q Q, now int64, laneID string, through int) (int64, error) {
+	res, err := q.Exec(`UPDATE messages SET acked_at = ? WHERE lane_id = ? AND seq <= ? AND acked_at = 0`,
+		now, laneID, through)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

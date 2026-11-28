@@ -139,3 +139,21 @@ CREATE TABLE IF NOT EXISTS audit (
   detail   TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS audit_lane ON audit(lane_id, id);
+
+-- Captain messages to a lane's worker. A running worker is told to read them;
+-- otherwise they go in the next run's prompt.
+CREATE TABLE IF NOT EXISTS messages (
+  id           INTEGER PRIMARY KEY,
+  lane_id      TEXT    NOT NULL,
+  seq          INTEGER NOT NULL,
+  text         TEXT    NOT NULL,
+  created_at   INTEGER NOT NULL,
+  run_id       INTEGER NOT NULL DEFAULT 0,  -- the run it was last delivered to
+  via          TEXT    NOT NULL DEFAULT '', -- doorbell | prompt
+  delivered_at INTEGER NOT NULL DEFAULT 0,
+  rings        INTEGER NOT NULL DEFAULT 0,  -- doorbells rung for run_id
+  rung_at      INTEGER NOT NULL DEFAULT 0,
+  gave_up_at   INTEGER NOT NULL DEFAULT 0,  -- rings ran out; the captain is told
+  acked_at     INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (lane_id, seq)
+);
