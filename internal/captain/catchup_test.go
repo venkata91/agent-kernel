@@ -335,3 +335,37 @@ func TestWaitHoldsSilentWorker(t *testing.T) {
 		t.Fatalf("present: %d items %v", len(items), err)
 	}
 }
+
+// A brief with only a failed lane still says something needs the user; once
+// cleaned up, the failure stays stopped work.
+func TestCatchUpFailedOnly(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"})
+	c.ok("catch_up", nil)
+	id := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "NO LOGIN"}))
+	c.until("needs_attention", nil, "worker not logged in")
+	out := c.ok("catch_up", nil, "stopped since then:\n  "+id, "failed: worker not logged in", "check_setup says how",
+		"act on each item that needs them")
+	if strings.Contains(out, "nothing needs them") {
+		t.Fatalf("a failed lane needs nothing:\n%s", out)
+	}
+	c.ok("cleanup_lane", map[string]any{"lane": id})
+	c.until("show_lane", map[string]any{"lane": id}, "closed")
+	c.ok("catch_up", nil, "stopped since then:\n  "+id, "failed (worker not logged in", "), then cleaned up",
+		"nothing needs them")
+}
+
+// A first catch-up that looks back less than 24 hours leaves no mark, so the
+// next still covers the 24 hours.
+func TestFirstNarrowSinceLeavesNoMark(t *testing.T) {
+	home, _, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, User: "ann"})
+	c.ok("catch_up", map[string]any{"since": "1h"}, "still covers the last 24 hours")
+	if seen, _ := store.GetSeen(s.DB, "ann"); seen.At != 0 {
+		t.Fatalf("marked: %+v", seen)
+	}
+	c.ok("catch_up", map[string]any{"since": "2d"}, "the next catch-up starts from now")
+	if seen, _ := store.GetSeen(s.DB, "ann"); seen.At == 0 {
+		t.Fatal("a 2d catch-up left no mark")
+	}
+}

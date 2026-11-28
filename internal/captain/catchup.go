@@ -116,10 +116,10 @@ func (b *Brief) Empty() bool {
 	return len(b.Landed)+len(b.Stopped)+len(b.Questions)+len(b.Open)+len(b.Running)+len(b.Answered) == 0
 }
 
-// CatchUp builds the catch-up. since is empty for the user's last-seen mark
-// (or the time away mode started), else as ParseSince reads it. Unless keep,
-// it moves the user's mark to now, but not past events it didn't show: a
-// since later than the mark leaves the mark where it is.
+// CatchUp builds the catch-up. since is empty for the default start (see
+// awayFrom while away), else as ParseSince reads it. Unless keep, it moves
+// the user's mark to now, but not past events it didn't show: a since later
+// than the mark, or than the 24 hours a first catch-up covers, leaves it.
 func (c *Service) CatchUp(since string, keep bool) (*Brief, error) {
 	now := c.now()
 	// Read the mark first: a move recorded while the brief is built shows
@@ -165,7 +165,11 @@ func (c *Service) CatchUp(since string, keep bool) (*Brief, error) {
 	if err := c.fill(b, after); err != nil {
 		return nil, err
 	}
-	if !keep && (seen.At == 0 || b.Since <= seen.At) {
+	floor := seen.At
+	if floor == 0 {
+		floor = now - DefaultLookback
+	}
+	if !keep && b.Since <= floor {
 		if err := store.MarkSeen(c.S.DB, b.User, now, mark); err != nil {
 			return nil, err
 		}
@@ -451,13 +455,18 @@ func (c *Service) FormatBrief(b *Brief) string {
 	section("running now", b.Running, func(it BriefItem) []string { return []string{it.Text} })
 	section("answered since then", b.Answered, at)
 
+	waiting := len(b.Open) > 0
+	for _, it := range append(b.Landed[:len(b.Landed):len(b.Landed)], b.Stopped...) {
+		waiting = waiting || it.Next != ""
+	}
 	switch {
 	case len(b.Questions) > 0:
 		w.WriteString("\nnext: give the user a short brief of the above, then take the open questions one at a time: " +
 			"show one with its options and the worker's recommendation, pass the user's reply to answer_question, " +
 			"then the next.\n")
-	case len(b.Open) > 0:
-		w.WriteString("\nnext: give the user a short brief of the above, then act on each item that needs them, one at a time.\n")
+	case waiting:
+		w.WriteString("\nnext: give the user a short brief of the above, then act on each item that needs them " +
+			"(each has its own next: line), one at a time.\n")
 	case len(b.Running) > 0:
 		w.WriteString("\nnext: give the user a short brief; nothing needs them now. wait_attention tells you when a running lane does.\n")
 	default:
@@ -477,6 +486,8 @@ func (c *Service) CatchUpText(since string, keep bool) (string, error) {
 	switch {
 	case b.MarkMoved:
 		out += fmt.Sprintf("(the next catch-up starts from now, %s.)\n", clock(b.Now, b.Now))
+	case !keep && b.LastSeen == 0:
+		out += "(the next catch-up still covers the last 24 hours: this one looked back less far.)\n"
 	case !keep:
 		out += fmt.Sprintf("(the next catch-up still starts from the last one, %s: this one looked back less far.)\n",
 			clock(b.LastSeen, b.Now))

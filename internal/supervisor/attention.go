@@ -285,7 +285,12 @@ func (sv *Supervisor) noteAttention() error {
 	if err != nil {
 		return err
 	}
-	mode := ""
+	// Read before anything is recorded: an item recorded but not sent on an
+	// error here would never be sent.
+	p, err := store.GetPresence(sv.S.DB)
+	if err != nil {
+		return err
+	}
 	for _, it := range items {
 		if !it.Pushed() {
 			continue
@@ -301,16 +306,9 @@ func (sv *Supervisor) noteAttention() error {
 		if !added || sv.notify == nil {
 			continue
 		}
-		if mode == "" {
-			p, err := store.GetPresence(sv.S.DB)
-			if err != nil {
-				return err
-			}
-			mode = p.Mode
-		}
 		// A held item is recorded all the same, so it is never sent later:
 		// the catch-up lists it instead.
-		if !it.Held(mode) {
+		if !it.Held(p.Mode) {
 			it.ID = id
 			sv.notify.send(it.Note())
 		}
