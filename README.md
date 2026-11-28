@@ -28,7 +28,7 @@ copilot --plugin-dir plugins/agent-kernel
 copilot mcp add agent-kernel -- ak mcp-captain
 ```
 
-Then just ask. "Start a task on ~/src/app to fix the flaky retry test." "How are my tasks going?" "Use v2." "The PR merged, clean it up."
+Then just ask. "Start a task on ~/src/app to fix the flaky retry test." "Have a worker find out why the cache misses." "How are my tasks going?" "Use v2." "The PR merged, clean it up."
 
 The first tool call starts a supervisor in the background if none is running, logging to `$AK_HOME/supervise.log`. It keeps running after the assistant exits, and several chat sessions share it. Pass `-no-autostart` to `ak mcp-captain` if you'd rather run `ak supervise` yourself. State lives in `AK_HOME` (default `~/.agent-kernel`). To use another home, add `-e AK_HOME=...` to `claude mcp add` or `--env AK_HOME=...` to `copilot mcp add`.
 
@@ -36,8 +36,8 @@ The plugin also has an `agent-kernel-setup` skill, so you can just ask your assi
 
 The tools:
 
-- `submit_task` starts a lane (one task, one worktree) and returns its id right away. Its `delivery` option is `pr`, `push` or `local`, same as `ak submit -deliver` below.
-- `needs_attention` lists worker questions, blocked, stale and failed lanes, work ready for review, unread steer messages and dead events, each with a next step.
+- `submit_task` starts a lane (one task, one worktree) and returns its id right away. Its `kind` is `dev` (the default) or `report`, and its `delivery` option is `pr`, `push` or `local`, same as `ak submit -kind` and `-deliver` below.
+- `needs_attention` lists worker questions, blocked, stale and failed lanes, work ready for review, finished reports, unread steer messages and dead events, each with a next step.
 - `wait_attention` blocks until one of those turns up that this chat session hasn't been shown yet, then returns just the new ones. The first call returns whatever is already open. It gives up after `timeout_seconds` (default 600, at most 1800). The skill tells the model to call it after submitting work or when you step away, and to relay what it returns. The server also sends each new item as an MCP log message, but only to clients that set a log level, so don't count on seeing those.
 - `list_lanes`, `show_lane`, `recent_events` and `check_setup` only read. `show_lane` includes the command to watch a worker live.
 - `steer_lane` sends a worker new instructions while it runs, without stopping it. See [Steering a worker](#steering-a-worker).
@@ -74,11 +74,13 @@ To hear about items without asking, give the supervisor a command with `-notify-
 {"id":3,"kind":"question","lane":"l3fa9c1","title":"Fix the flaky retry test","repo":"/home/you/src/app","text":"Which API?"}
 ```
 
-`kind` is `question`, `blocked`, `stale`, `failed`, `review` (a PR in `pr_url`, or a pushed or local branch in `text`), `silent` (a busy worker gone quiet), `unread` (a worker that didn't read a steer message) or `dead` (with `event`). Commands run one at a time, off the supervisor's tick. One that runs past `-notify-timeout` (default 10s) is killed, and a failure is only logged. Each item is sent at most once: if the command fails, or the supervisor stops before it runs, the item isn't sent again. `ak attention` still lists it.
+`kind` is `question`, `blocked`, `stale`, `failed`, `review` (a PR in `pr_url`, or a pushed or local branch in `text`), `silent` (a busy worker gone quiet), `report` (a report's findings, or a dev lane's reason that no change was needed, in `text`), `unread` (a worker that didn't read a steer message) or `dead` (with `event`). Commands run one at a time, off the supervisor's tick. One that runs past `-notify-timeout` (default 10s) is killed, and a failure is only logged. Each item is sent at most once: if the command fails, or the supervisor stops before it runs, the item isn't sent again. `ak attention` still lists it.
 
 `AK_HOME` holds `ak.db`, `leader.lock`, `worktrees/<lane>` and `runs/<lane>/<n>` (each run's launch script, settings, MCP config and prompt). `AK_CLAUDE` and `AK_GH` point at other `claude` and `gh` binaries. `AK_CLAUDE` can also name a launcher, see [Worker login](#worker-login).
 
 `ak submit -deliver` picks what happens to the branch when the worker's done. `pr` is the default: push it and open a PR. `push` pushes it and opens nothing. `local` pushes nothing at all. The kernel still checks the branch is clean and has commits, then marks the lane done and leaves the branch in your repo. `ak show` says where it is and the `git merge` that lands it. `ak status` has a DELIVERY column.
+
+Not every task should end in a commit. `ak submit -kind report` asks a question instead: the worker investigates and calls `complete` with its findings, and is told not to commit. Nothing is pushed or opened. The lane goes straight to done, the findings are kept in the database, `ak show` prints them in full and `ak attention` lists them as a `report` item. Cleanup removes a report lane's worktree with no landed check, but refuses if the worker left changes or commits there. A dev lane can also end with nothing to deliver: a worker that finds the task already done calls `complete` with `no_change` and says why. The kernel checks the branch really has no changes or commits, then marks the lane done with that reason and delivers nothing.
 
 `cancel` stops the worker and keeps the worktree and branch. `cleanup` removes them only once the work has landed: a clean tree whose HEAD is on origin, in a merged PR, or already in the base branch by content. A `local` lane only counts as landed once its work is in the base branch, locally or on origin, by ancestry or content. `discard` removes them anyway.
 
@@ -114,7 +116,8 @@ Only the supervisor changes state. Everything else (your commands, worker report
 A lane moves through these states:
 
 ```
-queued ──launch──> running ──complete──> verifying ──verify_pass──> done
+queued ──launch──> running ──complete──> verifying ──verify_pass | no_change──> done
+running ──report──> done              (a report lane: its findings, no delivery)
 running ──needs_decision | blocked | stale_park──> parked ──answer | resume──> queued
 running ──run_lost──> queued          (at most 2 relaunches, then failed)
 verifying ──verify_reject──> queued   (at most 2, then failed)
@@ -122,7 +125,7 @@ verifying ──verify_reject──> queued   (at most 2, then failed)
 
 plus pause, cancel, retry, cleanup and discard. `internal/lane/lane.go` has the full table, with which actor may fire each event. Anything not in it is rejected. `verifying` is where the kernel checks the worktree is clean and has commits, then delivers it the way the lane asked (PR, push, or nothing).
 
-Workers talk back through five calls: `progress`, `needs_decision`, `blocked`, `complete` and `fail`, served over MCP (`ak mcp`) and as `ak worker <call>`. A sixth, `read_messages` (`ak worker read`), fetches the captain's messages. Each run gets a fresh token in `AK_TOKEN`, and a call from an ended or replaced run is refused (the CLI exits 3). Every call except `progress` ends the run and keeps the worktree.
+Workers talk back through five calls: `progress`, `needs_decision`, `blocked`, `complete` and `fail`, served over MCP (`ak mcp`) and as `ak worker <call>`. A sixth, `read_messages` (`ak worker read`), fetches the captain's messages. Each run gets a fresh token in `AK_TOKEN`, and a call from an ended or replaced run is refused (the CLI exits 3). Every call except `progress` ends the run and keeps the worktree. On a report lane `complete` must carry the findings, and `complete` with `no_change` must say why.
 
 The kernel never asks the model if it's alive. It reads Claude Code hooks and checks the process by pid plus start time:
 
