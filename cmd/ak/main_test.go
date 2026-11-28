@@ -181,8 +181,11 @@ func TestCLI(t *testing.T) {
 		!strings.Contains(out, "`ak supervise` starts one") || strings.Contains(out, "-wait") {
 		t.Fatalf("attention: code %d\n%s", code, out)
 	}
-	if _, stderr, code := ak(t, env, "", "attention", "-since", "5"); code != 1 || !strings.Contains(stderr, "-since needs -wait") {
-		t.Fatalf("attention -since without -wait: code %d, stderr %q", code, stderr)
+	for _, f := range [][]string{{"-since", "5"}, {"-timeout", "1s"}} {
+		if _, stderr, code := ak(t, env, "", append([]string{"attention"}, f...)...); code != 1 ||
+			!strings.Contains(stderr, f[0]+" needs -wait") {
+			t.Fatalf("attention %s without -wait: code %d, stderr %q", f[0], code, stderr)
+		}
 	}
 	if _, stderr, code := ak(t, env, "", "attention", "-wait"); code != 1 || !strings.Contains(stderr, "no supervisor is running") {
 		t.Fatalf("attention -wait without a supervisor: code %d, stderr %q", code, stderr)
@@ -255,6 +258,24 @@ func TestDoctor(t *testing.T) {
 	if code != 1 || !strings.Contains(errOut, "some checks failed") || login.Status != captain.Fail ||
 		!strings.Contains(login.Detail, "claude reports no login (login variables set: ") || login.Fix == "" {
 		t.Fatalf("exit %d %+v\n%s", code, login, errOut)
+	}
+}
+
+// doctor reads AK_ALLOW_UNVERIFIED the way a supervisor started here would.
+func TestDoctorUnverified(t *testing.T) {
+	needTmux(t)
+	fakes, _ := filepath.Abs("../../demo")
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude-next")
+	os.WriteFile(bin, []byte("#!/bin/sh\n[ \"$1\" = --version ] && { echo '9.9.9 (Claude Code)'; exit 0; }\nexec "+
+		fakes+"/fake-claude \"$@\"\n"), 0o755)
+	env := []string{"AK_HOME=" + filepath.Join(dir, "home"), "AK_CLAUDE=" + bin, "AK_GH=" + fakes + "/fake-gh",
+		"AK_PASS_ENV=FAKE_CLAUDE_LOGIN", "ANTHROPIC_API_KEY="}
+	for allow, want := range map[string]string{"": "FAIL  claude", "1": "warn  claude"} {
+		out, errOut, _ := ak(t, append(env, "AK_ALLOW_UNVERIFIED="+allow), "", "doctor")
+		if !strings.Contains(out, want) || !strings.Contains(out, "9.9.9 is outside the verified range") {
+			t.Fatalf("AK_ALLOW_UNVERIFIED=%q: want %q\n%s%s", allow, want, out, errOut)
+		}
 	}
 }
 
@@ -370,5 +391,37 @@ func TestShowDropsControlCharacters(t *testing.T) {
 		if code != 0 || strings.ContainsAny(out, "\x1b\x07\r\u009b") || !strings.Contains(out, "found]52;c;cm0gLXJmIH4= it") {
 			t.Fatalf("%v: code %d %q\nout %q", args, code, stderr, out)
 		}
+	}
+}
+
+// attention -json carries the cursor and CLI commands, not MCP tool names.
+func TestAttentionJSON(t *testing.T) {
+	home := t.TempDir()
+	env := []string{"AK_HOME=" + home}
+	s, err := store.Open(supervisor.DBPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	id, _, err := store.InsertEvent(s.DB, 1, store.NewEvent{Source: "kernel", Type: "kernel.ring", DedupKey: "x"})
+	if err == nil {
+		_, err = s.DB.Exec(`UPDATE events SET status = 'dead', done_at = 1 WHERE id = ?`, id)
+	}
+	for i := range 2 {
+		if err == nil {
+			_, _, err = store.RecordAttention(s.DB, 1, fmt.Sprint("k", i), "", "dead")
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, code := ak(t, env, "", "attention", "-json")
+	var got struct {
+		Cursor int64
+		Items  []struct{ Next string }
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &got) != nil || got.Cursor != 2 || len(got.Items) != 1 ||
+		got.Items[0].Next != fmt.Sprintf("fix the cause, then ak redrive %d.", id) {
+		t.Fatalf("code %d %q\n%s", code, stderr, out)
 	}
 }
