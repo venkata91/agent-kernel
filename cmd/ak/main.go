@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
@@ -872,12 +873,32 @@ func newSetup(h, backend, self string) *captain.Setup {
 	if backend == "hc" {
 		sb = captain.Tool{Name: "hc", Bin: envOr("AK_HC", "hc"), Fix: "install Herdr Core, or use the tmux backend"}
 	}
+	gh := envOr("AK_GH", "gh")
 	return &captain.Setup{Home: h, Bin: self, Harness: ad, HarnessBin: os.Getenv("AK_CLAUDE"), Launcher: claude.Launcher,
 		AllowUnverified: os.Getenv("AK_ALLOW_UNVERIFIED") == "1",
+		Launched:        os.Getenv("AK_LAUNCHER"),
 		Probe:           func() adapter.Login { return ad.ProbeLogin(90 * time.Second) },
+		GHAuth:          func() error { return ghAuth(gh) },
 		Tools: []captain.Tool{{Name: "git", Bin: "git", Fix: "install git"},
-			{Name: "gh", Bin: envOr("AK_GH", "gh"), Fix: "install the GitHub CLI and run gh auth login; the kernel opens PRs with it"},
+			{Name: "gh", Bin: gh, Scope: captain.ScopePR,
+				Fix: "install the GitHub CLI (https://cli.github.com) and run `gh auth login`; pr lanes open their PR with it. push and local lanes and reports don't need it"},
 			sb}}
+}
+
+func ghAuth(gh string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, gh, "auth", "status").CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	msg := strings.Join(strings.Fields(string(out)), " ")
+	if msg == "" {
+		msg = err.Error()
+	} else if len(msg) > 300 {
+		msg = msg[:300] + "..."
+	}
+	return fmt.Errorf("`gh auth status` failed: %s", msg)
 }
 
 func doctor(args []string) error {

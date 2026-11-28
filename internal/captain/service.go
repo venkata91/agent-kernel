@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -130,11 +129,12 @@ func (c *Service) Submit(repo, task, title, base, kind, delivery string) (string
 	if strings.TrimSpace(repo) == "" {
 		return "", errors.New("repo is required: the path of a local git checkout")
 	}
-	warn, err := c.loginGate()
+	k, d, err := supervisor.KindDelivery(kind, delivery)
 	if err != nil {
 		return "", err
 	}
-	if _, _, err := supervisor.KindDelivery(kind, delivery); err != nil {
+	warn, err := c.preflight(k == lane.KindDev && d == devlane.DeliverPR)
+	if err != nil {
 		return "", err
 	}
 	note := c.supervisorNote() + warn
@@ -172,10 +172,10 @@ var onFinish = map[string]string{
 	devlane.DeliverLocal: "the kernel checks the branch when it finishes and leaves it in the repo; nothing is pushed.",
 }
 
-// loginGate refuses a submit that would start a supervisor whose workers
-// cannot log in. A running supervisor checks again at each launch, so a
-// missing login there only warns.
-func (c *Service) loginGate() (string, error) {
+// preflight runs the setup checks that matter to a submit. When the submit
+// would start the supervisor, a failure refuses it, since every lane would
+// fail; with one running (whose environment may differ) failures only warn.
+func (c *Service) preflight(pr bool) (string, error) {
 	if c.Setup == nil {
 		return "", nil
 	}
@@ -183,14 +183,33 @@ func (c *Service) loginGate() (string, error) {
 	if !running && c.Ensure == nil {
 		return "", nil // whoever starts the supervisor decides its environment
 	}
-	l, src := WorkerLogin(c.Home, c.Setup.Harness.CheckLogin)
-	if l.State != adapter.LoginMissing {
-		return "", nil
+	var refuse, warn []string
+	for _, ck := range c.Setup.Run(false) {
+		if ck.Scope == ScopeInfo || ck.Scope == ScopePR && !pr || ck.Status == Pass {
+			continue
+		}
+		login := ck.Name == "worker login"
+		switch {
+		case ck.Status == Fail && !running && login:
+			refuse = append(refuse, fmt.Sprintf("worker not logged in (%s). fix: %s", ck.Detail, ck.Fix))
+		case ck.Status == Fail && !running:
+			refuse = append(refuse, fmt.Sprintf("%s: %s. fix: %s", ck.Name, ck.Detail, ck.Fix))
+		case ck.Status == Fail && login:
+			warn = append(warn, fmt.Sprintf("worker not logged in (%s); the lane will fail at launch. Call check_setup for the fix.", ck.Detail))
+		case ck.Status == Fail:
+			warn = append(warn, fmt.Sprintf("%s: %s; the lane will likely fail. Call check_setup for the fix.", ck.Name, ck.Detail))
+		default:
+			warn = append(warn, fmt.Sprintf("%s: %s. fix: %s", ck.Name, ck.Detail, ck.Fix))
+		}
 	}
-	if !running {
-		return "", fmt.Errorf("not submitted: worker not logged in (%s: %s). fix: %s Then call check_setup", src, l.Detail, loginFix)
+	if len(refuse) > 0 {
+		return "", fmt.Errorf("not submitted, nothing was queued:\n- %s\nFix these, then call check_setup to confirm and submit again.", strings.Join(refuse, "\n- "))
 	}
-	return fmt.Sprintf("\nWARNING: worker not logged in (%s: %s); the lane will fail at launch. Call check_setup for the fix.", src, l.Detail), nil
+	var b strings.Builder
+	for _, w := range warn {
+		b.WriteString("\nWARNING: " + w)
+	}
+	return b.String(), nil
 }
 
 // CheckSetup reports whether this machine can run lanes.

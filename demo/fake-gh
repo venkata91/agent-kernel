@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stand-in for the gh CLI, for tests and the local demo. It implements only
-# `pr list --head B` and `pr create --head B`, keeping PRs (with their title
+# `auth status`, `pr list --head B` and `pr create --head B`, keeping PRs (with their title
 # and body) as files under $FAKE_GH_DIR and reading the head commit from the
 # worktree's origin.
 set -euo pipefail
@@ -8,6 +8,7 @@ dir=${FAKE_GH_DIR:?FAKE_GH_DIR must be set}
 mkdir -p "$dir/prs"
 echo "$*" >> "$dir/calls.log"
 
+[ "$*" != "auth status" ] || { echo "fake-gh: logged in"; exit 0; }
 [ "${1:-}" = pr ] || { echo "fake-gh: unsupported: $*" >&2; exit 2; }
 sub=${2:-}
 shift 2

@@ -162,7 +162,7 @@ func TestSubmitRefusedWithoutLogin(t *testing.T) {
 	c := connect(t, &Service{S: s, Home: home, Setup: &Setup{Home: home, Harness: h},
 		Ensure: func() (int, error) { t.Fatal("started a supervisor"); return 0, nil }})
 	out, isErr := c.call("submit_task", map[string]any{"repo": home, "task": "x"})
-	if !isErr || !strings.Contains(out, "not submitted: worker not logged in (this environment: claude reports no login)") ||
+	if !isErr || !strings.Contains(out, "not submitted, nothing was queued:\n- worker not logged in (this environment: claude reports no login)") ||
 		!strings.Contains(out, "check_setup") {
 		t.Fatalf("%v %s", isErr, out)
 	}
@@ -242,5 +242,54 @@ func TestLoginReachesCaptain(t *testing.T) {
 	c.ok("submit_task", map[string]any{"repo": repo, "task": "y"}, "WARNING: worker not logged in (running supervisor")
 	if h.calls != 0 {
 		t.Fatal("used this process's login instead of the supervisor's record")
+	}
+}
+
+// A submit that would start the supervisor is refused on any failing check it
+// depends on; gh matters only to pr lanes, and warnings never refuse.
+func TestPreflight(t *testing.T) {
+	home := t.TempDir()
+	ghErr := errors.New("`gh auth status` failed: You are not logged into any GitHub hosts.")
+	s := &Setup{Home: home, Bin: os.Args[0], Harness: &harness{ver: "2.1.332", login: loggedIn},
+		GHAuth: func() error { return ghErr },
+		Tools: []Tool{{Name: "git", Bin: "git"}, {Name: "gh", Bin: "git", Scope: ScopePR},
+			{Name: "tmux", Bin: "ak-test-no-such-tmux", Fix: "install tmux"}}}
+	c := &Service{Home: home, Setup: s, Ensure: func() (int, error) { return 0, nil }}
+
+	_, err := c.preflight(false)
+	if err == nil || err.Error() != "not submitted, nothing was queued:\n- tmux: ak-test-no-such-tmux not found. fix: install tmux\n"+
+		"Fix these, then call check_setup to confirm and submit again." {
+		t.Fatalf("%v", err)
+	}
+	s.Tools[2].Bin = "git"
+	if warn, err := c.preflight(false); err != nil || warn != "" {
+		t.Fatalf("push lane: %q %v", warn, err)
+	}
+	if warn, err := c.preflight(true); err != nil || !strings.Contains(warn, "\nWARNING: gh login: `gh auth status` failed: You are not logged") ||
+		!strings.Contains(warn, "fix: run `gh auth login`") {
+		t.Fatalf("pr lane: %q %v", warn, err)
+	}
+	s.Tools[1].Bin = "ak-test-no-such-gh"
+	if _, err := c.preflight(false); err != nil {
+		t.Fatalf("a push lane needs no gh: %v", err)
+	}
+	if _, err := c.preflight(true); err == nil || !strings.Contains(err.Error(), "- gh: ak-test-no-such-gh not found") {
+		t.Fatalf("pr lane without gh: %v", err)
+	}
+
+	cs := s.Run(false)
+	if c := status(cs, "ak"); c.Status != Warn || !strings.Contains(c.Fix, "plugin finds or builds ak itself") {
+		t.Fatalf("%+v", c)
+	}
+	if status(cs, "gh login").Name != "" {
+		t.Fatal("checked the login of a missing gh")
+	}
+	s.Launched = "built from /src at abc123"
+	if c := status(s.Run(false), "ak"); c.Status != Pass || c.Detail != os.Args[0]+" (built from /src at abc123)" {
+		t.Fatalf("%+v", c)
+	}
+	c.Ensure = nil
+	if warn, err := c.preflight(true); warn != "" || err != nil {
+		t.Fatalf("with no autostart the checks are the supervisor's business: %q %v", warn, err)
 	}
 }

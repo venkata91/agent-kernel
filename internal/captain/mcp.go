@@ -26,7 +26,7 @@ Workflow:
 - steer_lane sends the user's new instructions to a lane's worker while it runs (or to its next run).
 - When a report lane finishes, relay its findings to the user (show_lane has them in full), then cleanup_lane removes its worktree.
 - After the user says the work merged (the PR, or a local branch merged into the base branch), cleanup_lane removes the lane's worktree. For pr and push lanes it only checks that the branch is on origin, not that a PR merged, so never tell the user the kernel confirmed a merge. discard_lane deletes unmerged work; use it only when the user asks to throw the work away.
-- check_setup says whether this machine can run lanes (binaries, harness, and whether a worker would be logged in). Call it when the user asks to set up agent-kernel, or when a lane fails with "worker not logged in".
+- check_setup says whether this machine can run lanes (binaries, harness, gh login, and whether a worker would be logged in), with a fix for each problem. Call it when the user asks to set up agent-kernel, when submit_task is refused, or when a lane fails with "worker not logged in". submit_task runs the same checks before it starts the supervisor and refuses with the fixes if one fails.
 Results that describe an open lane give a "next:" line saying what can be done about it now.`
 
 type RepoTask struct {
@@ -151,7 +151,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 	laneCmd(supervisor.CmdDiscard, "DESTRUCTIVE: deletes the lane's worktree and local branch even if the work never landed, and closes the lane. Unpushed work is lost. Works on queued, parked, done, failed and cancelled lanes; cancel a running lane first. Only when the user explicitly asks to throw the work away.", destroy)
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "check_setup", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-		Description: "Check that agent-kernel can run lanes here: the ak binary, AK_HOME, git, gh, the session backend, the Claude Code version, the supervisor, and whether a worker would be logged in. Each failure comes with a fix. Use it to set agent-kernel up for the user and when a lane fails with \"worker not logged in\"."},
+		Description: "Check that agent-kernel can run lanes here: the ak binary, AK_HOME, git, gh and its login, the session backend (tmux), the Claude Code version, the supervisor, and whether a worker would be logged in. Each problem comes with a fix; relay every FAIL and warn line with its fix to the user. Use it when the user asks to set up or check agent-kernel, when submit_task is refused, and when a lane fails with \"worker not logged in\"."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in SetupArg) (*mcp.CallToolResult, any, error) {
 			return text(c.CheckSetup(in.Live))
 		})

@@ -38,9 +38,15 @@ type Setup struct {
 	Probe func() adapter.Login
 	// Tools are other binaries lanes need, by what they are for.
 	Tools []Tool
+	// Launched says how the plugin's launcher found or built this binary
+	// (its AK_LAUNCHER), empty when something else started it.
+	Launched string
+	// GHAuth checks the GitHub CLI's login; nil skips the check.
+	GHAuth func() error
 }
 
-type Tool struct{ Name, Bin, Fix string }
+// Tool is a binary lanes need. Scope is a Check scope.
+type Tool struct{ Name, Bin, Fix, Scope string }
 
 // Check statuses.
 const (
@@ -54,7 +60,16 @@ type Check struct {
 	Status string `json:"status"`
 	Detail string `json:"detail"`
 	Fix    string `json:"fix,omitempty"`
+	// Scope says which submits the check matters to: ScopeAll, ScopePR (dev
+	// lanes delivered as a PR) or ScopeInfo (none).
+	Scope string `json:"-"`
 }
+
+const (
+	ScopeAll  = ""
+	ScopePR   = "pr"
+	ScopeInfo = "info"
+)
 
 const loginFix = "give the front end (or the shell that runs `ak supervise`) a Claude login: run `claude /login`, " +
 	"or export ANTHROPIC_API_KEY, or the ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN your proxy uses, " +
@@ -64,17 +79,23 @@ const loginFix = "give the front end (or the shell that runs `ak supervise`) a C
 // Run returns every check, in a fixed order. live also sends one test prompt.
 func (s *Setup) Run(live bool) []Check {
 	var cs []Check
-	add := func(name, status, detail, fix string) { cs = append(cs, Check{name, status, detail, fix}) }
+	add := func(name, status, detail, fix string) { cs = append(cs, Check{name, status, detail, fix, ScopeAll}) }
+	info := func(name, status, detail, fix string) { cs = append(cs, Check{name, status, detail, fix, ScopeInfo}) }
 
+	// The supervisor and workers run this binary by its absolute path, so
+	// PATH matters only to an MCP registration that names plain `ak`.
 	onPath, err := exec.LookPath("ak")
 	switch self, _ := filepath.EvalSymlinks(s.Bin); {
+	case s.Launched != "":
+		info("ak", Pass, s.Bin+" ("+s.Launched+")", "")
 	case err != nil:
-		add("ak", Warn, s.Bin+"; no ak on PATH",
-			"the plugin's MCP server runs `ak`: put this binary on PATH (cp "+devlane.ShellQuote(s.Bin)+" ~/.local/bin/ak), or register the server with its absolute path")
+		info("ak", Warn, s.Bin+"; no ak on PATH",
+			"the agent-kernel plugin finds or builds ak itself; an MCP server registered by hand as `ak mcp-captain` needs this binary on PATH "+
+				"(cp "+devlane.ShellQuote(s.Bin)+" ~/.local/bin/ak), or register it with its absolute path")
 	case resolve(onPath) != self:
-		add("ak", Warn, fmt.Sprintf("%s, but PATH's ak is %s", s.Bin, onPath), "make PATH's ak the same build, or register the absolute path")
+		info("ak", Warn, fmt.Sprintf("%s, but PATH's ak is %s", s.Bin, onPath), "make PATH's ak the same build, or register the absolute path")
 	default:
-		add("ak", Pass, s.Bin, "")
+		info("ak", Pass, s.Bin, "")
 	}
 
 	switch fi, err := os.Stat(s.Home); {
@@ -90,9 +111,19 @@ func (s *Setup) Run(live bool) []Check {
 
 	for _, t := range s.Tools {
 		if p, err := exec.LookPath(t.Bin); err != nil {
-			add(t.Name, Fail, t.Bin+" not found", t.Fix)
+			cs = append(cs, Check{t.Name, Fail, t.Bin + " not found", t.Fix, t.Scope})
 		} else {
-			add(t.Name, Pass, p, "")
+			cs = append(cs, Check{t.Name, Pass, p, "", t.Scope})
+			if t.Name == "gh" && s.GHAuth != nil {
+				// A warning: gh's own check can fail for reasons that
+				// leave pushing and PRs working (one bad host entry, no network).
+				if err := s.GHAuth(); err != nil {
+					cs = append(cs, Check{"gh login", Warn, err.Error(),
+						"run `gh auth login` (or export GH_TOKEN); pr lanes open their PR with gh. push and local lanes and reports don't need it", ScopePR})
+				} else {
+					cs = append(cs, Check{"gh login", Pass, "logged in", "", ScopePR})
+				}
+			}
 		}
 	}
 
@@ -116,7 +147,7 @@ func (s *Setup) Run(live bool) []Check {
 	}
 	if s.HarnessBin == "" && s.Launcher != "" {
 		if p, err := exec.LookPath(s.Launcher); err == nil {
-			add("launcher", Warn, fmt.Sprintf("%s is on PATH, but workers start claude directly", p),
+			info("launcher", Warn, fmt.Sprintf("%s is on PATH, but workers start claude directly", p),
 				fmt.Sprintf("if workers should log in through it, start the supervisor with AK_CLAUDE=%[1]s: "+
 					"`claude mcp add -s user -e AK_CLAUDE=%[1]s agent-kernel -- ak mcp-captain`, "+
 					"or export AK_CLAUDE in the shell that starts the front end", s.Launcher))
@@ -125,9 +156,9 @@ func (s *Setup) Run(live bool) []Check {
 
 	leader := Leader(s.Home)
 	if leader != nil {
-		add("supervisor", Pass, fmt.Sprintf("running (pid %d)", leader.PID), "")
+		info("supervisor", Pass, fmt.Sprintf("running (pid %d)", leader.PID), "")
 	} else {
-		add("supervisor", Pass, "not running; the captain's MCP server starts one with its environment "+
+		info("supervisor", Pass, "not running; the captain's MCP server starts one with its environment "+
 			"(unless -no-autostart), or run `ak supervise`", "")
 	}
 
