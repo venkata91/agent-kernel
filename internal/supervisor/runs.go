@@ -23,7 +23,7 @@ const leaseTTL = 300
 // NudgeText is typed into an idle dev worker that has not reported;
 // ReportNudgeText into a report worker, who must not commit.
 const (
-	NudgeText = "agent-kernel: you are idle without reporting. If the task is finished, commit and call the complete tool. " +
+	NudgeText = "agent-kernel: you are idle without reporting. If the task is finished, commit and call the complete tool; if it needs no change, commit nothing and call complete with no_change and why. " +
 		"If you need the captain, call needs_decision. If you are stuck, call blocked. Otherwise continue."
 	ReportNudgeText = "agent-kernel: you are idle without reporting. If you have the answer, call the complete tool " +
 		"with your findings as the summary. If you need the captain, call needs_decision. If you are stuck, call blocked. " +
