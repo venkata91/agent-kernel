@@ -75,6 +75,29 @@ func (sv *Supervisor) keepScreen(r *store.Run, name, screen string) string {
 	return path
 }
 
+// checkScreen captures the run's screen for a check that may end the run.
+// A replay after a crash finds the session already ended, so a blank capture
+// falls back to the screen saved as name before the crash, with its path.
+func (sv *Supervisor) checkScreen(r *store.Run, name string) (screen, saved string) {
+	screen = sv.cfg.Adapter.Capture(handleOf(r))
+	if strings.TrimSpace(screen) != "" {
+		return screen, ""
+	}
+	p := filepath.Join(sv.runDir(r.LaneID, r.Incarnation), name)
+	if b, err := os.ReadFile(p); err == nil {
+		return string(b), p
+	}
+	return screen, ""
+}
+
+// keepChecked saves a screen from checkScreen unless it came from the file.
+func (sv *Supervisor) keepChecked(r *store.Run, name, screen, saved string) string {
+	if saved != "" {
+		return saved
+	}
+	return sv.keepScreen(r, name, screen)
+}
+
 // LastScreen finds the newest screen the kernel saved for a lane's runs
 // (oldest first): the run it belongs to, its path and its contents.
 func LastScreen(home string, runs []store.Run) (*store.Run, string, string) {
@@ -456,8 +479,8 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 		if r.LastHookAt > 0 {
 			return outcome{result: "hooks seen"}, nil
 		}
-		screen := a.Capture(h)
-		path := sv.keepScreen(r, GraceCapture, screen)
+		screen, saved := sv.checkScreen(r, GraceCapture)
+		path := sv.keepChecked(r, GraceCapture, screen, saved)
 		if err := a.Exit(h, sv.cfg.ExitTimeout); err != nil {
 			return outcome{}, err
 		}
@@ -484,9 +507,9 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 		// look at the screen before nudging into it. Only its foot counts: the
 		// error and status line sit there, while a login string higher up may
 		// be the worker's own output.
-		screen := a.Capture(h)
+		screen, saved := sv.checkScreen(r, ExitCapture)
 		if reason, ok := loginScreen(a, ScreenTail(screen, 8)); ok {
-			path := sv.keepScreen(r, ExitCapture, screen)
+			path := sv.keepChecked(r, ExitCapture, screen, saved)
 			if err := a.Exit(h, sv.cfg.ExitTimeout); err != nil {
 				return outcome{}, err
 			}
@@ -507,7 +530,7 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 				return sv.audit(tx, l, r.ID, ev.ID, "nudge", fmt.Sprintf("%d of %d", r.Nudges, sv.cfg.MaxNudges))
 			}}, nil
 		}
-		path := sv.keepScreen(r, ExitCapture, screen)
+		path := sv.keepChecked(r, ExitCapture, screen, saved)
 		if err := a.Exit(h, sv.cfg.ExitTimeout); err != nil {
 			return outcome{}, err
 		}

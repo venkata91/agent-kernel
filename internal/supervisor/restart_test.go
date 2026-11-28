@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/adapter/stub"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
@@ -146,4 +147,72 @@ func TestRestartKeepsClaimOfLiveProcess(t *testing.T) {
 	e.reopen()
 	e.tick()
 	e.want(id, "cancelled")
+}
+
+// exitAfterSave plays a check that saved the screen and ended the session,
+// then died before its ack.
+type exitAfterSave struct {
+	e    *env
+	r    *stub.Run
+	name string
+}
+
+func (x exitAfterSave) Crash() {
+	run := x.e.run(x.e.lane(x.r.Spec.LaneID).CurrentRunID)
+	if x.e.sv.keepScreen(run, x.name, x.e.ad.Capture(adapter.Handle{})) == "" {
+		x.e.t.Fatal("no screen saved")
+	}
+	x.r.Crash()
+	x.e.ad.Screen = " " // what a capture of the ended session gives
+}
+
+// A check that saw a login prompt and died after ending the session still
+// fails the lane on replay, from the screen it saved, instead of relaunching
+// or nudging a worker that cannot log in.
+func TestRestartLoginCheckUsesSavedScreen(t *testing.T) {
+	timerEvent := func(e *env, typ string) int64 {
+		e.t.Helper()
+		if _, err := e.sv.S.FireDueTimers(e.clk.Now()); err != nil {
+			e.t.Fatal(err)
+		}
+		evs, _ := store.ListEvents(e.sv.S.DB, "pending", "", 20)
+		for _, ev := range evs {
+			if ev.Type == typ {
+				return ev.ID
+			}
+		}
+		e.t.Fatalf("no %s event in %+v", typ, evs)
+		return 0
+	}
+	t.Run("launch grace", func(t *testing.T) {
+		e := newEnv(t, hooked, nil)
+		e.ad.Screen = "LOGIN PROMPT"
+		id := e.submit("x")
+		e.tick()
+		r := e.launches(1)
+		e.clk.Add(e.sv.cfg.LaunchGrace + 1)
+		e.claimAndDie(timerEvent(e, "timer.launch_grace"), exitAfterSave{e, r, GraceCapture})
+		e.tick()
+		if l := e.want(id, "failed"); !strings.Contains(l.OutcomeReason, "not logged in") {
+			t.Fatalf("lane %+v", l)
+		}
+		e.launches(1)
+	})
+	t.Run("idle check", func(t *testing.T) {
+		e := newEnv(t, hooked, nil)
+		e.ad.Screen = "LOGIN PROMPT"
+		id := e.submit("x")
+		e.tick()
+		r := e.launches(1)
+		e.hook(r, adapter.HookBusy)
+		e.hook(r, adapter.HookIdle)
+		e.tick()
+		e.clk.Add(e.sv.cfg.IdleAfter + 1)
+		e.claimAndDie(timerEvent(e, "timer.idle_check"), exitAfterSave{e, r, ExitCapture})
+		e.tick()
+		if l := e.want(id, "failed"); !strings.Contains(l.OutcomeReason, "not logged in") {
+			t.Fatalf("lane %+v", l)
+		}
+		e.launches(1)
+	})
 }
