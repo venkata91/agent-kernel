@@ -1,0 +1,393 @@
+package captain
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/venkata91/agent-kernel/internal/memory"
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+// tool names a captain tool as the reader knows it: the tool, or the ak
+// command when the service answers the CLI. Memory output is not passed
+// through ForCLI as a whole, so note text is printed as written.
+func (c *Service) tool(name string) string {
+	if c.CLI {
+		return ForCLI(name)
+	}
+	return name
+}
+
+// memoryRepo resolves the repo argument of a memory tool: a repo key that
+// has notes, or the path of a local checkout.
+func (c *Service) memoryRepo(repo string) (string, error) {
+	repo = strings.TrimSpace(repo)
+	keys, err := store.MemoryRepos(c.S.DB)
+	if err != nil {
+		return "", err
+	}
+	if slices.Contains(keys, repo) {
+		return repo, nil
+	}
+	if fi, err := os.Stat(repo); err == nil && fi.IsDir() {
+		key, err := memory.RepoKey(repo)
+		if err != nil {
+			return "", fmt.Errorf("%s: %v. Repo notes are kept per origin remote, so the checkout needs one", repo, err)
+		}
+		return key, nil
+	}
+	return "", fmt.Errorf("no repo %q: pass the path of a local git checkout, or a repo key %s shows", repo,
+		c.tool("list_memory"))
+}
+
+// memoryTx curates memory, then runs f, in one transaction.
+func (c *Service) memoryTx(f func(tx *sql.Tx) error) error {
+	return c.S.Tx(func(tx *sql.Tx) error {
+		if _, err := memory.Curate(tx, c.now()); err != nil {
+			return err
+		}
+		return f(tx)
+	})
+}
+
+func scopeTitle(m *store.Memory) string {
+	if m.Scope == memory.User {
+		return "user memory"
+	}
+	return "memory for " + m.Repo
+}
+
+// tags says what a listing needs to know about a note besides its text.
+func tags(m *store.Memory, now int64) string {
+	var t []string
+	switch m.Status {
+	case memory.Unreviewed:
+		t = append(t, fmt.Sprintf("unreviewed, from lane %s, %s", m.LaneID, daysAgo(now-m.CreatedAt)))
+	case memory.Archived:
+		t = append(t, "archived "+daysAgo(now-m.ArchivedAt)+": "+m.ArchiveReason)
+	}
+	switch {
+	case m.Tier == memory.Perishable:
+		t = append(t, "perishable, holds until: "+m.Until)
+	case m.Status == memory.Unreviewed:
+	case memory.Stale(m, now):
+		t = append(t, fmt.Sprintf("aging, last confirmed %s: check it still holds", daysAgo(now-m.ReinforcedAt)))
+	case m.Tier == memory.Aging && m.Status == memory.Active:
+		t = append(t, "aging, last confirmed "+daysAgo(now-m.ReinforcedAt))
+	default:
+		t = append(t, m.Tier)
+	}
+	if m.Corrects != 0 && m.Status == memory.Unreviewed {
+		t = append(t, fmt.Sprintf("says #%d is wrong", m.Corrects))
+	}
+	return strings.Join(t, "; ")
+}
+
+func daysAgo(secs int64) string {
+	switch d := secs / 86400; {
+	case d <= 0:
+		return "today"
+	case d == 1:
+		return "1 day ago"
+	default:
+		return fmt.Sprintf("%d days ago", d)
+	}
+}
+
+func writeNote(b *strings.Builder, m *store.Memory, now int64) {
+	fmt.Fprintf(b, "- #%d (%s) %s\n", m.ID, tags(m, now), strings.ReplaceAll(m.Text, "\n", "\n  "))
+}
+
+func writeNotes(b *strings.Builder, title string, ms []store.Memory, now int64) {
+	if len(ms) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\n%s:\n", title)
+	for i := range ms {
+		writeNote(b, &ms[i], now)
+	}
+}
+
+// ListMemory lists the user's notes, and one repo's in full or a line for
+// each repo with notes. Notes that aged out are archived first, as a worker's
+// launch would.
+func (c *Service) ListMemory(repo string, archived bool) (string, error) {
+	key := ""
+	if strings.TrimSpace(repo) != "" {
+		var err error
+		if key, err = c.memoryRepo(repo); err != nil {
+			return "", err
+		}
+	}
+	now := c.now()
+	var set memory.Set
+	var all, gone []store.Memory
+	err := c.memoryTx(func(tx *sql.Tx) error {
+		var err error
+		if set, err = memory.Load(tx, key); err != nil {
+			return err
+		}
+		if key == "" {
+			if all, err = store.ListMemory(tx, store.MemoryFilter{Scope: memory.Repo,
+				Statuses: []string{memory.Active, memory.Unreviewed}}); err != nil {
+				return err
+			}
+		}
+		if archived {
+			gone, err = c.archivedNotes(tx, key)
+		}
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	writeNotes(&b, fmt.Sprintf("user memory, for every repo (%d of %d bytes)", memory.Size(set.User), memory.UserBudget),
+		set.User, now)
+	if key != "" {
+		if len(set.Approved)+len(set.Unreviewed) == 0 {
+			fmt.Fprintf(&b, "\nno notes for %s yet.\n", key)
+		}
+		writeNotes(&b, fmt.Sprintf("memory for %s (%d of %d bytes)", key, memory.Size(set.Approved), memory.RepoBudget),
+			set.Approved, now)
+		writeNotes(&b, fmt.Sprintf("unreviewed notes from workers on %s (%d of %d bytes; archived after %d days unless "+
+			"confirmed)", key, memory.Size(set.Unreviewed), memory.UnreviewedBudget, memory.UnreviewedDays), set.Unreviewed, now)
+	} else {
+		writeRepos(&b, all)
+	}
+	if archived {
+		if len(gone) == 0 {
+			b.WriteString("\nno archived notes.\n")
+		}
+		writeNotes(&b, fmt.Sprintf("archived, newest first (the last %d)", maxArchived), gone, now)
+	}
+	if set.Count()+len(all)+len(gone) == 0 && key == "" {
+		return fmt.Sprintf("no notes yet. %s saves one; workers save notes about a repo as they learn them.", c.tool("add_memory")), nil
+	}
+	fmt.Fprintf(&b, "\nnext: %s corrects or merges notes, %s drops one, %s keeps a worker's note or pins one.\n",
+		c.tool("revise_memory"), c.tool("forget_memory"), c.tool("confirm_memory"))
+	return strings.TrimPrefix(b.String(), "\n"), nil
+}
+
+const maxArchived = 30
+
+func (c *Service) archivedNotes(q store.Q, key string) ([]store.Memory, error) {
+	f := store.MemoryFilter{Statuses: []string{memory.Archived}}
+	ms, err := store.ListMemory(q, f)
+	if err != nil {
+		return nil, err
+	}
+	ms = slices.DeleteFunc(ms, func(m store.Memory) bool { return key != "" && m.Scope == memory.Repo && m.Repo != key })
+	sort.SliceStable(ms, func(i, j int) bool { return ms[i].ArchivedAt > ms[j].ArchivedAt })
+	return ms[:min(len(ms), maxArchived)], nil
+}
+
+// writeRepos gives a line for each repo with live notes.
+func writeRepos(b *strings.Builder, ms []store.Memory) {
+	type tally struct {
+		notes, bytes int
+		unreviewed   []string
+	}
+	var keys []string
+	by := map[string]*tally{}
+	for _, m := range ms {
+		t := by[m.Repo]
+		if t == nil {
+			t = &tally{}
+			by[m.Repo] = t
+			keys = append(keys, m.Repo)
+		}
+		if m.Status == memory.Unreviewed {
+			t.unreviewed = append(t.unreviewed, fmt.Sprintf("#%d", m.ID))
+			continue
+		}
+		t.notes++
+		t.bytes += len(m.Text)
+	}
+	if len(keys) == 0 {
+		return
+	}
+	sort.Strings(keys)
+	b.WriteString("\nrepos with notes (pass one as repo to see its notes):\n")
+	for _, k := range keys {
+		t := by[k]
+		fmt.Fprintf(b, "- %s: %s (%d of %d bytes)", k, plural(t.notes, "note"), t.bytes, memory.RepoBudget)
+		if len(t.unreviewed) > 0 {
+			fmt.Fprintf(b, ", %d unreviewed (%s)", len(t.unreviewed), strings.Join(t.unreviewed, " "))
+		}
+		b.WriteString("\n")
+	}
+}
+
+// AddMemory saves a note the user gave: about one repo when repo is set,
+// else about the user.
+func (c *Service) AddMemory(repo, text, tier, until string) (string, error) {
+	n := memory.Note{Scope: memory.User, Text: text, Tier: tier, Until: until}
+	if strings.TrimSpace(repo) != "" {
+		key, err := c.memoryRepo(repo)
+		if err != nil {
+			return "", err
+		}
+		n.Scope, n.Repo = memory.Repo, key
+	}
+	var res memory.Result
+	err := c.memoryTx(func(tx *sql.Tx) (err error) {
+		res, err = memory.Add(tx, c.now(), n)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	m := &res.Note
+	var b strings.Builder
+	if res.Existing {
+		fmt.Fprintf(&b, "#%d in %s already says that (%s); it now counts as confirmed today.\n", m.ID, scopeTitle(m),
+			tags(m, c.now()))
+	} else {
+		fmt.Fprintf(&b, "saved #%d in %s (%s).\n", m.ID, scopeTitle(m), tags(m, c.now()))
+	}
+	writeArchived(&b, res.Archived)
+	b.WriteString(reach(m))
+	return b.String(), nil
+}
+
+// reach says who sees a note from now on.
+func reach(m *store.Memory) string {
+	if m.Scope == memory.User {
+		return "Every worker launched from now on gets it in its brief, on any repo; workers already running do not.\n"
+	}
+	return "Every worker launched on this repo from now on gets it in its brief; workers already running do not.\n"
+}
+
+func writeArchived(b *strings.Builder, ms []store.Memory) {
+	for _, m := range ms {
+		fmt.Fprintf(b, "archived #%d (%s): %s\n", m.ID, m.ArchiveReason, clip(m.Text, 120))
+	}
+}
+
+// ForgetMemory archives notes at the user's word.
+func (c *Service) ForgetMemory(ids []int64, reason string) (string, error) {
+	var gone []store.Memory
+	err := c.memoryTx(func(tx *sql.Tx) (err error) {
+		gone, err = memory.Forget(tx, c.now(), ids, reason)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	writeArchived(&b, gone)
+	fmt.Fprintf(&b, "Later workers no longer see them. %s with archived shows them; adding the same text again brings "+
+		"one back.\n", c.tool("list_memory"))
+	return b.String(), nil
+}
+
+// ConfirmMemory records that notes hold: a worker's note becomes the
+// repo's, and a tier, if given, applies to each.
+func (c *Service) ConfirmMemory(ids []int64, tier string) (string, error) {
+	var res []memory.Result
+	err := c.memoryTx(func(tx *sql.Tx) (err error) {
+		res, err = memory.Confirm(tx, c.now(), ids, tier)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, r := range res {
+		fmt.Fprintf(&b, "confirmed #%d in %s (%s).\n", r.Note.ID, scopeTitle(&r.Note), tags(&r.Note, c.now()))
+		writeArchived(&b, r.Archived)
+	}
+	return b.String(), nil
+}
+
+// ReviseMemory replaces notes with one: one id corrects it, several merge
+// them.
+func (c *Service) ReviseMemory(ids []int64, text, tier, until string) (string, error) {
+	var res memory.Result
+	err := c.memoryTx(func(tx *sql.Tx) (err error) {
+		res, err = memory.Revise(tx, c.now(), ids, text, tier, until)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "saved #%d in %s (%s).\n", res.Note.ID, scopeTitle(&res.Note), tags(&res.Note, c.now()))
+	writeArchived(&b, res.Archived)
+	b.WriteString(reach(&res.Note))
+	return b.String(), nil
+}
+
+// writeLaneNotes lists a lane's worker notes still awaiting the user.
+func (c *Service) writeLaneNotes(b *strings.Builder, laneID string) {
+	ms, err := store.ListMemory(c.S.DB, store.MemoryFilter{LaneID: laneID, Statuses: []string{memory.Unreviewed}})
+	if err != nil || len(ms) == 0 {
+		return
+	}
+	for _, m := range ms {
+		fmt.Fprintf(b, "  memory note #%d from the worker, unreviewed: %s\n", m.ID, clip(m.Text, 200))
+	}
+	fmt.Fprintf(b, "    show it to the user: %s keeps it for later tasks on this repo, %s drops it.\n",
+		c.tool("confirm_memory"), c.tool("forget_memory"))
+}
+
+// laneNotes lists every note a lane's workers saved, for show_lane.
+func (c *Service) laneNotes(b *strings.Builder, laneID string) error {
+	ms, err := store.ListMemory(c.S.DB, store.MemoryFilter{LaneID: laneID})
+	if err != nil || len(ms) == 0 {
+		return err
+	}
+	b.WriteString("\nmemory notes its workers saved:\n")
+	for i := range ms {
+		m := &ms[i]
+		state := m.Status
+		if m.Status == memory.Archived {
+			state = "archived: " + m.ArchiveReason
+		}
+		fmt.Fprintf(b, "  #%d (%s) %s\n", m.ID, state, clip(m.Text, 300))
+	}
+	return nil
+}
+
+// briefNotes says how many notes a lane's worker gets, or "".
+func (c *Service) briefNotes(repo string) string {
+	key, err := memory.RepoKey(repo)
+	if err != nil {
+		key = ""
+	}
+	var set memory.Set
+	if err := c.memoryTx(func(tx *sql.Tx) (err error) {
+		set, err = memory.Load(tx, key)
+		return err
+	}); err != nil || set.Count() == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\nmemory: the worker's brief carries %s (%d from the user, %d about this repo, %d unreviewed).",
+		plural(set.Count(), "note"), len(set.User), len(set.Approved), len(set.Unreviewed))
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
+
+// userNotes lists the user's notes for the server's instructions.
+func userNotes(s *store.Store) string {
+	set, err := memory.Load(s.DB, "")
+	if err != nil || len(set.User) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\nThe user's notes when this server started (list_memory has the current ones):\n")
+	for _, m := range set.User {
+		fmt.Fprintf(&b, "- #%d %s\n", m.ID, strings.ReplaceAll(m.Text, "\n", "\n  "))
+	}
+	return b.String()
+}

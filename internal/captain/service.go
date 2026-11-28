@@ -67,6 +67,8 @@ type Service struct {
 	// User owns the last-seen mark a catch-up reads and moves; default is
 	// CurrentUser.
 	User string
+	// CLI makes memory results name ak commands rather than tools.
+	CLI bool
 
 	mu     sync.Mutex
 	cursor int64 // the newest attention item wait_attention has returned
@@ -180,6 +182,9 @@ func (c *Service) Submit(cmd supervisor.Command) (string, error) {
 			"next: a worker picks it up in the background and %s "+
 			"Call wait_attention to hear when the worker asks a question or the work is ready, or show_lane to follow it.",
 			l.ID, l.Repo, l.BaseBranch, l.Branch, l.Delivery, supervisor.ChecksText(c.Home, l), onFinish[l.Delivery])
+	}
+	if l, err := store.GetLane(c.S.DB, id); err == nil {
+		out += c.briefNotes(l.Repo)
 	}
 	return out, nil
 }
@@ -374,6 +379,7 @@ func (c *Service) writeLane(b *strings.Builder, v supervisor.LaneView) {
 	for _, m := range v.Unread {
 		fmt.Fprintf(b, "  unread message %d: %s\n", m.Seq, clip(m.Text, 200))
 	}
+	c.writeLaneNotes(b, v.ID)
 	if g := c.guidance(v); g != "" {
 		fmt.Fprintf(b, "  next: %s\n", g)
 	}
@@ -559,7 +565,9 @@ var cliNames = strings.NewReplacer("answer_question", "ak answer", "check_setup"
 	"cancel_lane", "ak cancel", "cleanup_lane", "ak cleanup", "discard_lane", "ak discard",
 	"pause_lane", "ak pause", "resume_lane", "ak resume", "retry_lane", "ak retry",
 	"show_lane", "ak show", "steer_lane", "ak steer", "catch_up", "ak catchup", "set_mode", "ak mode",
-	"repo_checks", "ak checks", "set_lane_checks", "ak lane-checks")
+	"repo_checks", "ak checks", "set_lane_checks", "ak lane-checks",
+	"list_memory", "ak memory list", "add_memory", "ak memory add",
+	"forget_memory", "ak memory forget", "confirm_memory", "ak memory confirm", "revise_memory", "ak memory revise")
 
 // ForCLI names the ak command for each captain tool text mentions.
 func ForCLI(s string) string { return cliNames.Replace(s) }
@@ -772,6 +780,9 @@ func (c *Service) Show(laneID string) (string, error) {
 	}
 	for _, m := range ms {
 		fmt.Fprintf(&b, "\nmessage %d (%s): %s\n", m.Seq, messageState(l, &m), clip(m.Text, 400))
+	}
+	if err := c.laneNotes(&b, l.ID); err != nil {
+		return "", err
 	}
 	audit, err := store.AuditLog(c.S.DB, l.ID, 15)
 	if err != nil {

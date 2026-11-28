@@ -1,0 +1,136 @@
+package captain
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/venkata91/agent-kernel/internal/adapter/stub"
+	"github.com/venkata91/agent-kernel/internal/memory"
+	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/worker"
+)
+
+func (c *client) fails(tool string, args map[string]any, want string) {
+	c.t.Helper()
+	if out, isErr := c.call(tool, args); !isErr || !strings.Contains(out, want) {
+		c.t.Fatalf("%s: want an error containing %q, got %v %s", tool, want, isErr, out)
+	}
+}
+
+// A checkout whose origin gives the key github.com/o/r.
+func checkout(t *testing.T) string {
+	dir := t.TempDir()
+	git(t, dir, "init", "-q")
+	git(t, dir, "remote", "add", "origin", "git@github.com:o/r.git")
+	return dir
+}
+
+func TestMemoryTools(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(filepath.Join(home, "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := int64(1_000_000)
+	svc := &Service{S: s, Home: home, Clock: func() int64 { return now }}
+	c := connect(t, svc)
+	repo := checkout(t)
+
+	c.ok("list_memory", nil, "no notes yet. add_memory saves one")
+	c.ok("add_memory", map[string]any{"text": "Use local delivery for agent-kernel."},
+		"saved #1 in user memory (pinned)", "Every worker launched from now on gets it")
+	c.ok("add_memory", map[string]any{"text": "Run ./gen.sh before ./test.sh.", "repo": repo},
+		"saved #2 in memory for github.com/o/r (aging, last confirmed today)", "on this repo")
+	c.ok("add_memory", map[string]any{"text": "run ./gen.sh before ./test.sh", "repo": "github.com/o/r"},
+		"#2 in memory for github.com/o/r already says that")
+	c.ok("add_memory", map[string]any{"text": "CI is red.", "repo": repo, "until": "PR 9 lands"},
+		"saved #3", "(perishable, holds until: PR 9 lands)")
+	c.fails("add_memory", map[string]any{"text": "x", "repo": "github.com/o/nope"}, `no repo "github.com/o/nope"`)
+	c.fails("add_memory", map[string]any{"text": "x", "repo": t.TempDir()}, "Repo notes are kept per origin remote")
+	c.fails("add_memory", map[string]any{"text": "token ghp_" + strings.Repeat("a", 36)}, "secret")
+	c.fails("add_memory", map[string]any{"text": "x", "tier": "forever"}, "tier must be")
+
+	now += 40 * 86400
+	w, err := memory.Add(s.DB, now-86400, memory.Note{Scope: memory.Repo, Repo: "github.com/o/r", Text: "Tests need Docker.",
+		Source: memory.FromWorker, LaneID: "l1", Corrects: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.ok("list_memory", nil, "user memory, for every repo (36 of 3000 bytes):\n- #1 (pinned) Use local delivery",
+		"- github.com/o/r: 1 note (30 of 6000 bytes), 1 unreviewed (#4)", "next: revise_memory corrects")
+	out := c.ok("list_memory", map[string]any{"repo": repo},
+		"memory for github.com/o/r (30 of 6000 bytes):\n- #2 (aging, last confirmed 40 days ago: check it still holds)",
+		"unreviewed notes from workers on github.com/o/r", "- #4 (unreviewed, from lane l1, 1 day ago; says #2 is wrong) Tests need Docker.")
+	if strings.Contains(out, "CI is red") {
+		t.Fatalf("an expired perishable note was listed:\n%s", out)
+	}
+	c.ok("list_memory", map[string]any{"archived": true}, "archived, newest first",
+		"- #3 (archived today: perishable, not reinforced in 7 days; perishable, holds until: PR 9 lands) CI is red.")
+
+	c.ok("confirm_memory", map[string]any{"ids": []int64{w.Note.ID}},
+		"confirmed #4 in memory for github.com/o/r (aging, last confirmed today)",
+		"archived #2 (replaced by #4): Run ./gen.sh")
+	c.fails("confirm_memory", map[string]any{"ids": []int64{99}}, "there is no note #99")
+	c.ok("confirm_memory", map[string]any{"ids": []int64{4}, "tier": "pinned"}, "(pinned)")
+
+	c.ok("add_memory", map[string]any{"text": "Docker must be running.", "repo": repo}, "saved #5")
+	c.ok("revise_memory", map[string]any{"ids": []int64{4, 5}, "text": "Tests need Docker, running."},
+		"saved #6 in memory for github.com/o/r (pinned)", "archived #4 (replaced by #6)", "archived #5 (replaced by #6)")
+	c.fails("revise_memory", map[string]any{"ids": []int64{1, 6}, "text": "x"}, "different scopes")
+	c.ok("forget_memory", map[string]any{"ids": []int64{6}, "reason": "Docker is gone"},
+		"archived #6 (forgotten by the user: Docker is gone)", "list_memory with archived shows them")
+	c.ok("list_memory", map[string]any{"repo": "github.com/o/r"}, "no notes for github.com/o/r yet")
+
+	// The server's instructions carry the user's notes as it started.
+	if ins := connect(t, svc).cs.InitializeResult().Instructions; !strings.Contains(ins, "Memory: the kernel keeps notes") ||
+		!strings.Contains(ins, "- #1 Use local delivery for agent-kernel.") {
+		t.Fatalf("instructions:\n%s", ins)
+	}
+
+	// The CLI's results name ak commands; note text is left alone.
+	cli := &Service{S: s, Home: home, Clock: svc.Clock, CLI: true}
+	if _, err := cli.AddMemory("", "Ask before list_memory output is pasted.", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err := cli.ListMemory("", false)
+	if err != nil || !strings.Contains(got, "next: ak memory revise corrects") || !strings.Contains(got, "before list_memory output") {
+		t.Fatalf("cli list: %v\n%s", err, got)
+	}
+}
+
+// A worker's note shows on its lane until the user decides, and the next
+// lane on the repo is told how many notes its worker gets.
+func TestMemoryOnLanes(t *testing.T) {
+	home, repo, s, ad := kernelAd(t)
+	behave := ad.Behave
+	ad.Behave = func(r *stub.Run) {
+		if strings.Contains(r.Spec.Prompt, "LEARN") {
+			worker.Propose(s, time.Now().Unix(), r.Spec.Token, worker.Learning{Note: "Run ./gen.sh before ./test.sh."})
+		}
+		behave(r)
+	}
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second})
+	c.ok("add_memory", map[string]any{"text": "Commit subjects in the imperative."}, "saved #1")
+	c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG"},
+		"memory: the worker's brief carries 1 note (1 from the user, 0 about this repo, 0 unreviewed).")
+	id := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "LEARN: add hello.txt"}))
+	att := c.until("needs_attention", nil, "memory note #2")
+	for _, w := range []string{"memory note #2 from the worker, unreviewed: Run ./gen.sh before ./test.sh.",
+		"show it to the user: confirm_memory keeps it"} {
+		if !strings.Contains(att, w) {
+			t.Fatalf("needs_attention missing %q:\n%s", w, att)
+		}
+	}
+	c.ok("show_lane", map[string]any{"lane": id}, "memory notes its workers saved:\n  #2 (unreviewed) Run ./gen.sh",
+		"memory_noted")
+	c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG"},
+		"memory: the worker's brief carries 2 notes (1 from the user, 0 about this repo, 1 unreviewed).")
+	c.ok("confirm_memory", map[string]any{"ids": []int64{2}}, "confirmed #2")
+	if att := c.ok("needs_attention", nil); strings.Contains(att, "memory note #2") {
+		t.Fatalf("a confirmed note still asks for review:\n%s", att)
+	}
+	c.ok("show_lane", map[string]any{"lane": id}, "#2 (active) Run ./gen.sh")
+}

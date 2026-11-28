@@ -38,7 +38,9 @@ Workflow:
 - check_setup says whether this machine can run lanes (binaries, harness, gh login, and whether a worker would be logged in), with a fix for each problem. Call it when the user asks to set up agent-kernel, when submit_task is refused, or when a lane fails with "worker not logged in". submit_task runs the same checks before it starts the supervisor and refuses with the fixes if one fails.
 - catch_up answers "where did I leave off" or "what happened while I was away": what landed, failed or stopped since the user's last catch-up, what runs now and for how long, every open worker question with the worker's recommendation, and anything else that needs the user. Give the user a short brief, then take the open questions one at a time.
 - set_mode records the user's presence. away when they step away ("I'm going afk"): questions keep their lanes parked for the user, the kernel answers nothing, and you answer one only when the user's own away instructions (recorded verbatim) answer that exact question. quiet when they want fewer interruptions: tell them only about worker questions, failures and finished work, not routine progress. present when they are back; leaving away mode returns the catch-up. Results carry a "mode:" line while away or quiet; when it says away and the user is writing to you, call set_mode present first.
-Results that describe an open lane give a "next:" line saying what can be done about it now.`
+Results that describe an open lane give a "next:" line saying what can be done about it now.
+
+Memory: the kernel keeps notes between tasks in its home, never in a repo. User notes (preferences and standing rules) apply to every repo; repo notes (how to build and test it, gotchas, conventions, decisions) apply to one. Every worker's brief carries the user's notes and its repo's notes, so a task needn't repeat them. Follow the user's notes yourself too: one that says how to submit tasks (a delivery mode, a base branch) decides submit_task's arguments. When the user asks you to remember something, or states a preference or rule that should outlast this task, save it with add_memory (omit repo for a user note). revise_memory corrects or merges notes; forget_memory drops one. Workers save repo notes as unreviewed: when a lane shows one, show it to the user with the lane's result, then confirm_memory or forget_memory as they say. list_memory shows the notes.`
 
 type RepoTask struct {
 	Repo  string `json:"repo" jsonschema:"path of a local git checkout with an origin remote; prefer an absolute path (a relative one resolves against the assistant's working directory)"`
@@ -114,6 +116,37 @@ type ModeArg struct {
 	Instructions string `json:"instructions,omitempty" jsonschema:"away mode only: the user's own words on how to answer specific worker questions while away, recorded verbatim. Calling away again with new words replaces them"`
 }
 
+type MemoryListArg struct {
+	Repo     string `json:"repo,omitempty" jsonschema:"a local checkout's path, or a repo key list_memory shows: list that repo's notes in full. Omit for the user's notes and a line per repo"`
+	Archived bool   `json:"archived,omitempty" jsonschema:"also list archived notes, newest first, with why each was archived"`
+}
+
+const tierDoc = "pinned never ages (the default for user notes); aging is archived after 90 days no worker or user confirms it (the default for repo notes); perishable holds until a known point, set in until, and is archived after 7 days unconfirmed"
+
+type MemoryAddArg struct {
+	Text  string `json:"text" jsonschema:"the note: one fact or rule, in a sentence or two, worded for a reader who knows nothing of this conversation"`
+	Repo  string `json:"repo,omitempty" jsonschema:"for a note about one repo: its local checkout's path or its key from list_memory. Omit for a note about the user, which applies to every repo"`
+	Tier  string `json:"tier,omitempty" jsonschema:"pinned, aging or perishable; see add_memory"`
+	Until string `json:"until,omitempty" jsonschema:"for a perishable note: when it stops holding, such as 'PR 42 merges'"`
+}
+
+type MemoryForgetArg struct {
+	IDs    []int64 `json:"ids" jsonschema:"note ids, from list_memory"`
+	Reason string  `json:"reason,omitempty" jsonschema:"why, kept with the archived note"`
+}
+
+type MemoryConfirmArg struct {
+	IDs  []int64 `json:"ids" jsonschema:"note ids, from list_memory or a lane's memory lines"`
+	Tier string  `json:"tier,omitempty" jsonschema:"set this tier on each: pinned, aging or perishable (a perishable one needs until, so set it through revise_memory)"`
+}
+
+type MemoryReviseArg struct {
+	IDs   []int64 `json:"ids" jsonschema:"the notes to replace, all in one scope: one id to correct a note, several to merge them"`
+	Text  string  `json:"text" jsonschema:"the replacement note"`
+	Tier  string  `json:"tier,omitempty" jsonschema:"pinned, aging or perishable; default is the strongest of the replaced notes' tiers"`
+	Until string  `json:"until,omitempty" jsonschema:"for a perishable note: when it stops holding"`
+}
+
 type SetupArg struct {
 	Live bool `json:"live,omitempty" jsonschema:"also send the worker harness one tiny test prompt (one small model call) to prove the login works"`
 }
@@ -131,7 +164,7 @@ func ptr(b bool) *bool { return &b }
 // no token: it speaks for the user who runs it.
 func NewServer(c *Service, version string) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "agent-kernel", Version: version},
-		&mcp.ServerOptions{Instructions: instructions})
+		&mcp.ServerOptions{Instructions: instructions + userNotes(c.S)})
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)}
 	change := &mcp.ToolAnnotations{DestructiveHint: ptr(false), OpenWorldHint: ptr(false)}
 	destroy := &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(false)}
@@ -228,6 +261,32 @@ func NewServer(c *Service, version string) *mcp.Server {
 		Description: "Raw kernel event log, newest first: captain commands, worker reports, hooks and timers with their results. For debugging; needs_attention and show_lane are better summaries."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in EventsArg) (*mcp.CallToolResult, any, error) {
 			return text(c.Events(in.Status, in.Lane, in.Limit))
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "list_memory", Annotations: readOnly,
+		Description: "List the notes agent-kernel keeps between tasks: the user's (every worker gets them, and you should follow them too) and, with repo, that repo's, including unreviewed notes workers saved. Each note has an id the other memory tools take. Notes that aged out are archived first, as a worker's launch would."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in MemoryListArg) (*mcp.CallToolResult, any, error) {
+			return text(c.ListMemory(in.Repo, in.Archived))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "add_memory", Annotations: change,
+		Description: "Save a note for later tasks, at the user's word: when they ask you to remember something, or state a preference or rule that should outlast this task. Without repo it is a user note: every worker on any repo gets it, and you follow it too. With repo it is about that repo: how to build or test it, a gotcha, a convention, a decision. Text that matches a note already kept confirms that note instead. Tiers: " + tierDoc + ". Each scope has a size budget; when it is full the least recently confirmed notes that aren't pinned are archived, and if pinned notes alone fill it the note is refused. Never save a secret."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in MemoryAddArg) (*mcp.CallToolResult, any, error) {
+			return text(c.AddMemory(in.Repo, in.Text, in.Tier, in.Until))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "confirm_memory", Annotations: change,
+		Description: "Record the user's word that notes hold. A worker's unreviewed note becomes the repo's (unconfirmed ones are archived after 14 days), and a note it says is wrong is archived. Any note counts as confirmed today, which keeps an aging note from aging out. tier sets each one's tier, such as pinned."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in MemoryConfirmArg) (*mcp.CallToolResult, any, error) {
+			return text(c.ConfirmMemory(in.IDs, in.Tier))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "forget_memory", Annotations: change,
+		Description: "Archive notes the user says are wrong or no longer wanted; later workers stop seeing them. Nothing is deleted: list_memory with archived shows them, with the reason."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in MemoryForgetArg) (*mcp.CallToolResult, any, error) {
+			return text(c.ForgetMemory(in.IDs, in.Reason))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "revise_memory", Annotations: change,
+		Description: "Replace notes with one new note: one id corrects a note, several merge near-duplicates or related notes into one. The new note is the user's and active, keeps the replaced notes' confirmations, and the old ones are archived as replaced by it. All ids must be in one scope (the user's, or one repo's)."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in MemoryReviseArg) (*mcp.CallToolResult, any, error) {
+			return text(c.ReviseMemory(in.IDs, in.Text, in.Tier, in.Until))
 		})
 	return srv
 }
