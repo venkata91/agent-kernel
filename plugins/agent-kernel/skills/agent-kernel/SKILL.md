@@ -17,7 +17,9 @@ If the only agent-kernel tool is `check_setup`, the plugin is still getting its 
 | "find out why X", "explain", "review", any question with no change wanted | `submit_task` with `kind: report` |
 | "no PR, just push it" / "keep it local, nothing leaves the machine" | `submit_task` with `delivery: push` / `local` |
 | "how are my tasks going?", "anything need me?" | `needs_attention` |
-| "I'll be away", "tell me when it's done" | `wait_attention`, again after each result |
+| "tell me when it's done" | `wait_attention`, again after each result |
+| "catch me up", "where did I leave off?", "what did I miss?" | `catch_up` (the agent-kernel-catch-up skill) |
+| "I'm going afk", "quiet mode", "I'm back" | `set_mode` `away` / `quiet` / `present` (the agent-kernel-away skill) |
 | an answer to a worker's question | `answer_question` |
 | "also add tests", "use v2 instead" (about a lane) | `steer_lane` |
 | "pause that", "hold off" / "carry on" | `pause_lane` / `resume_lane` |
@@ -29,7 +31,7 @@ If the only agent-kernel tool is `check_setup`, the plugin is still getting its 
 ## Workflow
 
 1. **Submit.** `submit_task` with `repo` (absolute path of a local checkout that has an `origin` remote) and `task`. Write the task as a full brief: goal, constraints, how to verify. The worker sees only this text and the repo. Set `kind: report` when the user wants an answer rather than a change; the worker reports findings and commits nothing, so don't set `delivery`. Leave `delivery` unset for the usual PR. The call returns a lane id at once and starts the kernel's supervisor if none is running. If it refuses ("not submitted"), relay each listed problem and its fix; the agent-kernel-setup skill covers them.
-2. **Watch.** After you submit work, or when the user steps away, call `wait_attention`. It blocks until a worker asks a question, a lane blocks or fails, or work is ready, then returns those items, each once. Relay each one, act on it, and call `wait_attention` again while lanes are still busy. `needs_attention` is the full list of what's open now. Don't poll `needs_attention` or `list_lanes` in a loop.
+2. **Watch.** After you submit work, call `wait_attention`. It blocks until a worker asks a question, a lane blocks or fails, or work is ready, then returns those items, each once. Relay each one, act on it, and call `wait_attention` again while lanes are still busy. `needs_attention` is the full list of what's open now. Don't poll `needs_attention` or `list_lanes` in a loop. When the user steps away, call `set_mode` with `away` first and keep watching; when they come back or ask what they missed, `set_mode present` or `catch_up` gives the brief.
 3. **Questions.** A worker that needs a decision stops and waits. Show the user the question, the options and the worker's recommendation, then pass their reply to `answer_question`. Answer for the user only when they told you to.
 4. **Steer.** When the user changes a lane's task, pass it to `steer_lane` rather than cancelling and resubmitting. A running worker is told at once. A queued, parked, failed or cancelled lane gets it in its next run, a verifying lane only if verification sends it back, and done and closed lanes refuse it.
 5. **Review.** A `done` lane has a PR link, a pushed branch, or for `local` a branch in the repo and the `git merge` that lands it. The user reviews and merges; you don't. Relay a finished report's findings (`show_lane` has them in full). A dev lane can also end done with "no change needed" and the worker's reason; tell the user why.

@@ -1,0 +1,33 @@
+---
+name: agent-kernel-away
+description: Switch agent-kernel between present, away and quiet modes from chat. Use when the user says "I'm going afk", "stepping away", "back in an hour", "I'll be away", "quiet mode", "fewer interruptions", "only tell me what matters", "I'm back", or "normal mode", or when an agent-kernel tool result has a "mode: away" or "mode: quiet" line.
+---
+
+# Away and quiet modes
+
+The mode lives in the kernel's store, so it survives supervisor restarts and every assistant session sees it. `set_mode` sets it, and with no mode it reports the current one. Neither mode changes what workers may do or what you may do.
+
+## "I'm going afk"
+
+Call `set_mode` with `mode: away`. If the user said how to answer a particular question while they're gone ("if it asks about the test framework, use pytest"), pass their words verbatim as `instructions`. Never write instructions they didn't give, and don't ask for some if they gave none.
+
+Then tell the user, from the tool result, what away means:
+
+- Worker questions keep their lanes parked until the user answers. The kernel answers nothing.
+- Lanes keep running and delivering PRs.
+- The supervisor's notify command (`AK_NOTIFY_CMD`), if one is set, runs only for worker questions, failures and finished work. A worker that has gone silent is held for the catch-up. Without a notify command nothing reaches the user outside this chat.
+- Coming back gives a catch-up for the whole time away.
+
+If they gave instructions, say back in one sentence what you read them as covering, and that any other question waits.
+
+While away, call `wait_attention` and keep calling it while lanes run. For each worker question, answer it with `answer_question` only when the user's recorded instructions answer that exact question, and pass their answer as they gave it. Anything you're unsure of waits. While away, the results of `needs_attention`, `wait_attention`, `list_lanes` and `catch_up` carry a `mode: away` line that repeats the instructions.
+
+## "Quiet mode"
+
+Call `set_mode` with `mode: quiet`. The user stays at the keyboard, but the notify command and `wait_attention` carry only worker questions, failures (failed, blocked or stale lanes, a steer the worker never read, dead events) and finished work (PRs, branches, reports). A silent worker waits in `needs_attention` and the catch-up. Report only those things yourself, and skip routine progress such as "still running".
+
+## "I'm back"
+
+Call `set_mode` with `mode: present`. Leaving away mode returns the catch-up for the time away. Follow the agent-kernel-catch-up skill from step 2: a short brief, then the open questions one at a time. Mention any question you answered from their instructions and what you answered. Leaving quiet mode returns no brief.
+
+If one of those results has a `mode: away` line while the user is writing to you, they are back: call `set_mode` with `present` before anything else. If they only meant to look in, they can go away again.

@@ -72,7 +72,9 @@ The plugin's skill maps what people usually say to a tool:
 | "find out why X", "review this", any question with no change wanted | `submit_task` with `kind: report`, which ends with findings and no commit |
 | "no PR, just push it", "keep it local" | `submit_task` with `delivery: push` or `local` |
 | "how are my tasks going?", "anything need me?" | `needs_attention` |
-| "I'll be away, tell me when it's done" | `wait_attention`, again after each result |
+| "tell me when it's done" | `wait_attention`, again after each result |
+| "catch me up", "what did I miss?" | `catch_up` |
+| "I'm going afk", "quiet mode", "I'm back" | `set_mode` with `away`, `quiet` or `present` |
 | an answer to a worker's question | `answer_question` |
 | "also add tests", "use v2 instead" | `steer_lane`, which reaches a running worker without stopping it |
 | "pause that", "carry on" | `pause_lane`, `resume_lane` |
@@ -86,6 +88,19 @@ The plugin's skill maps what people usually say to a tool:
 - `redrive_event` retries an event that failed 5 times, once you've fixed the cause (say `gh` can open PRs again). `needs_attention` lists those with their ids.
 - `cleanup_lane` and `discard_lane` are marked destructive in their MCP annotations.
 - A result that describes an open lane ends with a `next:` line saying what can be done about it now.
+
+### Catching up, away mode and quiet mode
+
+`catch_up` tells you what happened since your last catch-up. It lists the work that landed (PRs, pushed and local branches, reports, lanes cleaned up), the lanes that failed, were cancelled, blocked, went stale or were paused, and every open worker question with its options and the worker's recommendation. It also lists anything else that needs you, dead events included, what is running now and for how long, and the questions answered in that time. Each item that needs you ends with its next step. The assistant gives you a short brief and then takes the open questions one at a time.
+
+The kernel keeps a last-seen mark for each user (the OS user name) in `ak.db`, and each catch-up moves it to now. Your first one looks back 24 hours. Name a time to look further back ("what happened since 9?"), and the assistant passes it as `since`: `3h`, `2d`, `09:00`, `2026-11-27 18:00` or RFC 3339.
+
+Away and quiet are modes stored in `ak.db`, so they survive a supervisor restart. Neither changes what a worker or the assistant may do.
+
+- **Away** ("I'm going afk"). Worker questions keep their lanes parked until you answer, and the kernel answers nothing. If you say how to answer a particular question ("if it asks which license, say MIT"), the assistant records your words as they are, and it may answer a question with them only when they answer that exact question. The kernel never reads them. Lanes keep running and delivering, and the notify command still runs for questions, failures and finished work. Saying you're back ends away mode and gives you the catch-up for the whole time away.
+- **Quiet** ("quiet mode"). You stay at the keyboard. The notify command, `wait_attention` and the assistant stop reporting routine progress and report only worker questions, failures and finished work.
+
+In both modes the only item held back is `silent`, a busy worker with no hooks for a while. `needs_attention` and the catch-up still list it, but the notify command and `wait_attention` skip it, and ending the mode doesn't send it late. Every other kind goes out as before. There's no phone channel: away from the chat, only the notify command reaches you, and only if you set one.
 
 Cleanup and discard are easy to mix up. `cleanup_lane` removes the worktree and branch once the work has landed, and for a PR lane that means pushed, not merged (the exact check is under [CLI](#cli)). `discard_lane` removes the worktree and the local branch whether anything landed or not. A pushed branch or open PR stays, and it's yours to close. `cleanup_lane` works only on done, failed and cancelled lanes, and `discard_lane` on those and on queued and parked ones. Cancel a running lane first.
 
@@ -164,7 +179,7 @@ The tools come from `ak mcp-captain`, an MCP server on stdio. It acts as whoever
 
 The plugin's launcher (`plugins/agent-kernel/scripts/ak-mcp`) builds `ak` from `AK_SRC`, the checkout the plugin sits in, or the marketplace clone that Claude Code or Copilot CLI keeps. It looks for `ak` in this order: `AK_BIN`, the build it keeps in `$AK_HOME/bin`, `ak` on PATH, then a new build. An `ak` on PATH serves only until the plugin has built its own, and if the launcher finds the source but no Go, `check_setup` warns. When the source changes, the launcher builds a new `ak` in the background, and the next session runs it. A supervisor that's already running keeps the build it started with, for its workers and hooks too, until you restart it. The launcher keeps the five newest builds, so a supervisor that outlives more rebuilds than that loses its binary. If a rebuild fails, or the source changed and there's no Go to rebuild it, `check_setup` warns and names the fix.
 
-The plugin also brings two skills. `agent-kernel` tells the model how to drive lanes. `agent-kernel-setup` has it run `check_setup`, explain each failure in a sentence and fix what it can. Some steps need your yes first: installing Go, cloning the source, stopping a running supervisor, or a live login check (`check_setup` with `live: true`, which costs one small model call).
+The plugin also brings four skills. `agent-kernel` tells the model how to drive lanes. `agent-kernel-catch-up` has it brief you and walk you through open questions one at a time. `agent-kernel-away` maps "I'm going afk", "quiet mode" and "I'm back" to `set_mode`. `agent-kernel-setup` has it run `check_setup`, explain each failure in a sentence and fix what it can. Some steps need your yes first: installing Go, cloning the source, stopping a running supervisor, or a live login check (`check_setup` with `live: true`, which costs one small model call).
 
 Without the plugin, build `ak` and register the server yourself:
 
@@ -196,9 +211,14 @@ bin/ak attention -wait             # block until something new needs you
 bin/ak answer <lane> "use v2"      # answer a worker's question
 bin/ak steer <lane> "add tests"    # new instructions for a worker ("-" reads stdin)
 bin/ak cleanup <lane>              # after the work has landed
+bin/ak catchup                     # what happened since your last catch-up
+bin/ak mode away -note "if it asks which license, say MIT"
+bin/ak mode present                # back, with the catch-up for the time away
 ```
 
-The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` and `events`. Each command is written to the database as an event, and the CLI waits for the supervisor's verdict. With no supervisor running it stays queued.
+The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` and `events`. Each command is written to the database as an event, and the CLI waits for the supervisor's verdict. With no supervisor running it stays queued. `catchup` and `mode` are the exceptions: they write to the database directly and need no supervisor.
+
+`ak catchup -since 3h` looks back from a time you name, `-keep-mark` leaves your mark where it was, and `-json` prints the brief as JSON. `ak mode` with no mode prints the current one, and `-note` records away instructions.
 
 `ak submit -kind report` asks a question instead of asking for a change. `ak submit -deliver` picks what happens to a dev lane's branch: `pr` (the default) pushes it and opens a PR, `push` pushes it and opens nothing, and `local` pushes nothing and leaves the branch in your repo. `ak show` says where a local branch is and prints the `git merge` that lands it. `ak status` has a DELIVERY column.
 
@@ -233,7 +253,7 @@ To hear about items without asking, give the supervisor a command with `-notify-
 {"id":3,"kind":"question","lane":"l3fa9c1","title":"Fix the flaky retry test","repo":"/home/you/src/app","text":"Which API?"}
 ```
 
-`kind` is `question`, `blocked`, `stale`, `failed`, `review` (a PR in `pr_url`, or a pushed or local branch in `text`), `silent` (a busy worker with no hooks for a while), `report` (findings, or a dev lane's no-change reason, in `text`), `unread` (a worker that didn't read a steer message) or `dead` (with `event`). Commands run one at a time, off the supervisor's tick. One that runs past `-notify-timeout` (default 10s) is killed, and a failure is only logged. Each item is sent at most once, even if the command fails or the supervisor stops first. `ak attention` still lists it.
+`kind` is `question`, `blocked`, `stale`, `failed`, `review` (a PR in `pr_url`, or a pushed or local branch in `text`), `silent` (a busy worker with no hooks for a while), `report` (findings, or a dev lane's no-change reason, in `text`), `unread` (a worker that didn't read a steer message) or `dead` (with `event`). Commands run one at a time, off the supervisor's tick. One that runs past `-notify-timeout` (default 10s) is killed, and a failure is only logged. Each item is sent at most once, even if the command fails or the supervisor stops first. `ak attention` still lists it. In away and quiet mode a `silent` item isn't sent at all (see [Catching up, away mode and quiet mode](#catching-up-away-mode-and-quiet-mode)).
 
 ### Herdr Core instead of tmux
 
