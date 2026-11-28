@@ -462,14 +462,13 @@ func TestLoginFailureTmux(t *testing.T) {
 					t.Logf("supervisor log:\n%s", svLog.String())
 				}
 			})
-			for deadline := time.Now().Add(10 * time.Second); !strings.Contains(svLog.String(), "supervising"); {
+			// The names are logged just after "supervising".
+			named := regexp.MustCompile(`workers get .*FAKE_CLAUDE_LOGIN.* from this environment`)
+			for deadline := time.Now().Add(10 * time.Second); !named.MatchString(svLog.String()); {
 				if time.Now().After(deadline) {
-					t.Fatal("supervisor did not start")
+					t.Fatalf("supervisor did not start, or names not logged:\n%s", svLog.String())
 				}
 				time.Sleep(50 * time.Millisecond)
-			}
-			if !regexp.MustCompile(`workers get .*FAKE_CLAUDE_LOGIN.* from this environment`).MatchString(svLog.String()) {
-				t.Fatalf("names not logged:\n%s", svLog.String())
 			}
 			id := strings.Fields(d.run(d.bin, "submit", "-repo", d.repo, "add a file"))[0]
 			start := time.Now()
