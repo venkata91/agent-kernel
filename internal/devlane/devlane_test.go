@@ -310,10 +310,12 @@ func TestCheckLandedLocal(t *testing.T) {
 		t.Fatalf("squashed locally: %+v", l)
 	}
 
-	// Landed on origin by someone else, with the local main behind.
+	// Landed on origin by someone else, with the local main behind. The push
+	// comes from another clone, so only a fetch shows the repo it landed.
 	wto := f.worktree(t, "o")
 	commit(t, wto, "o.txt", "o\n")
-	must(t, wto, "push", "-q", "origin", "HEAD:main")
+	must(t, f.seed, "fetch", "-q", f.repo, "ak/o")
+	must(t, f.seed, "push", "-q", "origin", "FETCH_HEAD:main")
 	if l := check(wto, "ak/o"); !l.Landed || !strings.Contains(l.Reason, "origin/main") {
 		t.Fatalf("landed on origin: %+v", l)
 	}
@@ -465,8 +467,10 @@ func TestParseDelivery(t *testing.T) {
 			t.Errorf("ParseDelivery(%q) = %q, %v", in, got, err)
 		}
 	}
-	if _, err := ParseDelivery("merge"); err == nil || !strings.Contains(err.Error(), "use pr, push or local") {
-		t.Errorf("unknown mode: %v", err)
+	for _, in := range []string{"merge", DeliverNone} {
+		if _, err := ParseDelivery(in); err == nil || !strings.Contains(err.Error(), "use pr, push or local") {
+			t.Errorf("ParseDelivery(%q): %v", in, err)
+		}
 	}
 }
 
@@ -602,5 +606,9 @@ func TestChangesAndConfirmNoChange(t *testing.T) {
 	}
 	if _, err := Changes(filepath.Join(f.tmp, "gone"), "main"); err == nil {
 		t.Fatal("a missing worktree must be an error, not unchanged")
+	}
+	gone := &store.Lane{ID: "g", Worktree: filepath.Join(f.tmp, "gone"), BaseBranch: "main"}
+	if _, err := ConfirmNoChange(gone); err == nil {
+		t.Fatal("a missing worktree must not confirm no change")
 	}
 }
