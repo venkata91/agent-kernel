@@ -43,6 +43,9 @@ Captain:
                             queue a coding task (TASK "-" reads stdin)
   status [-json]            list lanes
   show LANE                 lane detail: runs, questions, audit trail
+  attention [-json]         what needs you now, and a cursor for -wait
+  attention -wait [-since CURSOR] [-timeout D] [-json]
+                            block until something new needs you
   answer LANE TEXT...       answer the lane's open question
   steer LANE TEXT...        send the lane's worker new instructions (TEXT "-"
                             reads stdin); a running worker is told at once
@@ -66,7 +69,9 @@ Environment: AK_HOME (default ~/.agent-kernel),
 AK_CLAUDE (claude, or a launcher that execs it, such as maigent-claude), AK_GH, AK_ALLOW_UNVERIFIED=1,
 AK_SESSION_BACKEND (tmux or hc), AK_HC, AK_HC_SESSION, AK_HC_SOCKET,
 AK_HC_ENV (NAME=VALUE,... added to hc calls only, e.g. a lab core's XDG dirs),
-AK_PASS_ENV (extra variables workers get from the supervisor, e.g. "MAIGENT_*").
+AK_PASS_ENV (extra variables workers get from the supervisor, e.g. "MAIGENT_*"),
+AK_NOTIFY_CMD (a shell command the supervisor runs once per new attention item,
+with the item as JSON on stdin).
 `
 
 func main() {
@@ -85,6 +90,8 @@ func main() {
 		err = status(args)
 	case "show":
 		err = show(args)
+	case "attention":
+		err = attention(args)
 	case supervisor.CmdAnswer, supervisor.CmdPause, supervisor.CmdResume, supervisor.CmdCancel, supervisor.CmdRetry,
 		supervisor.CmdCleanup, supervisor.CmdDiscard, supervisor.CmdRedrive, supervisor.CmdSteer:
 		err = command(cmd, args)
@@ -211,6 +218,9 @@ func supervise(args []string) error {
 	backend := fs.String("session-backend", envOr("AK_SESSION_BACKEND", "tmux"), "where new runs start: tmux or hc")
 	passEnv := fs.String("pass-env", os.Getenv("AK_PASS_ENV"),
 		"more variables (NAME or PREFIX*, comma separated) to pass to workers besides the Claude login set")
+	notifyCmd := fs.String("notify-cmd", os.Getenv("AK_NOTIFY_CMD"),
+		"shell command run once per new attention item, with the item as JSON on stdin")
+	notifyTimeout := fs.Duration("notify-timeout", 10*time.Second, "how long -notify-cmd may run")
 	fs.Parse(args)
 	pass, bad := claude.PassPatterns(*passEnv)
 	if len(bad) > 0 {
@@ -244,7 +254,8 @@ func supervise(args []string) error {
 		}
 	}
 	sv, err := supervisor.Open(supervisor.Config{Home: h, AKBin: self, Backend: *backend, Adapter: ad,
-		Forge: devlane.GH{Bin: *gh}, MaxLive: *maxLive, AllowUnverified: *allow})
+		Forge: devlane.GH{Bin: *gh}, MaxLive: *maxLive, AllowUnverified: *allow,
+		NotifyCmd: *notifyCmd, NotifyTimeout: *notifyTimeout})
 	var held *lock.HeldError
 	if errors.As(err, &held) && held.Owner != nil {
 		return fmt.Errorf("another supervisor holds %s (pid %d on %s)", supervisor.LockPath(h), held.Owner.PID,
@@ -523,6 +534,66 @@ func show(args []string) error {
 		fmt.Printf("  %s  %-8s %-20s %-22s %s\n", time.Unix(a.At, 0).Format("15:04:05"), a.Actor, a.Action, move,
 			clip(a.Detail, 80))
 	}
+	return nil
+}
+
+// attention lists what needs the captain, or with -wait blocks until an item
+// newer than -since appears. Each answer ends with the cursor for the next
+// -wait.
+func attention(args []string) error {
+	fs := flag.NewFlagSet("attention", flag.ExitOnError)
+	wait := fs.Bool("wait", false, "block until something new needs you")
+	since := fs.Int64("since", 0, "with -wait: only items after this cursor (0: whatever is open)")
+	timeout := fs.Duration("timeout", 10*time.Minute, "with -wait: give up after this long")
+	asJSON := fs.Bool("json", false, "print JSON")
+	fs.Parse(args)
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	svc := &captain.Service{S: s, Home: home()}
+	var items []supervisor.AttentionItem
+	var cursor int64
+	if *wait {
+		if captain.Leader(home()) == nil {
+			return errors.New("no supervisor is running, so nothing new will be recorded; start one with `ak supervise`")
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		if items, cursor, err = svc.WaitNew(ctx, *since, *timeout); err != nil {
+			return err
+		}
+	} else {
+		if cursor, err = store.MaxAttention(s.DB); err != nil {
+			return err
+		}
+		if items, _, err = supervisor.Attention(s, now(), supervisor.DefaultBusyStale); err != nil {
+			return err
+		}
+	}
+	if *asJSON {
+		out := struct {
+			Cursor int64             `json:"cursor"`
+			Items  []supervisor.Note `json:"items"`
+		}{cursor, []supervisor.Note{}}
+		for _, it := range items {
+			out.Items = append(out.Items, svc.Note(it))
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(out)
+	}
+	var text string
+	if *wait {
+		text, err = svc.FormatNew(items, *timeout)
+	} else {
+		text, err = svc.Attention()
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s\ncursor %d: `ak attention -wait -since %d` waits for anything newer.\n", text, cursor, cursor)
 	return nil
 }
 

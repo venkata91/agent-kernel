@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -115,6 +116,8 @@ func TestEndToEndHc(t *testing.T) {
 func endToEnd(t *testing.T, extraEnv []string, banner, sessions func(home string) string, cleanup func(home string)) {
 	d := newDemo(t, extraEnv...)
 	bin, home, env, run, repo, origin := d.bin, d.home, d.env, d.run, d.repo, d.origin
+	notes := filepath.Join(d.tmp, "notes")
+	env = append(env, "AK_NOTIFY_CMD=cat >> "+notes)
 
 	var svLog syncBuf
 	var sv *exec.Cmd
@@ -187,6 +190,18 @@ func endToEnd(t *testing.T, extraEnv []string, banner, sessions func(home string
 	if len(v.Questions) != 1 || v.Questions[0].Question != "Which greeting?" {
 		t.Fatalf("questions: %+v", v.Questions)
 	}
+	var att struct {
+		Cursor int64
+		Items  []supervisor.Note
+	}
+	if err := json.Unmarshal([]byte(run(bin, "attention", "-wait", "-timeout", "30s", "-json")), &att); err != nil ||
+		len(att.Items) != 1 || att.Items[0].Kind != "question" || att.Items[0].Lane != id || att.Items[0].Next == "" {
+		t.Fatalf("attention -wait: %+v (%v)", att, err)
+	}
+	since := strconv.FormatInt(att.Cursor, 10)
+	if out := run(bin, "attention", "-wait", "-since", since, "-timeout", "1s"); !strings.Contains(out, "nothing new in 1s") {
+		t.Fatalf("the question came back:\n%s", out)
+	}
 
 	// A restarted supervisor picks the lane up where it was.
 	stopSV()
@@ -197,6 +212,21 @@ func endToEnd(t *testing.T, extraEnv []string, banner, sessions func(home string
 	v = waitFor("done")
 	if v.PRURL != "https://example.invalid/pull/1" {
 		t.Fatalf("PR %q", v.PRURL)
+	}
+	if out := run(bin, "attention", "-wait", "-since", since, "-timeout", "30s"); !strings.Contains(out, id+"  done") ||
+		!strings.Contains(out, v.PRURL) || strings.Contains(out, "Which greeting?") {
+		t.Fatalf("attention -wait after the answer:\n%s", out)
+	}
+	// The notify command ran once per item, the restart notwithstanding.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		b, _ := os.ReadFile(notes)
+		got := string(b)
+		if strings.Count(got, "\n") == 2 && strings.Contains(got, `"kind":"question"`) && strings.Contains(got, `"kind":"review"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("notes:\n%s", got)
+		}
 	}
 	if got := run("git", "-C", origin, "show", "ak/"+id+":GREETING.txt"); got != "hi from lane "+id+"\n" {
 		t.Fatalf("pushed GREETING.txt is %q", got)

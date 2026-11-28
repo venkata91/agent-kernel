@@ -29,7 +29,7 @@ func TestWaitAttention(t *testing.T) {
 	// it once.
 	ask := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "ASK FIRST: add hello.txt"}, "wait_attention"))
 	c.ok("wait_attention", map[string]any{"timeout_seconds": 30}, ask+"  parked/decision", "Which greeting?",
-		"answer_question", "tell the user")
+		"answer_question", "ask the user")
 	c.ok("wait_attention", wait, "nothing new in 1s")
 	c.ok("needs_attention", nil, "Which greeting?") // still open, so still listed
 

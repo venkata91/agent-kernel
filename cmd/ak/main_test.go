@@ -172,6 +172,14 @@ func TestCLI(t *testing.T) {
 		}
 	}
 
+	if out, _, code := ak(t, env, "", "attention"); code != 0 || !strings.Contains(out, "nothing needs you") ||
+		!strings.Contains(out, "cursor 0") {
+		t.Fatalf("attention: code %d\n%s", code, out)
+	}
+	if _, stderr, code := ak(t, env, "", "attention", "-wait"); code != 1 || !strings.Contains(stderr, "no supervisor is running") {
+		t.Fatalf("attention -wait without a supervisor: code %d, stderr %q", code, stderr)
+	}
+
 	// With no supervisor, submit queues the event and says so.
 	out, stderr, code := ak(t, env, "fix the frobnicator\nmore detail", "submit", "-repo", home, "-")
 	if code != 0 || !strings.Contains(stderr, "no supervisor is running") {

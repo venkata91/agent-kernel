@@ -426,7 +426,7 @@ func (c *Service) FormatNew(items []supervisor.AttentionItem, waited time.Durati
 		c.writeItem(&b, it)
 	}
 	if len(items) > 0 {
-		b.WriteString("\nnext: tell the user about each item, act on their answers, then wait again to keep watching.\n")
+		b.WriteString("\nnext: act on each item above (ask the user where it needs them), then wait again to keep watching.\n")
 		return b.String(), nil
 	}
 	_, busy, err := supervisor.Attention(c.S, c.now(), supervisor.DefaultBusyStale)
