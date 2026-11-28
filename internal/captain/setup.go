@@ -43,6 +43,9 @@ type Setup struct {
 	Launched string
 	// LaunchWarn is a launcher problem as "detail|fix" (its AK_LAUNCH_WARN).
 	LaunchWarn string
+	// LaunchBuild is the status file of a build the launcher started in the
+	// background for the next session (its AK_LAUNCH_BUILD).
+	LaunchBuild string
 	// GHAuth checks the GitHub CLI's login; nil skips the check.
 	GHAuth func() error
 	// VerifiedVersions names the verified harness versions in the fix.
@@ -92,7 +95,18 @@ func (s *Setup) run(live, pr bool) []Check {
 	// The supervisor and workers run this binary by its absolute path, so
 	// PATH matters only to an MCP registration that names plain `ak`.
 	onPath, err := exec.LookPath("ak")
+	var built string
+	if s.LaunchBuild != "" {
+		b, _ := os.ReadFile(s.LaunchBuild)
+		built = strings.TrimSpace(string(b))
+	}
 	switch self, _ := filepath.EvalSymlinks(s.Bin); {
+	case built == "ok":
+		info("ak", Pass, s.Bin+" (an older build. A new one is ready, and the next session uses it)", "")
+	case strings.HasPrefix(built, "failed"):
+		info("ak", Warn, fmt.Sprintf("%s: the background build of ak for the next session failed (%s), so sessions keep running this one", s.Bin, built),
+			"read "+filepath.Join(filepath.Dir(s.LaunchBuild), "build.log")+". An old Go (go.mod needs 1.26) or no network are the usual causes. "+
+				"If a newer Go is installed elsewhere, set AK_GO to it in the environment that starts the assistant. Then restart the session to retry")
 	case s.LaunchWarn != "":
 		detail, fix, _ := strings.Cut(s.LaunchWarn, "|")
 		info("ak", Warn, s.Bin+": "+detail, fix)

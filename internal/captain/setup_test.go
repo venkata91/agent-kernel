@@ -304,7 +304,21 @@ func TestPreflight(t *testing.T) {
 	if c := status(s.Run(false), "ak"); c.Status != Warn || c.Detail != os.Args[0]+": the last rebuild failed" || c.Fix != "read the log" {
 		t.Fatalf("%+v", c)
 	}
-	s.LaunchWarn = ""
+	st := filepath.Join(home, "build.status")
+	s.LaunchBuild = st
+	if c := status(s.Run(false), "ak"); c.Status != Warn || c.Fix != "read the log" {
+		t.Fatalf("a build still running keeps the launcher's warning: %+v", c)
+	}
+	os.WriteFile(st, []byte("failed 1\n"), 0o644)
+	if c := status(s.Run(false), "ak"); c.Status != Warn || !strings.Contains(c.Detail, "failed (failed 1)") ||
+		!strings.Contains(c.Fix, filepath.Join(home, "build.log")) {
+		t.Fatalf("%+v", c)
+	}
+	os.WriteFile(st, []byte("ok\n"), 0o644)
+	if c := status(s.Run(false), "ak"); c.Status != Pass || !strings.Contains(c.Detail, "A new one is ready") {
+		t.Fatalf("%+v", c)
+	}
+	s.LaunchWarn, s.LaunchBuild = "", ""
 	s.Launched = "built from /src at abc123"
 	if c := status(s.Run(false), "ak"); c.Status != Pass || c.Detail != os.Args[0]+" (built from /src at abc123)" {
 		t.Fatalf("%+v", c)

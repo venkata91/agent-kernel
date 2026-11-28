@@ -5,8 +5,8 @@
 # and how to fix it; when the build finishes it hands the session over to the
 # real server and tells the client the tool list changed.
 #
-# Lookup order: $AK_BIN, ak on PATH, the build it keeps in $AK_HOME/bin, then
-# a new build. Sources, in order: $AK_SRC, the checkout the plugin sits in,
+# Lookup order: $AK_BIN, the build it keeps in $AK_HOME/bin, ak on PATH
+# (while a build runs for the next session), then a new build. Sources, in order: $AK_SRC, the checkout the plugin sits in,
 # and the marketplace clones Claude Code and Copilot CLI keep.
 # Bash 3.2 (macOS) compatible.
 set -u
@@ -22,6 +22,7 @@ lock=$bindir/build.lock
 log=$bindir/build.log
 statusf=$bindir/build.status
 wait_secs=${AK_LAUNCH_WAIT:-5}
+case $wait_secs in '' | *[!0-9]*) wait_secs=5 ;; esac
 
 say() { printf 'ak-mcp: %s\n' "$*" >&2; }
 
@@ -92,7 +93,7 @@ building() {
 
 # start_build starts a build in the background unless one is running.
 start_build() {
-  mkdir -p "$bindir" || return 1
+  mkdir -p "$bindir" && [ -w "$bindir" ] || return 1
   building && return 0
   mkdir "$lock" 2>/dev/null || return 0
   rm -f "$statusf"
@@ -126,7 +127,7 @@ build_main() {
 # resolve sets ak_bin and launched when a binary is ready, else why. It may
 # start a build and waits up to wait_secs for it.
 resolve() {
-  ak_bin='' launched='' why='' launch_warn=''
+  ak_bin='' launched='' why='' launch_warn='' launch_build=''
   if [ -n "${AK_BIN:-}" ]; then
     if [ -x "$AK_BIN" ] && [ ! -d "$AK_BIN" ]; then
       ak_bin=$AK_BIN launched="AK_BIN"
@@ -135,27 +136,36 @@ resolve() {
     why="AK_BIN is set to $AK_BIN, which is not an executable file. Fix: point AK_BIN at an ak binary, or unset it so the plugin builds one; then restart the session."
     return 1
   fi
-  local p
-  if p=$(command -v ak 2>/dev/null) && [ -n "$p" ]; then
-    ak_bin=$p launched="found on PATH"
-    return 0
-  fi
   find_src
   if [ -x "$managed" ]; then
     ak_bin=$managed launched="built by the plugin"
     [ -n "$src" ] || return 0
     if building; then
       launched="built by the plugin; a new build from $src for the next session is under way (log: $log)"
-    elif [ "$(cat "$stampf" 2>/dev/null)" != "$(stamp "$src")" ] && find_go; then
+    elif [ "$(cat "$stampf" 2>/dev/null)" = "$(stamp "$src")" ]; then
+      launched="built by the plugin from $src"
+    elif ! find_go; then
+      launched="built by the plugin from older source"
+      launch_warn="$src has changed since this ak was built, but there is no go command to rebuild it${AK_GO:+ (AK_GO is $AK_GO)}, so this session runs an older build|install Go 1.26 or newer, or set AK_GO to a go binary, in the environment that starts this assistant, then restart the session"
+    else
       local prev
       prev=$(cat "$statusf" 2>/dev/null)
-      start_build
+      start_build && launch_build=$statusf
       launched="built by the plugin; $src has changed, so a new build for the next session is under way (log: $log)"
       case $prev in failed*)
         launch_warn="the last rebuild from $src failed ($prev), so this session runs an older build of ak, and the retry under way may fail the same way|read $log. An old Go (go.mod needs 1.26) or no network are the usual causes. If a newer Go is installed elsewhere, set AK_GO to it in the environment that starts this assistant. Then restart the session"
       esac
-    else
-      launched="built by the plugin from $src"
+    fi
+    return 0
+  fi
+  # An ak on PATH serves until the plugin has its own build, which matches
+  # the plugin's skills.
+  local p
+  if p=$(command -v ak 2>/dev/null) && [ -n "$p" ]; then
+    ak_bin=$p launched="found on PATH"
+    if [ -n "$src" ] && find_go && start_build; then
+      launch_build=$statusf
+      launched="found on PATH; a build from $src for the next session is under way (log: $log)"
     fi
     return 0
   fi
@@ -172,7 +182,7 @@ resolve() {
     return 1
   fi
   if ! start_build; then
-    why="agent-kernel is not set up: the plugin can't create $bindir to build ak in. Fix: make it writable, or set AK_HOME to a writable directory in the environment that starts this assistant; then restart the session."
+    why="agent-kernel is not set up: the plugin can't create or write to $bindir to build ak in. Fix: make it writable, or set AK_HOME to a writable directory in the environment that starts this assistant; then restart the session."
     return 1
   fi
   local n=$((wait_secs * 5))
@@ -215,7 +225,7 @@ proxy() {
   local pending=$1
   shift
   say "handing over to $ak_bin ($launched)"
-  AK_LAUNCHER=$launched AK_LAUNCH_WARN=$launch_warn "$ak_bin" mcp-captain "$@" < <(
+  AK_LAUNCHER=$launched AK_LAUNCH_WARN=$launch_warn AK_LAUNCH_BUILD=$launch_build "$ak_bin" mcp-captain "$@" < <(
     printf '%s\n' "$init_line" '{"jsonrpc":"2.0","method":"notifications/initialized"}'
     [ -z "$pending" ] || printf '%s\n' "$pending"
     exec cat
@@ -301,7 +311,7 @@ if [ "${1:-}" = --build ]; then
 fi
 
 if resolve; then
-  AK_LAUNCHER=$launched AK_LAUNCH_WARN=$launch_warn exec "$ak_bin" mcp-captain "$@"
+  AK_LAUNCHER=$launched AK_LAUNCH_WARN=$launch_warn AK_LAUNCH_BUILD=$launch_build exec "$ak_bin" mcp-captain "$@"
 fi
 say "$why"
 serve_stub "$@"
