@@ -185,3 +185,48 @@ func TestReadMessages(t *testing.T) {
 		t.Fatalf("stale token: %v", err)
 	}
 }
+
+// A report lane's complete must carry the findings, and a no-change complete
+// must say why; the MCP tool passes no_change through.
+func TestCompleteSummaries(t *testing.T) {
+	s, l, r := setup(t)
+	if _, err := Declare(s, 1, r.Token, Declaration{Kind: Complete, NoChange: true}); err == nil ||
+		!strings.Contains(err.Error(), "why no change is needed") {
+		t.Fatalf("no_change without a reason: %v", err)
+	}
+	ct, st := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	ss, err := NewServer(s, r.Token, "test", func() int64 { return 2 }).Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: Complete,
+		Arguments: map[string]any{"summary": "already fixed upstream", "no_change": true}})
+	if err != nil || res.IsError {
+		t.Fatalf("complete: %v %+v", err, res)
+	}
+	evs, _ := store.ListEvents(s.DB, "", l.ID, 10)
+	var d Declaration
+	if len(evs) != 1 || json.Unmarshal(evs[0].Payload, &d) != nil || !d.NoChange || d.Note != "already fixed upstream" {
+		t.Fatalf("events %+v", evs)
+	}
+
+	rl := &store.Lane{ID: "l2", Pack: "report", State: "running"}
+	if err := store.InsertLane(s.DB, rl); err != nil {
+		t.Fatal(err)
+	}
+	rr := newRun(t, s, rl, 2) // incarnation 2: tokens are unique across lanes
+	if _, err := Declare(s, 3, rr.Token, Declaration{Kind: Complete}); err == nil ||
+		!strings.Contains(err.Error(), "report task") {
+		t.Fatalf("report complete without findings: %v", err)
+	}
+	if _, err := Declare(s, 3, rr.Token, Declaration{Kind: Complete, Note: "the cache is never invalidated"}); err != nil {
+		t.Fatal(err)
+	}
+}

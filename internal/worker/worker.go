@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
@@ -27,8 +28,10 @@ var Kinds = []string{Progress, NeedsDecision, Blocked, Complete, Fail}
 
 type Declaration struct {
 	Kind string `json:"kind"`
-	// Note is the progress note, blocked or fail reason, or complete summary.
+	// Note is the progress note, blocked or fail reason, or complete summary
+	// (a report lane's findings).
 	Note           string   `json:"note,omitempty"`
+	NoChange       bool     `json:"no_change,omitempty"` // complete: the task needs no change, and Note says why
 	WaitMinutes    int      `json:"wait_minutes,omitempty"`
 	Question       string   `json:"question,omitempty"`
 	Options        []string `json:"options,omitempty"`
@@ -81,6 +84,9 @@ func validate(d *Declaration) error {
 			return fmt.Errorf("%s needs a reason", d.Kind)
 		}
 	case Complete:
+		if d.NoChange && d.Note == "" {
+			return errors.New("complete with no_change needs a summary saying why no change is needed")
+		}
 	default:
 		return fmt.Errorf("unknown declaration %q", d.Kind)
 	}
@@ -96,6 +102,15 @@ func Declare(s *store.Store, now int64, token string, d Declaration) (int64, err
 	r, err := CurrentRun(s.DB, token)
 	if err != nil {
 		return 0, err
+	}
+	if d.Kind == Complete && d.Note == "" {
+		l, err := store.GetLane(s.DB, r.LaneID)
+		if err != nil {
+			return 0, err
+		}
+		if l.Pack == lane.KindReport {
+			return 0, errors.New("this is a report task: pass your findings in full as the summary")
+		}
 	}
 	key := fmt.Sprintf("worker:%d:%s", r.ID, d.Kind)
 	if d.Kind == Progress {

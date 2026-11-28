@@ -25,7 +25,8 @@ type ReasonIn struct {
 }
 
 type SummaryIn struct {
-	Summary string `json:"summary" jsonschema:"what you changed, in a few sentences"`
+	Summary  string `json:"summary" jsonschema:"what you changed, in a few sentences; for a report task, your findings in full; with no_change, why no change is needed"`
+	NoChange bool   `json:"no_change,omitempty" jsonschema:"set when the task needs no change (already done, or not a real problem) and you committed nothing"`
 }
 
 type Ack struct {
@@ -74,9 +75,10 @@ func NewServer(s *store.Store, token, version string, clock func() int64) *mcp.S
 		func(_ context.Context, _ *mcp.CallToolRequest, in ReasonIn) (*mcp.CallToolResult, Ack, error) {
 			return declare(Declaration{Kind: Blocked, Note: in.Reason}, endTurn)
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: Complete, Description: "Report that your change is committed on the branch and the worktree is clean."},
+	mcp.AddTool(srv, &mcp.Tool{Name: Complete, Description: "Report that the task is finished: your change is committed on the branch and the worktree is clean. " +
+		"For a report task, pass your findings as the summary. If the task needs no change, commit nothing and set no_change."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in SummaryIn) (*mcp.CallToolResult, Ack, error) {
-			return declare(Declaration{Kind: Complete, Note: in.Summary}, endTurn)
+			return declare(Declaration{Kind: Complete, Note: in.Summary, NoChange: in.NoChange}, endTurn)
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: Fail, Description: "Report that the task cannot be done, and why."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in ReasonIn) (*mcp.CallToolResult, Ack, error) {

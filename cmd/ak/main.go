@@ -665,7 +665,8 @@ func workerCmd(args []string) error {
 	fs.Var(&options, "option", "needs_decision: a choice (repeatable)")
 	rec := fs.String("recommend", "", "needs_decision: your recommendation")
 	reason := fs.String("reason", "", "blocked, fail: why")
-	summary := fs.String("summary", "", "complete: what you changed")
+	summary := fs.String("summary", "", "complete: what you changed; for a report task, your findings")
+	noChange := fs.Bool("no-change", false, "complete: the task needs no change; -summary says why")
 	fs.Parse(args[1:])
 	d := worker.Declaration{Kind: kind}
 	switch kind {
@@ -676,7 +677,7 @@ func workerCmd(args []string) error {
 	case worker.Blocked, worker.Fail:
 		d.Note = *reason
 	case worker.Complete:
-		d.Note = *summary
+		d.Note, d.NoChange = *summary, *noChange
 	}
 	s, err := openStore()
 	if err != nil {
