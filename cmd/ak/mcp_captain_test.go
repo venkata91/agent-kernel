@@ -9,7 +9,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/venkata91/agent-kernel/internal/captain"
 )
@@ -116,7 +115,7 @@ func TestCaptainMCPStdio(t *testing.T) {
 
 	var list struct{ Tools []struct{ Name string } }
 	json.Unmarshal(r.request("tools/list", map[string]any{}), &list)
-	if len(list.Tools) != 15 {
+	if len(list.Tools) != 16 {
 		t.Fatalf("%d tools: %+v", len(list.Tools), list.Tools)
 	}
 	if out, isErr := r.tool("check_setup", nil); isErr || !strings.Contains(out, "ok    worker login") ||
@@ -134,16 +133,12 @@ func TestCaptainMCPStdio(t *testing.T) {
 		t.Fatal("no supervisor after submit_task")
 	}
 
-	deadline := time.Now().Add(60 * time.Second)
-	for {
-		out, _ = r.tool("needs_attention", nil)
-		if strings.Contains(out, "https://example.invalid/pull/1") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no PR in needs_attention:\n%s\nsupervise.log:\n%s", out, d.run("cat", d.home+"/supervise.log"))
-		}
-		time.Sleep(500 * time.Millisecond)
+	// wait_attention blocks until the PR is ready.
+	if out, _ = r.tool("wait_attention", map[string]any{"timeout_seconds": 60}); !strings.Contains(out, "https://example.invalid/pull/1") {
+		t.Fatalf("no PR from wait_attention:\n%s\nsupervise.log:\n%s", out, d.run("cat", d.home+"/supervise.log"))
+	}
+	if out, _ = r.tool("wait_attention", map[string]any{"timeout_seconds": 1}); !strings.Contains(out, "nothing new in 1s") {
+		t.Fatalf("the PR came back:\n%s", out)
 	}
 
 	r2 := startCaptain(t, d)

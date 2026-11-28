@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
@@ -18,6 +19,7 @@ const (
 	AttnFailed   = "failed"
 	AttnReview   = "review"
 	AttnSilent   = "silent"
+	AttnUnread   = "unread" // the doorbell gave up on a captain message
 	AttnDead     = "dead"
 )
 
@@ -64,7 +66,10 @@ func (it AttentionItem) Note() Note {
 			n.Text = v.Questions[0].Question
 		}
 	case AttnReview:
-		n.Text = "ready for review: " + v.PRURL
+		n.Text = "ready for review: " + firstNonEmpty(v.PRURL, devlane.Ready(&v.Lane))
+	case AttnUnread:
+		m := v.Unread[len(v.Unread)-1]
+		n.Text = fmt.Sprintf("the worker has not read message %d: %s", m.Seq, m.Text)
 	case AttnSilent:
 		n.Text = v.Activity
 	case AttnStale:
@@ -75,6 +80,13 @@ func (it AttentionItem) Note() Note {
 		n.Text = v.OutcomeReason
 	}
 	return n
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 // Attention lists what needs the captain now, lanes in submit order then dead
@@ -104,6 +116,9 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 				kind = AttnSilent
 			}
 		}
+		if kind == "" && len(v.Unread) > 0 {
+			kind = AttnUnread
+		}
 		if kind == "" {
 			if s := lane.State(v.State); s == lane.Queued || s == lane.Running || s == lane.Verifying {
 				busy++
@@ -114,6 +129,8 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 		switch {
 		case kind == AttnQuestion && len(v.Questions) > 0:
 			key = fmt.Sprintf("question:%d", v.Questions[0].ID)
+		case kind == AttnUnread:
+			key = fmt.Sprintf("unread:%d", v.Unread[len(v.Unread)-1].ID)
 		case kind == AttnSilent:
 			key = fmt.Sprintf("silent:%d:%d", v.Run.ID, v.Run.LastActivityAt)
 		default:

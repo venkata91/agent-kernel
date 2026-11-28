@@ -2,9 +2,11 @@ package captain
 
 import (
 	"context"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
 
@@ -15,6 +17,7 @@ Delivery is chosen per lane at submit_task: "pr" (default) pushes the branch and
 Workflow:
 - submit_task starts a lane for a local git checkout. It returns at once; the work runs in the background.
 - needs_attention is the one call to make whenever the user asks how things are going, and before ending a turn after submitting work. It lists worker questions, blocked or failed lanes, and PRs ready for review.
+- wait_attention blocks until something new needs the user, then returns it. Call it after submitting work when the user waits for results or says they are stepping away, relay what it returns, and call it again to keep watching.
 - When a worker asks a question, show it to the user and pass their reply to answer_question. Don't answer for the user unless they told you to.
 - steer_lane sends the user's new instructions to a lane's worker while it runs (or to its next run).
 - After the user says the work merged (the PR, or a local branch merged into the base branch), cleanup_lane removes the lane's worktree. discard_lane deletes unmerged work; use it only when the user asks to throw the work away.
@@ -60,6 +63,10 @@ type EventsArg struct {
 
 type NoArgs struct{}
 
+type WaitArg struct {
+	TimeoutSeconds int `json:"timeout_seconds,omitempty" jsonschema:"how long to block when nothing is new (default 600, at most 1800)"`
+}
+
 type SetupArg struct {
 	Live bool `json:"live,omitempty" jsonschema:"also send the worker harness one tiny test prompt (one small model call) to prove the login works"`
 }
@@ -91,6 +98,15 @@ func NewServer(c *Service, version string) *mcp.Server {
 		Description: "What needs the user now: questions from workers, blocked, stale or failed lanes, PRs ready for review, silent workers and dead events, each with what to do next. Call it when the user asks how their tasks are going, and before ending a turn after submitting work."},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ NoArgs) (*mcp.CallToolResult, any, error) {
 			return text(c.Attention())
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "wait_attention", Annotations: readOnly,
+		Description: "Block until something new needs the user (a worker question, a blocked, stale or failed lane, a PR ready for review, a silent worker or a dead event), or until timeout_seconds pass, and return the new items with what to do next. The first call returns whatever is already open; later calls return only items not shown yet. Call it after submitting work when the user waits for results or says they are stepping away."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in WaitArg) (*mcp.CallToolResult, any, error) {
+			secs := in.TimeoutSeconds
+			if secs <= 0 {
+				secs = 600
+			}
+			return text(c.WaitAttention(ctx, time.Duration(min(secs, 1800))*time.Second))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "list_lanes", Annotations: readOnly,
 		Description: "List all lanes (tasks) with state, worker activity, open questions, PR links and the next step for each. Closed lanes are hidden unless all=true."},
@@ -146,5 +162,33 @@ func NewServer(c *Service, version string) *mcp.Server {
 
 // Serve runs the captain MCP server on stdin and stdout.
 func Serve(ctx context.Context, c *Service, version string) error {
-	return NewServer(c, version).Run(ctx, &mcp.StdioTransport{})
+	srv := NewServer(c, version)
+	go pushLogs(ctx, srv, c, 5*time.Second)
+	return srv.Run(ctx, &mcp.StdioTransport{})
+}
+
+// pushLogs sends each attention item recorded from now on to connected
+// clients as a log message. Clients that never set a log level get nothing,
+// so wait_attention stays the dependable path.
+func pushLogs(ctx context.Context, srv *mcp.Server, c *Service, every time.Duration) {
+	cursor, _ := store.MaxAttention(c.S.DB)
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		items, next, err := supervisor.NewAttention(c.S, c.now(), supervisor.DefaultBusyStale, cursor)
+		if err != nil {
+			continue
+		}
+		cursor = next
+		for _, it := range items {
+			for ss := range srv.Sessions() {
+				ss.Log(ctx, &mcp.LoggingMessageParams{Level: "notice", Logger: "agent-kernel", Data: c.Note(it)})
+			}
+		}
+	}
 }

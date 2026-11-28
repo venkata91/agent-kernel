@@ -1,0 +1,101 @@
+package captain
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+func TestWaitAttention(t *testing.T) {
+	home, repo, s := kernel(t)
+	svc := &Service{S: s, Home: home, Wait: 10 * time.Second, Poll: 20 * time.Millisecond}
+	c := connect(t, svc)
+	wait := map[string]any{"timeout_seconds": 1}
+
+	start := time.Now()
+	c.ok("wait_attention", wait, "nothing new in 1s", "no lane is working")
+	if d := time.Since(start); d < time.Second || d > 5*time.Second {
+		t.Fatalf("an empty wait took %s", d)
+	}
+
+	// The wait blocks until the worker's question is recorded, then returns
+	// it once.
+	ask := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "ASK FIRST: add hello.txt"}, "wait_attention"))
+	c.ok("wait_attention", map[string]any{"timeout_seconds": 30}, ask+"  parked/decision", "Which greeting?",
+		"answer_question", "tell the user")
+	c.ok("wait_attention", wait, "nothing new in 1s")
+	c.ok("needs_attention", nil, "Which greeting?") // still open, so still listed
+
+	c.ok("answer_question", map[string]any{"lane": ask, "answer": "hi"}, "answered")
+	out := c.ok("wait_attention", map[string]any{"timeout_seconds": 30}, ask+"  done", "https://example.invalid/pull/1")
+	if strings.Contains(out, "Which greeting?") {
+		t.Fatalf("the answered question came back:\n%s", out)
+	}
+
+	// Another client's first call sees what is still open.
+	other := connect(t, &Service{S: s, Home: home, Poll: 20 * time.Millisecond})
+	other.ok("wait_attention", wait, "https://example.invalid/pull/1")
+
+	// A cancelled call returns at once.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := svc.WaitNew(ctx, 1<<40, time.Minute); err == nil {
+		t.Fatal("a cancelled wait did not fail")
+	}
+}
+
+func TestWaitAttentionNoSupervisor(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(filepath.Join(home, "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	connect(t, &Service{S: s, Home: home}).ok("wait_attention", nil, "supervisor: NOT running", "don't wait on it")
+}
+
+func TestPushLogs(t *testing.T) {
+	home, repo, s := kernel(t)
+	svc := &Service{S: s, Home: home, Wait: 10 * time.Second}
+	srv := NewServer(svc, "test")
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go pushLogs(ctx, srv, svc, 20*time.Millisecond)
+
+	got := make(chan *mcp.LoggingMessageParams, 4)
+	ct, st := mcp.NewInMemoryTransports()
+	ss, err := srv.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t"}, &mcp.ClientOptions{
+		LoggingMessageHandler: func(_ context.Context, r *mcp.LoggingMessageRequest) { got <- r.Params },
+	}).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	if err := cs.SetLoggingLevel(ctx, &mcp.SetLoggingLevelParams{Level: "info"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Submit(repo, "ASK FIRST: add hello.txt", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case m := <-got:
+		b, _ := json.Marshal(m.Data)
+		if !strings.Contains(string(b), `"kind":"question"`) || !strings.Contains(string(b), "Which greeting?") {
+			t.Fatalf("log message %s", b)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("no log message for the question")
+	}
+}

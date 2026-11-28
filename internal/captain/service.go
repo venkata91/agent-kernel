@@ -1,10 +1,12 @@
 package captain
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
@@ -61,6 +63,11 @@ type Service struct {
 	// Setup runs check_setup and the login check before a submit; nil skips
 	// both.
 	Setup *Setup
+	// Poll is how often a wait for attention checks the store; default 1s.
+	Poll time.Duration
+
+	mu     sync.Mutex
+	cursor int64 // the newest attention item wait_attention has returned
 }
 
 func (c *Service) now() int64 {
@@ -143,7 +150,7 @@ func (c *Service) Submit(repo, task, title, base, delivery string) (string, erro
 	out := note + "\n" + res
 	if l, err := store.GetLane(c.S.DB, id); err == nil {
 		out += fmt.Sprintf("\nlane %s: %s onto %s, branch %s, delivery %s.\nnext: a worker picks it up in the background and %s "+
-			"Call needs_attention to see questions from the worker, or show_lane to follow it.",
+			"Call wait_attention to hear when the worker asks a question or the work is ready, or show_lane to follow it.",
 			l.ID, l.Repo, l.BaseBranch, l.Branch, l.Delivery, onFinish[l.Delivery])
 	}
 	return out, nil
@@ -339,43 +346,122 @@ func (c *Service) guidance(v supervisor.LaneView) string {
 }
 
 // Attention lists what needs the captain: open questions, parked and failed
-// lanes, PRs to review, silent workers, unread messages and dead events.
-func (c *Service) Attention() (string, error) {
-	note := c.supervisorNote()
-	views, err := supervisor.Status(c.S, c.now(), supervisor.DefaultBusyStale)
+// lanes, work ready for review, silent workers, unread messages and dead
+// events.
+func (c *Service) Attention() (string, error) { return c.attention(c.supervisorNote()) }
+
+func (c *Service) attention(note string) (string, error) {
+	items, busy, err := supervisor.Attention(c.S, c.now(), supervisor.DefaultBusyStale)
 	if err != nil {
 		return "", err
 	}
 	var b strings.Builder
 	b.WriteString(note + "\n")
-	busy, shown := 0, 0
-	for _, v := range views {
-		switch {
-		case lane.State(v.State) == lane.Parked, lane.State(v.State) == lane.Failed,
-			lane.State(v.State) == lane.Done && v.WorktreeState == "present",
-			strings.HasPrefix(v.Activity, "busy-stale"), len(v.Unread) > 0:
-			c.writeLane(&b, v)
-			shown++
-		case lane.State(v.State) == lane.Queued, lane.State(v.State) == lane.Running, lane.State(v.State) == lane.Verifying:
-			busy++
-		}
+	for _, it := range items {
+		c.writeItem(&b, it)
 	}
-	dead, err := store.ListEvents(c.S.DB, "dead", "", 20)
-	if err != nil {
-		return "", err
-	}
-	for _, e := range dead {
-		shown++
-		fmt.Fprintf(&b, "\nevent %d %s (lane %s) failed for good: %s\n  next: fix the cause, then redrive_event %d.\n",
-			e.ID, e.Type, firstOf(e.LaneID, "-"), e.LastError, e.ID)
-	}
-	if shown == 0 {
+	if len(items) == 0 {
 		b.WriteString("nothing needs you right now.\n")
 	}
 	if busy > 0 {
 		fmt.Fprintf(&b, "\n%d lane(s) queued, running or delivering; they need nothing from you yet.\n", busy)
 	}
 	return b.String(), nil
+}
+
+func (c *Service) writeItem(b *strings.Builder, it supervisor.AttentionItem) {
+	if e := it.Event; e != nil {
+		fmt.Fprintf(b, "\nevent %d %s (lane %s) failed for good: %s\n  next: %s\n",
+			e.ID, e.Type, firstOf(e.LaneID, "-"), e.LastError, c.next(it))
+		return
+	}
+	c.writeLane(b, *it.Lane)
+}
+
+func (c *Service) next(it supervisor.AttentionItem) string {
+	if it.Event != nil {
+		return fmt.Sprintf("fix the cause, then redrive_event %d.", it.Event.ID)
+	}
+	return c.guidance(*it.Lane)
+}
+
+// Note is an item as JSON readers see it, with its next step.
+func (c *Service) Note(it supervisor.AttentionItem) supervisor.Note {
+	n := it.Note()
+	n.Next = c.next(it)
+	return n
+}
+
+// WaitNew waits until an attention item recorded after cursor is open, ctx
+// ends or timeout passes. It returns the items, oldest first, and the cursor
+// to pass next time. Cursor 0 returns whatever is open now.
+func (c *Service) WaitNew(ctx context.Context, cursor int64, timeout time.Duration) ([]supervisor.AttentionItem, int64, error) {
+	poll := c.Poll
+	if poll == 0 {
+		poll = time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		items, next, err := supervisor.NewAttention(c.S, c.now(), supervisor.DefaultBusyStale, cursor)
+		if err != nil || len(items) > 0 {
+			return items, next, err
+		}
+		cursor = next
+		wait := min(poll, time.Until(deadline))
+		if wait <= 0 {
+			return nil, cursor, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, cursor, ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
+
+// FormatNew describes what a wait returned and what to do next.
+func (c *Service) FormatNew(items []supervisor.AttentionItem, waited time.Duration) (string, error) {
+	var b strings.Builder
+	for _, it := range items {
+		c.writeItem(&b, it)
+	}
+	if len(items) > 0 {
+		b.WriteString("\nnext: tell the user about each item, act on their answers, then wait again to keep watching.\n")
+		return b.String(), nil
+	}
+	_, busy, err := supervisor.Attention(c.S, c.now(), supervisor.DefaultBusyStale)
+	if err != nil {
+		return "", err
+	}
+	fmt.Fprintf(&b, "nothing new in %s.\n", waited)
+	if busy > 0 {
+		fmt.Fprintf(&b, "next: %d lane(s) still queued, running or delivering; wait again to keep watching.\n", busy)
+	} else {
+		b.WriteString("next: no lane is working, so nothing new will come until a task is submitted or resumed.\n")
+	}
+	return b.String(), nil
+}
+
+// WaitAttention is wait_attention: it returns items this server has not
+// shown its client yet, blocking up to timeout for one.
+func (c *Service) WaitAttention(ctx context.Context, timeout time.Duration) (string, error) {
+	note := c.supervisorNote()
+	if Leader(c.Home) == nil {
+		out, err := c.attention(note)
+		return out + "\nnext: no supervisor is running, so nothing new will be recorded; don't wait on it.\n", err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	items, next, err := c.WaitNew(ctx, c.cursor, timeout)
+	if err != nil {
+		return "", err
+	}
+	c.cursor = next
+	out, err := c.FormatNew(items, timeout)
+	if strings.HasPrefix(note, "supervisor: started") {
+		out = note + "\n" + out
+	}
+	return out, err
 }
 
 func firstOf(a, b string) string {
