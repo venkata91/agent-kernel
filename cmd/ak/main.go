@@ -583,7 +583,7 @@ func show(args []string) error {
 func attention(args []string) error {
 	fs := flag.NewFlagSet("attention", flag.ExitOnError)
 	wait := fs.Bool("wait", false, "block until something new needs you")
-	since := fs.Int64("since", 0, "with -wait: only items after this cursor (0: whatever is open)")
+	since := fs.Int64("since", 0, "with -wait: only items after this cursor (0: every open item the supervisor recorded; a paused lane is never one)")
 	timeout := fs.Duration("timeout", 10*time.Minute, "with -wait: give up after this long")
 	asJSON := fs.Bool("json", false, "print JSON")
 	fs.Parse(args)
