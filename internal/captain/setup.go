@@ -133,11 +133,12 @@ func (s *Setup) Run(live bool) []Check {
 		add(s.Harness.Name(), Fail, err.Error(), "install it, or point AK_CLAUDE at it")
 	case !s.Harness.Verified(v) && s.AllowUnverified:
 		harnessOK = true
-		add(s.Harness.Name(), Warn, v+" is outside the verified range; AK_ALLOW_UNVERIFIED=1 runs it anyway", "")
+		add(s.Harness.Name(), Warn, v+" is outside the verified range; AK_ALLOW_UNVERIFIED=1 lets workers run it", "")
 	case !s.Harness.Verified(v):
 		harnessOK = true
-		add(s.Harness.Name(), Fail, v+" is outside the verified range; launches are refused",
-			"set AK_ALLOW_UNVERIFIED=1 for the supervisor to run it anyway")
+		add(s.Harness.Name(), Fail, v+" is outside the verified range, so workers are refused at launch",
+			"install a verified version (`ak version` lists them), or set AK_ALLOW_UNVERIFIED=1 where the supervisor starts "+
+				"(for the plugin, the shell that starts the front end) to run this one anyway")
 	default:
 		harnessOK = true
 		if s.HarnessBin != "" {

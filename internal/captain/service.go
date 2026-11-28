@@ -93,6 +93,18 @@ func (c *Service) supervisorNote() string {
 	return "supervisor: NOT running. Commands stay queued until `ak supervise` runs."
 }
 
+// ensureNote is supervisorNote for tools other than submit_task: it doesn't
+// start a supervisor that setup checks say would fail every lane.
+func (c *Service) ensureNote() string {
+	if c.Ensure != nil && Leader(c.Home) == nil {
+		if refuse, _ := c.checks(false, false); len(refuse) > 0 {
+			return "supervisor: NOT running, and not started, since its workers would fail:\n- " + strings.Join(refuse, "\n- ") +
+				"\nCommands stay queued until a supervisor starts. Fix these (check_setup confirms), and the next call starts one."
+		}
+	}
+	return c.supervisorNote()
+}
+
 func (c *Service) wait() time.Duration {
 	if c.Wait == 0 {
 		return 60 * time.Second
@@ -183,7 +195,23 @@ func (c *Service) preflight(pr bool) (string, error) {
 	if !running && c.Ensure == nil {
 		return "", nil // whoever starts the supervisor decides its environment
 	}
-	var refuse, warn []string
+	refuse, warn := c.checks(pr, running)
+	if len(refuse) > 0 {
+		return "", fmt.Errorf("not submitted, nothing was queued:\n- %s\nFix these, then call check_setup to confirm and submit again.", strings.Join(refuse, "\n- "))
+	}
+	var b strings.Builder
+	for _, w := range warn {
+		b.WriteString("\nWARNING: " + w)
+	}
+	return b.String(), nil
+}
+
+// checks sorts failing setup checks into those that refuse a supervisor start
+// and warnings. With one running, nothing refuses.
+func (c *Service) checks(pr, running bool) (refuse, warn []string) {
+	if c.Setup == nil {
+		return nil, nil
+	}
 	for _, ck := range c.Setup.Run(false) {
 		if ck.Scope == ScopeInfo || ck.Scope == ScopePR && !pr || ck.Status == Pass {
 			continue
@@ -202,14 +230,7 @@ func (c *Service) preflight(pr bool) (string, error) {
 			warn = append(warn, fmt.Sprintf("%s: %s. fix: %s", ck.Name, ck.Detail, ck.Fix))
 		}
 	}
-	if len(refuse) > 0 {
-		return "", fmt.Errorf("not submitted, nothing was queued:\n- %s\nFix these, then call check_setup to confirm and submit again.", strings.Join(refuse, "\n- "))
-	}
-	var b strings.Builder
-	for _, w := range warn {
-		b.WriteString("\nWARNING: " + w)
-	}
-	return b.String(), nil
+	return refuse, warn
 }
 
 // CheckSetup reports whether this machine can run lanes.
@@ -232,7 +253,7 @@ func (c *Service) Command(kind, laneID string, cmd supervisor.Command) (string, 
 			return "", fmt.Errorf("no lane %q; list_lanes shows the lane ids", laneID)
 		}
 	}
-	note := c.supervisorNote()
+	note := c.ensureNote()
 	ev, err := supervisor.Send(c.S, c.now(), kind, laneID, cmd)
 	if err != nil {
 		return "", err
@@ -292,7 +313,7 @@ func stateOf(l *store.Lane) string {
 
 // Lanes lists lanes, active ones first, with what each needs.
 func (c *Service) Lanes(all bool) (string, error) {
-	note := c.supervisorNote()
+	note := c.ensureNote()
 	views, err := supervisor.Status(c.S, c.now(), supervisor.DefaultBusyStale)
 	if err != nil {
 		return "", err
@@ -447,7 +468,7 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 // Attention lists what needs the captain: open questions, parked and failed
 // lanes, work ready for review, silent workers, unread messages and dead
 // events.
-func (c *Service) Attention() (string, error) { return c.attention(c.supervisorNote()) }
+func (c *Service) Attention() (string, error) { return c.attention(c.ensureNote()) }
 
 func (c *Service) attention(note string) (string, error) {
 	items, busy, err := supervisor.Attention(c.S, c.now(), supervisor.DefaultBusyStale)
@@ -568,7 +589,7 @@ func (c *Service) FormatNew(items []supervisor.AttentionItem, waited time.Durati
 // WaitAttention is wait_attention: it returns items this server has not
 // shown its client yet, blocking up to timeout for one.
 func (c *Service) WaitAttention(ctx context.Context, timeout time.Duration) (string, error) {
-	note := c.supervisorNote()
+	note := c.ensureNote()
 	if Leader(c.Home) == nil {
 		out, err := c.attention(note)
 		return out + "\nnext: no supervisor is running, so nothing new will be recorded; don't wait on it.\n", err

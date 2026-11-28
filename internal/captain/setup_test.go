@@ -87,6 +87,7 @@ func TestSetupChecks(t *testing.T) {
 		!Healthy(cs) {
 		t.Fatalf("%s", FormatChecks(cs))
 	}
+	s.AllowUnverified = false
 	h.ver, h.calls = "", 0
 	if cs := s.Run(true); status(cs, "claude-code").Status != Fail || status(cs, "worker login").Name != "" || h.calls != 0 {
 		t.Fatalf("login checked without a harness: %s", FormatChecks(cs))
@@ -295,5 +296,25 @@ func TestPreflight(t *testing.T) {
 	c.Ensure = nil
 	if warn, err := c.preflight(true); warn != "" || err != nil {
 		t.Fatalf("with no autostart the checks are the supervisor's business: %q %v", warn, err)
+	}
+}
+
+// Tools other than submit_task don't start a supervisor whose workers would
+// fail, and say why.
+func TestNoAutostartOnFailingSetup(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(filepath.Join(home, "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	setup := &Setup{Home: home, Bin: os.Args[0], Harness: &harness{ver: "9.9.9", login: loggedIn}}
+	c := connect(t, &Service{S: s, Home: home, Setup: setup,
+		Ensure: func() (int, error) { t.Fatal("started a supervisor"); return 0, nil }})
+	c.ok("needs_attention", nil, "supervisor: NOT running, and not started", "- claude-code: 9.9.9 is outside the verified range",
+		"AK_ALLOW_UNVERIFIED=1")
+	c.ok("list_lanes", nil, "not started")
+	if out, isErr := c.call("submit_task", map[string]any{"repo": home, "task": "x"}); !isErr || !strings.Contains(out, "not submitted") {
+		t.Fatalf("%v %s", isErr, out)
 	}
 }
