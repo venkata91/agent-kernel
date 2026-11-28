@@ -50,6 +50,15 @@ Captain:
   attention [-json]         what needs you now, and a cursor for -wait
   attention -wait [-since CURSOR] [-timeout D] [-json]
                             block until something new needs you
+  catchup [-since T] [-keep-mark] [-json]
+                            what landed, stopped and runs since your last
+                            catch-up, and every open question; moves your mark
+                            to now (-since: 3h, 2d, 09:00, 2026-11-28 09:00)
+  mode [present|away|quiet] [-note TEXT]
+                            show or set your presence: away keeps questions
+                            parked for you and sends only what needs you;
+                            quiet sends only questions, failures and finished
+                            work; leaving away prints the catch-up
   answer LANE TEXT...       answer the lane's open question
   steer LANE TEXT...        send the lane's worker new instructions (TEXT "-"
                             reads stdin); a running worker is told at once
@@ -94,7 +103,7 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	flush := func() {}
 	switch cmd {
-	case "status", "show", "attention", "events":
+	case "status", "show", "attention", "events", "catchup", "mode":
 		flush = cleanStdout()
 	}
 	var err error
@@ -109,6 +118,10 @@ func main() {
 		err = show(args)
 	case "attention":
 		err = attention(args)
+	case "catchup":
+		err = catchup(args)
+	case "mode":
+		err = mode(args)
 	case supervisor.CmdAnswer, supervisor.CmdPause, supervisor.CmdResume, supervisor.CmdCancel, supervisor.CmdRetry,
 		supervisor.CmdCleanup, supervisor.CmdDiscard, supervisor.CmdRedrive, supervisor.CmdSteer:
 		err = command(cmd, args)
@@ -657,6 +670,74 @@ func attention(args []string) error {
 		return nil
 	}
 	fmt.Printf("\ncursor %d: `ak attention -wait -since %d` waits for anything newer.\n", cursor, cursor)
+	return nil
+}
+
+func catchup(args []string) error {
+	fs := flag.NewFlagSet("catchup", flag.ExitOnError)
+	since := fs.String("since", "", "start here instead of your last catch-up: 3h, 2d, 09:00, 2026-11-28, 2026-11-28 09:00 or RFC 3339")
+	keep := fs.Bool("keep-mark", false, "don't move your last-seen mark to now")
+	asJSON := fs.Bool("json", false, "print JSON")
+	fs.Parse(args)
+	if fs.NArg() > 0 {
+		return errors.New("usage: ak catchup [-since T] [-keep-mark] [-json]")
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	svc := &captain.Service{S: s, Home: home()}
+	if !*asJSON {
+		text, err := svc.CatchUpText(*since, *keep)
+		if err != nil {
+			return err
+		}
+		fmt.Print(captain.ForCLI(text))
+		return nil
+	}
+	b, err := svc.CatchUp(*since, *keep)
+	if err != nil {
+		return err
+	}
+	for _, items := range [][]captain.BriefItem{b.Landed, b.Stopped, b.Questions, b.Open, b.Running, b.Answered} {
+		for i := range items {
+			items[i].Next = captain.ForCLI(items[i].Next)
+		}
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(b)
+}
+
+func mode(args []string) error {
+	fs := flag.NewFlagSet("mode", flag.ExitOnError)
+	note := fs.String("note", "", "with away: your own words on how to answer specific questions while away")
+	// The mode may come before or after -note.
+	var m string
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		m, args = args[0], args[1:]
+	}
+	fs.Parse(args)
+	if m == "" && fs.NArg() > 0 {
+		m = fs.Arg(0)
+		args = fs.Args()[1:]
+	} else {
+		args = fs.Args()
+	}
+	if len(args) > 0 || (m == "" && *note != "") {
+		return errors.New("usage: ak mode [present|away|quiet] [-note TEXT]")
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	text, err := (&captain.Service{S: s, Home: home()}).SetMode(m, *note)
+	if err != nil {
+		return err
+	}
+	fmt.Print(captain.ForCLI(text))
 	return nil
 }
 

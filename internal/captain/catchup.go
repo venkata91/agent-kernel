@@ -1,0 +1,607 @@
+package captain
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/lane"
+	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/supervisor"
+)
+
+// DefaultLookback is how far back a user's first catch-up looks.
+const DefaultLookback = 24 * 60 * 60
+
+// CurrentUser names the user whose last-seen mark a catch-up reads and moves.
+func CurrentUser() string {
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		return u.Username
+	}
+	if u := os.Getenv("USER"); u != "" {
+		return u
+	}
+	return "default"
+}
+
+func (c *Service) user() string {
+	if c.User != "" {
+		return c.User
+	}
+	return CurrentUser()
+}
+
+// ParseSince reads a catch-up start: a duration back from now ("90m", "3h",
+// "2d"), a date ("2026-11-28"), a local date and time ("2026-11-28 09:00"),
+// a local time today ("09:00"), or RFC 3339.
+func ParseSince(s string, now int64) (int64, error) {
+	s = strings.TrimSpace(s)
+	t := time.Unix(now, 0)
+	if d, ok := strings.CutSuffix(s, "d"); ok {
+		if n, err := strconv.Atoi(d); err == nil && n >= 0 {
+			return now - int64(n)*24*60*60, nil
+		}
+	}
+	if d, err := time.ParseDuration(s); err == nil && d >= 0 {
+		return now - int64(d/time.Second), nil
+	}
+	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04", "2006-01-02T15:04", "2006-01-02"} {
+		if at, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+			return at.Unix(), nil
+		}
+	}
+	if hm, err := time.ParseInLocation("15:04", s, time.Local); err == nil {
+		at := time.Date(t.Year(), t.Month(), t.Day(), hm.Hour(), hm.Minute(), 0, 0, time.Local)
+		if at.Unix() > now {
+			at = at.AddDate(0, 0, -1)
+		}
+		return at.Unix(), nil
+	}
+	return 0, fmt.Errorf("can't read since %q: give a duration such as 3h or 2d, a time such as 09:00, "+
+		"a date and time such as 2026-11-28 09:00, or RFC 3339", s)
+}
+
+// BriefItem is one line of a catch-up.
+type BriefItem struct {
+	Lane           string   `json:"lane,omitempty"`
+	Title          string   `json:"title,omitempty"`
+	Repo           string   `json:"repo,omitempty"`
+	State          string   `json:"state,omitempty"`
+	Kind           string   `json:"kind,omitempty"` // an open item's attention kind
+	Text           string   `json:"text"`
+	PRURL          string   `json:"pr_url,omitempty"`
+	Options        []string `json:"options,omitempty"`
+	Recommendation string   `json:"recommendation,omitempty"`
+	Event          int64    `json:"event,omitempty"`
+	At             int64    `json:"at,omitempty"` // when it happened; for a running lane, when its first run started
+	Next           string   `json:"next,omitempty"`
+}
+
+// Brief is a catch-up: what happened since a mark, what needs the user and
+// what is running.
+type Brief struct {
+	User         string      `json:"user"`
+	Now          int64       `json:"now"`
+	Since        int64       `json:"since"`
+	SinceReason  string      `json:"since_reason"`
+	Mode         string      `json:"mode"`
+	ModeSince    int64       `json:"mode_since,omitempty"`
+	Instructions string      `json:"away_instructions,omitempty"`
+	Landed       []BriefItem `json:"landed"`    // done since, or cleaned up since
+	Stopped      []BriefItem `json:"stopped"`   // failed, cancelled, blocked, stale, paused or discarded since
+	Questions    []BriefItem `json:"questions"` // every open worker question
+	Open         []BriefItem `json:"open"`      // anything else that needs the user now
+	Running      []BriefItem `json:"running"`   // queued, running or verifying now
+	Answered     []BriefItem `json:"answered"`  // questions answered since
+}
+
+// Empty reports whether nothing happened, needs the user or runs.
+func (b *Brief) Empty() bool {
+	return len(b.Landed)+len(b.Stopped)+len(b.Questions)+len(b.Open)+len(b.Running)+len(b.Answered) == 0
+}
+
+// CatchUp builds the catch-up. since is empty for the user's last-seen mark
+// (or the time away mode started), else as ParseSince reads it. Unless keep,
+// it moves the user's mark to now.
+func (c *Service) CatchUp(since string, keep bool) (*Brief, error) {
+	now := c.now()
+	// Read the mark first: a move recorded while the brief is built shows
+	// again next time rather than never.
+	mark, err := store.MaxAudit(c.S.DB)
+	if err != nil {
+		return nil, err
+	}
+	p, err := store.GetPresence(c.S.DB)
+	if err != nil {
+		return nil, err
+	}
+	b := &Brief{User: c.user(), Now: now, Mode: p.Mode, ModeSince: p.Since}
+	if p.Mode == store.Away {
+		b.Instructions = p.Instructions
+	}
+	var after int64
+	switch seen, err := store.GetSeen(c.S.DB, b.User); {
+	case err != nil:
+		return nil, err
+	case since != "":
+		if b.Since, err = ParseSince(since, now); err != nil {
+			return nil, err
+		}
+		b.SinceReason = "the time asked for"
+		if after, err = store.AuditBefore(c.S.DB, b.Since); err != nil {
+			return nil, err
+		}
+	case p.Mode == store.Away:
+		b.Since, after, b.SinceReason = p.Since, p.AuditMark, "when you went away"
+	case seen.At > 0:
+		b.Since, after, b.SinceReason = seen.At, seen.AuditMark, "your last catch-up"
+	default:
+		b.Since, b.SinceReason = now-DefaultLookback, "no earlier catch-up, so the last 24 hours"
+		if after, err = store.AuditBefore(c.S.DB, b.Since); err != nil {
+			return nil, err
+		}
+	}
+	if err := c.fill(b, after); err != nil {
+		return nil, err
+	}
+	if !keep {
+		if err := store.MarkSeen(c.S.DB, b.User, now, mark); err != nil {
+			return nil, err
+		}
+	}
+	return b, nil
+}
+
+func (c *Service) fill(b *Brief, after int64) error {
+	views, err := supervisor.Status(c.S, b.Now, supervisor.DefaultBusyStale)
+	if err != nil {
+		return err
+	}
+	byID := map[string]*supervisor.LaneView{}
+	for i := range views {
+		byID[views[i].ID] = &views[i]
+	}
+	moves, err := store.MovesSince(c.S.DB, after)
+	if err != nil {
+		return err
+	}
+	listed := map[string]bool{} // lanes in Landed or Stopped
+	for _, m := range moves {
+		v := byID[m.LaneID]
+		if v == nil {
+			continue
+		}
+		it := c.briefLane(v)
+		it.At = m.At
+		switch lane.State(v.State) {
+		case lane.Done:
+			it.Text = landedText(v)
+			b.Landed = append(b.Landed, it)
+		case lane.Closed:
+			if m.Action == string(lane.Discard) {
+				it.Text = "discarded: the worktree and local branch were deleted"
+				b.Stopped = append(b.Stopped, it)
+			} else {
+				it.Text = "cleaned up: the worktree and local branch were removed"
+				if v.PRURL != "" {
+					it.Text += "; PR " + v.PRURL
+				}
+				b.Landed = append(b.Landed, it)
+			}
+		case lane.Failed:
+			it.Text = "failed: " + v.OutcomeReason
+			b.Stopped = append(b.Stopped, it)
+		case lane.Cancelled:
+			it.Text = "cancelled"
+			b.Stopped = append(b.Stopped, it)
+		case lane.Parked:
+			if v.ParkedReason == lane.ReasonDecision {
+				continue // under Questions
+			}
+			it.Text = parkedText(v)
+			b.Stopped = append(b.Stopped, it)
+		default:
+			continue // under Running
+		}
+		listed[v.ID] = true
+	}
+
+	items, _, err := supervisor.Attention(c.S, b.Now, supervisor.DefaultBusyStale)
+	if err != nil {
+		return err
+	}
+	for _, it := range items {
+		if it.Event != nil {
+			bi := BriefItem{Kind: it.Kind, Event: it.Event.ID, Text: supervisor.DeadText(it.Event), At: it.Event.DoneAt,
+				Next: c.next(it)}
+			if v := it.Lane; v != nil {
+				bi.Lane, bi.Title, bi.Repo, bi.State = v.ID, v.Title, v.Repo, stateOf(&v.Lane)
+			}
+			b.Open = append(b.Open, bi)
+			continue
+		}
+		v := it.Lane
+		switch it.Kind {
+		case supervisor.AttnQuestion:
+			bi := c.briefLane(v)
+			bi.Kind = it.Kind
+			if len(v.Questions) > 0 {
+				q := v.Questions[0]
+				bi.Text, bi.Options, bi.Recommendation, bi.At = q.Question, q.Options, q.Recommendation, q.CreatedAt
+			}
+			b.Questions = append(b.Questions, bi)
+			continue
+		case supervisor.AttnReview, supervisor.AttnReport, supervisor.AttnFailed, supervisor.AttnBlocked,
+			supervisor.AttnStale, supervisor.AttnPaused:
+			if listed[v.ID] {
+				continue // already said, with its next step
+			}
+		}
+		bi := c.briefLane(v)
+		bi.Kind, bi.Text = it.Kind, it.Note().Text
+		switch it.Kind {
+		case supervisor.AttnReview, supervisor.AttnReport:
+			bi.Text = landedText(v)
+		case supervisor.AttnBlocked, supervisor.AttnStale, supervisor.AttnPaused:
+			bi.Text = parkedText(v)
+		case supervisor.AttnFailed:
+			bi.Text = "failed: " + v.OutcomeReason
+		}
+		b.Open = append(b.Open, bi)
+	}
+
+	for i := range views {
+		v := &views[i]
+		switch lane.State(v.State) {
+		case lane.Queued, lane.Running, lane.Verifying:
+		default:
+			continue
+		}
+		bi := c.briefLane(v)
+		bi.Next = "" // routine; Open has a running lane that needs the user
+		runs, err := store.LaneRuns(c.S.DB, v.ID)
+		if err != nil {
+			return err
+		}
+		if len(runs) > 0 {
+			bi.At = runs[0].StartedAt
+		}
+		bi.Text = runningText(v, runs, b.Now)
+		b.Running = append(b.Running, bi)
+	}
+
+	answered, err := store.AnsweredSince(c.S.DB, b.Since)
+	if err != nil {
+		return err
+	}
+	for _, d := range answered {
+		bi := BriefItem{Lane: d.LaneID, Text: d.Question + " -> " + d.Answer, At: d.AnsweredAt}
+		if v := byID[d.LaneID]; v != nil {
+			bi.Title, bi.Repo, bi.State = v.Title, v.Repo, stateOf(&v.Lane)
+		}
+		b.Answered = append(b.Answered, bi)
+	}
+	return nil
+}
+
+func (c *Service) briefLane(v *supervisor.LaneView) BriefItem {
+	return BriefItem{Lane: v.ID, Title: v.Title, Repo: v.Repo, State: stateOf(&v.Lane), PRURL: v.PRURL, Next: c.guidance(*v)}
+}
+
+func landedText(v *supervisor.LaneView) string {
+	switch {
+	case v.Report != "":
+		return supervisor.ReportHeading(&v.Lane) + ": " + clip(v.Report, 300)
+	case v.PRURL != "":
+		return "PR ready for review: " + v.PRURL
+	case v.WorktreeState != "present":
+		return "done; its worktree is gone"
+	case v.Delivery == devlane.DeliverPush:
+		return "pushed, no PR: " + devlane.Ready(&v.Lane)
+	case v.Delivery == devlane.DeliverLocal:
+		return "ready to merge, nothing pushed: " + devlane.Ready(&v.Lane)
+	}
+	return "done: " + devlane.Ready(&v.Lane)
+}
+
+func parkedText(v *supervisor.LaneView) string {
+	switch v.ParkedReason {
+	case lane.ReasonBlocked:
+		return "blocked: " + v.OutcomeReason
+	case lane.ReasonStale:
+		return "stale: the worker went quiet, so the kernel stopped it"
+	case lane.ReasonPaused:
+		return "paused"
+	}
+	return v.ParkedReason
+}
+
+func runningText(v *supervisor.LaneView, runs []store.Run, now int64) string {
+	switch lane.State(v.State) {
+	case lane.Queued:
+		if len(runs) == 0 {
+			return "queued, not started yet"
+		}
+		return fmt.Sprintf("queued for run #%d", len(runs)+1)
+	case lane.Verifying:
+		return "the worker finished; the kernel is checking and delivering it"
+	}
+	s := "running"
+	if len(runs) > 0 {
+		s += " for " + ago(now-runs[0].StartedAt)
+	}
+	if v.Run != nil && v.Run.Incarnation > 1 {
+		s += fmt.Sprintf(", run #%d", v.Run.Incarnation)
+	}
+	if v.Activity != "" {
+		s += ", " + v.Activity
+	}
+	return s
+}
+
+// ago says how long secs is, to the two largest units.
+func ago(secs int64) string {
+	d := time.Duration(max(secs, 0)) * time.Second
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
+	}
+	return fmt.Sprintf("%dd%dh", int(d.Hours())/24, int(d.Hours())%24)
+}
+
+func clock(at, now int64) string {
+	t, n := time.Unix(at, 0), time.Unix(now, 0)
+	if t.Year() == n.Year() && t.YearDay() == n.YearDay() {
+		return t.Format("15:04")
+	}
+	return t.Format("2006-01-02 15:04")
+}
+
+// FormatBrief is the catch-up as tool text.
+func (c *Service) FormatBrief(b *Brief) string {
+	var w strings.Builder
+	fmt.Fprintf(&w, "catch-up since %s (%s ago, %s).\n", clock(b.Since, b.Now), ago(b.Now-b.Since), b.SinceReason)
+	if b.Empty() {
+		w.WriteString("\nnothing happened since then, nothing needs the user, and no lane is running.\n" +
+			"next: tell the user so in one sentence; submit_task starts new work.\n")
+		return w.String()
+	}
+	section := func(title string, items []BriefItem, what func(BriefItem) []string) {
+		if len(items) == 0 {
+			return
+		}
+		fmt.Fprintf(&w, "\n%s:\n", title)
+		for _, it := range items {
+			head := it.Lane
+			if it.Lane == "" {
+				head = fmt.Sprintf("event %d", it.Event)
+			}
+			if it.Title != "" {
+				head += fmt.Sprintf("  %q  (%s)", it.Title, filepath.Base(it.Repo))
+			}
+			fmt.Fprintf(&w, "  %s\n", head)
+			for _, line := range what(it) {
+				fmt.Fprintf(&w, "    %s\n", line)
+			}
+			if it.Next != "" {
+				fmt.Fprintf(&w, "    next: %s\n", it.Next)
+			}
+		}
+	}
+	at := func(it BriefItem) []string { return []string{fmt.Sprintf("%s (%s)", it.Text, clock(it.At, b.Now))} }
+	section("landed since then", b.Landed, at)
+	section("stopped since then", b.Stopped, at)
+	section(fmt.Sprintf("waiting on the user: %d open question(s), oldest first", len(b.Questions)), b.Questions,
+		func(it BriefItem) []string {
+			lines := []string{fmt.Sprintf("question (asked %s): %s", clock(it.At, b.Now), it.Text)}
+			if len(it.Options) > 0 {
+				lines = append(lines, "options: "+strings.Join(it.Options, " | "))
+			}
+			if it.Recommendation != "" {
+				lines = append(lines, "worker recommends: "+it.Recommendation)
+			}
+			return lines
+		})
+	section("also needs the user", b.Open, func(it BriefItem) []string { return []string{it.Text} })
+	section("running now", b.Running, func(it BriefItem) []string { return []string{it.Text} })
+	section("answered since then", b.Answered, at)
+
+	switch {
+	case len(b.Questions) > 0:
+		w.WriteString("\nnext: give the user a short brief of the above, then take the open questions one at a time: " +
+			"show one with its options and the worker's recommendation, pass the user's reply to answer_question, " +
+			"then the next.\n")
+	case len(b.Open) > 0:
+		w.WriteString("\nnext: give the user a short brief of the above, then act on each item that needs them, one at a time.\n")
+	case len(b.Running) > 0:
+		w.WriteString("\nnext: give the user a short brief; nothing needs them now. wait_attention tells you when a running lane does.\n")
+	default:
+		w.WriteString("\nnext: give the user a short brief; nothing needs them and no lane is running.\n")
+	}
+	return w.String()
+}
+
+// CatchUpText is catch_up: the brief, with the supervisor and mode lines.
+func (c *Service) CatchUpText(since string, keep bool) (string, error) {
+	note := c.ensureNote()
+	b, err := c.CatchUp(since, keep)
+	if err != nil {
+		return "", err
+	}
+	out := note + "\n" + c.modeLine() + c.FormatBrief(b)
+	if !keep {
+		out += fmt.Sprintf("(the next catch-up starts from now, %s.)\n", clock(b.Now, b.Now))
+	}
+	return out, nil
+}
+
+// ParseMode reads a presence mode, allowing the words people use for each.
+func ParseMode(s string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "present", "back", "normal", "off", "here":
+		return store.Present, nil
+	case "away", "afk":
+		return store.Away, nil
+	case "quiet":
+		return store.Quiet, nil
+	}
+	return "", fmt.Errorf("unknown mode %q; use present, away or quiet", s)
+}
+
+// modeLine describes the presence mode for tool results, or "" when present.
+func (c *Service) modeLine() string {
+	p, err := store.GetPresence(c.S.DB)
+	if err != nil || p.Mode == store.Present {
+		return ""
+	}
+	now := c.now()
+	if p.Mode == store.Quiet {
+		return fmt.Sprintf("mode: quiet since %s (%s ago). Relay only worker questions, failures and finished work; "+
+			"skip routine progress. set_mode present ends it.\n", clock(p.Since, now), ago(now-p.Since))
+	}
+	s := fmt.Sprintf("mode: away since %s (%s ago). ", clock(p.Since, now), ago(now-p.Since))
+	if p.Instructions == "" {
+		s += "The user left no instructions, so every worker question waits for them."
+	} else {
+		s += fmt.Sprintf("The user's away instructions, verbatim: %q. Answer a worker's question only when these words "+
+			"answer that exact question; leave every other question parked.", p.Instructions)
+	}
+	return s + " If the user is writing to you now, they are back: run set_mode present first; it returns the catch-up.\n"
+}
+
+// Mode reports the current presence mode.
+func (c *Service) Mode() (string, error) {
+	if l := c.modeLine(); l != "" {
+		return l, nil
+	}
+	return "mode: present. set_mode away or quiet changes it.\n", nil
+}
+
+// SetMode switches the presence mode. Leaving away mode returns the catch-up
+// for the time away and moves the user's mark.
+func (c *Service) SetMode(mode, instructions string) (string, error) {
+	if strings.TrimSpace(mode) == "" {
+		return c.Mode()
+	}
+	m, err := ParseMode(mode)
+	if err != nil {
+		return "", err
+	}
+	instructions = strings.TrimSpace(instructions)
+	if instructions != "" && m != store.Away {
+		return "", errors.New("instructions are for away mode only; nothing was changed")
+	}
+	now := c.now()
+	var prev store.Presence
+	err = c.S.Tx(func(tx *sql.Tx) error {
+		if prev, err = store.GetPresence(tx); err != nil {
+			return err
+		}
+		next := store.Presence{Mode: m, Since: now, Instructions: instructions}
+		if m == store.Away && prev.Mode == store.Away {
+			// Again while away: keep when it started; new words replace the old.
+			next.Since, next.AuditMark = prev.Since, prev.AuditMark
+			if instructions == "" {
+				next.Instructions = prev.Instructions
+			}
+		} else if m == prev.Mode {
+			return nil
+		} else if next.AuditMark, err = store.MaxAudit(tx); err != nil {
+			return err
+		}
+		return store.SetPresence(tx, next)
+	})
+	if err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	if prev.Mode == store.Away && m != store.Away {
+		// The user is back: the brief covers the time away.
+		b := &Brief{User: c.user(), Now: now, Since: prev.Since, SinceReason: "when you went away", Mode: m}
+		mark, err := store.MaxAudit(c.S.DB)
+		if err != nil {
+			return "", err
+		}
+		if err := c.fill(b, prev.AuditMark); err != nil {
+			return "", err
+		}
+		if err := store.MarkSeen(c.S.DB, b.User, now, mark); err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&out, "away mode is off; the user is back after %s.\n", ago(now-prev.Since))
+		if m == store.Quiet {
+			out.WriteString("quiet mode is on. " + quietText)
+		}
+		out.WriteString("\n" + c.FormatBrief(b))
+		return out.String(), nil
+	}
+	switch m {
+	case store.Away:
+		if prev.Mode == store.Away {
+			fmt.Fprintf(&out, "still away since %s; ", clock(prev.Since, now))
+			if instructions != "" {
+				out.WriteString("the new instructions replace the old.\n")
+			} else {
+				out.WriteString("the instructions are unchanged.\n")
+			}
+		} else {
+			fmt.Fprintf(&out, "away mode is on from %s.\n", clock(now, now))
+		}
+		out.WriteString(c.awayText())
+	case store.Quiet:
+		if prev.Mode == store.Quiet {
+			out.WriteString("quiet mode was already on.\n")
+		} else {
+			out.WriteString("quiet mode is on.\n")
+		}
+		out.WriteString(quietText)
+	default:
+		if prev.Mode == store.Quiet {
+			out.WriteString("quiet mode is off: the notify command and wait_attention carry everything again.\n")
+		} else {
+			out.WriteString("mode: present; nothing changed.\n")
+		}
+	}
+	return out.String(), nil
+}
+
+const quietText = "The notify command and wait_attention now carry only worker questions, failures (failed, blocked or " +
+	"stale lanes, unread messages, dead events) and finished work (PRs, branches, reports). A silent worker waits in " +
+	"needs_attention and the catch-up. Nothing else changes: lanes run, questions reach the user at once, and the " +
+	"mode survives supervisor restarts.\nnext: relay only those items and skip routine progress; set_mode present ends it.\n"
+
+func (c *Service) awayText() string {
+	p, _ := store.GetPresence(c.S.DB)
+	var b strings.Builder
+	b.WriteString("- Worker questions keep their lanes parked until the user answers; the kernel answers nothing.\n")
+	if p.Instructions == "" {
+		b.WriteString("- No away instructions were recorded, so every question waits for the user.\n")
+	} else {
+		fmt.Fprintf(&b, "- The user's instructions, recorded verbatim: %q. The assistant may answer a question only "+
+			"when these words answer that exact question; anything else waits. The kernel never reads them.\n", p.Instructions)
+	}
+	switch on, err := store.Meta(c.S.DB, store.NotifyMeta); {
+	case Leader(c.Home) == nil:
+		b.WriteString("- No supervisor is running, so nothing is notified until one starts.\n")
+	case err == nil && on:
+		b.WriteString("- The supervisor's notify command runs only for worker questions, failures and finished work.\n")
+	default:
+		b.WriteString("- The supervisor has no notify command (AK_NOTIFY_CMD), so nothing reaches the user outside " +
+			"this chat; there is no phone channel.\n")
+	}
+	b.WriteString("- Lanes keep running and delivering as before, and the mode survives supervisor restarts.\n" +
+		"next: tell the user the above in plain words. When they are back, set_mode present ends away mode " +
+		"and returns the catch-up for the time away.\n")
+	return b.String()
+}

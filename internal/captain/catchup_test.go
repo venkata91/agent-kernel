@@ -1,0 +1,217 @@
+package captain
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/supervisor"
+	"github.com/venkata91/agent-kernel/internal/worker"
+)
+
+func TestParseSince(t *testing.T) {
+	now := time.Date(2026, 11, 28, 15, 30, 0, 0, time.Local).Unix()
+	for in, want := range map[string]int64{
+		"90m":                  now - 90*60,
+		"3h":                   now - 3*3600,
+		"2d":                   now - 2*86400,
+		"0d":                   now,
+		"09:00":                time.Date(2026, 11, 28, 9, 0, 0, 0, time.Local).Unix(),
+		"16:00":                time.Date(2026, 11, 27, 16, 0, 0, 0, time.Local).Unix(), // later today means yesterday
+		"2026-11-27":           time.Date(2026, 11, 27, 0, 0, 0, 0, time.Local).Unix(),
+		"2026-11-27 18:45":     time.Date(2026, 11, 27, 18, 45, 0, 0, time.Local).Unix(),
+		"2026-11-27T18:45":     time.Date(2026, 11, 27, 18, 45, 0, 0, time.Local).Unix(),
+		"2026-11-27T18:45:00Z": time.Date(2026, 11, 27, 18, 45, 0, 0, time.UTC).Unix(),
+	} {
+		if got, err := ParseSince(in, now); err != nil || got != want {
+			t.Errorf("%q: %d %v, want %d", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "yesterday", "-3h", "-2d", "25:00"} {
+		if _, err := ParseSince(bad, now); err == nil {
+			t.Errorf("%q parsed", bad)
+		}
+	}
+}
+
+func TestParseModeAndAgo(t *testing.T) {
+	for in, want := range map[string]string{"back": store.Present, " Present ": store.Present, "AFK": store.Away,
+		"quiet": store.Quiet, "off": store.Present} {
+		if got, err := ParseMode(in); err != nil || got != want {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+	}
+	if _, err := ParseMode("asleep"); err == nil {
+		t.Error("asleep parsed")
+	}
+	for secs, want := range map[int64]string{-5: "0s", 42: "42s", 600: "10m", 3*3600 + 120: "3h2m", 2*86400 + 7200: "2d2h"} {
+		if got := ago(secs); got != want {
+			t.Errorf("ago(%d) = %q, want %q", secs, got, want)
+		}
+	}
+}
+
+// A catch-up says what landed and what waits on the user since the last one,
+// then moves the mark so the next starts from there.
+func TestCatchUp(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"})
+
+	c.ok("catch_up", nil, "no earlier catch-up, so the last 24 hours", "nothing happened since then")
+	c.ok("catch_up", nil, "your last catch-up", "nothing happened since then")
+
+	done := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "add hello.txt"}))
+	ask := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "ASK FIRST: add hello.txt"}))
+	c.until("needs_attention", nil, "Which greeting?")
+	c.until("needs_attention", nil, "https://example.invalid/pull/1")
+
+	out := c.ok("catch_up", nil, "your last catch-up",
+		"landed since then:\n  "+done, "PR ready for review: https://example.invalid/pull/1",
+		"waiting on the user: 1 open question(s)", ask, "question (asked", "Which greeting?",
+		"options: hello | hi", "worker recommends: hello", "answer_question",
+		"take the open questions one at a time", "the next catch-up starts from now")
+	if strings.Contains(out, "also needs the user") {
+		t.Fatalf("the done lane is listed twice:\n%s", out)
+	}
+
+	// The landed lane is old news now; the open question is not.
+	out = c.ok("catch_up", nil, "Which greeting?")
+	if strings.Contains(out, "landed since then") || !strings.Contains(out, "also needs the user:\n  "+done) {
+		t.Fatalf("second catch-up:\n%s", out)
+	}
+	// keep_mark leaves the mark, and an explicit since reaches back.
+	seen, _ := store.GetSeen(s.DB, "ann")
+	c.ok("catch_up", map[string]any{"since": "1h", "keep_mark": true}, "the time asked for", "landed since then")
+	if again, _ := store.GetSeen(s.DB, "ann"); again != seen {
+		t.Fatalf("keep_mark moved the mark: %+v to %+v", seen, again)
+	}
+	// Another user's mark is their own.
+	other := connect(t, &Service{S: s, Home: home, User: "bo"})
+	other.ok("catch_up", nil, "no earlier catch-up", "landed since then")
+
+	c.ok("answer_question", map[string]any{"lane": ask, "answer": "hi"}, "answered")
+	c.until("needs_attention", nil, "https://example.invalid/pull/2")
+	c.ok("catch_up", nil, "landed since then:\n  "+ask, "answered since then", "Which greeting? -> hi",
+		"give the user a short brief")
+
+	if out, isErr := c.call("catch_up", map[string]any{"since": "last tuesday"}); !isErr ||
+		!strings.Contains(out, "can't read since") {
+		t.Fatalf("bad since: %v %s", isErr, out)
+	}
+}
+
+func TestCatchUpRunningAndStopped(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"})
+	c.ok("catch_up", nil)
+	hang := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG"}))
+	c.until("list_lanes", nil, hang+"  running")
+	c.ok("catch_up", nil, "running now:\n  "+hang, "running for", "wait_attention tells you")
+	c.ok("cancel_lane", map[string]any{"lane": hang}, "cancelled")
+	c.ok("catch_up", nil, "stopped since then:\n  "+hang, "cancelled", "retry_lane")
+}
+
+// Away keeps questions for the user and records their instructions; coming
+// back returns the catch-up for the time away.
+func TestAwayAndBack(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"})
+
+	c.ok("set_mode", nil, "mode: present")
+	c.ok("set_mode", map[string]any{"mode": "afk"}, "away mode is on", "No away instructions were recorded",
+		"the kernel answers nothing", "no notify command", "set_mode present")
+	c.ok("set_mode", map[string]any{"mode": "away", "instructions": "for a greeting question, pick hi"},
+		"still away since", "the new instructions replace the old", `"for a greeting question, pick hi"`)
+	c.ok("set_mode", map[string]any{"mode": "away"}, "the instructions are unchanged")
+	p, _ := store.GetPresence(s.DB)
+	if p.Mode != store.Away || p.Instructions != "for a greeting question, pick hi" {
+		t.Fatalf("presence %+v", p)
+	}
+	if _, isErr := c.call("set_mode", map[string]any{"mode": "quiet", "instructions": "x"}); !isErr {
+		t.Fatal("instructions outside away mode were taken")
+	}
+	if _, isErr := c.call("set_mode", map[string]any{"mode": "asleep"}); !isErr {
+		t.Fatal("unknown mode taken")
+	}
+
+	ask := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "ASK FIRST: add hello.txt"}))
+	att := c.until("needs_attention", nil, "Which greeting?")
+	if !strings.Contains(att, "mode: away since") || !strings.Contains(att, "pick hi") {
+		t.Fatalf("needs_attention without the mode:\n%s", att)
+	}
+	c.ok("list_lanes", nil, "mode: away since")
+	// The question waits: nothing answers it.
+	time.Sleep(300 * time.Millisecond)
+	c.ok("show_lane", map[string]any{"lane": ask}, "parked/decision")
+	c.ok("catch_up", map[string]any{"keep_mark": true}, "when you went away", "Which greeting?")
+
+	c.ok("answer_question", map[string]any{"lane": ask, "answer": "hi"}, "answered")
+	c.until("needs_attention", nil, "https://example.invalid/pull/1")
+	c.ok("set_mode", map[string]any{"mode": "back"}, "away mode is off; the user is back after",
+		"catch-up since", "when you went away", "landed since then:\n  "+ask, "Which greeting? -> hi")
+	if p, _ := store.GetPresence(s.DB); p.Mode != store.Present {
+		t.Fatalf("still %+v", p)
+	}
+	c.ok("catch_up", nil, "your last catch-up")
+	out := c.ok("needs_attention", nil)
+	if strings.Contains(out, "mode:") {
+		t.Fatalf("mode line while present:\n%s", out)
+	}
+}
+
+func TestQuietMode(t *testing.T) {
+	home, _, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, User: "ann"})
+	c.ok("set_mode", map[string]any{"mode": "quiet"}, "quiet mode is on", "only worker questions, failures")
+	c.ok("set_mode", map[string]any{"mode": "quiet"}, "quiet mode was already on")
+	c.ok("set_mode", nil, "mode: quiet since")
+	c.ok("needs_attention", nil, "mode: quiet since", "skip routine progress")
+	c.ok("set_mode", map[string]any{"mode": "away"}, "away mode is on")
+	// Away to quiet is a return: the catch-up comes with it.
+	c.ok("set_mode", map[string]any{"mode": "quiet"}, "away mode is off", "quiet mode", "catch-up since")
+	c.ok("set_mode", map[string]any{"mode": "present"}, "quiet mode is off")
+	c.ok("set_mode", map[string]any{"mode": "present"}, "nothing changed")
+}
+
+// While away or quiet, wait_attention holds a silent worker back and says so;
+// needs_attention and the catch-up still list it.
+func TestWaitHoldsSilentWorker(t *testing.T) {
+	home, repo, s, ad := kernelAd(t)
+	svc := &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann", Poll: 20 * time.Millisecond}
+	c := connect(t, svc)
+	c.ok("set_mode", map[string]any{"mode": "quiet"})
+	c.ok("wait_attention", map[string]any{"timeout_seconds": 1}, "nothing new")
+	hang := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG"}))
+	c.until("list_lanes", nil, hang+"  running")
+	r := ad.Launches()[0]
+	// A busy hook from long ago: the worker has been silent since.
+	if err := worker.Hook(s, time.Now().Unix()-supervisor.DefaultBusyStale-60, r.Spec.Token, adapter.HookBusy,
+		"PreToolUse", ""); err != nil {
+		t.Fatal(err)
+	}
+	c.until("needs_attention", nil, "busy-stale")
+	var held int
+	for deadline := time.Now().Add(5 * time.Second); held == 0 && time.Now().Before(deadline); {
+		s.DB.QueryRow(`SELECT COUNT(*) FROM attention WHERE kind = 'silent'`).Scan(&held)
+		time.Sleep(50 * time.Millisecond)
+	}
+	if held == 0 {
+		t.Fatal("the supervisor never recorded the silent worker")
+	}
+	c.ok("wait_attention", map[string]any{"timeout_seconds": 1}, "nothing new",
+		"1 silent worker(s) held back in quiet mode")
+	c.ok("catch_up", nil, "also needs the user:\n  "+hang, "busy-stale")
+
+	items, _, err := svc.WaitNew(context.Background(), 0, 0)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("held item returned: %v %v", len(items), err)
+	}
+	store.SetPresence(s.DB, store.Presence{Mode: store.Present})
+	if items, _, err = svc.WaitNew(context.Background(), 0, 0); err != nil || len(items) != 1 ||
+		items[0].Kind != supervisor.AttnSilent {
+		t.Fatalf("present: %d items %v", len(items), err)
+	}
+}

@@ -27,6 +27,8 @@ Workflow:
 - When a report lane finishes, relay its findings to the user (show_lane has them in full), then cleanup_lane removes its worktree.
 - After the user says the work merged (the PR, or a local branch merged into the base branch), cleanup_lane removes the lane's worktree. For pr and push lanes it only checks that the branch is on origin, not that a PR merged, so never tell the user the kernel confirmed a merge. discard_lane deletes unmerged work; use it only when the user asks to throw the work away.
 - check_setup says whether this machine can run lanes (binaries, harness, gh login, and whether a worker would be logged in), with a fix for each problem. Call it when the user asks to set up agent-kernel, when submit_task is refused, or when a lane fails with "worker not logged in". submit_task runs the same checks before it starts the supervisor and refuses with the fixes if one fails.
+- catch_up answers "where did I leave off" or "what happened while I was away": what landed, failed or stopped since the user's last catch-up, what runs now and for how long, every open worker question with the worker's recommendation, and anything else that needs the user. Give the user a short brief, then take the open questions one at a time.
+- set_mode records the user's presence. away when they step away ("I'm going afk"): questions keep their lanes parked for the user, the kernel answers nothing, and you answer one only when the user's own away instructions (recorded verbatim) answer that exact question. quiet when they want fewer interruptions: relay only worker questions, failures and finished work. present when they are back; leaving away mode returns the catch-up. Results carry a "mode:" line while away or quiet; when it says away and the user is writing to you, call set_mode present first.
 Results that describe an open lane give a "next:" line saying what can be done about it now.`
 
 type RepoTask struct {
@@ -71,6 +73,16 @@ type NoArgs struct{}
 
 type WaitArg struct {
 	TimeoutSeconds int `json:"timeout_seconds,omitempty" jsonschema:"how long to block when nothing is new (default 600, at most 1800)"`
+}
+
+type CatchUpArg struct {
+	Since    string `json:"since,omitempty" jsonschema:"start of the catch-up: a duration back from now (3h, 2d), a time today (09:00), a date (2026-11-28), a date and time (2026-11-28 09:00) or RFC 3339. Default: when away mode started if the user is away, else the user's last catch-up, else the last 24 hours"`
+	KeepMark bool   `json:"keep_mark,omitempty" jsonschema:"don't move the user's last-seen mark to now, so the next catch-up covers this time again"`
+}
+
+type ModeArg struct {
+	Mode         string `json:"mode,omitempty" jsonschema:"present (also back), away (also afk) or quiet; empty reports the current mode"`
+	Instructions string `json:"instructions,omitempty" jsonschema:"away mode only: the user's own words on how to answer specific worker questions while away, recorded verbatim. Calling away again with new words replaces them"`
 }
 
 type SetupArg struct {
@@ -150,6 +162,16 @@ func NewServer(c *Service, version string) *mcp.Server {
 	laneCmd(supervisor.CmdCleanup, "DESTRUCTIVE: removes the lane's worktree and local branch and closes the lane. Refused unless the work is safe: for pr and push lanes, the branch is on origin or already in the base branch (it does not check that a PR merged); for local lanes, the branch is merged into the base branch. A report lane is refused only if its worktree has changes. If the worktree is already gone, the lane closes and the branch is kept. Use after the user says the work merged or they are done with it.", destroy)
 	laneCmd(supervisor.CmdDiscard, "DESTRUCTIVE: deletes the lane's worktree and local branch even if the work never landed, and closes the lane. Unpushed work is lost; a pushed branch or open PR is left for the user to close. Works on queued, parked, done, failed and cancelled lanes; cancel a running lane first. Only when the user explicitly asks to throw the work away.", destroy)
 
+	mcp.AddTool(srv, &mcp.Tool{Name: "catch_up", Annotations: change,
+		Description: "Catch the user up: what landed (PRs, pushed or local branches, reports), what failed, was cancelled or stopped since the user last caught up, what is running now and for how long, every open worker question with its options and the worker's recommendation, other items that need the user (dead events, silent workers, unread steers), and questions answered meanwhile, each with what to do next. Moves the user's last-seen mark to now unless keep_mark. Use it when the user asks where they left off, what happened while they were away, or for a recap. Starts the kernel's supervisor if none is running."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in CatchUpArg) (*mcp.CallToolResult, any, error) {
+			return text(c.CatchUpText(in.Since, in.KeepMark))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "set_mode", Annotations: change,
+		Description: "Set or report the user's presence mode, which survives supervisor restarts. away: the user stepped away; worker questions keep their lanes parked until the user answers, the kernel answers nothing, and the notify command runs only for things that need the user. quiet: the user is here but wants only worker questions, failures and finished work, not routine progress. present: back to normal; leaving away mode returns the catch-up for the time away. Without mode it reports the current one."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in ModeArg) (*mcp.CallToolResult, any, error) {
+			return text(c.SetMode(in.Mode, in.Instructions))
+		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "check_setup", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Check that agent-kernel can run lanes here: the ak binary, AK_HOME, git, gh and its login, the session backend (tmux), the Claude Code version, the supervisor, and whether a worker would be logged in. Each problem comes with a fix; relay every FAIL and warn line with its fix to the user. Use it when the user asks to set up or check agent-kernel, when submit_task is refused, and when a lane fails with \"worker not logged in\"."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in SetupArg) (*mcp.CallToolResult, any, error) {
@@ -188,7 +210,7 @@ func pushLogs(ctx context.Context, srv *mcp.Server, c *Service, every time.Durat
 			return
 		case <-t.C:
 		}
-		items, next, err := supervisor.NewAttention(c.S, c.now(), supervisor.DefaultBusyStale, cursor)
+		items, next, err := c.newAttention(cursor)
 		if err != nil {
 			continue
 		}

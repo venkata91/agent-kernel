@@ -442,3 +442,79 @@ func TestAttentionJSON(t *testing.T) {
 		t.Fatalf("code %d %q\n%s", code, stderr, out)
 	}
 }
+
+func TestCatchUpAndModeCLI(t *testing.T) {
+	home := t.TempDir()
+	env := []string{"AK_HOME=" + home}
+	s, err := store.Open(supervisor.DBPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	id, _, err := store.InsertEvent(s.DB, 1, store.NewEvent{Source: "kernel", Type: "kernel.ring", DedupKey: "x"})
+	if err == nil {
+		_, err = s.DB.Exec(`UPDATE events SET status = 'dead', done_at = 1 WHERE id = ?`, id)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(want int, args ...string) (string, string) {
+		t.Helper()
+		out, stderr, code := ak(t, env, "", args...)
+		if code != want {
+			t.Fatalf("%v: code %d, want %d\n%s%s", args, code, want, out, stderr)
+		}
+		return out, stderr
+	}
+	has := func(out string, want ...string) {
+		t.Helper()
+		for _, w := range want {
+			if !strings.Contains(out, w) {
+				t.Fatalf("missing %q in:\n%s", w, out)
+			}
+		}
+	}
+
+	out, _ := run(0, "catchup", "-keep-mark")
+	has(out, "supervisor: NOT running", "no earlier catch-up", "also needs the user", fmt.Sprintf("ak redrive %d", id))
+	if strings.Contains(out, "redrive_event") || strings.Contains(out, "next catch-up starts") {
+		t.Fatalf("tool names or a moved mark:\n%s", out)
+	}
+	out, _ = run(0, "catchup", "-json")
+	var b struct {
+		SinceReason string `json:"since_reason"`
+		Open        []struct {
+			Event int64
+			Next  string
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &b); err != nil || len(b.Open) != 1 || b.Open[0].Event != id ||
+		b.Open[0].Next != fmt.Sprintf("fix the cause, then ak redrive %d.", id) || !strings.Contains(b.SinceReason, "24 hours") {
+		t.Fatalf("catchup -json: %v\n%s", err, out)
+	}
+	out, _ = run(0, "catchup")
+	has(out, "your last catch-up")
+	_, stderr := run(1, "catchup", "-since", "last week")
+	has(stderr, "can't read since")
+	run(1, "catchup", "extra")
+
+	out, _ = run(0, "mode")
+	has(out, "mode: present", "ak mode away")
+	out, _ = run(0, "mode", "away", "-note", "say yes to lint fixes")
+	has(out, "away mode is on", `"say yes to lint fixes"`, "No supervisor is running", "ak mode present")
+	out, _ = run(0, "mode", "-note", "say no", "afk")
+	has(out, "the new instructions replace the old", `"say no"`)
+	out, _ = run(0, "attention")
+	has(out, "mode: away since", `"say no"`, "ak mode present")
+	_, stderr = run(1, "mode", "quiet", "-note", "x")
+	has(stderr, "away mode only")
+	_, stderr = run(1, "mode", "asleep")
+	has(stderr, `unknown mode "asleep"`)
+	run(1, "mode", "away", "now")
+	run(1, "mode", "-note", "x")
+	out, _ = run(0, "mode", "back")
+	has(out, "away mode is off", "catch-up since", "when you went away")
+	if p, _ := store.GetPresence(s.DB); p.Mode != store.Present {
+		t.Fatalf("mode %+v", p)
+	}
+}

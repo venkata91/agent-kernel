@@ -64,6 +64,9 @@ type Service struct {
 	Setup *Setup
 	// Poll is how often a wait for attention checks the store; default 1s.
 	Poll time.Duration
+	// User owns the last-seen mark a catch-up reads and moves; default is
+	// CurrentUser.
+	User string
 
 	mu     sync.Mutex
 	cursor int64 // the newest attention item wait_attention has returned
@@ -321,7 +324,7 @@ func (c *Service) Lanes(all bool) (string, error) {
 		return "", err
 	}
 	var b strings.Builder
-	b.WriteString(note + "\n")
+	b.WriteString(note + "\n" + c.modeLine())
 	closed := 0
 	for _, v := range views {
 		if v.State == string(lane.Closed) && !all {
@@ -478,7 +481,7 @@ func (c *Service) attention(note string) (string, error) {
 		return "", err
 	}
 	var b strings.Builder
-	b.WriteString(note + "\n")
+	b.WriteString(note + "\n" + c.modeLine())
 	for _, it := range items {
 		c.writeItem(&b, it)
 	}
@@ -515,7 +518,7 @@ var cliNames = strings.NewReplacer("answer_question", "ak answer", "check_setup"
 	"recent_events", "ak events", "redrive_event", "ak redrive", "submit_task", "ak submit",
 	"cancel_lane", "ak cancel", "cleanup_lane", "ak cleanup", "discard_lane", "ak discard",
 	"pause_lane", "ak pause", "resume_lane", "ak resume", "retry_lane", "ak retry",
-	"show_lane", "ak show", "steer_lane", "ak steer")
+	"show_lane", "ak show", "steer_lane", "ak steer", "catch_up", "ak catchup", "set_mode", "ak mode")
 
 // ForCLI names the ak command for each captain tool text mentions.
 func ForCLI(s string) string { return cliNames.Replace(s) }
@@ -537,7 +540,7 @@ func (c *Service) WaitNew(ctx context.Context, cursor int64, timeout time.Durati
 	}
 	deadline := time.Now().Add(timeout)
 	for {
-		items, next, err := supervisor.NewAttention(c.S, c.now(), supervisor.DefaultBusyStale, cursor)
+		items, next, err := c.newAttention(cursor)
 		if err != nil || len(items) > 0 {
 			return items, next, err
 		}
@@ -554,9 +557,30 @@ func (c *Service) WaitNew(ctx context.Context, cursor int64, timeout time.Durati
 	}
 }
 
+// newAttention is supervisor.NewAttention without the items away and quiet
+// modes hold back.
+func (c *Service) newAttention(cursor int64) ([]supervisor.AttentionItem, int64, error) {
+	items, next, err := supervisor.NewAttention(c.S, c.now(), supervisor.DefaultBusyStale, cursor)
+	if err != nil || len(items) == 0 {
+		return items, next, err
+	}
+	p, err := store.GetPresence(c.S.DB)
+	if err != nil {
+		return nil, cursor, err
+	}
+	out := items[:0]
+	for _, it := range items {
+		if !it.Held(p.Mode) {
+			out = append(out, it)
+		}
+	}
+	return out, next, nil
+}
+
 // FormatNew describes what a wait returned and what to do next.
 func (c *Service) FormatNew(items []supervisor.AttentionItem, waited time.Duration) (string, error) {
 	var b strings.Builder
+	b.WriteString(c.modeLine())
 	for _, it := range items {
 		c.writeItem(&b, it)
 	}
@@ -571,14 +595,24 @@ func (c *Service) FormatNew(items []supervisor.AttentionItem, waited time.Durati
 	fmt.Fprintf(&b, "nothing new in %s.\n", waited)
 	// A lane can wait on one of these (a queued lane behind a slot whose dead
 	// event holds it), so say so rather than only "wait again".
-	shown := 0
+	p, err := store.GetPresence(c.S.DB)
+	if err != nil {
+		return "", err
+	}
+	shown, held := 0, 0
 	for _, it := range open {
-		if it.Pushed() {
+		switch {
+		case it.Pushed() && it.Held(p.Mode):
+			held++
+		case it.Pushed():
 			shown++
 		}
 	}
 	if shown > 0 {
 		fmt.Fprintf(&b, "%d item(s) shown before still need you; needs_attention lists them.\n", shown)
+	}
+	if held > 0 {
+		fmt.Fprintf(&b, "%d silent worker(s) held back in %s mode; needs_attention and catch_up list them.\n", held, p.Mode)
 	}
 	if busy > 0 {
 		fmt.Fprintf(&b, "next: %d lane(s) still queued, running or delivering; wait again to keep watching.\n", busy)
