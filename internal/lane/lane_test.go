@@ -106,3 +106,38 @@ func TestActorMatters(t *testing.T) {
 		t.Error("worker must not be able to cancel its own lane")
 	}
 }
+
+// A lane can end done without a delivery: a report lane on its findings, and a
+// dev lane once the kernel confirms the worker's no-change complete.
+func TestDoneWithoutDelivery(t *testing.T) {
+	for _, c := range []struct {
+		from  State
+		ev    Event
+		actor Actor
+	}{
+		{Running, Report, Worker},
+		{Verifying, NoChange, Kernel},
+	} {
+		r, err := Next(c.from, c.ev, c.actor)
+		if err != nil || r.To != Done {
+			t.Errorf("%s+%s: got %v %v, want done", c.from, c.ev, r.To, err)
+		}
+	}
+	if _, err := Next(Running, NoChange, Kernel); err == nil {
+		t.Error("no_change must come from verifying, after the kernel checks the worktree")
+	}
+	if _, err := Next(Running, Report, Captain); err == nil {
+		t.Error("captain must not be able to report on the worker's behalf")
+	}
+}
+
+func TestParseKind(t *testing.T) {
+	for in, want := range map[string]string{"": KindDev, "dev": KindDev, "report": KindReport} {
+		if got, err := ParseKind(in); err != nil || got != want {
+			t.Errorf("ParseKind(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	if _, err := ParseKind("scout"); err == nil {
+		t.Error("unknown kind accepted")
+	}
+}

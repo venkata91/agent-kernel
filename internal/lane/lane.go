@@ -5,6 +5,23 @@ package lane
 
 import "fmt"
 
+// Lane kinds, chosen at submit and stored as the lane's pack.
+const (
+	KindDev    = "dev"    // change the code; complete hands the branch to delivery
+	KindReport = "report" // investigate or answer; complete carries the findings and nothing is delivered
+)
+
+// ParseKind checks a lane kind. Empty means KindDev.
+func ParseKind(s string) (string, error) {
+	switch s {
+	case "":
+		return KindDev, nil
+	case KindDev, KindReport:
+		return s, nil
+	}
+	return "", fmt.Errorf("unknown kind %q; use dev or report", s)
+}
+
 type State string
 
 const (
@@ -33,6 +50,7 @@ const (
 	NeedsDecision     Event = "needs_decision"
 	Blocked           Event = "blocked"
 	Complete          Event = "complete"
+	Report            Event = "report" // a report lane's complete: the findings end the lane
 	Fail              Event = "fail"
 	RunLost           Event = "run_lost"
 	RunLostFinal      Event = "run_lost_final"
@@ -43,14 +61,15 @@ const (
 	VerifyPass        Event = "verify_pass"
 	VerifyReject      Event = "verify_reject"
 	VerifyRejectFinal Event = "verify_reject_final"
+	NoChange          Event = "no_change" // the kernel confirmed a dev lane's complete with no change
 	Retry             Event = "retry"
 	Cleanup           Event = "cleanup"
 	Discard           Event = "discard"
 )
 
 var Events = []Event{Submit, Launch, LaunchRefused, Pause, Cancel, Progress, NeedsDecision, Blocked,
-	Complete, Fail, RunLost, RunLostFinal, StalePark, HarnessFailed, Answer, Resume, VerifyPass, VerifyReject,
-	VerifyRejectFinal, Retry, Cleanup, Discard}
+	Complete, Report, Fail, RunLost, RunLostFinal, StalePark, HarnessFailed, Answer, Resume, VerifyPass, VerifyReject,
+	VerifyRejectFinal, NoChange, Retry, Cleanup, Discard}
 
 type Actor string
 
@@ -92,6 +111,7 @@ var Table = []Rule{
 	{Running, NeedsDecision, Worker, Parked, ReasonDecision},
 	{Running, Blocked, Worker, Parked, ReasonBlocked},
 	{Running, Complete, Worker, Verifying, ""},
+	{Running, Report, Worker, Done, ""},
 	{Running, Fail, Worker, Failed, ""},
 	{Running, RunLost, Kernel, Queued, ""},
 	{Running, RunLostFinal, Kernel, Failed, ""},
@@ -105,6 +125,7 @@ var Table = []Rule{
 	{Parked, Cancel, Captain, Cancelled, ""},
 
 	{Verifying, VerifyPass, Kernel, Done, ""},
+	{Verifying, NoChange, Kernel, Done, ""},
 	{Verifying, VerifyReject, Kernel, Queued, ""},
 	{Verifying, VerifyRejectFinal, Kernel, Failed, ""},
 	{Verifying, Cancel, Captain, Cancelled, ""},
