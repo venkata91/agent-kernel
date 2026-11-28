@@ -252,26 +252,7 @@ func endToEnd(t *testing.T, extraEnv []string, banner, sessions func(home string
 func TestSteerTmux(t *testing.T) {
 	needTmux(t)
 	d := newDemo(t)
-	var svLog syncBuf
-	sv := exec.Command(d.bin, "supervise", "-interval", "200ms")
-	sv.Env, sv.Stdout, sv.Stderr = d.env, &svLog, &svLog
-	if err := sv.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		sv.Process.Signal(syscall.SIGTERM)
-		sv.Wait()
-		exec.Command("tmux", "-L", homeTag(d.home), "kill-server").Run()
-		if t.Failed() {
-			t.Logf("supervisor log:\n%s", svLog.String())
-		}
-	})
-	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(svLog.String(), "supervising"); {
-		if time.Now().After(deadline) {
-			t.Fatal("supervisor did not start")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	d.supervise(t)
 	id := strings.Fields(d.run(d.bin, "submit", "-repo", d.repo, "WAIT FOR CAPTAIN: add a greeting file"))[0]
 	waitState := func(want string) {
 		t.Helper()
@@ -298,6 +279,86 @@ func TestSteerTmux(t *testing.T) {
 	}
 	if out := d.run(d.bin, "show", id); !strings.Contains(out, "message 1 (acked via doorbell, run 1, 1 doorbell(s))") {
 		t.Fatalf("show:\n%s", out)
+	}
+}
+
+// A report lane ends with findings and a dev lane with no change needed;
+// neither pushes anything, and both clean up.
+func TestReportTmux(t *testing.T) {
+	needTmux(t)
+	d := newDemo(t)
+	d.supervise(t)
+	c := exec.Command(d.bin, "submit", "-repo", d.repo, "-kind", "report", "-deliver", "pr", "x")
+	c.Env = d.env
+	if out, err := c.CombinedOutput(); err == nil || !strings.Contains(string(out), "a report lane delivers nothing") {
+		t.Fatalf("submit -kind report -deliver pr: %v %s", err, out)
+	}
+	rep := strings.Fields(d.run(d.bin, "submit", "-repo", d.repo, "-kind", "report", "What does the README say?"))[0]
+	nc := strings.Fields(d.run(d.bin, "submit", "-repo", d.repo, "ALREADY DONE: add a greeting file"))[0]
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		var vs []supervisor.LaneView
+		json.Unmarshal([]byte(d.run(d.bin, "status", "-json")), &vs)
+		if len(vs) == 2 && vs[0].State == "done" && vs[1].State == "done" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("lanes not done:\n%s\n%s", d.run(d.bin, "show", rep), d.run(d.bin, "show", nc))
+		}
+	}
+	if out := d.run(d.bin, "status"); !regexp.MustCompile(rep + ` +done +report .*findings: The README says demo\.`).MatchString(out) {
+		t.Fatalf("status:\n%s", out)
+	}
+	for id, want := range map[string]string{rep: "delivery  none (a report lane)\n",
+		nc: "\nno change needed:\nGREETING.txt already says hello\n"} {
+		if out := d.run(d.bin, "show", id); !strings.Contains(out, want) {
+			t.Fatalf("show %s missing %q:\n%s", id, want, out)
+		}
+	}
+	if out := d.run(d.bin, "show", rep); !strings.Contains(out, "\nfindings:\nThe README says demo.\nEvidence: README:1.\n") {
+		t.Fatalf("show:\n%s", out)
+	}
+	var att struct{ Items []supervisor.Note }
+	json.Unmarshal([]byte(d.run(d.bin, "attention", "-json")), &att)
+	got := map[string]string{}
+	for _, it := range att.Items {
+		got[it.Lane] = it.Kind + ": " + it.Text
+	}
+	if len(att.Items) != 2 || got[rep] != "report: findings: The README says demo. Evidence: README:1." ||
+		got[nc] != "report: no change needed: GREETING.txt already says hello" {
+		t.Fatalf("attention: %+v", att)
+	}
+	if out := d.run("git", "-C", d.origin, "branch", "--list", "ak/*"); out != "" {
+		t.Fatalf("pushed: %s", out)
+	}
+	for _, id := range []string{rep, nc} {
+		if out := d.run(d.bin, "cleanup", id); !strings.Contains(out, "worktree removed") {
+			t.Fatalf("cleanup %s: %s", id, out)
+		}
+	}
+}
+
+// supervise runs `ak supervise` for the test and waits for it to start.
+func (d *demo) supervise(t *testing.T) {
+	t.Helper()
+	var svLog syncBuf
+	sv := exec.Command(d.bin, "supervise", "-interval", "200ms")
+	sv.Env, sv.Stdout, sv.Stderr = d.env, &svLog, &svLog
+	if err := sv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		sv.Process.Signal(syscall.SIGTERM)
+		sv.Wait()
+		exec.Command("tmux", "-L", homeTag(d.home), "kill-server").Run()
+		if t.Failed() {
+			t.Logf("supervisor log:\n%s", svLog.String())
+		}
+	})
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(svLog.String(), "supervising"); {
+		if time.Now().After(deadline) {
+			t.Fatal("supervisor did not start")
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

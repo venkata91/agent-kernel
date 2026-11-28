@@ -3,7 +3,9 @@
 # It answers --version, then plays a worker: one commit, reported through the
 # same hooks and worker commands the real harness uses. A task containing
 # "ASK FIRST" makes it ask the captain before working; "WAIT FOR CAPTAIN" makes
-# it wait for the steer doorbell and use the message. FAKE_CLAUDE_LOGIN=none
+# it wait for the steer doorbell and use the message; "ALREADY DONE" makes it
+# report that no change is needed. On a report lane it reports findings and
+# commits nothing. FAKE_CLAUDE_LOGIN=none
 # makes it report no login; =rejected makes the API refuse it at run time.
 set -euo pipefail
 if [ "${1:-}" = --version ]; then
@@ -31,6 +33,17 @@ if [ "${FAKE_CLAUDE_LOGIN:-}" = rejected ]; then
 fi
 if [[ $prompt == *"ASK FIRST"* && $prompt != *"## Captain's answers"* ]]; then
   "$ak" worker needs_decision -question "Which greeting?" -option hello -option hi -recommend hello
+  hook Stop
+  exec sleep 3600
+fi
+if [[ $prompt == *"asked for findings rather than a change"* ]]; then
+  hook PostToolUse
+  "$ak" worker complete -summary "$(printf 'The README says demo.\nEvidence: README:1.')"
+  hook Stop
+  exec sleep 3600
+fi
+if [[ $prompt == *"ALREADY DONE"* ]]; then
+  "$ak" worker complete -no-change -summary "GREETING.txt already says hello"
   hook Stop
   exec sleep 3600
 fi

@@ -291,7 +291,8 @@ func submit(args []string) error {
 	repo := fs.String("repo", ".", "target repository checkout")
 	base := fs.String("base", "", "base branch (default: origin's default)")
 	title := fs.String("title", "", "PR title (default: first line of the task)")
-	deliver := fs.String("deliver", "pr", "pr: push and open a PR; push: push, no PR; local: push nothing, leave the branch to merge")
+	kind := fs.String("kind", "dev", "dev: change the code and deliver it; report: investigate or answer, ending with findings and no commit")
+	deliver := fs.String("deliver", "", "dev lanes: pr (default): push and open a PR; push: push, no PR; local: push nothing, leave the branch to merge")
 	file := fs.String("f", "", "read the task from a file")
 	wait := fs.Duration("wait", 30*time.Second, "how long to wait for the supervisor to accept it")
 	fs.Parse(args)
@@ -312,7 +313,7 @@ func submit(args []string) error {
 		}
 		task = string(b)
 	}
-	if _, err := devlane.ParseDelivery(*deliver); err != nil {
+	if _, _, err := supervisor.KindDelivery(*kind, *deliver); err != nil {
 		return err
 	}
 	s, err := openStore()
@@ -321,7 +322,7 @@ func submit(args []string) error {
 	}
 	defer s.Close()
 	id, ev, err := supervisor.Submit(s, now(), supervisor.Command{Title: *title, Task: task, Repo: *repo, Base: *base,
-		Delivery: *deliver})
+		Kind: *kind, Delivery: *deliver})
 	if err != nil {
 		return err
 	}
@@ -420,8 +421,13 @@ func status(args []string) error {
 		if v.ParkedReason != "" {
 			st += "/" + v.ParkedReason
 		}
-		note := v.PRURL
-		if note == "" && v.State == string(lane.Done) && v.WorktreeState == "present" {
+		note, delivery := v.PRURL, v.Delivery
+		if v.Pack == lane.KindReport {
+			delivery = "report"
+		}
+		if v.Report != "" {
+			note = supervisor.ReportHeading(&v.Lane) + ": " + v.Report
+		} else if note == "" && v.State == string(lane.Done) && v.WorktreeState == "present" {
 			note = "ready: " + devlane.Ready(&v.Lane)
 		}
 		if len(v.Questions) > 0 {
@@ -434,7 +440,7 @@ func status(args []string) error {
 		} else if note == "" {
 			note = v.OutcomeReason
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", v.ID, st, v.Delivery, v.Activity, clip(v.Title, 40), clip(note, 60))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", v.ID, st, delivery, v.Activity, clip(v.Title, 40), clip(note, 60))
 	}
 	return w.Flush()
 }
@@ -464,9 +470,13 @@ func show(args []string) error {
 	if l.ParkedReason != "" {
 		st += "/" + l.ParkedReason
 	}
+	delivery := l.Delivery
+	if l.Pack == lane.KindReport {
+		delivery = "none (a report lane)"
+	}
 	fmt.Printf("lane      %s (%s)\ntitle     %s\nrepo      %s onto %s\nbranch    %s\nworktree  %s (%s)\ndelivery  %s\n",
-		l.ID, st, l.Title, l.Repo, l.BaseBranch, l.Branch, l.Worktree, l.WorktreeState, l.Delivery)
-	if l.State == string(lane.Done) && l.WorktreeState == "present" && l.Delivery != devlane.DeliverPR {
+		l.ID, st, l.Title, l.Repo, l.BaseBranch, l.Branch, l.Worktree, l.WorktreeState, delivery)
+	if l.State == string(lane.Done) && l.WorktreeState == "present" && l.Report == "" && l.Delivery != devlane.DeliverPR {
 		fmt.Printf("ready     %s\n", devlane.Ready(l))
 		if l.Delivery == devlane.DeliverLocal {
 			fmt.Printf("land      %s; then ak cleanup %s (the kernel never merges)\n", devlane.LandLocal(l), l.ID)
@@ -483,6 +493,9 @@ func show(args []string) error {
 	}
 	for _, e := range dead {
 		fmt.Printf("dead      %s; fix the cause, then ak redrive %d\n", supervisor.DeadText(&e), e.ID)
+	}
+	if l.Report != "" {
+		fmt.Printf("\n%s:\n%s\n", supervisor.ReportHeading(l), l.Report)
 	}
 	runs, err := store.LaneRuns(s.DB, l.ID)
 	if err != nil {
