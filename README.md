@@ -1,16 +1,33 @@
 # agent-kernel
 
-Hand a coding task to a background Claude Code worker from the chat you already use, and get a PR back.
+A small kernel for running long-lived agent workers in the background, with applications built on top of it.
 
-You tell Claude Code or Copilot CLI what you want done and in which repo. agent-kernel gives the task its own git worktree and branch, starts a Claude Code worker there in a private tmux session and keeps an eye on it. When the worker says it's done, the kernel runs the repo's tests and lint, pushes the branch and opens a PR. It never merges.
+You talk to it from the chat you already use (Claude Code or Copilot CLI). The kernel runs the workers and keeps track of them. An application decides what the work is and what happens to the result.
 
 It's a v0 prototype: one static Go binary, `ak`, with all state in one SQLite database.
 
-## Why
+## The kernel
 
-Running a few Claude Code sessions in parallel by hand gets messy. You juggle worktrees and terminals, check which one is waiting on you, and find out an hour later that one died at a login prompt.
+Running a few agent sessions in parallel by hand gets messy. You juggle terminals, check which one is waiting on you, and find out an hour later that one died at a login prompt. The kernel does that bookkeeping:
 
-agent-kernel does that bookkeeping. Each task is a lane with a small state machine, and the kernel works out whether a worker is alive, stuck, waiting on you or finished from Claude Code hooks and process checks. There's no LLM in the kernel itself.
+- **Durable lanes.** Each piece of work is a lane with a small state machine, stored in SQLite, so it survives restarts.
+- **Supervision without an LLM.** One supervisor decides from hooks and process checks whether a worker is alive, stuck, waiting on you or finished. It relaunches dead workers and nudges idle ones.
+- **A worker protocol.** Workers report back through a few calls (`progress`, `needs_decision`, `blocked`, `complete`, `fail`) and read your messages while they run.
+- **A channel to you.** Through your assistant you see what needs you, answer worker questions, redirect or stop work, catch up on what you missed, and go away or quiet for a while.
+- **Memory.** Notes about you and about each repo reach later workers, and workers save what they learn.
+- **Adapters and session backends.** Agents plug in behind an adapter and run in a session backend. Today that's one adapter (Claude Code) and two backends (tmux and Herdr Core).
+
+## Applications
+
+| application | status |
+|---|---|
+| Software development: a task goes from worktree to tests, lint, optional review and an opened PR | built, and what the rest of this README covers. It stops at the PR. Iterating on PR review comments until it merges isn't built |
+| Curated daily feed: interesting Slack discussions, design docs, PRs and ideas | planned, not built |
+| Personal daily feed: journal articles, engineering blogs, X, LinkedIn, Reddit and Hacker News threads | planned, not built |
+
+With the development app, you name a repo and what you want done. The lane gets its own git worktree and branch and a Claude Code worker in a private tmux session. When the worker says it's done, the kernel runs the repo's checks, pushes the branch and opens a PR. It never merges. It can also take a question instead of a change and come back with findings.
+
+That app is compiled into the kernel today (`internal/devlane`, called from the supervisor). There's no separate application interface yet.
 
 ## Quickstart
 
