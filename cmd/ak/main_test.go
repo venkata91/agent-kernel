@@ -42,6 +42,7 @@ func ak(t *testing.T, env []string, stdin string, args ...string) (string, strin
 }
 
 func TestBackends(t *testing.T) {
+	t.Setenv("AK_HC_ENV", "")
 	t.Setenv("AK_HC_SESSION", "")
 	t.Setenv("AK_HC_SOCKET", "")
 	tag := homeTag("/h")
@@ -51,8 +52,56 @@ func TestBackends(t *testing.T) {
 	}
 	t.Setenv("AK_HC_SESSION", "lab")
 	t.Setenv("AK_HC_SOCKET", "/tmp/lab.sock")
-	if h := backends("/h")["hc"].(session.Hc); h.Session != "lab" || h.Socket != "/tmp/lab.sock" || h.Owner != tag {
+	if h := backends("/h")["hc"].(session.Hc); h.Session != "lab" || h.Socket != "/tmp/lab.sock" || h.Owner != tag ||
+		h.Env != nil {
 		t.Fatalf("%+v", h)
+	}
+}
+
+func TestHcEnv(t *testing.T) {
+	t.Setenv("AK_HC_ENV", " XDG_STATE_HOME=/lab/state ,XDG_DATA_HOME=/lab/my data\nEMPTY=,,bad name=1,HC_SESSION=x,NOEQ")
+	env, bad := hcEnv()
+	if strings.Join(env, "|") != "XDG_STATE_HOME=/lab/state|XDG_DATA_HOME=/lab/my data|EMPTY=" ||
+		strings.Join(bad, "|") != "bad name=1|HC_SESSION=x|NOEQ" {
+		t.Fatalf("env %q bad %q", env, bad)
+	}
+	_, stderr, code := ak(t, []string{"AK_HOME=" + t.TempDir()}, "", "supervise")
+	if code == 0 || !strings.Contains(stderr, "AK_HC_ENV") || !strings.Contains(stderr, "HC_SESSION=x") {
+		t.Fatalf("supervise: exit %d, stderr %q", code, stderr)
+	}
+}
+
+// AK_HC_ENV reaches every hc call, and finds the core through its XDG dirs,
+// while the supervisor's own environment never holds it.
+func TestHcEnvReachesHc(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "hc")
+	os.WriteFile(fake, []byte(`#!/bin/sh
+echo "$1 state=${XDG_STATE_HOME-unset} lab=${LAB_ONLY-unset} session=$HC_SESSION" >> `+dir+`/calls
+case "$1" in
+run) echo '{"address":"t1"}' ;;
+get) echo '{"address":"t1","pid":'$$'}' ;;
+esac
+`), 0o755)
+	t.Setenv("AK_HC", fake)
+	t.Setenv("AK_HC_SESSION", "")
+	t.Setenv("AK_HC_SOCKET", "")
+	t.Setenv("AK_HC_ENV", "XDG_STATE_HOME=/lab/state,LAB_ONLY=1")
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	h := backends("/h")["hc"].(session.Hc)
+	if want := "/lab/state/herdr-core/" + homeTag("/h") + "/" + homeTag("/h") + ".sock"; h.SocketPath() != want {
+		t.Fatalf("socket %s, want %s", h.SocketPath(), want)
+	}
+	if _, err := h.Start(session.Spec{Name: "ak-l1-1", Argv: []string{"true"}}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	want := "run state=/lab/state lab=1 session=" + homeTag("/h") + "\nget state=/lab/state lab=1 session=" + homeTag("/h") + "\n"
+	if string(b) != want {
+		t.Fatalf("hc calls:\n%s\nwant:\n%s", b, want)
+	}
+	if _, ok := os.LookupEnv("LAB_ONLY"); ok {
+		t.Fatal("AK_HC_ENV leaked into this process")
 	}
 }
 

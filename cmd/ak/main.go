@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -64,6 +65,7 @@ Worker side (run by the kernel inside a session):
 Environment: AK_HOME (default ~/.agent-kernel),
 AK_CLAUDE (claude, or a launcher that execs it, such as maigent-claude), AK_GH, AK_ALLOW_UNVERIFIED=1,
 AK_SESSION_BACKEND (tmux or hc), AK_HC, AK_HC_SESSION, AK_HC_SOCKET,
+AK_HC_ENV (NAME=VALUE,... added to hc calls only, e.g. a lab core's XDG dirs),
 AK_PASS_ENV (extra variables workers get from the supervisor, e.g. "MAIGENT_*").
 `
 
@@ -152,15 +154,37 @@ func homeTag(h string) string {
 	return "ak-" + hex.EncodeToString(sum[:4])
 }
 
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// hcEnv parses AK_HC_ENV, NAME=VALUE entries separated by commas or newlines,
+// into the environment added to hc calls only. HC_* names are refused: the
+// kernel pins hc's routing itself.
+func hcEnv() (env, bad []string) {
+	for _, kv := range strings.FieldsFunc(os.Getenv("AK_HC_ENV"), func(r rune) bool { return r == ',' || r == '\n' }) {
+		kv = strings.TrimSpace(kv)
+		if kv == "" {
+			continue
+		}
+		if k, _, ok := strings.Cut(kv, "="); !ok || !envName.MatchString(k) || strings.HasPrefix(k, "HC_") {
+			bad = append(bad, kv)
+			continue
+		}
+		env = append(env, kv)
+	}
+	return env, bad
+}
+
 // backends are the session backends of a kernel home, by name. AK_HC_SESSION
 // and AK_HC_SOCKET move hc terminals onto another core session; ownership
-// stays with the home.
+// stays with the home. AK_HC_ENV reaches hc and so a core it starts, such as
+// a lab core's XDG dirs, without being in the supervisor's own environment.
 func backends(h string) map[string]session.Backend {
 	tag := homeTag(h)
+	env, _ := hcEnv()
 	return map[string]session.Backend{
 		"tmux": session.Tmux{Socket: tag},
 		"hc": session.Hc{Bin: envOr("AK_HC", "hc"), Session: envOr("AK_HC_SESSION", tag),
-			Socket: os.Getenv("AK_HC_SOCKET"), Owner: tag},
+			Socket: os.Getenv("AK_HC_SOCKET"), Owner: tag, Env: env},
 	}
 }
 
@@ -191,6 +215,10 @@ func supervise(args []string) error {
 	pass, bad := claude.PassPatterns(*passEnv)
 	if len(bad) > 0 {
 		return fmt.Errorf("-pass-env: not a variable name or PREFIX*: %s", strings.Join(bad, ", "))
+	}
+
+	if _, bad := hcEnv(); len(bad) > 0 {
+		return fmt.Errorf("AK_HC_ENV: not NAME=VALUE, or an HC_* name: %s", strings.Join(bad, ", "))
 	}
 
 	h := home()

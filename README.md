@@ -76,6 +76,8 @@ The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` 
 
 The kernel uses a core session of its own, named `ak-` plus 8 hex digits from a hash of `AK_HOME` (the same name as its tmux socket). It never touches your own hc core. Every hc call pins `HC_SESSION` and drops the other inherited `HC_*` variables, the session name `default` is refused, and the kernel only lists, types into or kills terminals labelled with its own `ak.home`. The core keeps running after the supervisor exits, so workers survive a restart the same way they do on tmux. `AK_HC_SESSION` and `AK_HC_SOCKET` move the terminals onto another core.
 
+If reaching that core needs environment of its own, such as a lab core's XDG dirs, put it in `AK_HC_ENV` (`NAME=VALUE` entries separated by commas or newlines) instead of exporting it into the supervisor's shell. The kernel adds it to its hc calls only, so the supervisor, its `claude --version` checks and tmux workers never see it. Workers on hc do inherit the core's environment: hc starts a core on first contact with the caller's environment, `AK_HC_ENV` included, and a core someone else started keeps theirs. The launch script unsets the login and multiplexer variables and turns off Claude Code's autoupdater, but anything else in the core's environment, XDG dirs included, reaches the worker.
+
 Each run records which backend it started on. If you restart the supervisor on the other backend, old runs are adopted or stopped through the backend that launched them and new ones start on the new backend.
 
 To watch a worker, `ak show <lane>` prints the attach command:
