@@ -2,6 +2,7 @@ package claude
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -252,8 +253,14 @@ func TestLoginScreen(t *testing.T) {
 // A launcher that prints its version and exits, leaving a child that holds
 // stdout, still has a version.
 func TestVersionWithDetachedChild(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "launcher")
-	os.WriteFile(bin, []byte("#!/bin/sh\necho '2.1.332 (Claude Code)'\nsleep 30 &\nexit 0\n"), 0o755)
+	dir := t.TempDir()
+	bin, pidFile := filepath.Join(dir, "launcher"), filepath.Join(dir, "pid")
+	os.WriteFile(bin, []byte("#!/bin/sh\necho '2.1.332 (Claude Code)'\nsleep 30 &\necho $! > "+pidFile+"\nexit 0\n"), 0o755)
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			exec.Command("kill", strings.TrimSpace(string(b))).Run()
+		}
+	})
 	start := time.Now()
 	if v, err := (&Adapter{Bin: bin}).Version(); err != nil || v != "2.1.332" {
 		t.Fatalf("%q %v", v, err)

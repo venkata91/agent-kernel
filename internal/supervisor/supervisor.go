@@ -180,17 +180,20 @@ func claimOwner(pid int, epoch int64, start string) string {
 // ownerRuns reports whether the supervisor that claimed as owner still runs.
 // An owner without a start time (from an older ak) is matched by pid alone.
 func ownerRuns(owner string) bool {
-	var pid int
-	var epoch int64
-	var start string
-	n, _ := fmt.Sscanf(owner, "sup-%d-e%d-%s", &pid, &epoch, &start)
+	pid, start, ok := parseOwner(owner)
 	switch {
-	case n < 2 || pid == os.Getpid():
+	case !ok || pid == os.Getpid():
 		return false
-	case n == 3:
-		return proc.Alive(pid, strings.ReplaceAll(start, "_", " "))
+	case start != "":
+		return proc.Alive(pid, start)
 	}
 	return proc.StartTime(pid) != ""
+}
+
+func parseOwner(owner string) (pid int, start string, ok bool) {
+	var epoch int64
+	n, _ := fmt.Sscanf(owner, "sup-%d-e%d-%s", &pid, &epoch, &start)
+	return pid, strings.ReplaceAll(start, "_", " "), n >= 2
 }
 
 // releaseClaims voids the claims of supervisors that are gone. Left to

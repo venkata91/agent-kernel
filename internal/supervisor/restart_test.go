@@ -198,6 +198,11 @@ func TestOwnerRuns(t *testing.T) {
 	if ownerRuns(claimOwner(pid, 3, start)) || ownerRuns(fmt.Sprintf("sup-%d-e3", pid)) {
 		t.Error("a gone process still runs")
 	}
+	// macOS start times (ps lstart) have spaces.
+	const mac = "Mon Nov 28 01:00:00 2026"
+	if p, s, ok := parseOwner(claimOwner(42, 3, mac)); p != 42 || s != mac || !ok {
+		t.Errorf("parsed %d %q %v", p, s, ok)
+	}
 }
 
 // exitAfterSave plays a check that saved the screen and ended the session,
@@ -326,5 +331,31 @@ func TestSeedBeforeRelease(t *testing.T) {
 	waitFor(t, "the dead event's note", func() bool {
 		b, _ := os.ReadFile(out)
 		return strings.Contains(string(b), fmt.Sprintf(`"event":%d`, evID))
+	})
+}
+
+// What reconcile finds on the first start after an upgrade is news too.
+func TestSeedBeforeReconcile(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "notes")
+	e := newEnv(t, hooked, func(c *Config) { c.NotifyCmd = "cat >> " + out })
+	id := e.submit("x")
+	e.tick()
+	e.launches(1)
+	for _, q := range []string{
+		`UPDATE lanes SET relaunches = 2`,
+		`UPDATE runs SET pid_start = ''`, // died before seeing its run start
+		`DROP TABLE attention`,
+		`INSERT INTO meta (key, value) VALUES ('attention_seed', '1')`,
+	} {
+		if _, err := e.sv.S.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.reopen()
+	e.want(id, "failed")
+	e.tick()
+	waitFor(t, "the failed lane's note", func() bool {
+		b, _ := os.ReadFile(out)
+		return strings.Contains(string(b), `"kind":"failed"`)
 	})
 }

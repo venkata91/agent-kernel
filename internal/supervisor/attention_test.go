@@ -658,13 +658,27 @@ func TestNotifyTimeoutKillsGroup(t *testing.T) {
 // nothing would then kill a command at its timeout.
 func TestNotifyStopKillsRunning(t *testing.T) {
 	pids := filepath.Join(t.TempDir(), "pids")
-	n := startNotifier("echo $$ >> "+pids+"; sleep 30", 500*time.Millisecond, log.New(io.Discard, "", 0).Printf)
+	// The first command ends in time; the second starts during stop's wait,
+	// so only stop, not its own timeout, can end it in time.
+	n := startNotifier("echo $$ >> "+pids+`; if [ "$(wc -l < `+pids+`)" -eq 1 ]; then sleep 0.4; else sleep 30; fi`,
+		500*time.Millisecond, log.New(io.Discard, "", 0).Printf)
 	for i := int64(1); i <= 4; i++ {
 		n.send(Note{ID: i})
 	}
+	start := time.Now()
 	n.stop()
-	time.Sleep(200 * time.Millisecond)
+	if d := time.Since(start); d > 750*time.Millisecond {
+		t.Fatalf("stop took %v", d)
+	}
+	select {
+	case <-n.done:
+	default:
+		t.Fatal("stop returned before the running command was reaped")
+	}
 	b, _ := os.ReadFile(pids)
+	if len(strings.Fields(string(b))) != 2 {
+		t.Fatalf("ran %q, want 2 commands", b)
+	}
 	for _, pid := range strings.Fields(string(b)) {
 		if !exited(pid) {
 			t.Fatalf("command %s still runs after stop (ran %q)", pid, b)
