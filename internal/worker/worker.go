@@ -218,7 +218,7 @@ func Propose(s *store.Store, now int64, token string, n Learning) (int64, error)
 	if err != nil {
 		return 0, err
 	}
-	sum := sha256.Sum256([]byte(memory.Normalize(text)))
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%d\x00%s", memory.Normalize(text), n.Corrects, n.Until))
 	id, _, err := store.InsertEvent(s.DB, now, store.NewEvent{Source: "worker", Type: "worker." + Remember,
 		LaneID: r.LaneID, RunID: r.ID, Token: token,
 		DedupKey: fmt.Sprintf("worker:%d:remember:%x", r.ID, sum[:8]), Payload: n})

@@ -109,3 +109,55 @@ func TestMemoryCuratedAtLaunch(t *testing.T) {
 		t.Fatalf("%+v", m)
 	}
 }
+
+// A worker's note that pushes the repo over budget says what it archived,
+// and a refused one leaves nothing behind.
+func TestRememberBudget(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	key, _ := memory.RepoKey(e.repo)
+	big := func(c string) string { return strings.Repeat(c, 900) }
+	for _, c := range []string{"a", "b"} {
+		if _, err := memory.Add(e.sv.S.DB, e.clk.Now(), memory.Note{Scope: memory.Repo, Repo: key, Text: big(c),
+			Source: memory.FromWorker}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := e.submit("x")
+	e.tick()
+	r := e.launches(1)
+	remember := func(text string) string {
+		t.Helper()
+		if _, err := worker.Propose(e.sv.S, e.clk.Now(), r.Spec.Token, worker.Learning{Note: text}); err != nil {
+			t.Fatal(err)
+		}
+		e.tick()
+		audit, _ := store.AuditLog(e.sv.S.DB, id, 100)
+		return audit[0].Action + " " + audit[0].Detail
+	}
+	if got := remember(big("c")); !strings.HasPrefix(got, "memory_noted archived #1 over budget, #3 ccc") {
+		t.Fatalf("audit %q", got)
+	}
+
+	// Pinned notes alone over the budget (only reachable by hand) refuse the
+	// worker's note, and its insert and archives roll back.
+	for _, c := range []string{"p", "q", "r", "s", "t", "u", "v"} {
+		m := store.Memory{Scope: memory.Repo, Repo: key, Text: big(c), Norm: big(c), Tier: memory.Pinned,
+			Status: memory.Active, Source: memory.FromUser, CreatedAt: 1, ReinforcedAt: 1}
+		if err := store.InsertMemory(e.sv.S.DB, &m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, _ := store.ListMemory(e.sv.S.DB, store.MemoryFilter{})
+	if got := remember(big("d")); !strings.HasPrefix(got, "memory_refused memory for "+key+" is full") {
+		t.Fatalf("audit %q", got)
+	}
+	after, _ := store.ListMemory(e.sv.S.DB, store.MemoryFilter{})
+	if len(after) != len(before) {
+		t.Fatalf("a refused note left %d notes, want %d", len(after), len(before))
+	}
+	for i := range after {
+		if after[i].Status != before[i].Status {
+			t.Fatalf("#%d went from %s to %s", after[i].ID, before[i].Status, after[i].Status)
+		}
+	}
+}

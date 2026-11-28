@@ -324,9 +324,14 @@ func TestPropose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The same fact again in this run is the same event.
-	if id2, err := Propose(s, 2, r.Token, Learning{Note: "run make gen first"}); err != nil || id2 != id1 {
+	// The same fact again in this run is the same event, unless it now says
+	// which note it corrects.
+	if id2, err := Propose(s, 2, r.Token, Learning{Note: "run make gen first", Until: "PR 9 lands"}); err != nil || id2 != id1 {
 		t.Fatalf("restated: %d %v, want %d", id2, err, id1)
+	}
+	if id3, err := Propose(s, 2, r.Token, Learning{Note: "run make gen first", Until: "PR 9 lands", Corrects: 1}); err != nil ||
+		id3 == id1 {
+		t.Fatalf("restated with corrects: %d %v", id3, err)
 	}
 	ev, _ := store.GetEvent(s.DB, id1)
 	var n Learning

@@ -68,9 +68,17 @@ func (sv *Supervisor) handleRemember(ev *store.Event, l *store.Lane, r *store.Ru
 		return outcome{}, reject("the repo has no memory key: %v", err)
 	}
 	return outcome{"noted", func(tx *sql.Tx) error {
+		// A refusal still commits the audit row, so the savepoint undoes
+		// whatever Add wrote before it refused.
+		if _, err := tx.Exec("SAVEPOINT remember"); err != nil {
+			return err
+		}
 		res, err := memory.Add(tx, sv.now(), memory.Note{Scope: memory.Repo, Repo: key, Text: n.Note, Until: n.Until,
 			Source: memory.FromWorker, LaneID: l.ID, Corrects: n.Corrects})
 		if memory.IsRefused(err) {
+			if _, rerr := tx.Exec("ROLLBACK TO remember"); rerr != nil {
+				return rerr
+			}
 			return sv.audit(tx, l, r.ID, ev.ID, "memory_refused", err.Error())
 		}
 		if err != nil {
@@ -79,6 +87,13 @@ func (sv *Supervisor) handleRemember(ev *store.Event, l *store.Lane, r *store.Ru
 		detail := fmt.Sprintf("#%d %s", res.Note.ID, res.Note.Text)
 		if res.Existing {
 			detail = fmt.Sprintf("#%d restated, reinforced", res.Note.ID)
+		}
+		if len(res.Archived) > 0 {
+			ids := make([]int64, len(res.Archived))
+			for i, m := range res.Archived {
+				ids[i] = m.ID
+			}
+			detail = fmt.Sprintf("archived %s over budget, %s", noteIDs(ids), detail)
 		}
 		return sv.audit(tx, l, r.ID, ev.ID, "memory_noted", detail)
 	}}, nil
