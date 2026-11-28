@@ -1551,3 +1551,17 @@ func TestCleanupOfUnrecordedWorktree(t *testing.T) {
 		t.Fatalf("worktree or branch left: %v", err)
 	}
 }
+
+// A submit that draws a taken lane id draws again rather than returning the
+// earlier lane as its own.
+func TestSubmitRedrawsTakenID(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	ids := []string{"lsame", "lsame", "lother"}
+	t.Cleanup(func(f func() string) func() { return func() { newLaneID = f } }(newLaneID))
+	newLaneID = func() string { id := ids[0]; ids = ids[1:]; return id }
+	a, evA, errA := Submit(e.sv.S, e.clk.Now(), Command{Task: "a", Repo: e.repo})
+	b, evB, errB := Submit(e.sv.S, e.clk.Now(), Command{Task: "b", Repo: e.repo})
+	if errA != nil || errB != nil || a != "lsame" || b != "lother" || evA == evB {
+		t.Fatalf("%s %d %v; %s %d %v", a, evA, errA, b, evB, errB)
+	}
+}

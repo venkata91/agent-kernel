@@ -77,11 +77,19 @@ func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 	if c.Title == "" {
 		c.Title = defaultTitle(c.Task)
 	}
-	id := "l" + randHex(3)
-	ev, _, err := store.InsertEvent(s.DB, now, store.NewEvent{Source: "captain", Type: "captain." + CmdSubmit,
-		LaneID: id, DedupKey: "submit:" + id, Payload: c})
-	return id, ev, err
+	// A taken id would return the earlier submit's event as this one's.
+	for range 5 {
+		id := newLaneID()
+		ev, inserted, err := store.InsertEvent(s.DB, now, store.NewEvent{Source: "captain", Type: "captain." + CmdSubmit,
+			LaneID: id, DedupKey: "submit:" + id, Payload: c})
+		if err != nil || inserted {
+			return id, ev, err
+		}
+	}
+	return "", 0, errors.New("not submitted: no free lane id")
 }
+
+var newLaneID = func() string { return "l" + randHex(3) }
 
 // Send queues a captain command for an existing lane.
 func Send(s *store.Store, now int64, kind, laneID string, c Command) (int64, error) {
