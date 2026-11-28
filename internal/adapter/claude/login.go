@@ -46,8 +46,8 @@ func loginText(s string) bool {
 // loginLine is loginText for a screen line, which may be the worker's own
 // words: the harness's error starts its line or ends in "· run /login".
 func loginLine(line string) bool {
-	t := strings.TrimLeft(line, " \t⎿❯>│")
-	return strings.Contains(t, "· Please run /login") || strings.Contains(t, "· run /login") ||
+	t := strings.Trim(line, " \t⎿❯>│")
+	return strings.HasSuffix(t, "· Please run /login") || strings.HasSuffix(t, "· run /login") ||
 		slices.ContainsFunc(loginMarks, func(m string) bool { return strings.HasPrefix(t, m) })
 }
 
@@ -171,7 +171,7 @@ func (a *Adapter) LoginScreen(screen string) (string, bool) {
 	}
 	for _, line := range strings.Split(screen, "\n") {
 		if loginLine(line) {
-			return "worker not logged in: " + clip(strings.TrimLeft(line, " \t⎿❯>│"), 200), true
+			return "worker not logged in: " + clip(strings.Trim(line, " \t⎿❯>│"), 200), true
 		}
 	}
 	return "", false

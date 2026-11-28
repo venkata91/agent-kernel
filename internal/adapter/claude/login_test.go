@@ -216,6 +216,18 @@ func TestLoginScreen(t *testing.T) {
 	if r, ok := a.LoginScreen(`⏺ Fixed. Users who hit it see: "Invalid API key. Check ANTHROPIC_API_KEY."` + "\n❯ \n"); ok {
 		t.Fatalf("matched the worker's text: %q", r)
 	}
+	for _, quoted := range []string{
+		`⏺ Fixed. Users who hit it see: "Not logged in · Please run /login" and now get a hint.`,
+		"  if you see `Token expired · run /login`, log in again.",
+	} {
+		if r, ok := a.LoginScreen(quoted + "\n❯ \n"); ok {
+			t.Fatalf("matched the worker's text: %q", r)
+		}
+	}
+	if r, ok := a.LoginScreen("  ⏵⏵ bypass permissions on        Token expired · run /login  \n"); !ok ||
+		r != "worker not logged in: ⏵⏵ bypass permissions on        Token expired · run /login" {
+		t.Fatalf("status bar alone: %v %q", ok, r)
+	}
 	if r, ok := a.LoginScreen("  ⎿  Invalid API key · Fix external API key\n"); !ok || r != "worker not logged in: Invalid API key · Fix external API key" {
 		t.Fatalf("%v %q", ok, r)
 	}
