@@ -209,6 +209,16 @@ func TestLoginScreen(t *testing.T) {
 	}
 }
 
+// A launcher that prints its version and exits, leaving a child that holds
+// stdout, still has a version.
+func TestVersionWithDetachedChild(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "launcher")
+	os.WriteFile(bin, []byte("#!/bin/sh\necho '2.1.332 (Claude Code)'\nsleep 30 &\nexit 0\n"), 0o755)
+	if v, err := (&Adapter{Bin: bin}).Version(); err != nil || v != "2.1.332" {
+		t.Fatalf("%q %v", v, err)
+	}
+}
+
 // A launcher whose child keeps stdout open past the timeout does not hold up
 // the version or login check.
 func TestChecksBoundedWithLauncherChild(t *testing.T) {

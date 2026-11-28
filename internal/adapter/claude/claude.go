@@ -5,6 +5,7 @@ package claude
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -100,7 +101,8 @@ func (a *Adapter) Version() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
 	out, err := bounded(ctx, a.bin(), "--version").Output()
-	if err != nil {
+	// ErrWaitDelay: the launcher exited 0 but left a child holding stdout.
+	if err != nil && !(errors.Is(err, exec.ErrWaitDelay) && ParseVersion(out) != "") {
 		return "", fmt.Errorf("%s --version: %w", a.bin(), err)
 	}
 	v := ParseVersion(out)
