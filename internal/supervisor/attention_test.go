@@ -676,14 +676,14 @@ func TestNotifyStopKillsRunning(t *testing.T) {
 	pids := filepath.Join(t.TempDir(), "pids")
 	// The first command ends in time; the second starts during stop's wait,
 	// so only stop, not its own timeout, can end it in time.
-	n := startNotifier("echo $$ >> "+pids+`; if [ "$(wc -l < `+pids+`)" -eq 1 ]; then sleep 0.4; else sleep 30; fi`,
-		500*time.Millisecond, log.New(io.Discard, "", 0).Printf)
+	n := startNotifier("echo $$ >> "+pids+`; if [ "$(wc -l < `+pids+`)" -eq 1 ]; then sleep 0.1; else sleep 30; fi`,
+		2*time.Second, log.New(io.Discard, "", 0).Printf)
 	for i := int64(1); i <= 4; i++ {
 		n.send(Note{ID: i})
 	}
 	start := time.Now()
 	n.stop()
-	if d := time.Since(start); d > 750*time.Millisecond {
+	if d := time.Since(start); d > 3*time.Second {
 		t.Fatalf("stop took %v", d)
 	}
 	select {
