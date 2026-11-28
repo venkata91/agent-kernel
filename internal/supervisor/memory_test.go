@@ -180,3 +180,25 @@ func TestRememberBudget(t *testing.T) {
 		}
 	}
 }
+
+// A reviewer's brief has no memory section, so its launch loads no notes.
+func TestReviewGetsNoMemory(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	if _, err := memory.Add(e.sv.S.DB, e.clk.Now(), memory.Note{Scope: memory.User, Text: "Commit subjects in the imperative."}); err != nil {
+		t.Fatal(err)
+	}
+	id := e.submitReviewed("add a greeting")
+	e.tick()
+	r := e.launches(1)
+	if !strings.Contains(r.Spec.Prompt, "## Memory") {
+		t.Fatalf("worker brief:\n%s", r.Spec.Prompt)
+	}
+	rv, rr := e.finish(id, r, "a.txt")
+	if p := rr.Spec.Prompt; strings.Contains(p, "## Memory") || strings.Contains(p, "imperative") {
+		t.Fatalf("review brief:\n%s", rr.Spec.Prompt)
+	}
+	audit, _ := store.AuditLog(e.sv.S.DB, rv.ID, 100)
+	if d := auditDetail(audit, "launch"); d == "" || strings.Contains(d, "memory") {
+		t.Fatalf("review launch detail %q", d)
+	}
+}

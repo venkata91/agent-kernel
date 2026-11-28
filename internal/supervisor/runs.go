@@ -305,9 +305,13 @@ func (sv *Supervisor) launch(l *store.Lane) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	mem, memIDs, err := sv.memoryFor(l)
-	if err != nil {
-		return false, err
+	// A reviewer's brief has no memory section, so its run loads none.
+	var mem string
+	var memIDs []int64
+	if l.Pack != lane.KindReview {
+		if mem, memIDs, err = sv.memoryFor(l); err != nil {
+			return false, err
+		}
 	}
 	spec.Prompt = devlane.Brief(l, inc, answered, unread, mem)
 	if err := a.Prepare(spec); err != nil {

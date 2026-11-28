@@ -120,7 +120,7 @@ There are two kinds:
 - User notes apply to every repo. They hold your preferences and standing rules, like "write prose like ~/write-like-me.md".
 - Repo notes apply to one repo: how to build and test it, gotchas, conventions, decisions you made, and how you want work on it submitted (say, "use local delivery here"). A repo is known by its origin URL minus the scheme, credentials, port and `.git`. So `git@github.com:o/r.git` and `https://github.com/o/r` are both `github.com/o/r`, and every clone and worktree of it shares the notes.
 
-Every worker's brief has a Memory section with your notes and its repo's, each with an id. A worker that relied on a note and found it true passes the id as `memory_used` when it completes, and that counts as confirming the note. The section is capped at 16 KB, though the budgets below keep it far smaller.
+Every worker's brief has a Memory section with your notes and its repo's, each with an id. A worker that relied on a note and found it true passes the id as `memory_used` when it completes, and that counts as confirming the note. The section is capped at 16 KB, though the budgets below keep it far smaller. A review lane's worker is the exception: it judges the change against the task alone, so it gets no notes and can't save any.
 
 The assistant follows your notes too. `ak mcp-captain` lists yours in its MCP instructions when it starts. Before the first submit on a repo in a conversation, the instructions and skills have the assistant read that repo's notes with `list_memory`, so a note like "use local delivery for ~/src/app" decides how it submits there.
 

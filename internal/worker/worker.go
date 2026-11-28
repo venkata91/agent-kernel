@@ -227,6 +227,13 @@ func Propose(s *store.Store, now int64, token string, n Learning) (int64, error)
 	if err != nil {
 		return 0, err
 	}
+	l, err := store.GetLane(s.DB, r.LaneID)
+	if err != nil {
+		return 0, err
+	}
+	if l.Pack == lane.KindReview {
+		return 0, errors.New("you are reviewing, and a reviewer saves no notes: put what you found in your verdict")
+	}
 	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%d\x00%s", memory.Normalize(text), n.Corrects, n.Until))
 	id, _, err := store.InsertEvent(s.DB, now, store.NewEvent{Source: "worker", Type: "worker." + Remember,
 		LaneID: r.LaneID, RunID: r.ID, Token: token,

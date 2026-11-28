@@ -276,6 +276,10 @@ func TestReviewVerdicts(t *testing.T) {
 			t.Errorf("accepted %+v", bad)
 		}
 	}
+	if _, err := Propose(s, 2, rr.Token, Learning{Note: "Tests need Docker."}); err == nil ||
+		!strings.Contains(err.Error(), "reviewing") {
+		t.Fatalf("reviewer's note: %v", err)
+	}
 
 	ct, st := mcp.NewInMemoryTransports()
 	ctx := context.Background()
