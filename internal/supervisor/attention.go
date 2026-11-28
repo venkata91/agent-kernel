@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -209,8 +210,9 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 }
 
 // stalled reports whether a lane cannot move until a dead event it waits on
-// is redriven: its delivery, or the exit of its current run. The dead item
-// covers it. Any other dead event leaves the lane working.
+// is redriven: its delivery, the exit of its current run, or the idle check
+// of a worker that is still idle. The dead item covers it. Any other dead
+// event leaves the lane working.
 func stalled(v *LaneView) bool {
 	for _, e := range v.Dead {
 		if e.RunID != v.CurrentRunID {
@@ -218,11 +220,21 @@ func stalled(v *LaneView) bool {
 		}
 		switch {
 		case e.Type == "kernel.deliver" && lane.State(v.State) == lane.Verifying,
-			e.Type == "kernel.run_exited" && lane.State(v.State) == lane.Running:
+			e.Type == "kernel.run_exited" && lane.State(v.State) == lane.Running,
+			e.Type == "timer.idle_check" && lane.State(v.State) == lane.Running && idleCheckFor(&e, v.Run):
 			return true
 		}
 	}
 	return false
+}
+
+// idleCheckFor reports whether an idle check is for r's last hook: a later
+// hook arms its own check, or means the worker is working again.
+func idleCheckFor(e *store.Event, r *store.Run) bool {
+	var p struct {
+		HookEvent int64 `json:"hook_event"`
+	}
+	return r != nil && json.Unmarshal(e.Payload, &p) == nil && p.HookEvent == r.LastHookEvent
 }
 
 // unreadKey names the newest unread message and when the doorbell gave up on

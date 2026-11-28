@@ -576,6 +576,30 @@ func TestAttentionBusyCount(t *testing.T) {
 			}
 		})
 	}
+	for _, working := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dead idle check, worker busy again %v", working), func(t *testing.T) {
+			e := newEnv(t, hooked, nil)
+			id := e.submit("task")
+			e.tick()
+			r := e.launches(1)
+			e.hook(r, adapter.HookBusy)
+			e.hook(r, adapter.HookIdle)
+			e.tick()
+			run := e.run(e.lane(id).CurrentRunID)
+			dead := e.killEventType(id, run.ID, "timer.idle_check", "dead-idle")
+			if _, err := e.sv.S.DB.Exec(`UPDATE events SET payload = ? WHERE id = ?`,
+				fmt.Sprintf(`{"hook_event":%d}`, run.LastHookEvent), dead); err != nil {
+				t.Fatal(err)
+			}
+			if working {
+				e.hook(r, adapter.HookBusy)
+				e.tick()
+			}
+			if n, want := busy(e), map[bool]int{false: 0, true: 1}[working]; n != want {
+				t.Fatalf("busy %d, want %d", n, want)
+			}
+		})
+	}
 	t.Run("running worker with an unread message", func(t *testing.T) {
 		e := newEnv(t, hooked, nil)
 		id := e.submit("task")
