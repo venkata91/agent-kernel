@@ -46,8 +46,9 @@ type Config struct {
 	ExitTimeout      time.Duration
 	AllowUnverified  bool // launch harness versions outside the verified range
 
-	// NotifyCmd, when set, runs through /bin/sh once per new attention item
-	// with the item as JSON on stdin, for at most NotifyTimeout.
+	// NotifyCmd, when set, runs through /bin/sh at most once per new
+	// attention item with the item as JSON on stdin, for at most
+	// NotifyTimeout. Items still queued when the process dies are not sent.
 	NotifyCmd     string
 	NotifyTimeout time.Duration
 }

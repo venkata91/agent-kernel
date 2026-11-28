@@ -74,8 +74,9 @@ picks and may update the claude it runs), AK_GH, AK_ALLOW_UNVERIFIED=1,
 AK_SESSION_BACKEND (tmux or hc), AK_HC, AK_HC_SESSION, AK_HC_SOCKET,
 AK_HC_ENV (NAME=VALUE,... added to hc calls only, e.g. a lab core's XDG dirs),
 AK_PASS_ENV (extra variables workers get from the supervisor, e.g. "MAIGENT_*"),
-AK_NOTIFY_CMD (a shell command the supervisor runs once per new attention item,
-with the item as JSON on stdin).
+AK_NOTIFY_CMD (a shell command the supervisor runs at most once per new attention
+item, with the item as JSON on stdin; an item not yet sent when the supervisor
+dies is not sent, but ak attention still lists it).
 `
 
 func main() {
@@ -229,7 +230,7 @@ func supervise(args []string) error {
 	passEnv := fs.String("pass-env", os.Getenv("AK_PASS_ENV"),
 		"more variables (NAME or PREFIX*, comma separated) to pass to workers besides the Claude login set")
 	notifyCmd := fs.String("notify-cmd", os.Getenv("AK_NOTIFY_CMD"),
-		"shell command run once per new attention item, with the item as JSON on stdin")
+		"shell command run at most once per new attention item, with the item as JSON on stdin")
 	notifyTimeout := fs.Duration("notify-timeout", 10*time.Second, "how long -notify-cmd may run")
 	fs.Parse(args)
 	pass, bad := claude.PassPatterns(*passEnv)
