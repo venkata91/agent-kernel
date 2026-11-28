@@ -323,6 +323,16 @@ func TestSteerCLI(t *testing.T) {
 	if out, _, _ := ak(t, env, "", "status"); !strings.Contains(out, "unread message: stop now") {
 		t.Fatalf("status:\n%s", out)
 	}
+	// A done lane's deliverable stays in the note; show and attention list the message.
+	if _, err := s.DB.Exec(`UPDATE lanes SET state = 'done', pr_url = 'https://example.invalid/pull/7' WHERE id = 'l1'`); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, _ := ak(t, env, "", "status"); !strings.Contains(out, "https://example.invalid/pull/7") {
+		t.Fatalf("status of a done lane:\n%s", out)
+	}
+	if _, err := s.DB.Exec(`UPDATE lanes SET state = 'running', pr_url = '' WHERE id = 'l1'`); err != nil {
+		t.Fatal(err)
+	}
 	out, _, _ := ak(t, env, "", "show", "l1")
 	for _, w := range []string{"message 1 (acked via prompt, run 1, 0 doorbell(s)):\n  read it\n",
 		"message 2 (unacked via doorbell, run 1, 3 doorbell(s)):\n  stop\n  now\n", "message 3 (pending):\n  later\n"} {

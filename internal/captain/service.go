@@ -150,7 +150,7 @@ func (c *Service) Submit(repo, task, title, base, kind, delivery string) (string
 	out := note + "\n" + res
 	if l, err := store.GetLane(c.S.DB, id); err == nil && l.Pack == lane.KindReport {
 		out += fmt.Sprintf("\nlane %s: a report on %s at %s.\nnext: a worker investigates in the background and "+
-			"reports its findings; nothing is committed or pushed. Call wait_attention to hear when the findings are ready, "+
+			"reports its findings; nothing is pushed. Call wait_attention to hear when the findings are ready, "+
 			"or show_lane to follow it.", l.ID, l.Repo, l.BaseBranch)
 	} else if err == nil {
 		out += fmt.Sprintf("\nlane %s: %s onto %s, branch %s, delivery %s.\nnext: a worker picks it up in the background and %s "+
@@ -351,12 +351,14 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 		return "the worker finished; the kernel is pushing the branch and opening the PR."
 	case lane.Done:
 		if v.Report != "" {
-			what := "the findings"
-			if v.Pack != lane.KindReport {
-				what = "the worker's reason that no change is needed"
+			// The kernel checked a no-change lane's worktree; a report
+			// worker's is checked only at cleanup.
+			if v.Pack == lane.KindReport {
+				return "tell the user the findings; show_lane gives them in full. Nothing was pushed. " +
+					"cleanup_lane removes the worktree, unless the worker left changes in it."
 			}
-			return fmt.Sprintf("tell the user %s; show_lane gives them in full. Nothing was committed or pushed. "+
-				"cleanup_lane removes the worktree.", what)
+			return "tell the user the worker's reason that no change is needed; show_lane gives it in full. " +
+				"Nothing was committed or pushed. cleanup_lane removes the worktree."
 		}
 		switch v.Delivery {
 		case devlane.DeliverPush:

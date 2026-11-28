@@ -375,10 +375,10 @@ func TestToolsReportKind(t *testing.T) {
 		}
 	}
 	id := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "Why is the cache slow?", "kind": "report"},
-		"queued lane", "a report on", "nothing is committed or pushed"))
+		"queued lane", "a report on", "nothing is pushed"))
 	att := c.until("needs_attention", nil, id+"  done")
 	for _, w := range []string{"(" + filepath.Base(repo) + ", report)",
-		"findings: The cache key includes a timestamp. Evidence: cache.go:12.", "Nothing was committed or pushed", "cleanup_lane"} {
+		"findings: The cache key includes a timestamp. Evidence: cache.go:12.", "Nothing was pushed", "cleanup_lane"} {
 		if !strings.Contains(att, w) {
 			t.Fatalf("needs_attention missing %q:\n%s", w, att)
 		}

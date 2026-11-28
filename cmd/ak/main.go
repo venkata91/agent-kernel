@@ -442,7 +442,7 @@ func status(args []string) error {
 		}
 		if len(v.Questions) > 0 {
 			note = "question: " + v.Questions[0].Question
-		} else if len(v.Unread) > 0 {
+		} else if len(v.Unread) > 0 && v.State != string(lane.Done) { // a done lane's deliverable wins; attention lists the message
 			note = "unread message: " + v.Unread[0].Text
 		} else if len(v.Dead) > 0 {
 			e := v.Dead[0]
