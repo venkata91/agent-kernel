@@ -22,7 +22,9 @@ The plugin brings five skills. `agent-kernel` tells the model how to drive lanes
 
 ## The supervisor
 
-The first submit starts a supervisor in the background, and so does any other tool that lists or changes lanes (`show_lane`, `recent_events` and `check_setup` don't). It runs outside the assistant's process tree, because Copilot CLI kills an MCP server's child processes when it exits. Pass `-no-autostart` to `ak mcp-captain` if you'd rather run `ak supervise` yourself.
+The first submit starts a supervisor in the background, and so does any other tool that lists or changes lanes (`show_lane`, `recent_events` and `check_setup` don't). It runs outside the assistant's process tree, because Copilot CLI kills an MCP server's child processes when it exits. To restart it (after a plugin update or a login change, say), stop it with `kill <pid>`, using the pid `check_setup` shows. Its workers keep running and the next supervisor adopts them, and the next tool call that lists or changes lanes starts a new one.
+
+Pass `-no-autostart` to `ak mcp-captain` if you'd rather run `ak supervise` yourself.
 
 `ak supervise` takes flags matching the environment variables (`-claude`, `-gh`, `-pass-env`, `-session-backend`, `-notify-cmd`, `-allow-unverified`), plus `-interval` (default 2s) and `-max-live` (default 2).
 

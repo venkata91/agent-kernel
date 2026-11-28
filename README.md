@@ -14,9 +14,11 @@ agent-kernel does that bookkeeping. Each task is a lane with a small state machi
 
 ## Quickstart
 
-You need `git`, `tmux`, Claude Code and Go 1.26 or newer (the plugin builds `ak` from source), plus a logged-in `gh` if you want PRs.
+You need `git`, `tmux`, Claude Code and Go 1.26 or newer (the plugin builds `ak` from source), plus a logged-in `gh` if you want PRs. It uses Unix-only calls, so it doesn't build on Windows.
 
-Workers are verified only against Claude Code 2.1.332. Yours is probably newer, since Claude Code updates itself, so add `export AK_ALLOW_UNVERIFIED=1` to the shell profile that starts your assistant. Without it, setup fails and submits are refused.
+The repo you hand it needs an `origin` remote. Each lane starts from `origin/<base>` (origin's default branch, or `main`), so push anything the worker should see.
+
+Workers are verified only against Claude Code 2.1.332. Yours is probably newer, since Claude Code updates itself, so add `export AK_ALLOW_UNVERIFIED=1` to the shell profile that starts your assistant. Without it, setup fails, and a submit is refused (or, with a supervisor already running, its lane fails at launch).
 
 Install the plugin:
 
@@ -97,7 +99,7 @@ State lives in `AK_HOME` (default `~/.agent-kernel`). With the plugin, the super
 | `AK_ALLOW_UNVERIFIED` | `1` launches Claude Code versions other than 2.1.332 |
 | `AK_CLAUDE` | the `claude` binary, or a launcher like `maigent-claude` ([worker login](docs/worker-login.md)) |
 | `AK_GH` | the `gh` binary |
-| `AK_PASS_ENV` | extra variable names to pass to workers, comma separated, `PREFIX_*` allowed |
+| `AK_PASS_ENV` | extra variable names to pass to workers, comma separated, names ending in `*` match a prefix |
 | `AK_NOTIFY_CMD` | a command to run for each new attention item ([notifications](docs/attention.md#notifications)) |
 | `AK_SESSION_BACKEND` | `tmux` (default) or `hc` ([Herdr Core](docs/hc-backend.md)) |
 | `AK_BIN`, `AK_SRC`, `AK_GO`, `AK_LAUNCH_WAIT` | the plugin's launcher ([setup](docs/setup.md)) |
@@ -108,7 +110,7 @@ Workers log in the way you do. The supervisor passes them its own login variable
 
 There isn't a credential boundary yet. Workers run as your OS user with all your credentials: git and SSH keys, the `gh` login, registry tokens and Claude Code's own login. They launch with `--dangerously-skip-permissions`. Nothing in v0 stops a worker from reading those, pushing somewhere else or writing to `ak.db`. The one rule the kernel enforces is on itself: it never merges.
 
-The kernel also adds a workspace trust entry for each lane worktree to `~/.claude.json`, since nobody is there to answer Claude Code's trust dialog. The entries stay after cleanup.
+The kernel also adds a workspace trust entry for each lane worktree to `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), since nobody is there to answer Claude Code's trust dialog. The entries stay after cleanup.
 
 ## Known gaps
 
