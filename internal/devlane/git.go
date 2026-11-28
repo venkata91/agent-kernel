@@ -130,8 +130,17 @@ func ForgetWorktree(repo, branch string) (branchLeft bool, err error) {
 
 // Dirty returns `git status --porcelain` output including untracked files.
 func Dirty(wt string) (string, error) {
-	return git(wt, "status", "--porcelain", "--untracked-files=all")
+	out, err := git(wt, "status", "--porcelain", "--untracked-files=all")
+	// The listing reaches the worker's next brief, an argv string the kernel
+	// caps at 128 KiB; a worktree with thousands of untracked files would
+	// make that launch fail.
+	if lines := strings.Split(out, "\n"); err == nil && len(lines) > maxDirty {
+		out = strings.Join(lines[:maxDirty], "\n") + fmt.Sprintf("\n... and %d more", len(lines)-maxDirty)
+	}
+	return out, err
 }
+
+const maxDirty = 20
 
 func Head(wt string) (string, error) { return git(wt, "rev-parse", "HEAD") }
 

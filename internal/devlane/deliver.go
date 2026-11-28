@@ -2,6 +2,7 @@ package devlane
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -178,9 +179,19 @@ func Ready(l *store.Lane) string {
 	return l.PRURL
 }
 
-// LandLocal says how to land a local lane's branch. The kernel never runs it.
+// LandLocal says how to land a local lane's branch. The kernel never runs it,
+// but the captain pastes it into a shell.
 func LandLocal(l *store.Lane) string {
-	return fmt.Sprintf("with %s checked out in %s, run git -C %s merge %s", l.BaseBranch, l.Repo, l.Repo, l.Branch)
+	return fmt.Sprintf("with %s checked out in %s, run git -C %s merge %s", l.BaseBranch, l.Repo, shq(l.Repo), shq(l.Branch))
+}
+
+var shSafe = regexp.MustCompile(`^[A-Za-z0-9._/=:@+-]+$`)
+
+func shq(s string) string {
+	if shSafe.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func prBody(l *store.Lane) string {

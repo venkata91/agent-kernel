@@ -2,6 +2,7 @@ package devlane
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -596,6 +597,15 @@ func TestChangesAndConfirmNoChange(t *testing.T) {
 	if got, _ := Changes(wt, "main"); !strings.Contains(got, "uncommitted changes") || !strings.Contains(got, "scratch.txt") {
 		t.Fatalf("untracked file: %q", got)
 	}
+	os.Mkdir(filepath.Join(wt, "gen"), 0o755)
+	for i := range 2 * maxDirty {
+		write(t, filepath.Join(wt, "gen", fmt.Sprint(i)), "x")
+	}
+	if got, _ := Changes(wt, "main"); strings.Count(got, "\n") != maxDirty+1 ||
+		!strings.HasSuffix(got, fmt.Sprintf("and %d more", maxDirty+1)) {
+		t.Fatalf("many untracked files: %q", got)
+	}
+	os.RemoveAll(filepath.Join(wt, "gen"))
 	must(t, wt, "add", ".")
 	must(t, wt, "commit", "-qm", "x")
 	if got, _ := Changes(wt, "main"); got != "1 commit(s) beyond origin/main" {
@@ -610,5 +620,19 @@ func TestChangesAndConfirmNoChange(t *testing.T) {
 	gone := &store.Lane{ID: "g", Worktree: filepath.Join(f.tmp, "gone"), BaseBranch: "main"}
 	if _, err := ConfirmNoChange(gone); err == nil {
 		t.Fatal("a missing worktree must not confirm no change")
+	}
+}
+
+// The land hint is pasted into a shell, so a repo path with a space or quote
+// must stay one word.
+func TestLandLocalQuotes(t *testing.T) {
+	l := &store.Lane{Repo: "/src/my repo/it's", BaseBranch: "main", Branch: "ak/x"}
+	want := `run git -C '/src/my repo/it'\''s' merge ak/x`
+	if got := LandLocal(l); !strings.HasSuffix(got, want) {
+		t.Fatalf("got %q, want suffix %q", got, want)
+	}
+	out, err := exec.Command("sh", "-c", "printf '%s|' "+strings.TrimPrefix(want, "run ")).Output()
+	if err != nil || string(out) != "git|-C|/src/my repo/it's|merge|ak/x|" {
+		t.Fatalf("sh split it as %q %v", out, err)
 	}
 }
