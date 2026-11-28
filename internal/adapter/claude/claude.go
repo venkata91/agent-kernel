@@ -179,7 +179,9 @@ unset %s %s
 # pipe at launch; their values are never on disk.
 %s
 . %s || exit 1
-export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0
+# A worker's environment may point XDG at a lab or container, and an update
+# there re-points the user's shared claude install.
+export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 DISABLE_AUTOUPDATER=1
 export AK_HOME=%s AK_LANE=%s AK_TOKEN=%s AK_BIN=%s AK_RUN_DIR=%s
 cd %s || exit 1
 exec %s --mcp-config %s --strict-mcp-config %s --dangerously-skip-permissions --settings %s "$(cat %s)"
