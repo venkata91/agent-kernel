@@ -132,7 +132,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 			return text(c.Command(supervisor.CmdAnswer, in.Lane, supervisor.Command{Answer: in.Answer}))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "steer_lane", Annotations: change,
-		Description: "Send new instructions to a lane's worker without stopping it. A running worker is told at once to read them; a queued, parked or paused lane gets them in its next run's prompt. They take precedence over the original task. show_lane says whether the worker has read them."},
+		Description: "Send new instructions to a lane's worker without stopping it. A running worker is told at once to read them; a queued, parked, paused, failed or cancelled lane gets them in its next run's prompt, and a verifying lane only if verification sends it back. Done and closed lanes refuse them. They take precedence over the original task. show_lane says whether the worker has read them."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in SteerArg) (*mcp.CallToolResult, any, error) {
 			return text(c.Command(supervisor.CmdSteer, in.Lane, supervisor.Command{Text: in.Text}))
 		})

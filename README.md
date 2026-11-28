@@ -14,7 +14,7 @@ agent-kernel does that bookkeeping. Each task is a lane with a small state machi
 
 ## Quickstart
 
-You need `git`, `tmux` and Claude Code on the machine, plus a logged-in `gh` if you want PRs. You also need Go 1.26 or newer, because the plugin builds `ak` from source the first time it runs and again after each plugin update.
+You need `git`, `tmux` and Claude Code on the machine, plus a logged-in `gh` if you want PRs. You also need Go 1.26 or newer, because the plugin builds `ak` from source the first time it runs and again whenever the plugin's source changes.
 
 Workers run Claude Code 2.1.332, the only version the kernel is verified against. Claude Code updates itself, so yours is likely newer. In that case add `export AK_ALLOW_UNVERIFIED=1` to the shell profile that starts your assistant, or `check_setup` fails and submits are refused. The setup skill walks you through it.
 
@@ -38,7 +38,7 @@ Then start a session and ask for something:
 
 You don't run any `ak` commands. The plugin's MCP server is a launcher script that finds an `ak` binary or builds one, and while it builds, the assistant sees a single `check_setup` tool that says what's going on. The first build downloads Go modules and can take a minute or two. When it finishes, the launcher hands the session over to the real server and tells the client its tool list changed, so the full tool set shows up mid-session in both Claude Code and Copilot CLI. (With bash older than 4, like macOS's `/bin/bash`, the hand-over waits for the assistant's next call to `check_setup`.)
 
-`check_setup` says what's missing, with a fix for each problem. Until `ak` is built that's whatever stops the build (no Go, no source to build from, a failed build, or an `AK_HOME` it can't write to). After that it checks git, tmux, Claude Code and its version, whether a worker would be logged in, and `gh` for PR lanes. The plugin's setup skill has the assistant fix what it can, and it asks you before it installs anything, clones a repo, stops a process or spends a model call on a live login check. No tool starts the supervisor while a check it needs is failing, and a submit in that state is refused with nothing queued. A `gh` that isn't logged in is only a warning, since `gh`'s own check can fail while PRs still work.
+`check_setup` says what's missing, with a fix for each problem. Until `ak` is built that's whatever stops the build (no Go, no source to build from, a failed build, an `AK_HOME` it can't write to, or an `AK_BIN` that isn't an executable). After that it checks git, tmux, Claude Code and its version, whether a worker would be logged in, and `gh` for PR lanes. The plugin's setup skill has the assistant fix what it can, and it asks you before it installs anything, clones a repo, stops a process or spends a model call on a live login check. No tool starts the supervisor while a check it needs is failing, and a submit in that state is refused with nothing queued. A `gh` that isn't logged in is only a warning, since `gh`'s own check can fail while PRs still work.
 
 The first submit starts a supervisor in the background, and so does any other tool that lists or changes lanes (`show_lane`, `recent_events` and `check_setup` don't). It logs to `~/.agent-kernel/supervise.log`, keeps running after the assistant exits, and every chat session on the machine shares it.
 
@@ -81,13 +81,13 @@ The plugin's skill maps what people usually say to a tool:
 | "throw it away" | `discard_lane`, after confirming with you |
 | "is agent-kernel set up?" | `check_setup` |
 
-- `wait_attention` blocks until a worker asks something, a lane blocks, goes stale, goes silent or fails, a message goes unread, an event goes dead, or work is ready. The first call returns every open item the supervisor has recorded, and later calls only items this chat session hasn't been shown. `needs_attention` lists everything open, a paused lane included. It gives up after `timeout_seconds` (default 600, at most 1800).
+- `wait_attention` blocks until a worker asks something, a lane blocks, goes stale, goes silent or fails, a message goes unread, an event goes dead, or work is ready. The first call returns every open item the supervisor has recorded, and later calls only items this chat session hasn't been shown. `needs_attention` lists everything open, a paused lane included. `wait_attention` gives up after `timeout_seconds` (default 600, at most 1800).
 - `list_lanes`, `show_lane` and `recent_events` only read lane state (`list_lanes`, like `needs_attention`, does start a supervisor if none is running). `show_lane` prints the `tmux attach` command if you want to watch a worker live.
 - `redrive_event` retries an event that failed 5 times, once you've fixed the cause (say `gh` can open PRs again). `needs_attention` lists those with their ids.
 - `cleanup_lane` and `discard_lane` are marked destructive in their MCP annotations.
 - A result that describes an open lane ends with a `next:` line saying what can be done about it now.
 
-Cleanup and discard are easy to mix up. `cleanup_lane` removes the worktree and branch once the work has landed, and for a PR lane that means pushed, not merged (the exact check is under [CLI](#cli)). `discard_lane` removes the worktree and the local branch whether anything landed or not. A pushed branch or open PR stays, and it's yours to close. Both refuse a running lane, so cancel it first.
+Cleanup and discard are easy to mix up. `cleanup_lane` removes the worktree and branch once the work has landed, and for a PR lane that means pushed, not merged (the exact check is under [CLI](#cli)). `discard_lane` removes the worktree and the local branch whether anything landed or not. A pushed branch or open PR stays, and it's yours to close. `cleanup_lane` works only on done, failed and cancelled lanes, and `discard_lane` on those and on queued and parked ones. Cancel a running lane first.
 
 ## How it works
 
@@ -162,7 +162,7 @@ On 2026-11-28 a real Claude Code 2.1.332 worker on tmux was steered six seconds 
 
 The tools come from `ak mcp-captain`, an MCP server on stdio. It acts as whoever runs it, so it needs no token.
 
-The plugin's launcher (`plugins/agent-kernel/scripts/ak-mcp`) looks for `ak` in this order: `AK_BIN`, the build it keeps in `$AK_HOME/bin`, `ak` on PATH, then a new build. An `ak` on PATH serves only until the plugin has built its own from that source, and `check_setup` warns if there's no Go to build it. It builds from `AK_SRC`, the checkout the plugin sits in, or the marketplace clone that Claude Code or Copilot CLI keeps. When that source changes, the launcher rebuilds in the background for the next session and keeps serving the old binary until then. If that rebuild fails, or the source changed and there's no Go to rebuild it, `check_setup` warns and names the fix.
+The plugin's launcher (`plugins/agent-kernel/scripts/ak-mcp`) builds `ak` from `AK_SRC`, the checkout the plugin sits in, or the marketplace clone that Claude Code or Copilot CLI keeps. It looks for `ak` in this order: `AK_BIN`, the build it keeps in `$AK_HOME/bin`, `ak` on PATH, then a new build. An `ak` on PATH serves only until the plugin has built its own, and if the launcher finds the source but no Go, `check_setup` warns. When the source changes, the launcher builds a new `ak` in the background, and the next session runs it. A supervisor that's already running keeps the build it started with, for its workers and hooks too, until you restart it. The launcher keeps the five newest builds, so a supervisor that outlives more rebuilds than that loses its binary. If a rebuild fails, or the source changed and there's no Go to rebuild it, `check_setup` warns and names the fix.
 
 The plugin also brings two skills. `agent-kernel` tells the model how to drive lanes. `agent-kernel-setup` has it run `check_setup`, explain each failure in a sentence and fix what it can. Some steps need your yes first: installing Go, cloning the source, stopping a running supervisor, or a live login check (`check_setup` with `live: true`, which costs one small model call).
 
