@@ -15,8 +15,10 @@ Then tell the user, from the tool result, what away means:
 
 - Worker questions keep their lanes parked until the user answers. The kernel answers nothing.
 - Lanes keep running and delivering PRs.
-- The supervisor's notify command (`AK_NOTIFY_CMD`), if one is set, runs only for worker questions, failures and finished work. A worker that has gone silent is held for the catch-up. Without a notify command nothing reaches the user outside this chat.
+- The supervisor's notify command (`AK_NOTIFY_CMD`), if one is set, still runs for worker questions, failures and finished work. A worker that has gone silent is held for the catch-up. Without a notify command nothing reaches the user outside this chat.
 - Coming back gives a catch-up for the whole time away.
+
+If the result says the running supervisor is an older build, tell the user that its notify command still sends silent workers until the supervisor restarts, and ask before restarting it. The agent-kernel-setup skill says how to stop a running supervisor, and the next agent-kernel call starts a new one.
 
 If they gave instructions, say back in one sentence what you read them as covering, and that any other question waits.
 
@@ -24,7 +26,7 @@ While away, call `wait_attention` and keep calling it while lanes run. For each 
 
 ## "Quiet mode"
 
-Call `set_mode` with `mode: quiet`. The user stays at the keyboard, but the notify command and `wait_attention` carry only worker questions, failures (failed, blocked or stale lanes, a steer the worker never read, dead events) and finished work (PRs, branches, reports). A silent worker waits in `needs_attention` and the catch-up. Report only those things yourself, and skip routine progress such as "still running".
+Call `set_mode` with `mode: quiet`. The user stays at the keyboard. From now on tell them only about worker questions, failures (failed, blocked or stale lanes, a steer the worker never read, dead events) and finished work (PRs, branches, reports), and skip routine progress such as "still running". The kernel keeps a silent worker out of the notify command and `wait_attention`. It waits in `needs_attention` and the catch-up.
 
 ## "I'm back"
 
