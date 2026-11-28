@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -190,7 +191,7 @@ var parentSessionVars = []string{"CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLA
 
 // multiplexerVars would point a worker's own tmux or hc calls at the kernel's
 // sessions, or at the captain's if the kernel was started inside one.
-var multiplexerVars = []string{"TMUX", "HC_SESSION", "HC_SOCKET", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"}
+var multiplexerVars = []string{"TMUX", "TMUX_PANE", "HC_SESSION", "HC_SOCKET", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"}
 
 // gitRepoVars (git rev-parse --local-env-vars) would point the worker's git,
 // and trust's rev-parse, at another repository than its worktree; a git hook
@@ -199,6 +200,12 @@ var gitRepoVars = []string{"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GI
 	"GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
 	"GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
 	"GIT_COMMON_DIR"}
+
+// dropped reports whether the launch script unsets k. AK_PASS_ENV cannot put
+// it back.
+func dropped(k string) bool {
+	return slices.Contains(parentSessionVars, k) || slices.Contains(multiplexerVars, k) || slices.Contains(gitRepoVars, k)
+}
 
 func (a *Adapter) launchScript(s adapter.LaunchSpec) string {
 	sessionFlag := "--session-id " + shq(s.HarnessSessionID)

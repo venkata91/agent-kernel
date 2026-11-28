@@ -60,12 +60,12 @@ func matches(name string, patterns []string) bool {
 }
 
 // PassEnv picks the entries of environ ("K=V") that patterns name, sorted by
-// name.
+// name, except those the launch script drops.
 func PassEnv(environ, patterns []string) []string {
 	var out []string
 	for _, kv := range environ {
 		k, _, ok := strings.Cut(kv, "=")
-		if ok && envName.MatchString(k) && matches(k, patterns) {
+		if ok && envName.MatchString(k) && matches(k, patterns) && !dropped(k) {
 			out = append(out, kv)
 		}
 	}

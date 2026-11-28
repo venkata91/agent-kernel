@@ -187,7 +187,7 @@ const fakeClaude = `#!/bin/sh
 if [ "$1" = --version ]; then echo "2.1.332 (Claude Code)"; exit 0; fi
 for a in "$@"; do printf '%s\n' "$a"; done > "$AK_RUN_DIR/args"
 pwd > "$AK_RUN_DIR/cwd"
-echo "token=$AK_TOKEN claudecode=${CLAUDECODE-unset} child=${CLAUDE_CODE_CHILD_SESSION-unset} suggest=$CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION autoupdate=${DISABLE_AUTOUPDATER-unset} hc=${HC_SESSION-unset}${HC_TERMINAL_ID-unset} git=${GIT_DIR-unset}" > "$AK_RUN_DIR/env"
+echo "token=$AK_TOKEN claudecode=${CLAUDECODE-unset} child=${CLAUDE_CODE_CHILD_SESSION-unset} suggest=$CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION autoupdate=${DISABLE_AUTOUPDATER-unset} hc=${HC_SESSION-unset}${HC_TERMINAL_ID-unset} git=${GIT_DIR-unset} pane=${TMUX_PANE-unset}" > "$AK_RUN_DIR/env"
 printf 'key=%s tok=%s port=%s\n' "${ANTHROPIC_API_KEY-unset}" "${ANTHROPIC_AUTH_TOKEN-unset}" "${MY_PROXY_PORT-unset}" > "$AK_RUN_DIR/login"
 exec sleep 600
 `
@@ -220,7 +220,8 @@ func TestLaunchWithTmux(t *testing.T) {
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "") // registers the restore
 	os.Unsetenv("ANTHROPIC_AUTH_TOKEN")
 	t.Setenv("MY_PROXY_PORT", "8080")
-	pass, _ := PassPatterns("MY_PROXY_PORT")
+	// Patterns that name variables the launch script drops do not bring them back.
+	pass, _ := PassPatterns("MY_PROXY_PORT,CLAUDE*,GIT_*,TMUX*,HC_*")
 	a := &Adapter{Backend: tm, Bin: bin, Pass: pass}
 
 	if v, err := a.Version(); err != nil || v != "2.1.332" || !a.Verified(v) || a.Verified("2.2.0") {
@@ -264,7 +265,7 @@ func TestLaunchWithTmux(t *testing.T) {
 	}
 	cwd, _ := os.ReadFile(filepath.Join(runDir, "cwd"))
 	env, _ := os.ReadFile(filepath.Join(runDir, "env"))
-	if strings.TrimSpace(string(cwd)) != wt || string(env) != "token=tok'1 claudecode=unset child=unset suggest=false autoupdate=1 hc=unsetunset git=unset\n" {
+	if strings.TrimSpace(string(cwd)) != wt || string(env) != "token=tok'1 claudecode=unset child=unset suggest=false autoupdate=1 hc=unsetunset git=unset pane=unset\n" {
 		t.Fatalf("cwd %q env %q", cwd, env)
 	}
 	if !trusted(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json"), wt) {

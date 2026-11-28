@@ -28,6 +28,10 @@ func TestPassEnv(t *testing.T) {
 	if n := strings.Join(Names(got), ","); strings.Contains(n, "=") || !strings.HasPrefix(n, "ANTHROPIC_API_KEY,") {
 		t.Fatalf("names %q", n)
 	}
+	dropped := []string{"CLAUDE_CODE_CHILD_SESSION=1", "GIT_DIR=/o", "GIT_INDEX_FILE=/o", "TMUX=/s", "TMUX_PANE=%1", "HC_SESSION=x"}
+	if got := PassEnv(dropped, []string{"CLAUDE_*", "GIT_*", "TMUX*", "HC_*"}); len(got) != 0 {
+		t.Fatalf("passed what the launch script drops: %v", got)
+	}
 	if def := PassEnv(environ, DefaultPassEnv); strings.Contains(strings.Join(def, ","), "MAIGENT") {
 		t.Fatalf("default list took MAIGENT_*: %v", def)
 	}
@@ -97,5 +101,18 @@ func TestSendEnv(t *testing.T) {
 	defer quit.Wait()
 	if err := sendEnv(pipe, make([]byte, 1<<20), quit.Process.Pid, 5*time.Second); err == nil {
 		t.Fatal("a write nobody read succeeded")
+	}
+}
+
+// Every variable git names as repository-local is dropped for the worker.
+func TestRepoVarsCoverGit(t *testing.T) {
+	out, err := exec.Command("git", "rev-parse", "--local-env-vars").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range strings.Fields(string(out)) {
+		if !dropped(v) {
+			t.Errorf("%s is not dropped", v)
+		}
 	}
 }

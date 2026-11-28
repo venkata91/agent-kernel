@@ -188,8 +188,7 @@ func (a *Adapter) authEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if !matches(k, pats) && !matches(k, parentSessionVars) && !matches(k, multiplexerVars) &&
-			!matches(k, gitRepoVars) {
+		if !matches(k, pats) && !dropped(k) {
 			env = append(env, kv)
 		}
 	}
