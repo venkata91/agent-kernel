@@ -1,0 +1,45 @@
+# Setup details
+
+## The plugin's launcher
+
+The plugin's MCP server is a launcher script (`plugins/agent-kernel/scripts/ak-mcp`) that finds an `ak` binary or builds one. It looks in this order: `AK_BIN`, the build it keeps in `$AK_HOME/bin`, `ak` on PATH, then a new build from `AK_SRC` (the checkout the plugin sits in, or the marketplace clone that Claude Code or Copilot CLI keeps), using `AK_GO` if set. An `ak` on PATH serves only until the plugin has built its own.
+
+While it builds, the assistant sees a single `check_setup` tool that says what's going on. The launcher waits `AK_LAUNCH_WAIT` seconds (default 5) for a first build before serving that stub. When the build finishes, it hands the session over to the real server and tells the client its tool list changed, so the full tool set shows up mid-session. With bash older than 4, like macOS's `/bin/bash`, the hand-over waits for the assistant's next call to `check_setup`.
+
+When the source changes, the launcher builds a new `ak` in the background and the next session runs it. A supervisor that's already running keeps the build it started with, for its workers and hooks too, until you restart it. The launcher keeps the five newest builds, so a supervisor that outlives more rebuilds than that loses its binary. If a rebuild fails, or the source changed and there's no Go, `check_setup` warns and names the fix.
+
+From a clone, `claude --plugin-dir plugins/agent-kernel` or `copilot --plugin-dir plugins/agent-kernel` loads the plugin without installing it.
+
+## What check_setup checks
+
+`check_setup` says what's missing, with a fix for each problem. Until `ak` is built that's whatever stops the build: no Go, no source, a failed build, an `AK_HOME` it can't write to, or an `AK_BIN` that isn't an executable. After that it checks git, tmux, Claude Code and its version, whether a worker would be logged in, and `gh` for PR lanes. A `gh` that isn't logged in is only a warning, since `gh`'s own check can fail while PRs still work. `ak doctor` runs the same checks.
+
+No tool starts the supervisor while a check it needs is failing, and a submit in that state is refused with nothing queued. `check_setup` with `live: true` also sends one small test prompt, which costs a model call.
+
+## The skills
+
+The plugin brings five skills. `agent-kernel` tells the model how to drive lanes. `agent-kernel-catch-up` has it brief you and go through open questions one at a time. `agent-kernel-away` maps "I'm going afk", "quiet mode" and "I'm back" to `set_mode`. `agent-kernel-memory` covers saving, reviewing and tidying notes. `agent-kernel-setup` has it run `check_setup`, explain each failure and fix what it can, asking you first before installing Go, cloning the source, stopping a running supervisor or running a live login check.
+
+## The supervisor
+
+The first submit starts a supervisor in the background, and so does any other tool that lists or changes lanes (`show_lane`, `recent_events` and `check_setup` don't). It runs outside the assistant's process tree, because Copilot CLI kills an MCP server's child processes when it exits. Pass `-no-autostart` to `ak mcp-captain` if you'd rather run `ak supervise` yourself.
+
+`ak supervise` takes flags matching the environment variables (`-claude`, `-gh`, `-pass-env`, `-session-backend`, `-notify-cmd`, `-allow-unverified`), plus `-interval` (default 2s) and `-max-live` (default 2).
+
+## Without the plugin
+
+The tools come from `ak mcp-captain`, an MCP server on stdio. It acts as whoever runs it, so it needs no token. Build `ak` and register it yourself:
+
+```sh
+CGO_ENABLED=0 go build -o ~/.local/bin/ak ./cmd/ak
+claude mcp add -s user agent-kernel -- ak mcp-captain
+copilot mcp add agent-kernel -- ak mcp-captain
+```
+
+To use another home, add `-e AK_HOME=...` to `claude mcp add` or `--env AK_HOME=...` to `copilot mcp add`.
+
+The server also sends each new attention item as an MCP log message, but only to clients that set a log level, so don't count on seeing those.
+
+## What's in AK_HOME
+
+`ak.db` (lanes, events and memory notes), `leader.lock`, `supervise.log`, `repos.json` (each repo's check and review settings), `worktrees/<lane>`, `runs/<lane>/<n>` (each run's launch script, settings, MCP config, prompt and `checks.log`) and the plugin's `bin/`.

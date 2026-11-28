@@ -1,0 +1,27 @@
+# Development
+
+`go test ./...` runs offline. It covers the store, lane table, lock and landed check against local bare repos, the Claude Code adapter launching a fake `claude` in real tmux, the supervisor over a stub adapter, check detection and verification end to end, every captain tool and setup check, the memory rules, and in `cmd/ak` the real binary end to end over tmux with `demo/fake-claude` and `demo/fake-gh` plus the plugin launcher with a fake `go`.
+
+`go test ./cmd/ak -run EndToEnd` is the quickest demo. Commits should pass `CGO_ENABLED=0 go vet ./...` and `go test ./...`.
+
+The hc backend is tested against a fake `hc`. `TestHcLive` and `TestEndToEndHc` need a real core and skip unless `AK_HC_LIVE_SESSION` and `AK_HC_LIVE_SOCKET` name one. Use a throwaway core with its own XDG dirs, never one you work in.
+
+## Trying real Claude Code
+
+To try real Claude Code without a GitHub repo, use a scratch repo with a local bare origin and `demo/fake-gh`:
+
+```sh
+D=$(mktemp -d)
+git init -q --bare -b main $D/origin.git
+git init -q -b main $D/repo && echo '# greeter' > $D/repo/README.md
+git -C $D/repo add . && git -C $D/repo commit -qm init
+git -C $D/repo remote add origin $D/origin.git
+git -C $D/repo push -q -u origin main && git -C $D/repo remote set-head origin main
+export AK_HOME=$D/home AK_GH=$PWD/demo/fake-gh FAKE_GH_DIR=$D/gh
+bin/ak supervise > $D/supervise.log 2>&1 &
+bin/ak submit -repo $D/repo "Add a POSIX shell script greet.sh that prints 'Hello, NAME!' ..."
+```
+
+Export the same three variables before you start Claude Code or Copilot CLI with the plugin, and the chat path runs against that scratch repo too.
+
+The launch script unsets a parent Claude Code session's variables, so starting the supervisor from inside Claude Code is fine. A worker that inherited `CLAUDE_CODE_CHILD_SESSION` would save no transcript and couldn't `--resume`.

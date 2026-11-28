@@ -1,0 +1,49 @@
+# Internals
+
+## Events and the supervisor
+
+Only the supervisor changes state. Everything else (your commands, worker reports, Claude Code hooks) inserts an event with a dedup key. The supervisor holds an `flock` leader lock. Each tick (every 2 seconds by default) it fires due timers, drains events, polls live runs and launches queued lanes up to `-max-live` (default 2).
+
+An event is acked in the same transaction as the state change it causes. A failing one backs off and goes dead after 5 attempts, and redrive puts it back. A dead event shows on its lane with the redrive command. If the lane can't move until it's redriven (a dead delivery, say), it stops counting as busy. Pushes and PRs are effect rows that look for an existing branch head or PR first, so a retried delivery never opens a second PR.
+
+`internal/lane/lane.go` has the full transition table, including which actor may fire each event, and rejects anything not in it. A report lane ends straight in `done` with the worker's findings stored in the database. A worker that finds a dev task already done calls `complete` with `no_change`, and the kernel confirms the branch really has no changes or commits before it accepts that.
+
+## The worker protocol
+
+Workers talk back through five calls: `progress`, `needs_decision`, `blocked`, `complete` and `fail`, served over MCP (`ak mcp`) and as `ak worker <call>`. Every one except `progress` ends the run and keeps the worktree. Two more don't end it: `read_messages` fetches messages from you, and `remember` saves a note ([memory](memory.md)). A reviewer answers with `approve` or `request_changes` instead of `complete` and `needs_decision`. Each run gets a fresh token in `AK_TOKEN`, and a call from an ended or replaced run is refused (the CLI exits 3). The token isn't security, it only keeps a replaced run from changing state by mistake.
+
+## Liveness
+
+The kernel reads Claude Code hooks and checks the worker process by pid plus start time:
+
+- A worker process that dies is noticed within a poll interval. The kernel relaunches it after 30 seconds, then 60, resuming the same Claude Code conversation if the dead run had taken a prompt. After 2 relaunches the lane fails.
+- No hook within 120 seconds of launch: the kernel saves the screen to `grace-capture.txt` in the run dir. If it shows a login prompt the lane fails with that reason. Otherwise the run counts as lost.
+- Idle 60 seconds after a `Stop` with no report: the kernel nudges it, up to twice, then parks the lane as stale. A worker expecting a long silent stretch can call `progress` with `wait_minutes` (120 at most).
+- Busy 30 minutes with no hook shows as `busy-stale` in `ak status` and becomes a `silent` attention item. The kernel doesn't stop or nudge the worker.
+
+Whenever the kernel ends a session the worker didn't report on (a stale park, a failed login, pause, cancel), it first saves the screen to `exit-capture.txt`. `ak show` and `show_lane` print the last 15 lines of the newest saved screen, with its path.
+
+On start, the supervisor reconciles with the session backend. It adopts live runs, stops orphans and turns dead runs into exit events.
+
+## Steering a worker
+
+`steer_lane` and `ak steer` store the message as a row and leave the run alone. The kernel never pastes the message into the worker's terminal. It types one line telling the worker to call `read_messages`, which returns the text and marks it read. A worker that hasn't read it is told again 2 minutes later, 3 times in all. After that the message shows as unread in `ak status` and `needs_attention`, and pausing and resuming the lane hands it over in the prompt.
+
+A lane that isn't running gets its unread messages in the next run's prompt. Done and closed lanes refuse new messages.
+
+## Code map
+
+| package | what it does |
+| --- | --- |
+| `internal/store` | SQLite schema and queries |
+| `internal/lane` | the transition table |
+| `internal/lock` | leader lock |
+| `internal/supervisor` | event handling, launches, liveness, reconcile, checks and review, captain commands |
+| `internal/adapter/claude` | launch script, hook mapping, workspace trust, version check |
+| `internal/session` | tmux and hc backends, each private to `AK_HOME` |
+| `internal/worker` | worker protocol, as a CLI and an MCP server |
+| `internal/devlane` | worktrees, the task brief, check detection and running, delivery, landed check, `gh` |
+| `internal/memory` | notes kept between tasks: scopes, tiers, budgets, aging and the brief's Memory section |
+| `internal/captain` | captain MCP server, setup checks and supervisor autostart |
+| `cmd/ak` | the CLI |
+| `plugins/agent-kernel` | the Claude Code and Copilot CLI plugin: launcher and skills |

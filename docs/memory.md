@@ -1,0 +1,56 @@
+# Memory
+
+Workers start every task knowing nothing, so the kernel keeps notes for them. Notes live in `ak.db` under `AK_HOME` and never go into your repo.
+
+- User notes apply to every repo: your preferences and standing rules.
+- Repo notes apply to one repo: how to build and test it, gotchas, conventions, and how you want work on it submitted. A repo is known by its origin URL minus the scheme, credentials, port and `.git`, so `git@github.com:o/r.git` and `https://github.com/o/r` are both `github.com/o/r`, and every clone and worktree of it shares the notes.
+
+Every worker's brief has a Memory section with your notes and its repo's, each with an id. A worker that relied on a note passes the id as `memory_used` when it completes, which counts as confirming it. A review lane's worker gets no notes and can't save any.
+
+The assistant follows your notes too. `ak mcp-captain` lists yours in its MCP instructions when it starts, and before the first submit on a repo in a conversation the assistant reads that repo's notes with `list_memory`. So a note like "use local delivery for ~/src/app" decides how it submits there. That part is up to the model, since the kernel doesn't read notes.
+
+## Where notes come from
+
+You add them in chat or with `ak memory add`, and they count at once.
+
+Workers add them with `remember`, which doesn't end the run. A worker's note goes into memory straight away, marked unreviewed, so the very next task can use it. The next worker on that repo sees it under its own heading and is told to check it before relying on it and never to let it override the task.
+
+Wherever the lane is listed, the note shows under it until you decide, and the assistant asks you about it with the lane's result. Confirm it and it becomes one of the repo's notes. Reject it and it's archived. One nobody confirms is archived after 14 days unless later workers keep using it. A worker can flag a repo note as wrong by passing its id as `corrects`, and confirming the correction archives the old note. Workers can't write user notes or pin anything, and `ak memory` refuses to change notes inside a worker's run. That guards against a worker's mistake, not a hostile one, since a worker could write to `AK_HOME` directly.
+
+## How notes age
+
+| tier | default for | archived after |
+|---|---|---|
+| pinned | user notes | never |
+| aging | repo notes | 90 days without being confirmed or used, and flagged "check it still holds" from day 30 |
+| perishable | notes given an `until`, like "until PR 42 lands" | 7 days without being confirmed or used |
+
+Confirming a note, saving its text again or a worker reporting it as used all reset its clock.
+
+Each scope has a byte budget for note text: 3000 for your notes, 6000 per repo, and another 2000 for a repo's unreviewed notes. One note can be at most 1000 bytes, and its `until` 200. When a scope goes over, the kernel archives the notes confirmed or used least recently, never pinned ones. If pinned notes alone fill it, the new note is refused.
+
+Nothing is deleted. Forgotten, replaced and aged-out notes are archived with the reason, and `list_memory` with `archived` shows the latest 30. Saving one's text again makes it live again under a new id.
+
+Saving text that matches a live note in the same scope confirms that note instead of adding a copy. Matching ignores case, spacing, quotes and trailing punctuation, nothing more. Merging notes that say the same thing in other words is the assistant's job, with `revise_memory` once you agree.
+
+The kernel refuses a note that looks like it holds a token or private key, since every later brief would carry it, and drops control characters other than newline and tab.
+
+Aging and budgets are applied whenever a worker launches and whenever you change notes. None of it needs a supervisor.
+
+## Tools and commands
+
+| tool | command | what it does |
+|---|---|---|
+| `list_memory` | `ak memory list [-repo DIR\|KEY] [-archived]` | your notes and a line per repo, or one repo's notes in full |
+| `add_memory` | `ak memory add [-repo DIR\|KEY] [-tier T] [-until TEXT] TEXT` | save a note about you, or with a repo, about that repo |
+| `confirm_memory` | `ak memory confirm [-tier T] ID...` | keep a worker's note, or say a note still holds. `pinned` stops it aging |
+| `forget_memory` | `ak memory forget [-reason TEXT] ID...` | archive notes |
+| `revise_memory` | `ak memory revise [-tier T] [-until TEXT] ID[,ID...] TEXT` | replace notes with one, to correct one or merge several |
+
+A change reaches workers launched after it, not ones already running. `submit_task` says how many notes the new worker will get.
+
+## Gaps
+
+- Repo notes follow the origin URL. Point a repo at a new origin and its notes stay under the old key.
+- The MCP instructions list your notes as they were when the server started. A session that began while the plugin was still building `ak` doesn't have them until the assistant calls `list_memory`.
+- A supervisor started before your `ak` had memory launches workers without notes until you restart it.

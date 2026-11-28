@@ -1,0 +1,48 @@
+# The ak CLI
+
+Everything the tools do is also a command. The plugin doesn't need any of them, but they're handy in scripts.
+
+```sh
+CGO_ENABLED=0 go build -o bin/ak ./cmd/ak
+bin/ak version                     # ak and Claude Code versions, and whether that one is verified
+bin/ak doctor                      # the same checks as check_setup
+bin/ak supervise &                 # the one supervisor per AK_HOME
+bin/ak submit -repo ~/src/app "Fix the flaky retry test in pkg/client"
+bin/ak status                      # lanes, activity, open questions, PR links
+bin/ak show <lane>                 # runs, questions, findings, audit trail, attach command
+bin/ak attention -wait             # block until something new needs you
+bin/ak answer <lane> "use v2"      # answer a worker's question
+bin/ak steer <lane> "add tests"    # new instructions for a worker ("-" reads stdin)
+bin/ak cleanup <lane>              # after the work has landed
+bin/ak catchup                     # what happened since your last catch-up
+bin/ak mode away -note "if it asks which license, say MIT"
+bin/ak mode present                # back, with the catch-up for the time away
+bin/ak checks -repo ~/src/app      # the checks this repo's lanes run, and whether they're reviewed
+bin/ak checks -repo ~/src/app -set 'make ci' -review on
+bin/ak lane-checks <lane> -off     # no checks for this one lane
+bin/ak memory add "Write commit subjects in the imperative"
+```
+
+The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` and `events`. Each command is written to the database as an event, and the CLI waits for the supervisor's verdict. With no supervisor running it stays queued. `catchup`, `mode` and `memory` write to the database directly and need no supervisor.
+
+## submit
+
+`-kind report` asks a question instead of asking for a change. `-deliver` picks what happens to a dev lane's branch: `pr` (the default) pushes it and opens a PR, `push` pushes it and opens nothing, `local` pushes nothing and leaves the branch in your repo, and `no-mistakes` hands it to the repo's no-mistakes gate. `ak show` says where a local branch is and prints the `git merge` that lands it.
+
+`-check CMD` (repeatable) sets the lane's own checks, `-no-checks` runs none, and `-review` or `-no-review` overrides the repo's review setting.
+
+## checks and lane-checks
+
+`ak checks` shows a repo's settings, with what detection finds right now, and changes them with `-set CMD` (repeatable), `-off`, `-auto` (back to detection), `-timeout MIN` and `-review on|off`. `ak lane-checks <lane>` takes `-set`, `-off`, `-auto` and `-review on|off|repo`.
+
+## attention and catchup
+
+`ak attention` lists what needs you now. `ak attention -wait` blocks until something new does, or until `-timeout` (default 10m). Each answer ends with a cursor. Pass it as `-since` next time to hear only about newer items. `-json` prints the cursor and the items.
+
+`ak catchup -since 3h` looks back from a time you name, `-keep-mark` leaves your mark where it was, and `-json` prints the brief as JSON. `ak mode` with no mode prints the current one.
+
+## cleanup
+
+`ak cleanup` passes only on a clean tree. For `pr` and `push` lanes it fetches origin and passes when the branch's head is reachable from an origin branch, or is in a merged PR's head, or its content is already in origin's base branch. Right after delivery the pushed branch is on origin, so a delivered lane passes at once. A `local` lane passes only once its work is in the base branch, locally or on origin, by ancestry or content. A report lane skips the landed check but is refused if the worker left changes or commits in its worktree. If the worktree is already gone, cleanup closes the lane and keeps the branch.
+
+`cancel` stops the worker and keeps the worktree and branch, if the lane had got that far.

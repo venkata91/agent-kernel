@@ -1,0 +1,38 @@
+# Attention, catch-up and away mode
+
+## What needs you
+
+`needs_attention` lists everything open, a paused lane included. `wait_attention` blocks until a worker asks something, a lane blocks, goes stale, goes silent or fails, a message goes unread, an event goes dead, or work is ready. Its first call returns every open item the supervisor has recorded, and later calls only items this chat session hasn't been shown. It gives up after `timeout_seconds` (default 600, at most 1800).
+
+A result that describes an open lane ends with a `next:` line saying what can be done about it now. `redrive_event` retries an event that failed 5 times, once you've fixed the cause (say `gh` can open PRs again).
+
+## Catch-up
+
+`catch_up` tells you what happened since your last catch-up: the work that landed, the lanes that failed, were cancelled or discarded, blocked, went stale or were paused, every open worker question with its options and the worker's recommendation, anything else that needs you, what's running now and for how long, and the questions answered in that time. A lane also shows any notes its workers saved that wait on you.
+
+The kernel keeps a last-seen mark for each OS user in `ak.db`, and each catch-up moves it to now. Your first one looks back 24 hours. Name a time to look back to and the assistant passes it as `since`: `3h`, `2d`, `09:00`, `2026-11-27 18:00` or RFC 3339. If that time is later than your last catch-up, the mark stays put, so the next plain catch-up still covers what came in between.
+
+## Away and quiet
+
+Both modes are stored in `ak.db`, so they survive a supervisor restart. Neither changes what a worker or the assistant may do.
+
+- **Away.** Worker questions keep their lanes parked until you answer, and the kernel answers nothing. If you say how to answer a particular question, the assistant records your words as they are and may use them only for that exact question. The kernel never reads them. Lanes keep running and delivering. Saying you're back ends away mode and gives you a catch-up for the whole time away (starting earlier if your last catch-up came before you left).
+- **Quiet.** You stay at the keyboard, and the assistant tells you only about worker questions, failures and finished work.
+
+The kernel's own part is small. In either mode it holds back `silent` items (a busy worker with no hooks for a while) from the notify command and `wait_attention`. `needs_attention` and the catch-up still list them, and ending the mode doesn't send them late. A supervisor from an older build doesn't know these modes and still sends `silent` items. `set_mode` says so, and restarting it fixes that.
+
+## Notifications
+
+To hear about items without asking, set `AK_NOTIFY_CMD` (or `ak supervise -notify-cmd`). It runs through `/bin/sh` once per new item, with the item as one line of JSON on stdin:
+
+```json
+{"id":3,"kind":"question","lane":"l3fa9c1","title":"Fix the flaky retry test","repo":"/home/you/src/app","text":"Which API?"}
+```
+
+`kind` is `question`, `blocked`, `stale`, `failed`, `review` (a PR in `pr_url`, or a pushed or local branch in `text`), `silent`, `report` (findings, or a dev lane's no-change reason, in `text`), `unread` (a worker that didn't read a steer message) or `dead` (with `event`).
+
+Commands run one at a time, off the supervisor's tick. One that runs past `-notify-timeout` (default 10s) is killed, and a failure is only logged. Each item is sent at most once, even if the command fails or the supervisor stops first. `ak attention` still lists it.
+
+## Cleanup and discard
+
+`cleanup_lane` removes the worktree and branch once the work has landed, and for a PR lane that means pushed, not merged (the exact check is in [cli.md](cli.md#cleanup)). `discard_lane` removes the worktree and the local branch whether anything landed or not. A pushed branch or open PR stays. `cleanup_lane` works only on done, failed and cancelled lanes, and `discard_lane` on those and on queued and parked ones. Cancel a running lane first. Both are marked destructive in their MCP annotations.

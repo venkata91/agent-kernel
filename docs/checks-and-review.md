@@ -1,0 +1,38 @@
+# Checks and review
+
+## Which checks run
+
+A dev lane's work has to pass the repo's checks before the kernel delivers it. When the worker reports `complete`, the kernel runs each check command in the lane's worktree with `/bin/sh` and stops at the first failure. The commands come from the first of these that's set:
+
+1. The lane's own, from `submit_task` (`checks`, or `skip_checks` for none) or `set_lane_checks`.
+2. The repo's, saved with `repo_checks` or `ak checks`. They live in `$AK_HOME/repos.json`, keyed by the repo's path, so a worker's commits can't change them. A worker runs as you, though, so it could still edit that file.
+3. What the kernel finds at the top of the worktree. A Makefile with `test` or `lint` targets gives `make test` and `make lint`, and nothing else is looked at. Without one, a `go.mod` gives `go vet ./...` and `go test ./...`, `package.json` gives its `test` and `lint` scripts (run with npm, pnpm, yarn or bun, going by the lockfile), and ruff config gives `ruff check .`. Pytest config gives `uv run pytest -q` next to a `uv.lock`, `poetry run pytest -q` next to a `poetry.lock`, and plain `pytest -q` otherwise. A stack whose tool isn't on the supervisor's PATH is skipped with a note saying so.
+
+`submit_task` says which checks the lane will run, as found in the repo checkout with the caller's PATH (the supervisor looks again in the worktree when the lane verifies). If you asked for passing tests and it found nothing, the assistant asks you for the command.
+
+All the checks of one verification get 15 minutes together. Change that per repo, up to a day, with `timeout_minutes` on `repo_checks` or `ak checks -timeout`. Each command runs in its own process group, and anything it leaves running there is killed when it ends. A process that starts a session of its own (`setsid`, or a daemon that detaches) escapes that. Commands run with `CI=true` and `NO_COLOR=1`, and their output goes to `checks.log` in the run dir, whose path `ak show` and `show_lane` print. Afterwards the kernel resets the worktree to the commit it checked, so build output the repo doesn't ignore never reaches the delivery. A commit that passed isn't checked again unless the commands changed.
+
+The checks run the worker's tree, so a detected or saved `make test` uses the worker's Makefile. A worker could weaken the check it's meant to pass, which a review is more likely to catch.
+
+## Review by a fresh worker
+
+Review is off unless you ask for it, per lane or for every lane of a repo, because each round costs a second Claude Code session and a worker slot. With it on, once the checks pass the kernel starts a review lane `<lane>-r<round>`: a new session in a new worktree at the commit under review. Its prompt has the task and the git commands that show the change, and nothing from the first worker's session or report. It answers with `approve` or `request_changes`. The kernel then closes the review lane and removes its worktree and branch.
+
+Review lanes launch ahead of queued lanes but count against `-max-live`. They show in `ak status` and stay out of `needs_attention` and the catch-up. Commands to a review lane are refused. To stop one, turn the review off on the lane it reviews, or cancel that lane.
+
+## When verification fails
+
+A failed check or a request for changes sends the lane back to its worker with the evidence: the failed command, its exit code and up to the last 60 lines of its output, or the reviewer's findings. The worker fixes it and reports `complete` again, and the new commit is checked and reviewed from scratch. After 2 returns the next failure fails the lane. `ak show` and `show_lane` print the full feedback.
+
+Two failures aren't the worker's to fix, so they fail the lane at once without counting as a return:
+
+- Checks that couldn't run: the setup failed, or a command exited 127 and its program isn't on the supervisor's PATH. A missing script in the repo is the worker's to fix.
+- A review that ended without a verdict: the reviewer called `blocked` or `fail`, sat idle until it was parked, or its run couldn't launch or was lost too many times.
+
+`set_lane_checks` (`ak lane-checks`) changes a lane's checks or review until the lane is done. Checks running at that moment start again with the new setting, and turning review off stops a running review.
+
+## Handing off to no-mistakes
+
+`delivery: no-mistakes` (`ak submit -deliver no-mistakes`) is for a repo already set up with `no-mistakes init`. The kernel's checks and review run as usual. Then, instead of pushing to origin, the kernel pushes the lane's branch to the repo's `no-mistakes` remote and the lane is done. The no-mistakes pipeline takes it from there.
+
+The kernel never runs the `no-mistakes` command and doesn't follow the pipeline. `no-mistakes axi status` in the lane's worktree shows how it's going. A submit is refused unless `no-mistakes` is on PATH and the repo has that remote. `cleanup_lane` passes once the branch is on origin, so after the pipeline pushes it. If the pipeline changed the branch, run `no-mistakes sync` in the worktree first. This has only run against a bare repo standing in for the gate, never a real no-mistakes daemon.
