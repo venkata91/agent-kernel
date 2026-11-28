@@ -76,7 +76,7 @@ type WaitArg struct {
 }
 
 type CatchUpArg struct {
-	Since    string `json:"since,omitempty" jsonschema:"start of the catch-up: a duration back from now (3h, 2d), a time today (09:00), a date (2026-11-28), a date and time (2026-11-28 09:00) or RFC 3339. Default: the user's last catch-up, or while away the earlier of that and when away mode started, or with no earlier catch-up the last 24 hours. A since later than that default leaves the mark where it is"`
+	Since    string `json:"since,omitempty" jsonschema:"start of the catch-up: a duration back from now (3h, 2d), a time today (09:00), a date (2026-11-28), a date and time (2026-11-28 09:00) or RFC 3339. Default: the user's last catch-up, or with no earlier catch-up the last 24 hours, or while away the earlier of that and when away mode started. A since later than that default leaves the mark where it is"`
 	KeepMark bool   `json:"keep_mark,omitempty" jsonschema:"don't move the user's last-seen mark to now, so the next catch-up covers this time again"`
 }
 

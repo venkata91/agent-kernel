@@ -30,7 +30,7 @@ func TestParseSince(t *testing.T) {
 			t.Errorf("%q: %d %v, want %d", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"", "yesterday", "-3h", "-2d", "25:00"} {
+	for _, bad := range []string{"", "yesterday", "-3h", "-2d", "25:00", "2026-11-29"} {
 		if _, err := ParseSince(bad, now); err == nil {
 			t.Errorf("%q parsed", bad)
 		}
@@ -200,6 +200,13 @@ func TestAwayWithOldSupervisor(t *testing.T) {
 	// A record an earlier leader left doesn't vouch for this one.
 	store.SetMeta(s.DB, store.NotifyMeta, "0:1")
 	c.ok("set_mode", map[string]any{"mode": "away"}, "older build")
+	// A leader that holds the lock but hasn't recorded itself is starting, not old.
+	if _, err := s.DB.Exec(`UPDATE leader SET pid = pid + 1`); err != nil {
+		t.Fatal(err)
+	}
+	if out := c.ok("set_mode", map[string]any{"mode": "away"}, "still starting"); strings.Contains(out, "older build") {
+		t.Fatalf("a starting supervisor called old:\n%s", out)
+	}
 }
 
 // A since later than the mark leaves the mark, so nothing between is lost.
@@ -228,9 +235,25 @@ func TestCatchUpWhileAway(t *testing.T) {
 	c.until("needs_attention", nil, "Which greeting?")
 	c.ok("answer_question", map[string]any{"lane": ask, "answer": "hi"}, "answered")
 	c.until("needs_attention", nil, "https://example.invalid/pull/1")
-	c.ok("catch_up", nil, "when you went away", "landed since then:\n  "+ask)
+	c.ok("catch_up", nil, "no earlier catch-up, so the last 24 hours", "landed since then:\n  "+ask,
+		"each catch-up covers the whole time away")
 	c.ok("catch_up", nil, "when you went away", "landed since then:\n  "+ask, "Which greeting? -> hi")
 	c.ok("set_mode", map[string]any{"mode": "present"}, "when you went away", "landed since then:\n  "+ask)
+}
+
+// With no earlier catch-up, the brief on return reaches back 24 hours, not
+// just to when the user went away, and only then moves the mark.
+func TestBackWithoutEarlierCatchUp(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"})
+	ask := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "ASK FIRST: add hello.txt"}))
+	c.until("needs_attention", nil, "Which greeting?")
+	c.ok("answer_question", map[string]any{"lane": ask, "answer": "hi"}, "answered")
+	c.until("needs_attention", nil, "https://example.invalid/pull/1")
+	time.Sleep(1100 * time.Millisecond)
+	c.ok("set_mode", map[string]any{"mode": "away"})
+	c.ok("set_mode", map[string]any{"mode": "present"}, "no earlier catch-up, so the last 24 hours",
+		"landed since then:\n  "+ask, "Which greeting? -> hi")
 }
 
 // Away keeps questions for the user and records their instructions; coming
@@ -265,12 +288,12 @@ func TestAwayAndBack(t *testing.T) {
 	// The question waits: nothing answers it.
 	time.Sleep(300 * time.Millisecond)
 	c.ok("show_lane", map[string]any{"lane": ask}, "parked/decision")
-	c.ok("catch_up", map[string]any{"keep_mark": true}, "when you went away", "Which greeting?")
+	c.ok("catch_up", map[string]any{"keep_mark": true}, "no earlier catch-up", "Which greeting?")
 
 	c.ok("answer_question", map[string]any{"lane": ask, "answer": "hi"}, "answered")
 	c.until("needs_attention", nil, "https://example.invalid/pull/1")
 	c.ok("set_mode", map[string]any{"mode": "back"}, "away mode is off; the user is back after",
-		"catch-up since", "when you went away", "landed since then:\n  "+ask, "Which greeting? -> hi")
+		"catch-up since", "no earlier catch-up", "landed since then:\n  "+ask, "Which greeting? -> hi")
 	if p, _ := store.GetPresence(s.DB); p.Mode != store.Present {
 		t.Fatalf("still %+v", p)
 	}

@@ -55,6 +55,9 @@ func ParseSince(s string, now int64) (int64, error) {
 	}
 	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04", "2006-01-02T15:04", "2006-01-02"} {
 		if at, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+			if at.Unix() > now {
+				return 0, fmt.Errorf("since %q is in the future", s)
+			}
 			return at.Unix(), nil
 		}
 	}
@@ -153,7 +156,9 @@ func (c *Service) CatchUp(since string, keep bool) (*Brief, error) {
 			return nil, err
 		}
 	case p.Mode == store.Away:
-		b.Since, after, b.SinceReason = awayFrom(p, seen)
+		if b.Since, after, b.SinceReason, err = c.awayFrom(p, seen, now); err != nil {
+			return nil, err
+		}
 	case seen.At > 0:
 		b.Since, after, b.SinceReason = seen.At, seen.AuditMark, "your last catch-up"
 	default:
@@ -179,13 +184,19 @@ func (c *Service) CatchUp(since string, keep bool) (*Brief, error) {
 }
 
 // awayFrom is where a brief for the time away starts: when the user went
-// away, or their last catch-up if that came first, so the time between the
-// two is never skipped.
-func awayFrom(p store.Presence, seen store.Seen) (since, after int64, reason string) {
-	if seen.At > 0 && seen.At < p.Since {
-		return seen.At, seen.AuditMark, "your last catch-up, before you went away"
+// away, or what a plain catch-up would have covered if that starts earlier
+// (their last catch-up, or with none the last 24 hours), so nothing before
+// the time away is skipped.
+func (c *Service) awayFrom(p store.Presence, seen store.Seen, now int64) (since, after int64, reason string, err error) {
+	switch {
+	case seen.At > 0 && seen.At < p.Since:
+		return seen.At, seen.AuditMark, "your last catch-up, before you went away", nil
+	case seen.At == 0 && now-DefaultLookback < p.Since:
+		since = now - DefaultLookback
+		after, err = store.AuditBefore(c.S.DB, since)
+		return since, after, "no earlier catch-up, so the last 24 hours", err
 	}
-	return p.Since, p.AuditMark, "when you went away"
+	return p.Since, p.AuditMark, "when you went away", nil
 }
 
 func (c *Service) fill(b *Brief, after int64) error {
@@ -484,11 +495,14 @@ func (c *Service) CatchUpText(since string, keep bool) (string, error) {
 	}
 	out := note + "\n" + c.modeLine() + c.FormatBrief(b)
 	switch {
+	case keep:
+	case b.Mode == store.Away:
+		out += "(while away mode is on, each catch-up covers the whole time away.)\n"
 	case b.MarkMoved:
 		out += fmt.Sprintf("(the next catch-up starts from now, %s.)\n", clock(b.Now, b.Now))
-	case !keep && b.LastSeen == 0:
+	case b.LastSeen == 0:
 		out += "(the next catch-up still covers the last 24 hours: this one looked back less far.)\n"
-	case !keep:
+	default:
 		out += fmt.Sprintf("(the next catch-up still starts from the last one, %s: this one looked back less far.)\n",
 			clock(b.LastSeen, b.Now))
 	}
@@ -595,6 +609,8 @@ func (c *Service) SetMode(mode, instructions string) (string, error) {
 	}
 	switch m {
 	case store.Away:
+		// Lanes run only under a supervisor; start one as other tools do.
+		out.WriteString(c.ensureNote() + "\n")
 		if prev.Mode == store.Away {
 			fmt.Fprintf(&out, "still away since %s; ", clock(prev.Since, now))
 			if instructions != "" {
@@ -634,8 +650,11 @@ func (c *Service) backBrief(prev store.Presence, m string, now int64) (*Brief, e
 	if err != nil {
 		return nil, err
 	}
-	var after int64
-	b.Since, after, b.SinceReason = awayFrom(prev, seen)
+	since, after, reason, err := c.awayFrom(prev, seen, now)
+	if err != nil {
+		return nil, err
+	}
+	b.Since, b.SinceReason = since, reason
 	if err := c.fill(b, after); err != nil {
 		return nil, err
 	}
@@ -650,10 +669,44 @@ func (c *Service) quietText() string {
 		"reports), not routine progress; set_mode present ends it.\n"
 }
 
+// What the running supervisor recorded about its notify command.
+const (
+	notifyUnknown = iota // couldn't read it
+	notifyNoLeader
+	notifyStarting // took the lock but hasn't recorded itself yet
+	notifyOld      // a build from before away and quiet modes
+	notifyOn
+	notifyOff
+)
+
+func (c *Service) leaderNotify() (int, error) {
+	o := Leader(c.Home)
+	if o == nil {
+		return notifyNoLeader, nil
+	}
+	l, err := store.CurrentLeader(c.S.DB)
+	if errors.Is(err, store.ErrNotFound) || err == nil && (l.PID != o.PID || l.PIDStart != o.PIDStart) {
+		return notifyStarting, nil
+	}
+	if err != nil {
+		return notifyUnknown, err
+	}
+	known, notify, err := store.LeaderNotify(c.S.DB)
+	switch {
+	case err != nil:
+		return notifyUnknown, err
+	case !known:
+		return notifyOld, nil
+	case notify:
+		return notifyOn, nil
+	}
+	return notifyOff, nil
+}
+
 // oldSupervisor warns when the running supervisor predates away and quiet
 // modes, so its notify command still sends a silent worker.
 func (c *Service) oldSupervisor() string {
-	if known, _, err := store.LeaderNotify(c.S.DB); err != nil || known || Leader(c.Home) == nil {
+	if st, err := c.leaderNotify(); err != nil || st != notifyOld {
 		return ""
 	}
 	return "- The running supervisor is an older build that doesn't know away or quiet mode, so its notify command, " +
@@ -670,18 +723,28 @@ func (c *Service) awayText() string {
 		fmt.Fprintf(&b, "- The user's instructions, recorded verbatim: %q. The assistant may answer a question only "+
 			"when these words answer that exact question; anything else waits. The kernel never reads them.\n", p.Instructions)
 	}
-	switch known, notify, err := store.LeaderNotify(c.S.DB); {
-	case Leader(c.Home) == nil:
-		b.WriteString("- No supervisor is running, so nothing is notified until one starts.\n")
-	case err == nil && !known:
+	st, err := c.leaderNotify()
+	switch {
+	case err != nil:
+		fmt.Fprintf(&b, "- Couldn't read whether the supervisor has a notify command (%v).\n", err)
+	case st == notifyNoLeader:
+		b.WriteString("- No supervisor is running, so no lane runs and nothing is notified until one starts " +
+			"(`ak supervise`).\n")
+	case st == notifyStarting:
+		b.WriteString("- The supervisor is still starting, so whether it has a notify command isn't known yet; " +
+			"set_mode away again says.\n")
+	case st == notifyOld:
 		b.WriteString(c.oldSupervisor())
-	case notify:
+	case st == notifyOn:
 		b.WriteString("- The supervisor's notify command runs only for worker questions, failures and finished work.\n")
 	default:
 		b.WriteString("- The supervisor has no notify command (AK_NOTIFY_CMD), so nothing reaches the user outside " +
 			"this chat; there is no phone channel.\n")
 	}
-	b.WriteString("- Lanes keep running and delivering as before, and the mode survives supervisor restarts.\n" +
+	if st != notifyNoLeader {
+		b.WriteString("- Lanes keep running and delivering as before.\n")
+	}
+	b.WriteString("- The mode survives supervisor restarts.\n" +
 		"next: tell the user the above in plain words. When they are back, set_mode present ends away mode " +
 		"and returns the catch-up for the time away.\n")
 	return b.String()

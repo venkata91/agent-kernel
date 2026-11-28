@@ -502,7 +502,10 @@ func TestCatchUpAndModeCLI(t *testing.T) {
 	out, _ = run(0, "mode")
 	has(out, "mode: present", "ak mode away")
 	out, _ = run(0, "mode", "away", "-note", "say yes to lint fixes")
-	has(out, "away mode is on", `"say yes to lint fixes"`, "No supervisor is running", "ak mode present")
+	has(out, "away mode is on", `"say yes to lint fixes"`, "No supervisor is running, so no lane runs", "ak mode present")
+	if strings.Contains(out, "Lanes keep running") {
+		t.Fatalf("lanes run without a supervisor:\n%s", out)
+	}
 	out, _ = run(0, "mode", "-note", "say no", "afk")
 	has(out, "the new instructions replace the old", `"say no"`)
 	out, _ = run(0, "attention")
@@ -514,7 +517,7 @@ func TestCatchUpAndModeCLI(t *testing.T) {
 	run(1, "mode", "away", "now")
 	run(1, "mode", "-note", "x")
 	out, _ = run(0, "mode", "back")
-	has(out, "away mode is off", "catch-up since", "when you went away")
+	has(out, "away mode is off", "catch-up since")
 	if p, _ := store.GetPresence(s.DB); p.Mode != store.Present {
 		t.Fatalf("mode %+v", p)
 	}
