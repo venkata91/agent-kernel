@@ -37,6 +37,7 @@ const (
 	RunLost           Event = "run_lost"
 	RunLostFinal      Event = "run_lost_final"
 	StalePark         Event = "stale_park"
+	HarnessFailed     Event = "harness_failed"
 	Answer            Event = "answer"
 	Resume            Event = "resume"
 	VerifyPass        Event = "verify_pass"
@@ -48,7 +49,7 @@ const (
 )
 
 var Events = []Event{Submit, Launch, LaunchRefused, Pause, Cancel, Progress, NeedsDecision, Blocked,
-	Complete, Fail, RunLost, RunLostFinal, StalePark, Answer, Resume, VerifyPass, VerifyReject,
+	Complete, Fail, RunLost, RunLostFinal, StalePark, HarnessFailed, Answer, Resume, VerifyPass, VerifyReject,
 	VerifyRejectFinal, Retry, Cleanup, Discard}
 
 type Actor string
@@ -95,6 +96,7 @@ var Table = []Rule{
 	{Running, RunLost, Kernel, Queued, ""},
 	{Running, RunLostFinal, Kernel, Failed, ""},
 	{Running, StalePark, Kernel, Parked, ReasonStale},
+	{Running, HarnessFailed, Kernel, Failed, ""},
 	{Running, Pause, Captain, Parked, ReasonPaused},
 	{Running, Cancel, Captain, Cancelled, ""},
 

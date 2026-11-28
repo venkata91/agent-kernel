@@ -126,6 +126,9 @@ func (sv *Supervisor) launch(l *store.Lane) (bool, error) {
 		return refuse(fmt.Sprintf("%s %s is outside the verified range; allow unverified versions to run it anyway",
 			a.Name(), ver))
 	}
+	if login, ok := sv.checkLogin(); ok && login.State == adapter.LoginMissing {
+		return refuse("worker not logged in: " + login.Detail)
+	}
 	var prev *store.Run
 	if l.CurrentRunID != 0 {
 		if prev, err = store.GetRun(sv.S.DB, l.CurrentRunID); err != nil {

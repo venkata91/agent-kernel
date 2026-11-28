@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -225,3 +226,80 @@ type syncBuf struct {
 
 func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
 func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+// TestLoginFailureTmux runs the real binary with a harness the API rejects,
+// then with one that has no login: the first run fails at its StopFailure hook
+// and the second never launches. Both say why in status and show.
+func TestLoginFailureTmux(t *testing.T) {
+	needTmux(t)
+	for _, c := range []struct{ mode, reason string }{
+		{"rejected", "worker not logged in: Invalid API key · Fix external API key"},
+		{"none", "worker not logged in: claude reports no login (the supervisor has "},
+	} {
+		t.Run(c.mode, func(t *testing.T) {
+			// FAKE_CLAUDE_LOGIN reaches the worker only through AK_PASS_ENV.
+			d := newDemo(t, "FAKE_CLAUDE_LOGIN="+c.mode, "AK_PASS_ENV=FAKE_CLAUDE_LOGIN")
+			var svLog syncBuf
+			sv := exec.Command(d.bin, "supervise", "-interval", "200ms")
+			sv.Env, sv.Stdout, sv.Stderr = noLoginEnv(d.env), &svLog, &svLog
+			if err := sv.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				sv.Process.Signal(syscall.SIGTERM)
+				sv.Wait()
+				exec.Command("tmux", "-L", homeTag(d.home), "kill-server").Run()
+				if t.Failed() {
+					t.Logf("supervisor log:\n%s", svLog.String())
+				}
+			})
+			for deadline := time.Now().Add(10 * time.Second); !strings.Contains(svLog.String(), "supervising"); {
+				if time.Now().After(deadline) {
+					t.Fatal("supervisor did not start")
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if !regexp.MustCompile(`workers get .*FAKE_CLAUDE_LOGIN.* from this environment`).MatchString(svLog.String()) {
+				t.Fatalf("names not logged:\n%s", svLog.String())
+			}
+			id := strings.Fields(d.run(d.bin, "submit", "-repo", d.repo, "add a file"))[0]
+			start := time.Now()
+			var v supervisor.LaneView
+			for {
+				var vs []supervisor.LaneView
+				json.Unmarshal([]byte(d.run(d.bin, "status", "-json")), &vs)
+				if v = vs[0]; v.State == "failed" {
+					break
+				}
+				if time.Since(start) > 20*time.Second {
+					t.Fatalf("lane is %s\n%s", v.State, d.run(d.bin, "show", id))
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			if !strings.HasPrefix(v.OutcomeReason, c.reason) {
+				t.Fatalf("reason %q", v.OutcomeReason)
+			}
+			if !strings.Contains(d.run(d.bin, "status"), "worker not logged in") ||
+				!strings.Contains(d.run(d.bin, "show", id), c.reason) {
+				t.Fatalf("status/show lack the reason:\n%s\n%s", d.run(d.bin, "status"), d.run(d.bin, "show", id))
+			}
+			if out, err := exec.Command("tmux", "-L", homeTag(d.home), "list-sessions", "-F", "#S").Output(); err == nil && len(out) > 0 {
+				t.Fatalf("sessions left: %s", out)
+			}
+			if strings.Contains(svLog.String(), "nudge") {
+				t.Fatal("nudged a worker that cannot log in")
+			}
+		})
+	}
+}
+
+// noLoginEnv drops the caller's real login so a test never uses it.
+func noLoginEnv(env []string) []string {
+	var out []string
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "ANTHROPIC_") && !strings.HasPrefix(kv, "CLAUDE_CODE_") && !strings.HasPrefix(kv, "AWS_") {
+			out = append(out, kv)
+		}
+	}
+	return out
+}

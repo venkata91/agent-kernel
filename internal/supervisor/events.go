@@ -90,16 +90,35 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 }
 
 func (sv *Supervisor) handleHook(ev *store.Event) (outcome, error) {
-	_, r, err := sv.currentRun(ev)
+	l, r, err := sv.currentRun(ev)
 	if err != nil {
 		return outcome{}, err
 	}
 	var p struct {
-		Event string `json:"event"`
+		Event  string `json:"event"`
+		Detail string `json:"detail"`
 	}
 	json.Unmarshal(ev.Payload, &p)
 	kind := strings.TrimPrefix(ev.Type, "hook.")
 	switch kind {
+	case adapter.HookFatal:
+		// Nudges and relaunches cannot fix this (a missing login, say), so
+		// stop the session and fail the lane; retry after fixing the cause.
+		if err := sv.cfg.Adapter.Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
+			return outcome{}, err
+		}
+		cause := p.Detail
+		if cause == "" {
+			cause = "harness failed (" + p.Event + ")"
+		}
+		r.LastHook, r.LastHookAt, r.LastHookEvent = p.Event, ev.CreatedAt, ev.ID
+		return outcome{"failed: " + cause, func(tx *sql.Tx) error {
+			if err := sv.endRun(tx, r, cause); err != nil {
+				return err
+			}
+			l.OutcomeReason = cause
+			return sv.move(tx, l, lane.HarnessFailed, lane.Kernel, ev.ID, r.ID, cause)
+		}}, nil
 	case adapter.HookBusy, adapter.HookActivity:
 		r.Busy, r.LastActivityAt = adapter.HookBusy, ev.CreatedAt
 	case adapter.HookIdle, adapter.HookExiting:

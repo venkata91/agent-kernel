@@ -80,10 +80,10 @@ func TestDeclare(t *testing.T) {
 	if _, err := Declare(s, 5, r.Token, Declaration{Kind: Progress, Note: "x"}); !errors.Is(err, ErrStale) {
 		t.Fatalf("replaced run: %v", err)
 	}
-	if err := Hook(s, 5, r.Token, "idle", "Stop"); !errors.Is(err, ErrStale) {
+	if err := Hook(s, 5, r.Token, "idle", "Stop", ""); !errors.Is(err, ErrStale) {
 		t.Fatalf("hook from replaced run: %v", err)
 	}
-	if err := Hook(s, 5, r2.Token, "idle", "Stop"); err != nil {
+	if err := Hook(s, 5, r2.Token, "idle", "Stop", ""); err != nil {
 		t.Fatal(err)
 	}
 	r2.Phase = store.PhaseExited

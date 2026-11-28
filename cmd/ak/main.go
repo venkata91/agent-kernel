@@ -20,6 +20,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/adapter/claude"
 	"github.com/venkata91/agent-kernel/internal/captain"
 	"github.com/venkata91/agent-kernel/internal/devlane"
@@ -567,7 +568,10 @@ func mcpCaptain(args []string) error {
 // hook records a harness hook. It always exits 0 so a kernel problem never
 // blocks the harness; errors other than a stale token go to the run dir.
 func hook(args []string) {
-	io.Copy(io.Discard, os.Stdin) // the harness writes the hook payload here
+	// The harness writes the hook payload here; read all of it so it never
+	// blocks on a full pipe.
+	payload, _ := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+	io.Copy(io.Discard, os.Stdin)
 	if len(args) != 2 || args[0] != "claude" || os.Getenv("AK_TOKEN") == "" || os.Getenv("AK_HOME") == "" {
 		return
 	}
@@ -575,9 +579,13 @@ func hook(args []string) {
 	if !ok {
 		return
 	}
+	detail := ""
+	if why, bad := claude.LoginFailure(args[1], payload); bad {
+		kind, detail = adapter.HookFatal, why
+	}
 	s, err := openStore()
 	if err == nil {
-		err = worker.Hook(s, now(), os.Getenv("AK_TOKEN"), kind, args[1])
+		err = worker.Hook(s, now(), os.Getenv("AK_TOKEN"), kind, args[1], detail)
 		s.Close()
 	}
 	if err != nil && !errors.Is(err, worker.ErrStale) {

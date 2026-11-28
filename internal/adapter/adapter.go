@@ -83,3 +83,28 @@ const (
 	HookIdle     = "idle"     // the turn ended and the harness waits for input
 	HookExiting  = "exiting"  // the harness session is ending
 )
+
+// HookFatal reports that the harness cannot go on, for example because it is
+// not logged in. The hook payload's "detail" says why; the kernel fails the
+// lane with it instead of nudging.
+const HookFatal = "fatal"
+
+// Login states a LoginChecker reports.
+const (
+	LoginOK      = "ok"
+	LoginMissing = "missing"
+	LoginUnknown = "unknown"
+)
+
+// Login is whether a worker launched now could authenticate. Detail never
+// holds secret values.
+type Login struct {
+	State  string `json:"state"`
+	Detail string `json:"detail"`
+}
+
+// LoginChecker is implemented by adapters that can tell, before a launch,
+// whether a worker would be logged in.
+type LoginChecker interface {
+	CheckLogin() Login
+}

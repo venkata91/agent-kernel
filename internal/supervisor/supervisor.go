@@ -127,6 +127,9 @@ func Open(cfg Config) (*Supervisor, error) {
 		sv.Close()
 		return nil, fmt.Errorf("reconcile: %w", err)
 	}
+	if l, ok := sv.checkLogin(); ok && l.State != adapter.LoginOK {
+		sv.logf("worker login %s: %s", l.State, l.Detail)
+	}
 	return sv, nil
 }
 

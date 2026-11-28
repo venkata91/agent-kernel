@@ -106,16 +106,17 @@ func Declare(s *store.Store, now int64, token string, d Declaration) (int64, err
 	return id, err
 }
 
-// Hook records a harness hook report. Reports from stale runs are dropped
-// with ErrStale; callers in hook context should ignore it.
-func Hook(s *store.Store, now int64, token, kind, harnessEvent string) error {
+// Hook records a harness hook report; detail says why for a fatal one.
+// Reports from stale runs are dropped with ErrStale; callers in hook context
+// should ignore it.
+func Hook(s *store.Store, now int64, token, kind, harnessEvent, detail string) error {
 	r, err := CurrentRun(s.DB, token)
 	if err != nil {
 		return err
 	}
 	_, _, err = store.InsertEvent(s.DB, now, store.NewEvent{Source: "hook", Type: "hook." + kind, LaneID: r.LaneID,
 		RunID: r.ID, Token: token, DedupKey: fmt.Sprintf("hook:%d:%s", r.ID, nonce()),
-		Payload: map[string]string{"event": harnessEvent}})
+		Payload: map[string]string{"event": harnessEvent, "detail": detail}})
 	return err
 }
 

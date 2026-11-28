@@ -39,6 +39,7 @@ type Adapter struct {
 	Ver        string
 	PrepareErr error
 	LaunchErr  error
+	Login      *adapter.Login // nil reports logged in
 
 	mu       sync.Mutex
 	runs     map[string]*Run
@@ -66,6 +67,22 @@ func (a *Adapter) Version() (string, error) {
 func (a *Adapter) Verified(v string) bool { return v == "1.0.0" }
 
 func (a *Adapter) Prepare(adapter.LaunchSpec) error { return a.PrepareErr }
+
+func (a *Adapter) CheckLogin() adapter.Login {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.Login == nil {
+		return adapter.Login{State: adapter.LoginOK, Detail: "stub"}
+	}
+	return *a.Login
+}
+
+// SetLogin changes what CheckLogin reports.
+func (a *Adapter) SetLogin(l *adapter.Login) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.Login = l
+}
 
 func (a *Adapter) Launch(s adapter.LaunchSpec) (adapter.Handle, error) {
 	if a.LaunchErr != nil {

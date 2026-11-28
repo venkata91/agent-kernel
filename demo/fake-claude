@@ -2,10 +2,19 @@
 # Stand-in for Claude Code, for the offline demo and the CLI end-to-end test.
 # It answers --version, then plays a worker: one commit, reported through the
 # same hooks and worker commands the real harness uses. A task containing
-# "ASK FIRST" makes it ask the captain before working.
+# "ASK FIRST" makes it ask the captain before working. FAKE_CLAUDE_LOGIN=none
+# makes it report no login; =rejected makes the API refuse it at run time.
 set -euo pipefail
 if [ "${1:-}" = --version ]; then
   echo "2.1.332 (Claude Code)"
+  exit 0
+fi
+if [ "${1:-} ${2:-}" = "auth status" ]; then
+  if [ "${FAKE_CLAUDE_LOGIN:-}" = none ]; then
+    echo '{"loggedIn": false, "authMethod": "none", "apiProvider": "firstParty"}'
+    exit 1
+  fi
+  echo '{"loggedIn": true, "authMethod": "api_key", "apiProvider": "firstParty"}'
   exit 0
 fi
 prompt=${!#}
@@ -13,6 +22,12 @@ ak=${AK_BIN:?AK_BIN must be set}
 hook() { "$ak" hook claude "$1" </dev/null; }
 
 hook UserPromptSubmit
+if [ "${FAKE_CLAUDE_LOGIN:-}" = rejected ]; then
+  # What Claude Code 2.1.332 sends when the API rejects its key.
+  echo '{"hook_event_name":"StopFailure","error":"authentication_failed","last_assistant_message":"Invalid API key · Fix external API key"}' |
+    "$ak" hook claude StopFailure
+  exec sleep 3600
+fi
 if [[ $prompt == *"ASK FIRST"* && $prompt != *"## Captain's answers"* ]]; then
   "$ak" worker needs_decision -question "Which greeting?" -option hello -option hi -recommend hello
   hook Stop

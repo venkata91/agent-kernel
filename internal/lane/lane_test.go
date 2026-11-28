@@ -88,6 +88,7 @@ func TestFailureOutcomes(t *testing.T) {
 		{Queued, LaunchRefused, Kernel},
 		{Running, Fail, Worker},
 		{Running, RunLostFinal, Kernel},
+		{Running, HarnessFailed, Kernel},
 		{Verifying, VerifyRejectFinal, Kernel},
 	} {
 		r, err := Next(c.from, c.ev, c.actor)

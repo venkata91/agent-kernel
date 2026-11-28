@@ -219,7 +219,7 @@ func (e *env) declare(r *stub.Run, d worker.Declaration) int64 {
 
 func (e *env) hook(r *stub.Run, kind string) {
 	e.t.Helper()
-	if err := worker.Hook(e.sv.S, e.clk.Now(), r.Spec.Token, kind, "Test"+kind); err != nil {
+	if err := worker.Hook(e.sv.S, e.clk.Now(), r.Spec.Token, kind, "Test"+kind, ""); err != nil {
 		e.t.Fatal(err)
 	}
 }
@@ -730,4 +730,69 @@ func TestDefaultTitle(t *testing.T) {
 			t.Errorf("defaultTitle(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+// A worker that cannot log in fails at once with the harness's reason: no
+// nudges, no relaunches, no stale park.
+func TestLoginFailureFailsFast(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	e.hook(r1, adapter.HookBusy)
+	why := "worker not logged in: Not logged in · Please run /login"
+	if err := worker.Hook(e.sv.S, e.clk.Now(), r1.Spec.Token, adapter.HookFatal, "StopFailure", why); err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	l := e.want(id, "failed")
+	if l.OutcomeReason != why || alive(r1) {
+		t.Fatalf("reason %q alive=%v", l.OutcomeReason, alive(r1))
+	}
+	run := e.run(l.CurrentRunID)
+	if run.Phase != store.PhaseExited || run.EndCause != why {
+		t.Fatalf("run %+v", run)
+	}
+	e.clk.Add(600)
+	e.tick()
+	e.tick()
+	if len(r1.Sent()) != 0 || len(e.ad.Launches()) != 1 {
+		t.Fatalf("sent %q, %d launches", r1.Sent(), len(e.ad.Launches()))
+	}
+	audit, _ := store.AuditLog(e.sv.S.DB, id, 50)
+	found := false
+	for _, a := range audit {
+		found = found || (a.Action == "harness_failed" && a.Detail == why)
+	}
+	if !found {
+		t.Fatalf("audit %+v", audit)
+	}
+	// The session's own SessionEnd, after the fact, is stale.
+	if err := worker.Hook(e.sv.S, e.clk.Now(), r1.Spec.Token, adapter.HookExiting, "SessionEnd", ""); !errors.Is(err, worker.ErrStale) {
+		t.Fatalf("late hook: %v", err)
+	}
+}
+
+// With no login at all, the launch is refused before any session starts.
+func TestLaunchRefusedWithoutLogin(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.ad.SetLogin(&adapter.Login{State: adapter.LoginMissing, Detail: "claude reports no login"})
+	id := e.submit("task")
+	e.tick()
+	if l := e.want(id, "failed"); l.OutcomeReason != "worker not logged in: claude reports no login" {
+		t.Fatalf("reason %q", l.OutcomeReason)
+	}
+	e.launches(0)
+	rec, err := ReadLogin(e.cfg.Home)
+	if err != nil || rec.State != adapter.LoginMissing || rec.PID != os.Getpid() || rec.CheckedAt != e.clk.Now() {
+		t.Fatalf("record %+v %v", rec, err)
+	}
+	if fi, _ := os.Stat(LoginPath(e.cfg.Home)); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", fi.Mode())
+	}
+
+	// An unknown answer does not block; the run-time check still applies.
+	e.ad.SetLogin(&adapter.Login{State: adapter.LoginUnknown})
+	e.send(CmdRetry, id, Command{})
+	e.want(id, "running")
 }
