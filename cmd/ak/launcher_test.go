@@ -297,6 +297,20 @@ func TestLauncher(t *testing.T) {
 			t.Fatal("submit_task on the stub must be an error")
 		}
 
+		// The reply takes the request's id, not one inside params, and the
+		// protocol version the real server would pick.
+		for line, want := range map[string]string{
+			`{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2026-07-28","x":{"id":9}},"id":101}`: `"id":101,"result":{"protocolVersion":"2025-11-25"`,
+			`{"jsonrpc":"2.0","id":102,"method":"initialize","params":{"protocolVersion":"2025-03-26","id":9}}`:       `"id":102,"result":{"protocolVersion":"2025-03-26"`,
+		} {
+			c.in.Write([]byte(line + "\n"))
+			select {
+			case got := <-c.lines:
+				must(t, got, want)
+			case <-time.After(10 * time.Second):
+				t.Fatalf("no answer to %s", line)
+			}
+		}
 	})
 
 	t.Run("no go", func(t *testing.T) {

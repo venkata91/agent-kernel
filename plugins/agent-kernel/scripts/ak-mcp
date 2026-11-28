@@ -98,8 +98,9 @@ start_build() {
   building && return 0
   mkdir "$lock" 2>/dev/null || return 0
   rm -f "$statusf"
-  # Out of this server's process tree and session, so a client that stops
-  # the server or its descendants (Copilot CLI does) doesn't stop it.
+  # Out of this server's process tree, so a client that stops the server or
+  # its descendants (Copilot CLI does) doesn't stop it. setsid (not on macOS)
+  # also takes it out of the session and process group.
   if command -v setsid >/dev/null 2>&1; then
     (setsid bash "$self" --build "$src" "$go" "$(stamp "$src")" </dev/null >/dev/null 2>&1 &)
   else
@@ -267,7 +268,7 @@ proxy() {
 stub_instructions="agent-kernel runs coding tasks in the background. Its ak binary is not ready yet, so only check_setup is available: call it, tell the user what it reports (each problem comes with a fix), and call it again after a fix. The full tool set appears once ak is ready. From then on follow the agent-kernel skill and the next: lines in each result: relay worker questions to the user rather than answering them, and never tell the user a PR merged on the kernel's word."
 
 serve_stub() {
-  local line buf='' rc method id name pv inited=0 re_method re_id re_name re_pv timed=0 text
+  local line buf='' rc method id name pv head inited=0 re_method re_id re_name re_pv timed=0 text
   re_method='"method"[[:space:]]*:[[:space:]]*"([^"]*)"'
   re_id='"id"[[:space:]]*:[[:space:]]*("[^"]*"|-?[0-9]+)'
   re_name='"name"[[:space:]]*:[[:space:]]*"([^"]*)"'
@@ -296,12 +297,16 @@ serve_stub() {
     [ $rc -ne 0 ] && [ -z "$line" ] && exit 0
     method='' id='' name=''
     [[ $line =~ $re_method ]] && method=${BASH_REMATCH[1]}
-    [[ $line =~ $re_id ]] && id=${BASH_REMATCH[1]}
+    # The request's own id comes before params or, after them, is the last one.
+    head=${line%%\"params\"*}
+    if [[ $head =~ $re_id ]] || [[ $line =~ .*$re_id ]]; then id=${BASH_REMATCH[1]}; fi
     case $method in
       initialize)
         init_line=$line
-        pv=2025-06-18
+        pv=
         [[ $line =~ $re_pv ]] && pv=${BASH_REMATCH[1]}
+        # What the real server's SDK would answer, so the hand-over keeps it.
+        case $pv in 2025-11-25 | 2025-06-18 | 2025-03-26 | 2024-11-05) ;; *) pv=2025-11-25 ;; esac
         reply "$id" "{\"protocolVersion\":$(json_str "$pv"),\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"agent-kernel\",\"version\":\"launcher\"},\"instructions\":$(json_str "$stub_instructions")}"
         ;;
       notifications/initialized) inited=1 ;;
