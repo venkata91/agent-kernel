@@ -214,7 +214,7 @@ func TestToolList(t *testing.T) {
 	}
 	sort.Strings(names)
 	want := "answer_question,cancel_lane,check_setup,cleanup_lane,discard_lane,list_lanes,needs_attention,pause_lane," +
-		"recent_events,redrive_event,resume_lane,retry_lane,show_lane,submit_task"
+		"recent_events,redrive_event,resume_lane,retry_lane,show_lane,steer_lane,submit_task"
 	if got := strings.Join(names, ","); got != want {
 		t.Fatalf("tools %s", got)
 	}
@@ -272,6 +272,47 @@ func TestToolsDriveTheKernel(t *testing.T) {
 	c.ok("discard_lane", map[string]any{"lane": hang}, "discarded", "now closed")
 	c.ok("recent_events", map[string]any{"lane": hang}, "captain.discard", "captain.cancel", "captain.submit")
 	c.ok("needs_attention", nil, "nothing needs you")
+}
+
+func TestSteerTool(t *testing.T) {
+	home, repo, s, ad := kernelAd(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second})
+	id := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG please"}, "queued lane"))
+	c.until("list_lanes", nil, id+"  running")
+	r := ad.Launches()[0]
+	worker.Hook(s, time.Now().Unix(), r.Spec.Token, adapter.HookBusy, "Test", "")
+
+	if out, isErr := c.call("steer_lane", map[string]any{"lane": id, "text": " "}); !isErr || !strings.Contains(out, "empty message") {
+		t.Fatalf("empty steer: %v %s", isErr, out)
+	}
+	c.ok("steer_lane", map[string]any{"lane": id, "text": "use v2\nnot v1"}, "the running worker is told to read it")
+	c.until("show_lane", map[string]any{"lane": id}, "message 1 (worker rung 1 time(s), not yet read): use v2 not v1")
+	if sent := r.Sent(); len(sent) != 1 || sent[0] != worker.Doorbell {
+		t.Fatalf("sent %q", sent)
+	}
+	if ms, err := worker.ReadMessages(s, time.Now().Unix(), r.Spec.Token); err != nil || len(ms) != 1 {
+		t.Fatalf("read %v %v", ms, err)
+	}
+	c.until("show_lane", map[string]any{"lane": id}, "message 1 (read by the worker)")
+
+	// A message the doorbell gave up on goes to the captain.
+	now := time.Now().Unix()
+	m := &store.Message{LaneID: id, Text: "stop now", CreatedAt: now}
+	store.InsertMessage(s.DB, m)
+	m.DeliveredAt, m.Via, m.Rings, m.RungAt, m.GaveUpAt = now, "doorbell", 3, now, now
+	store.SaveMessage(s.DB, m)
+	c.ok("needs_attention", nil, id+"  running", "unread message 2: stop now", "has not read your message")
+	c.ok("show_lane", map[string]any{"lane": id}, "message 2 (NOT read after 3 doorbells)", "has not read your message")
+
+	c.ok("pause_lane", map[string]any{"lane": id}, "now parked/paused")
+	c.ok("steer_lane", map[string]any{"lane": id, "text": "plan B"}, "when the lane next runs")
+	c.ok("show_lane", map[string]any{"lane": id}, "message 3 (waiting for the next run): plan B")
+	c.ok("cancel_lane", map[string]any{"lane": id}, "now cancelled")
+	c.ok("discard_lane", map[string]any{"lane": id}, "now closed")
+	if out, isErr := c.call("steer_lane", map[string]any{"lane": id, "text": "x"}); !isErr ||
+		!strings.Contains(out, "no worker will run on it again") {
+		t.Fatalf("steer a closed lane: %v %s", isErr, out)
+	}
 }
 
 func TestNoSupervisor(t *testing.T) {

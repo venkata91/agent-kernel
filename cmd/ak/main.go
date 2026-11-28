@@ -41,6 +41,8 @@ Captain:
   status [-json]            list lanes
   show LANE                 lane detail: runs, questions, audit trail
   answer LANE TEXT...       answer the lane's open question
+  steer LANE TEXT...        send the lane's worker new instructions (TEXT "-"
+                            reads stdin); a running worker is told at once
   pause|resume|cancel|retry|cleanup|discard LANE
   redrive EVENT             requeue a dead event
   events [-status S] [-lane L] [-n N]
@@ -80,7 +82,7 @@ func main() {
 	case "show":
 		err = show(args)
 	case supervisor.CmdAnswer, supervisor.CmdPause, supervisor.CmdResume, supervisor.CmdCancel, supervisor.CmdRetry,
-		supervisor.CmdCleanup, supervisor.CmdDiscard, supervisor.CmdRedrive:
+		supervisor.CmdCleanup, supervisor.CmdDiscard, supervisor.CmdRedrive, supervisor.CmdSteer:
 		err = command(cmd, args)
 	case "events":
 		err = events(args)
@@ -290,6 +292,18 @@ func command(kind string, args []string) error {
 	switch kind {
 	case supervisor.CmdAnswer:
 		c.Answer = strings.Join(fs.Args()[1:], " ")
+	case supervisor.CmdSteer:
+		c.Text = strings.Join(fs.Args()[1:], " ")
+		if c.Text == "-" {
+			b, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				return err
+			}
+			c.Text = string(b)
+		}
+		if strings.TrimSpace(c.Text) == "" {
+			return errors.New("usage: ak steer LANE TEXT... (TEXT \"-\" reads stdin)")
+		}
 	case supervisor.CmdRedrive:
 		id, err := strconv.ParseInt(fs.Arg(0), 10, 64)
 		if err != nil {
@@ -359,6 +373,8 @@ func status(args []string) error {
 		note := v.PRURL
 		if len(v.Questions) > 0 {
 			note = "question: " + v.Questions[0].Question
+		} else if len(v.Unread) > 0 {
+			note = "unread message: " + v.Unread[0].Text
 		} else if note == "" {
 			note = v.OutcomeReason
 		}
@@ -433,6 +449,17 @@ func show(args []string) error {
 		if d.Answer != "" {
 			fmt.Printf("  answer: %s\n", d.Answer)
 		}
+	}
+	ms, err := store.Messages(s.DB, l.ID, false)
+	if err != nil {
+		return err
+	}
+	for _, m := range ms {
+		fmt.Printf("\nmessage %d (%s", m.Seq, m.State())
+		if m.Via != "" {
+			fmt.Printf(" via %s, run %d, %d doorbell(s)", m.Via, m.RunID, m.Rings)
+		}
+		fmt.Printf("):\n  %s\n", strings.ReplaceAll(m.Text, "\n", "\n  "))
 	}
 	audit, err := store.AuditLog(s.DB, l.ID, 30)
 	if err != nil {

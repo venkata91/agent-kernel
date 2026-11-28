@@ -161,3 +161,48 @@ func TestDoctor(t *testing.T) {
 		t.Fatalf("exit %d %+v\n%s", code, login, errOut)
 	}
 }
+
+// steer queues its text as an event; status and show report the lane's messages.
+func TestSteerCLI(t *testing.T) {
+	home := t.TempDir()
+	env := []string{"AK_HOME=" + home}
+	s, err := store.Open(supervisor.DBPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := store.InsertLane(s.DB, &store.Lane{ID: "l1", Title: "t", State: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := ak(t, env, "", "steer", "l1"); code == 0 || !strings.Contains(stderr, "usage: ak steer") {
+		t.Fatalf("steer without text: code %d %q", code, stderr)
+	}
+	if _, stderr, code := ak(t, env, "use v2\nnot v1\n", "steer", "l1", "-"); code != 0 ||
+		!strings.Contains(stderr, "no supervisor is running") {
+		t.Fatalf("steer: code %d %q", code, stderr)
+	}
+	evs, _ := store.ListEvents(s.DB, "pending", "l1", 5)
+	if len(evs) != 1 || evs[0].Type != "captain.steer" || string(evs[0].Payload) != `{"text":"use v2\nnot v1\n"}` {
+		t.Fatalf("events %+v", evs)
+	}
+
+	for _, m := range []*store.Message{{Text: "read it"}, {Text: "stop\nnow"}, {Text: "later"}} {
+		m.LaneID = "l1"
+		store.InsertMessage(s.DB, m)
+	}
+	ms, _ := store.Messages(s.DB, "l1", false)
+	ms[0].AckedAt, ms[0].DeliveredAt, ms[0].Via, ms[0].RunID = 5, 4, "prompt", 1
+	ms[1].GaveUpAt, ms[1].DeliveredAt, ms[1].Via, ms[1].RunID, ms[1].Rings = 5, 4, "doorbell", 1, 3
+	store.SaveMessage(s.DB, &ms[0])
+	store.SaveMessage(s.DB, &ms[1])
+	if out, _, _ := ak(t, env, "", "status"); !strings.Contains(out, "unread message: stop now") {
+		t.Fatalf("status:\n%s", out)
+	}
+	out, _, _ := ak(t, env, "", "show", "l1")
+	for _, w := range []string{"message 1 (acked via prompt, run 1, 0 doorbell(s)):\n  read it\n",
+		"message 2 (unacked via doorbell, run 1, 3 doorbell(s)):\n  stop\n  now\n", "message 3 (pending):\n  later\n"} {
+		if !strings.Contains(out, w) {
+			t.Fatalf("show lacks %q:\n%s", w, out)
+		}
+	}
+}

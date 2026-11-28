@@ -14,6 +14,7 @@ Workflow:
 - submit_task starts a lane for a local git checkout. It returns at once; the work runs in the background.
 - needs_attention is the one call to make whenever the user asks how things are going, and before ending a turn after submitting work. It lists worker questions, blocked or failed lanes, and PRs ready for review.
 - When a worker asks a question, show it to the user and pass their reply to answer_question. Don't answer for the user unless they told you to.
+- steer_lane sends the user's new instructions to a lane's worker while it runs (or to its next run).
 - After the user says a PR merged, cleanup_lane removes the lane's worktree. discard_lane deletes unmerged work; use it only when the user asks to throw the work away.
 - check_setup says whether this machine can run lanes (binaries, harness, and whether a worker would be logged in). Call it when the user asks to set up agent-kernel, or when a lane fails with "worker not logged in".
 Every result ends with a "next:" line saying what can be done about the lane now.`
@@ -32,6 +33,11 @@ type LaneArg struct {
 type AnswerArg struct {
 	Lane   string `json:"lane" jsonschema:"lane id whose worker asked"`
 	Answer string `json:"answer" jsonschema:"the user's answer, passed to the worker verbatim"`
+}
+
+type SteerArg struct {
+	Lane string `json:"lane" jsonschema:"lane id whose worker gets the message"`
+	Text string `json:"text" jsonschema:"the instructions for the worker, as the user gave them; may span lines"`
 }
 
 type EventArg struct {
@@ -96,6 +102,11 @@ func NewServer(c *Service, version string) *mcp.Server {
 		Description: "Answer the open question a lane's worker asked, with the user's reply. The lane is requeued and the worker resumes its conversation with the answer."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in AnswerArg) (*mcp.CallToolResult, any, error) {
 			return text(c.Command(supervisor.CmdAnswer, in.Lane, supervisor.Command{Answer: in.Answer}))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "steer_lane", Annotations: change,
+		Description: "Send new instructions to a lane's worker without stopping it. A running worker is told at once to read them; a queued, parked or paused lane gets them in its next run's prompt. They take precedence over the original task. show_lane says whether the worker has read them."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in SteerArg) (*mcp.CallToolResult, any, error) {
+			return text(c.Command(supervisor.CmdSteer, in.Lane, supervisor.Command{Text: in.Text}))
 		})
 
 	laneCmd := func(kind, desc string, ann *mcp.ToolAnnotations) {

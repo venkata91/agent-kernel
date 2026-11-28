@@ -249,6 +249,9 @@ func (c *Service) writeLane(b *strings.Builder, v supervisor.LaneView) {
 	for _, q := range v.Questions {
 		writeQuestion(b, q)
 	}
+	for _, m := range v.Unread {
+		fmt.Fprintf(b, "  unread message %d: %s\n", m.Seq, clip(m.Text, 200))
+	}
 	if g := c.guidance(v); g != "" {
 		fmt.Fprintf(b, "  next: %s\n", g)
 	}
@@ -266,6 +269,10 @@ func writeQuestion(b *strings.Builder, q store.Decision) {
 
 // guidance says what the captain can do about a lane now.
 func (c *Service) guidance(v supervisor.LaneView) string {
+	if len(v.Unread) > 0 && lane.State(v.State) == lane.Running {
+		return "the worker has not read your message after several doorbells. show_lane gives a command to watch it; " +
+			"pause_lane then resume_lane restarts it with the message in its prompt."
+	}
 	reason := v.OutcomeReason
 	switch lane.State(v.State) {
 	case lane.Queued:
@@ -302,7 +309,7 @@ func (c *Service) guidance(v supervisor.LaneView) string {
 }
 
 // Attention lists what needs the captain: open questions, parked and failed
-// lanes, PRs to review, silent workers and dead events.
+// lanes, PRs to review, silent workers, unread messages and dead events.
 func (c *Service) Attention() (string, error) {
 	note := c.supervisorNote()
 	views, err := supervisor.Status(c.S, c.now(), supervisor.DefaultBusyStale)
@@ -316,7 +323,7 @@ func (c *Service) Attention() (string, error) {
 		switch {
 		case lane.State(v.State) == lane.Parked, lane.State(v.State) == lane.Failed,
 			lane.State(v.State) == lane.Done && v.WorktreeState == "present",
-			strings.HasPrefix(v.Activity, "busy-stale"):
+			strings.HasPrefix(v.Activity, "busy-stale"), len(v.Unread) > 0:
 			c.writeLane(&b, v)
 			shown++
 		case lane.State(v.State) == lane.Queued, lane.State(v.State) == lane.Running, lane.State(v.State) == lane.Verifying:
@@ -348,8 +355,8 @@ func firstOf(a, b string) string {
 	return b
 }
 
-// Show describes one lane: state, runs, questions, recent audit and how to
-// watch the worker.
+// Show describes one lane: state, runs, questions, messages, recent audit
+// and how to watch the worker.
 func (c *Service) Show(laneID string) (string, error) {
 	l, err := store.GetLane(c.S.DB, laneID)
 	if err != nil {
@@ -397,6 +404,13 @@ func (c *Service) Show(laneID string) (string, error) {
 			fmt.Fprintf(&b, "  answer: %s\n", q.Answer)
 		}
 	}
+	ms, err := store.Messages(c.S.DB, l.ID, false)
+	if err != nil {
+		return "", err
+	}
+	for _, m := range ms {
+		fmt.Fprintf(&b, "\nmessage %d (%s): %s\n", m.Seq, messageState(&m), clip(m.Text, 400))
+	}
 	audit, err := store.AuditLog(c.S.DB, l.ID, 15)
 	if err != nil {
 		return "", err
@@ -421,6 +435,11 @@ func (c *Service) Show(laneID string) (string, error) {
 		}
 	}
 	v := supervisor.LaneView{Lane: *l, Run: live}
+	for _, m := range ms {
+		if m.State() == "unacked" {
+			v.Unread = append(v.Unread, m)
+		}
+	}
 	if live != nil {
 		v.Activity = supervisor.Activity(live, c.now(), supervisor.DefaultBusyStale)
 	}
@@ -428,6 +447,22 @@ func (c *Service) Show(laneID string) (string, error) {
 		fmt.Fprintf(&b, "\nnext: %s\n", g)
 	}
 	return b.String(), nil
+}
+
+// messageState says how far a steer message got.
+func messageState(m *store.Message) string {
+	switch m.State() {
+	case "pending":
+		return "waiting for the next run"
+	case "delivered":
+		if m.Via == "prompt" {
+			return "in the run's prompt, not yet read"
+		}
+		return fmt.Sprintf("worker rung %d time(s), not yet read", m.Rings)
+	case "unacked":
+		return fmt.Sprintf("NOT read after %d doorbells", m.Rings)
+	}
+	return "read by the worker"
 }
 
 // Events lists recent kernel events, newest first.
