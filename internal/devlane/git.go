@@ -97,6 +97,15 @@ func RepoRoot(path string) (string, error) {
 	return top, nil
 }
 
+// Origin returns the top level of the checkout at dir and its origin URL.
+func Origin(dir string) (top, url string, err error) {
+	if top, err = RepoRoot(dir); err != nil {
+		return "", "", err
+	}
+	url, err = git(top, "remote", "get-url", "origin")
+	return top, url, err
+}
+
 // EnsureWorktree creates the worktree, or accepts one already at path on
 // branch (a launch that crashed after creating it). The branch starts at
 // commit start if given (a review lane's), else at origin/base.

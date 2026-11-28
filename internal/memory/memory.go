@@ -1,0 +1,660 @@
+// Package memory is what agent-kernel keeps between tasks: notes for the user,
+// which apply to every repo, and notes for each repo. Every worker's brief
+// carries the user's notes and its repo's notes, and the captain's assistant
+// reads the user's. The rules here are deterministic. Judging what is worth
+// keeping and merging near-duplicates is left to models: workers propose
+// notes, and the user's assistant curates them through the memory skill.
+package memory
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+// Scopes.
+const (
+	User = "user"
+	Repo = "repo"
+)
+
+// Tiers: a pinned note never ages; an aging one is archived when nothing
+// reinforces it for AgingDays; a perishable one names when it stops holding
+// and is archived after PerishableDays.
+const (
+	Pinned     = "pinned"
+	Aging      = "aging"
+	Perishable = "perishable"
+)
+
+// Statuses. An unreviewed note is a worker's, not yet confirmed by the user.
+const (
+	Active     = "active"
+	Unreviewed = "unreviewed"
+	Archived   = "archived"
+)
+
+// Sources.
+const (
+	FromUser   = "user"
+	FromWorker = "worker"
+)
+
+// Sizes are bytes of note text. Budgets are per scope; a repo's unreviewed
+// notes have their own, so workers cannot crowd out what the user approved.
+const (
+	MaxText          = 1000
+	UserBudget       = 3000
+	RepoBudget       = 6000
+	UnreviewedBudget = 2000
+)
+
+// Days without reinforcement after which a note goes stale (flagged) or is
+// archived.
+const (
+	StaleDays      = 30
+	AgingDays      = 90
+	PerishableDays = 7
+	UnreviewedDays = 14
+	day            = 86400
+)
+
+var live = []string{Active, Unreviewed}
+
+// Refused is a request the rules turn down; its text says what to do instead.
+type Refused struct{ msg string }
+
+func (e *Refused) Error() string { return e.msg }
+
+func refuse(format string, args ...any) error { return &Refused{fmt.Sprintf(format, args...)} }
+
+// IsRefused reports whether err is a refusal rather than a failure.
+func IsRefused(err error) bool {
+	var r *Refused
+	return errors.As(err, &r)
+}
+
+// Budget is the byte budget for a scope's notes in status.
+func Budget(scope, status string) int {
+	switch {
+	case scope == User:
+		return UserBudget
+	case status == Unreviewed:
+		return UnreviewedBudget
+	}
+	return RepoBudget
+}
+
+// Size is the bytes of text ms hold.
+func Size(ms []store.Memory) int {
+	n := 0
+	for _, m := range ms {
+		n += len(m.Text)
+	}
+	return n
+}
+
+// Normalize is the form two notes must share to count as the same note.
+func Normalize(s string) string {
+	s = strings.ToLower(strings.Join(strings.Fields(s), " "))
+	s = strings.Map(func(r rune) rune {
+		if r == '`' || r == '"' || r == '\'' {
+			return -1
+		}
+		return r
+	}, s)
+	return strings.TrimRight(s, ".!;: ")
+}
+
+var secret = regexp.MustCompile(`(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|` +
+	`AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)`)
+
+// CheckText trims a note and refuses an empty, oversized or secret-bearing
+// one. Notes go into every later brief, so a secret in one would spread.
+func CheckText(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	switch {
+	case s == "":
+		return "", refuse("the note is empty")
+	case len(s) > MaxText:
+		return "", refuse("the note is %d bytes; keep one note under %d bytes: one fact, stated briefly", len(s), MaxText)
+	case secret.MatchString(s):
+		return "", refuse("the note looks like it holds a secret (a token or private key), and notes go into every " +
+			"later brief; name where the secret lives instead, such as an environment variable")
+	}
+	return s, nil
+}
+
+var scp = regexp.MustCompile(`^(?:[^@/]+@)?([^:/]+):(.+)$`)
+
+// OriginKey names a repo by its origin URL without scheme, credentials, port
+// or .git, so every clone and worktree of one repo shares its notes:
+// git@github.com:o/r.git and https://github.com/o/r both give github.com/o/r.
+// A local origin is an absolute path; a relative one resolves against top.
+func OriginKey(raw, top string) string {
+	u := strings.TrimSpace(raw)
+	trim := func(p string) string { return strings.TrimSuffix(strings.TrimRight(p, "/"), ".git") }
+	if strings.Contains(u, "://") {
+		if p, err := url.Parse(u); err == nil {
+			if p.Scheme == "file" {
+				return trim(filepath.Clean(p.Path))
+			}
+			return strings.ToLower(p.Hostname()) + "/" + trim(strings.TrimLeft(p.Path, "/"))
+		}
+	}
+	if m := scp.FindStringSubmatch(u); m != nil {
+		return strings.ToLower(m[1]) + "/" + trim(strings.TrimLeft(m[2], "/"))
+	}
+	if !filepath.IsAbs(u) {
+		u = filepath.Join(top, u)
+	}
+	return trim(filepath.Clean(u))
+}
+
+// RepoKey is the key of the repo checked out at dir.
+func RepoKey(dir string) (string, error) {
+	top, u, err := devlane.Origin(dir)
+	if err != nil {
+		return "", err
+	}
+	return OriginKey(u, top), nil
+}
+
+// Note is a note to add.
+type Note struct {
+	Scope string // User or Repo
+	Repo  string // the repo key, for Repo
+	Text  string
+	// Tier defaults to Perishable when Until is set, else Pinned for a user
+	// note and Aging for a repo note.
+	Tier   string
+	Until  string
+	Source string // FromUser or FromWorker
+	LaneID string
+	// Corrects names a note a worker found wrong. Confirming this note
+	// archives that one.
+	Corrects int64
+}
+
+// Result is what a change did.
+type Result struct {
+	Note store.Memory
+	// Existing: the text was already a note, which was reinforced instead.
+	Existing bool
+	// Archived lists notes the change archived: replaced ones, and older
+	// ones archived to keep the scope within its budget.
+	Archived []store.Memory
+}
+
+func tierOf(scope, tier, until, source string) (string, error) {
+	if tier == "" {
+		switch {
+		case until != "":
+			tier = Perishable
+		case scope == User:
+			tier = Pinned
+		default:
+			tier = Aging
+		}
+	}
+	switch tier {
+	case Pinned, Aging, Perishable:
+	default:
+		return "", refuse("tier must be pinned, aging or perishable, not %q", tier)
+	}
+	if tier == Perishable && until == "" {
+		return "", refuse("a perishable note needs until: when it stops holding, such as a PR landing")
+	}
+	if tier != Perishable && until != "" {
+		return "", refuse("until applies only to a perishable note")
+	}
+	if tier == Pinned && source == FromWorker {
+		return "", refuse("only the user pins notes")
+	}
+	return tier, nil
+}
+
+func scopeName(scope, repo string) string {
+	if scope == User {
+		return "user memory"
+	}
+	return "memory for " + repo
+}
+
+// Add records a note. A user's note is active at once; a worker's is
+// unreviewed, and only a repo note. A note whose text matches one already
+// live in its scope reinforces that one instead (and the user restating a
+// worker's note confirms it). Older notes are archived to keep the scope in
+// budget; if pinned notes alone fill it, Add refuses.
+func Add(q store.Q, now int64, n Note) (Result, error) {
+	var res Result
+	text, err := CheckText(n.Text)
+	if err != nil {
+		return res, err
+	}
+	n.Until = strings.TrimSpace(n.Until)
+	switch n.Scope {
+	case User:
+		if n.Source == FromWorker {
+			return res, refuse("a worker writes repo notes only")
+		}
+		n.Repo = ""
+	case Repo:
+		if n.Repo == "" {
+			return res, refuse("a repo note needs its repo")
+		}
+	default:
+		return res, refuse("scope must be user or repo, not %q", n.Scope)
+	}
+	if n.Source != FromWorker {
+		n.Source, n.Corrects = FromUser, 0
+	}
+	tier, err := tierOf(n.Scope, n.Tier, n.Until, n.Source)
+	if err != nil {
+		return res, err
+	}
+	if n.Corrects != 0 {
+		// A worker may name a note archived since its brief was written; the
+		// correction still stands as a note of its own.
+		if old, err := store.GetMemory(q, n.Corrects); err != nil || old.Status == Archived ||
+			old.Scope != n.Scope || old.Repo != n.Repo {
+			n.Corrects = 0
+		}
+	}
+	norm := Normalize(text)
+	same, err := find(q, n.Scope, n.Repo, norm, nil)
+	if err != nil {
+		return res, err
+	}
+	if same != nil {
+		same.ReinforcedAt = now
+		same.Reinforced++
+		if same.Status == Unreviewed && n.Source == FromUser {
+			same.Status = Active
+		}
+		if err := store.SaveMemory(q, same); err != nil {
+			return res, err
+		}
+		res.Note, res.Existing = *same, true
+		res.Archived, err = fit(q, now, n.Scope, n.Repo, same.ID)
+		return res, err
+	}
+	status := Active
+	if n.Source == FromWorker {
+		status = Unreviewed
+	}
+	m := store.Memory{Scope: n.Scope, Repo: n.Repo, Text: text, Norm: norm, Tier: tier, Until: n.Until, Status: status,
+		Source: n.Source, LaneID: n.LaneID, Corrects: n.Corrects, CreatedAt: now, ReinforcedAt: now}
+	if err := store.InsertMemory(q, &m); err != nil {
+		return res, err
+	}
+	res.Note = m
+	res.Archived, err = fit(q, now, n.Scope, n.Repo, m.ID)
+	return res, err
+}
+
+// find returns the live note in a scope with this normalized text, skipping
+// the ids in skip.
+func find(q store.Q, scope, repo, norm string, skip []int64) (*store.Memory, error) {
+	ms, err := store.ListMemory(q, store.MemoryFilter{Scope: scope, Repo: repo, Statuses: live})
+	if err != nil {
+		return nil, err
+	}
+	for i := range ms {
+		if ms[i].Norm == norm && !has(skip, ms[i].ID) {
+			return &ms[i], nil
+		}
+	}
+	return nil, nil
+}
+
+func has(ids []int64, id int64) bool {
+	for _, x := range ids {
+		if x == id {
+			return true
+		}
+	}
+	return false
+}
+
+func archive(q store.Q, now int64, m *store.Memory, reason string, by int64) error {
+	m.Status, m.ArchivedAt, m.ArchiveReason, m.ReplacedBy = Archived, now, reason, by
+	return store.SaveMemory(q, m)
+}
+
+// fit keeps a scope within its budgets, archiving notes that are not pinned,
+// least recently reinforced first, never keep. It refuses when that is not
+// enough, so the caller's transaction rolls back.
+func fit(q store.Q, now int64, scope, repo string, keep int64) ([]store.Memory, error) {
+	statuses := []string{Active}
+	if scope == Repo {
+		statuses = append(statuses, Unreviewed)
+	}
+	var out []store.Memory
+	for _, st := range statuses {
+		arch, over, err := trim(q, now, scope, repo, st, keep)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, arch...)
+		if over > 0 {
+			return nil, refuse("%s is full: its pinned notes and this one come to %d bytes, over its %d-byte budget. "+
+				"Merge or forget some notes first.", scopeName(scope, repo), over+Budget(scope, st), Budget(scope, st))
+		}
+	}
+	return out, nil
+}
+
+// trim archives notes in one scope and status until they fit their budget,
+// and returns them and how many bytes remain over.
+func trim(q store.Q, now int64, scope, repo, status string, keep int64) ([]store.Memory, int, error) {
+	ms, err := store.ListMemory(q, store.MemoryFilter{Scope: scope, Repo: repo, Statuses: []string{status}})
+	if err != nil {
+		return nil, 0, err
+	}
+	over := Size(ms) - Budget(scope, status)
+	if over <= 0 {
+		return nil, 0, nil
+	}
+	sort.SliceStable(ms, func(i, j int) bool { return ms[i].ReinforcedAt < ms[j].ReinforcedAt })
+	var out []store.Memory
+	for i := range ms {
+		m := &ms[i]
+		if over <= 0 {
+			break
+		}
+		if m.Tier == Pinned || m.ID == keep {
+			continue
+		}
+		if err := archive(q, now, m, "over budget: least recently reinforced", 0); err != nil {
+			return nil, 0, err
+		}
+		over -= len(m.Text)
+		out = append(out, *m)
+	}
+	return out, max(over, 0), nil
+}
+
+// Curate archives notes that aged out, then keeps every scope within its
+// budget. It is idempotent and cheap, so it runs before every read that
+// matters. Pinned notes alone over a budget are left for the user.
+func Curate(q store.Q, now int64) ([]store.Memory, error) {
+	ms, err := store.ListMemory(q, store.MemoryFilter{Statuses: live})
+	if err != nil {
+		return nil, err
+	}
+	var out []store.Memory
+	scopes := map[[2]string]bool{}
+	for i := range ms {
+		m := &ms[i]
+		scopes[[2]string{m.Scope, m.Repo}] = true
+		if reason := expired(m, now); reason != "" {
+			if err := archive(q, now, m, reason, 0); err != nil {
+				return nil, err
+			}
+			out = append(out, *m)
+		}
+	}
+	keys := make([][2]string, 0, len(scopes))
+	for k := range scopes {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i][0]+keys[i][1] < keys[j][0]+keys[j][1] })
+	for _, k := range keys {
+		for _, st := range live {
+			if k[0] == User && st == Unreviewed {
+				continue
+			}
+			arch, _, err := trim(q, now, k[0], k[1], st, 0)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, arch...)
+		}
+	}
+	return out, nil
+}
+
+// expired says why a live note should be archived now, or "".
+func expired(m *store.Memory, now int64) string {
+	idle := now - m.ReinforcedAt
+	switch {
+	case m.Tier == Perishable && idle >= PerishableDays*day:
+		return fmt.Sprintf("perishable, not reinforced in %d days", PerishableDays)
+	case m.Status == Unreviewed && idle >= UnreviewedDays*day:
+		return fmt.Sprintf("unreviewed for %d days", UnreviewedDays)
+	case m.Tier == Aging && idle >= AgingDays*day:
+		return fmt.Sprintf("not reinforced in %d days", AgingDays)
+	}
+	return ""
+}
+
+// Stale reports whether an aging note has gone StaleDays without
+// reinforcement: still loaded, but worth checking.
+func Stale(m *store.Memory, now int64) bool {
+	return m.Status == Active && m.Tier == Aging && now-m.ReinforcedAt >= StaleDays*day
+}
+
+// Reinforce records that a worker relied on these notes and they held. Ids
+// that are archived, unknown or about another repo are skipped; it returns
+// those it reinforced.
+func Reinforce(q store.Q, now int64, ids []int64, repo string) ([]int64, error) {
+	var done []int64
+	for _, id := range ids {
+		if has(done, id) {
+			continue
+		}
+		m, err := store.GetMemory(q, id)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if m.Status == Archived || m.Scope == Repo && m.Repo != repo {
+			continue
+		}
+		m.ReinforcedAt = now
+		m.Reinforced++
+		if err := store.SaveMemory(q, m); err != nil {
+			return nil, err
+		}
+		done = append(done, id)
+	}
+	return done, nil
+}
+
+func getLive(q store.Q, id int64) (*store.Memory, error) {
+	m, err := store.GetMemory(q, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, refuse("there is no note #%d", id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if m.Status == Archived {
+		return nil, refuse("note #%d is archived (%s); add its text again to bring it back", id, m.ArchiveReason)
+	}
+	return m, nil
+}
+
+// Confirm records the user's word that notes hold: an unreviewed note
+// becomes active (and archives a note it corrects), and any note counts as
+// reinforced. A tier, if given, applies to each.
+func Confirm(q store.Q, now int64, ids []int64, tier string) ([]Result, error) {
+	if len(ids) == 0 {
+		return nil, refuse("name the notes to confirm by id")
+	}
+	var out []Result
+	for _, id := range ids {
+		m, err := getLive(q, id)
+		if err != nil {
+			return nil, err
+		}
+		var res Result
+		if tier != "" {
+			t, err := tierOf(m.Scope, tier, untilFor(tier, m.Until), FromUser)
+			if err != nil {
+				return nil, err
+			}
+			m.Tier, m.Until = t, untilFor(t, m.Until)
+		}
+		if m.Status == Unreviewed {
+			m.Status = Active
+			if m.Corrects != 0 {
+				if old, err := store.GetMemory(q, m.Corrects); err == nil && old.Status != Archived {
+					if err := archive(q, now, old, fmt.Sprintf("replaced by #%d", m.ID), m.ID); err != nil {
+						return nil, err
+					}
+					res.Archived = append(res.Archived, *old)
+				}
+			}
+		}
+		m.ReinforcedAt = now
+		m.Reinforced++
+		if err := store.SaveMemory(q, m); err != nil {
+			return nil, err
+		}
+		arch, err := fit(q, now, m.Scope, m.Repo, m.ID)
+		if err != nil {
+			return nil, err
+		}
+		res.Note, res.Archived = *m, append(res.Archived, arch...)
+		out = append(out, res)
+	}
+	return out, nil
+}
+
+// untilFor keeps a note's until only for a perishable tier.
+func untilFor(tier, until string) string {
+	if tier == Perishable {
+		return until
+	}
+	return ""
+}
+
+// Forget archives notes at the user's word. Nothing is deleted: list_memory
+// with archived shows them, with why.
+func Forget(q store.Q, now int64, ids []int64, why string) ([]store.Memory, error) {
+	if len(ids) == 0 {
+		return nil, refuse("name the notes to forget by id")
+	}
+	var out []store.Memory
+	for _, id := range ids {
+		m, err := getLive(q, id)
+		if err != nil {
+			return nil, err
+		}
+		reason := "forgotten by the user"
+		if m.Status == Unreviewed {
+			reason = "rejected by the user"
+		}
+		if why = strings.TrimSpace(why); why != "" {
+			reason += ": " + why
+		}
+		if err := archive(q, now, m, reason, 0); err != nil {
+			return nil, err
+		}
+		out = append(out, *m)
+	}
+	return out, nil
+}
+
+var tierRank = map[string]int{Perishable: 0, Aging: 1, Pinned: 2}
+
+// Revise replaces notes with one new note: one id corrects it, several
+// merge them. The new note is the user's and active; the old ones are
+// archived as replaced by it. Tier defaults to the strongest of theirs.
+func Revise(q store.Q, now int64, ids []int64, text, tier, until string) (Result, error) {
+	var res Result
+	text, err := CheckText(text)
+	if err != nil {
+		return res, err
+	}
+	if len(ids) == 0 {
+		return res, refuse("name the notes to replace by id")
+	}
+	var olds []*store.Memory
+	var seen []int64
+	reinforced := 0
+	for _, id := range ids {
+		if has(seen, id) {
+			continue
+		}
+		seen = append(seen, id)
+		m, err := getLive(q, id)
+		if err != nil {
+			return res, err
+		}
+		if len(olds) > 0 && (m.Scope != olds[0].Scope || m.Repo != olds[0].Repo) {
+			return res, refuse("#%d and #%d are in different scopes; merge notes of one scope only", olds[0].ID, m.ID)
+		}
+		olds = append(olds, m)
+		reinforced += m.Reinforced
+	}
+	scope, repo := olds[0].Scope, olds[0].Repo
+	until = strings.TrimSpace(until)
+	if tier == "" && until == "" {
+		for _, m := range olds {
+			if tier == "" || tierRank[m.Tier] > tierRank[tier] {
+				tier = m.Tier
+			}
+		}
+		for _, m := range olds {
+			if until == "" && m.Tier == Perishable {
+				until = m.Until
+			}
+		}
+		until = untilFor(tier, until)
+	}
+	if tier, err = tierOf(scope, tier, until, FromUser); err != nil {
+		return res, err
+	}
+	norm := Normalize(text)
+	same, err := find(q, scope, repo, norm, ids)
+	if err != nil {
+		return res, err
+	}
+	if same != nil {
+		return res, refuse("that text is already note #%d; include #%d in the ids to merge them", same.ID, same.ID)
+	}
+	m := store.Memory{Scope: scope, Repo: repo, Text: text, Norm: norm, Tier: tier, Until: until, Status: Active,
+		Source: FromUser, CreatedAt: now, ReinforcedAt: now, Reinforced: reinforced}
+	if err := store.InsertMemory(q, &m); err != nil {
+		return res, err
+	}
+	for _, old := range olds {
+		if err := archive(q, now, old, fmt.Sprintf("replaced by #%d", m.ID), m.ID); err != nil {
+			return res, err
+		}
+		res.Archived = append(res.Archived, *old)
+	}
+	arch, err := fit(q, now, scope, repo, m.ID)
+	if err != nil {
+		return res, err
+	}
+	res.Note, res.Archived = m, append(res.Archived, arch...)
+	return res, nil
+}
+
+// Order sorts notes as briefs and listings show them: pinned first, then
+// the most recently reinforced.
+func Order(ms []store.Memory) {
+	sort.SliceStable(ms, func(i, j int) bool {
+		pi, pj := ms[i].Tier == Pinned, ms[j].Tier == Pinned
+		if pi != pj {
+			return pi
+		}
+		if ms[i].ReinforcedAt != ms[j].ReinforcedAt {
+			return ms[i].ReinforcedAt > ms[j].ReinforcedAt
+		}
+		return ms[i].ID < ms[j].ID
+	})
+}

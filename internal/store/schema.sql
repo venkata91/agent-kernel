@@ -209,3 +209,29 @@ CREATE TABLE IF NOT EXISTS seen (
   at         INTEGER NOT NULL,
   audit_mark INTEGER NOT NULL DEFAULT 0
 );
+
+-- Memory: notes that later workers and the captain's assistant load, kept here
+-- and never written into a repo. scope is user (every repo) or repo, with repo
+-- the repo's key. status is active, unreviewed (a worker's note the user has
+-- not confirmed) or archived. Rows are archived, never deleted.
+CREATE TABLE IF NOT EXISTS memory (
+  id             INTEGER PRIMARY KEY,
+  scope          TEXT    NOT NULL,
+  repo           TEXT    NOT NULL DEFAULT '',
+  text           TEXT    NOT NULL,
+  norm           TEXT    NOT NULL,             -- text normalized for duplicate checks
+  tier           TEXT    NOT NULL,             -- pinned | aging | perishable
+  until_cond     TEXT    NOT NULL DEFAULT '',  -- perishable: when it stops holding
+  status         TEXT    NOT NULL,
+  source         TEXT    NOT NULL,             -- user | worker
+  lane_id        TEXT    NOT NULL DEFAULT '',  -- the lane whose worker wrote it
+  corrects       INTEGER NOT NULL DEFAULT 0,   -- a note this one says is wrong
+  created_at     INTEGER NOT NULL,
+  reinforced_at  INTEGER NOT NULL,
+  reinforced     INTEGER NOT NULL DEFAULT 0,   -- times confirmed or used since created
+  archived_at    INTEGER NOT NULL DEFAULT 0,
+  archive_reason TEXT    NOT NULL DEFAULT '',
+  replaced_by    INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS memory_scope ON memory(scope, repo, status);
+CREATE INDEX IF NOT EXISTS memory_lane ON memory(lane_id);
