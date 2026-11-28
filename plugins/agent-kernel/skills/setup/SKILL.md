@@ -11,7 +11,7 @@ The plugin sets itself up. Its MCP server is a launcher script that finds an `ak
 
 Call `check_setup`. Relay every FAIL and warn line with its fix, in a sentence each, then act on them.
 
-- **Only `check_setup` exists, and it says the build is under way:** the first build downloads Go modules and can take a minute or two. Tell the user, wait about a minute, and call `check_setup` again. When the build is done the server tells the client its tool list changed, and the full tool set appears (Claude Code and Copilot CLI both pick it up mid-session). If the tools still don't show, ask the user to restart the session.
+- **Only `check_setup` exists, and it says the build is under way:** the first build downloads Go modules and can take a minute or two. Tell the user, wait about a minute, and call `check_setup` again. When the build is done the server tells the client its tool list changed, and the full tool set appears (Claude Code and Copilot CLI both pick it up mid-session). With bash older than 4 that happens at the next `check_setup` call instead. If the tools still don't show, ask the user to restart the session.
 - **No go command:** check with `go version`. If Go 1.26 or newer is missing, tell the user it's needed once, to build `ak`, and offer to install it with their package manager (`brew install go`, or the tarball from https://go.dev/dl). Install only with their yes. Then call `check_setup` again; it builds `ak` by itself.
 - **The build failed:** `check_setup` shows the end of the build log. An old Go (`go.mod requires go >= 1.26`) means upgrading Go. A network error while downloading modules means retrying once the network is back. Calling `check_setup` again retries the build.
 - **It can't find its own source:** the plugin was installed in a way that left no checkout of agent-kernel next to it. Ask the user before you clone `https://github.com/venkata91/agent-kernel`, then ask them to set `AK_SRC` to the clone in the shell that starts the front end and restart it.
@@ -30,7 +30,7 @@ Once the full tool set is there, `check_setup` covers these too. Before that, or
 
 Install a missing tool with the user's package manager once they say yes.
 
-If `check_setup` says the Claude Code version is outside the verified range, workers are refused at launch. Offer two ways out: install a verified version (`ak version` lists them), or have the user add `export AK_ALLOW_UNVERIFIED=1` to the shell profile that starts the front end and restart it. A supervisor that is already running keeps its old setting until it is restarted.
+If `check_setup` says the Claude Code version is outside the verified range, workers are refused at launch. Offer two ways out: install the verified version that `check_setup` names, or have the user add `export AK_ALLOW_UNVERIFIED=1` to the shell profile that starts the front end and restart it. A supervisor that is already running keeps its old setting until it is restarted.
 
 A submit that would start the supervisor is refused while a check it needs fails; nothing is queued. Fix the listed problems and submit again.
 

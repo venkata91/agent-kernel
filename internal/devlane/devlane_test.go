@@ -693,3 +693,12 @@ func TestRepoVarsCoverGit(t *testing.T) {
 		t.Fatalf("gh saw GIT_DIR %q %v", got, err)
 	}
 }
+
+// GitHub refuses a PR body over 65536 characters, and quoting a task of short
+// lines nearly doubles it.
+func TestPRBodyFits(t *testing.T) {
+	body := prBody(&store.Lane{ID: "l1", Task: strings.Repeat("a\n", 40000)}, strings.Repeat("s", 40000))
+	if len(body) > 65536 {
+		t.Fatalf("body is %d characters", len(body))
+	}
+}

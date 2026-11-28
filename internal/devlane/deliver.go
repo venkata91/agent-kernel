@@ -203,7 +203,7 @@ func prBody(l *store.Lane, summary string) string {
 	if summary = strings.TrimSpace(summary); summary != "" {
 		fmt.Fprintf(&b, "\n## Summary\n\n%s\n", clipText(summary, 30000))
 	}
-	fmt.Fprintf(&b, "\n## Task\n\n%s\n", quote(clipText(l.Task, 20000)))
+	fmt.Fprintf(&b, "\n## Task\n\n%s\n", clipText(quote(l.Task), 30000))
 	return b.String()
 }
 

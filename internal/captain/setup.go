@@ -43,6 +43,8 @@ type Setup struct {
 	Launched string
 	// GHAuth checks the GitHub CLI's login; nil skips the check.
 	GHAuth func() error
+	// VerifiedVersions names the verified harness versions in the fix.
+	VerifiedVersions []string
 }
 
 // Tool is a binary lanes need. Scope is a Check scope.
@@ -137,7 +139,7 @@ func (s *Setup) Run(live bool) []Check {
 	case !s.Harness.Verified(v):
 		harnessOK = true
 		add(s.Harness.Name(), Fail, v+" is outside the verified range, so workers are refused at launch",
-			"install a verified version (`ak version` lists them), or set AK_ALLOW_UNVERIFIED=1 where the supervisor starts "+
+			"install a verified version"+verifiedList(s.VerifiedVersions)+", or set AK_ALLOW_UNVERIFIED=1 where the supervisor starts "+
 				"(for the plugin, the shell that starts the front end) to run this one anyway")
 	default:
 		harnessOK = true
@@ -241,4 +243,11 @@ func FormatChecks(cs []Check) string {
 		}
 	}
 	return b.String()
+}
+
+func verifiedList(vs []string) string {
+	if len(vs) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(vs, ", ") + ")"
 }

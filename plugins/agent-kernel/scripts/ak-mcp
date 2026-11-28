@@ -162,7 +162,10 @@ resolve() {
     why="agent-kernel is not set up: the plugin builds its ak binary from source with Go, and no go command was found (looked on PATH and in the usual install directories). Fix: install Go 1.26 or newer from https://go.dev/dl or a package manager, then call check_setup again; the plugin builds ak by itself."
     return 1
   fi
-  start_build
+  if ! start_build; then
+    why="agent-kernel is not set up: the plugin can't create $bindir to build ak in. Fix: make it writable, or set AK_HOME to a writable directory in the environment that starts this assistant; then restart the session."
+    return 1
+  fi
   local n=$((wait_secs * 5))
   while building && [ $n -gt 0 ]; do
     sleep 0.2
@@ -197,19 +200,22 @@ reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
 # proxy hands the session to the real server: it replays the client's
 # initialize, drops the server's answer to it, and tells the client the tool
 # list changed. pending is a request the stub took but the server answers.
+# The client's input reaches the server through a process substitution, which
+# the script doesn't wait for, so the client sees EOF as soon as the server exits.
 proxy() {
   local pending=$1
   shift
   say "handing over to $ak_bin ($launched)"
-  {
+  AK_LAUNCHER=$launched "$ak_bin" mcp-captain "$@" < <(
     printf '%s\n' "$init_line" '{"jsonrpc":"2.0","method":"notifications/initialized"}'
     [ -z "$pending" ] || printf '%s\n' "$pending"
     exec cat
-  } | AK_LAUNCHER=$launched "$ak_bin" mcp-captain "$@" | {
-    IFS= read -r _
+  ) | {
+    IFS= read -r _ || exit
     printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'
     exec cat
   }
+  say "$ak_bin mcp-captain exited"
   exit
 }
 
@@ -234,7 +240,8 @@ serve_stub() {
     rc=$?
     if [ $rc -gt 128 ]; then
       buf=$buf$line
-      if [ $inited = 1 ] && [ -x "$managed" ] && ! building && resolve; then
+      # Not mid-line: the rest of a line read so far would reach the server alone.
+      if [ -z "$buf" ] && [ $inited = 1 ] && [ -x "$managed" ] && ! building && resolve; then
         proxy "" "$@"
       fi
       continue

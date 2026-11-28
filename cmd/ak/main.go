@@ -875,10 +875,11 @@ func newSetup(h, backend, self string) *captain.Setup {
 	}
 	gh := envOr("AK_GH", "gh")
 	return &captain.Setup{Home: h, Bin: self, Harness: ad, HarnessBin: os.Getenv("AK_CLAUDE"), Launcher: claude.Launcher,
-		AllowUnverified: os.Getenv("AK_ALLOW_UNVERIFIED") == "1",
-		Launched:        os.Getenv("AK_LAUNCHER"),
-		Probe:           func() adapter.Login { return ad.ProbeLogin(90 * time.Second) },
-		GHAuth:          func() error { return ghAuth(gh) },
+		AllowUnverified:  os.Getenv("AK_ALLOW_UNVERIFIED") == "1",
+		Launched:         os.Getenv("AK_LAUNCHER"),
+		VerifiedVersions: claude.VerifiedVersions,
+		Probe:            func() adapter.Login { return ad.ProbeLogin(90 * time.Second) },
+		GHAuth:           func() error { return ghAuth(gh) },
 		Tools: []captain.Tool{{Name: "git", Bin: "git", Fix: "install git"},
 			{Name: "gh", Bin: gh, Scope: captain.ScopePR,
 				Fix: "install the GitHub CLI (https://cli.github.com) and run `gh auth login`; pr lanes open their PR with it. push and local lanes and reports don't need it"},

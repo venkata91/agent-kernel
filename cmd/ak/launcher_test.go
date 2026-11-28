@@ -331,6 +331,30 @@ func TestLauncher(t *testing.T) {
 		}
 	})
 
+	// A server that dies after the hand-over closes the client's stream at
+	// once, with no tool-list change announced.
+	t.Run("server exits after hand over", func(t *testing.T) {
+		dead := filepath.Join(t.TempDir(), "ak")
+		os.WriteFile(dead, []byte("#!/bin/sh\nexit 1\n"), 0o755)
+		e := newLaunchEnv(t, dead)
+		c := e.start(t, "AK_SRC="+e.src, "FAKE_GO_SLEEP=1", "AK_LAUNCH_WAIT=0")
+		must(t, c.init, "only check_setup is available")
+		timeout := time.After(15 * time.Second)
+		for {
+			select {
+			case line, ok := <-c.lines:
+				if !ok {
+					return
+				}
+				if strings.Contains(line, "list_changed") {
+					t.Fatalf("announced tools from a dead server: %s", line)
+				}
+			case <-timeout:
+				t.Fatal("the launcher kept the client's stream open after the server exited")
+			}
+		}
+	})
+
 	// A request the stub takes after a fix goes to the real server, which
 	// answers it in the same call.
 	t.Run("fix then check_setup", func(t *testing.T) {
