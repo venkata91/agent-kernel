@@ -706,6 +706,9 @@ func TestMemoryCLI(t *testing.T) {
 	fails(`"x" is not a note id`, "forget", "x")
 	fails("there is no note #9", "confirm", "9")
 	fails("usage: ak memory revise", "revise", "1")
+	fails("usage: ak memory revise", "revise", "1,", "2")
+	fails("-tier comes after the text; put flags first", "add", "CI", "is", "red.", "-tier", "pinned")
+	fails("-repo=x comes after the text", "add", "CI", "is", "red.", "-repo=x")
 	run("confirmed #2 in memory for github.com/o/r (aging, last confirmed today)", "confirm", "-tier", "aging", "2")
 	run("archived #1 (replaced by #3)", "revise", "#1", "Use", "local", "delivery", "for", "agent-kernel.")
 	run("ak memory list -archived shows them", "forget", "-reason", "CI is green", "2")
@@ -730,4 +733,12 @@ func TestMemoryCLI(t *testing.T) {
 		"  later workers on this repo get an unreviewed note, marked as such, until ak memory confirm makes it one of the repo's notes or ak memory forget drops it.") {
 		t.Fatalf("ak show: code %d\n%s%s", code, out, stderr)
 	}
+
+	// "5, 6" and "5 ,6" are one list of ids; after --, a flag-like word is note text.
+	run("saved #5 in memory for github.com/o/r", "add", "-repo", "github.com/o/r", "Tests need Docker.")
+	run("saved #6 in memory for github.com/o/r", "add", "-repo", "github.com/o/r", "Tests run in CI too.")
+	fails("there is no note #98", "revise", "5", ",98", "x")
+	run("archived #6 (replaced by #7)", "revise", "5,", "6", "Tests need Docker, locally and in CI.")
+	run("saved #8 in user memory (pinned)", "add", "--", "Pass", "-tier", "pinned", "to", "pin.")
+	run("- #8 (pinned) Pass -tier pinned to pin.", "list")
 }

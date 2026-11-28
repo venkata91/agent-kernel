@@ -932,6 +932,16 @@ func memoryCmd(args []string) error {
 		return err
 	}
 	rest := fs.Args()
+	// flag stops at the first argument that isn't one, so a flag after the
+	// text would end up in the note. After --, the text is taken as is.
+	for _, a := range rest {
+		if len(args) > len(rest) && args[len(args)-len(rest)-1] == "--" {
+			break
+		}
+		if name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "="); strings.HasPrefix(a, "-") && fs.Lookup(name) != nil {
+			return fmt.Errorf("%s comes after the text; put flags first: ak memory %s [flags] ...", a, sub)
+		}
+	}
 	text := strings.Join(rest, " ")
 	var ids []int64
 	switch sub {
@@ -947,10 +957,17 @@ func memoryCmd(args []string) error {
 		if len(rest) < 2 {
 			return errors.New("usage: ak memory revise [-tier T] [-until TEXT] ID[,ID...] TEXT...")
 		}
-		if ids, err = parseIDs(rest[0]); err != nil {
+		// "3, 5" and "3 ,5" are one list of ids.
+		n := 1
+		for n < len(rest) && (strings.HasSuffix(rest[n-1], ",") || strings.HasPrefix(rest[n], ",")) {
+			n++
+		}
+		if ids, err = parseIDs(strings.Join(rest[:n], ",")); err != nil {
 			return err
 		}
-		text = strings.Join(rest[1:], " ")
+		if text = strings.Join(rest[n:], " "); text == "" {
+			return errors.New("usage: ak memory revise [-tier T] [-until TEXT] ID[,ID...] TEXT...")
+		}
 	default:
 		if ids, err = parseIDs(text); err != nil {
 			return err
