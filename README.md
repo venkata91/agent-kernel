@@ -39,6 +39,7 @@ The tools:
 - `submit_task` starts a lane (one task, one worktree) and returns its id right away.
 - `needs_attention` lists worker questions, blocked, stale and failed lanes, PRs ready for review and dead events, each with a next step. The server sends no MCP notifications, so this call is how a worker's question reaches you. The skill tells the model to call it after submitting work and whenever you ask how things are going.
 - `list_lanes`, `show_lane`, `recent_events` and `check_setup` only read. `show_lane` includes the command to watch a worker live.
+- `steer_lane` sends a worker new instructions while it runs, without stopping it. See [Steering a worker](#steering-a-worker).
 - `answer_question`, `pause_lane`, `resume_lane`, `cancel_lane`, `retry_lane` and `redrive_event` work like the CLI commands below.
 - `cleanup_lane` and `discard_lane` are marked destructive in their MCP annotations and their descriptions.
 
@@ -57,6 +58,7 @@ bin/ak submit -repo ~/src/app "Fix the flaky retry test in pkg/client"
 bin/ak status                      # lanes, activity, open questions, PR links
 bin/ak show <lane>                 # runs, questions, audit trail, attach command
 bin/ak answer <lane> "use v2"      # answer a worker's question
+bin/ak steer <lane> "add tests"    # new instructions for a worker ("-" reads stdin)
 bin/ak cleanup <lane>              # after the work has landed
 ```
 
@@ -104,7 +106,7 @@ verifying ──verify_reject──> queued   (at most 2, then failed)
 
 plus pause, cancel, retry, cleanup and discard. `internal/lane/lane.go` has the full table, with which actor may fire each event. Anything not in it is rejected. `verifying` is where the kernel checks the worktree is clean and has commits, then pushes and opens the PR.
 
-Workers talk back through five calls: `progress`, `needs_decision`, `blocked`, `complete` and `fail`, served over MCP (`ak mcp`) and as `ak worker <call>`. Each run gets a fresh token in `AK_TOKEN`, and a call from an ended or replaced run is refused (the CLI exits 3). Every call except `progress` ends the run and keeps the worktree.
+Workers talk back through five calls: `progress`, `needs_decision`, `blocked`, `complete` and `fail`, served over MCP (`ak mcp`) and as `ak worker <call>`. A sixth, `read_messages` (`ak worker read`), fetches the captain's messages. Each run gets a fresh token in `AK_TOKEN`, and a call from an ended or replaced run is refused (the CLI exits 3). Every call except `progress` ends the run and keeps the worktree.
 
 The kernel never asks the model if it's alive. It reads Claude Code hooks and checks the process by pid plus start time:
 
@@ -113,6 +115,12 @@ The kernel never asks the model if it's alive. It reads Claude Code hooks and ch
 - Idle 60 seconds after a `Stop` without a report: nudge, up to twice, then park the lane as stale. A worker expecting a long silent stretch can report progress with `wait_minutes` (120 at most).
 - Process gone: relaunch after 30 then 60 seconds, resuming the same Claude Code conversation when the dead run had taken a prompt, and fail the lane after 2 relaunches.
 - Busy 30 minutes with no hook shows as `busy-stale` in `ak status`. Nothing acts on it.
+
+### Steering a worker
+
+`ak steer` and `steer_lane` store the message as a row and leave the run alone. The kernel never pastes the message into the worker's terminal. It types one line telling the worker to call `read_messages`, and the worker gets the text from that call, which also acknowledges it. A worker that hasn't read it after 2 minutes is told again, up to 3 times. After that the message shows as unread in `ak status` and `needs_attention`, and pausing and resuming the lane hands it over in the prompt.
+
+A lane that isn't running (queued, parked, paused, failed, cancelled) gets its unread messages in the next run's prompt. `ak show` and `show_lane` list every message with how it was delivered and whether it was read. Done and closed lanes refuse new messages, since no worker will run there again.
 
 On start, the supervisor reconciles with the session backend. It adopts live runs, stops orphans and turns dead runs into exit events.
 
@@ -217,6 +225,7 @@ The kernel also adds a workspace trust entry for each lane worktree to `~/.claud
 - Copilot CLI passing `AK_CLAUDE` or login variables to the server it starts hasn't been checked.
 - `ak doctor -live` waits up to 90 seconds for its test prompt. A proxy that hangs on a bad key shows up as unknown, not failed.
 - `busy-stale` is display only.
+- The steer doorbell has only reached fake-claude (tmux) and the fake `hc` in the tests. Whether a busy Claude Code picks the line up after its current step hasn't been checked live.
 - Each hook is a separate `ak` process start, and the tick is single-threaded and blocks on git and `gh` calls.
 - No outbox, attention budget, dashboard, memory or remote access.
 - Tests have never run under the race detector, which needs cgo.
