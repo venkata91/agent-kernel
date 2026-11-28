@@ -175,6 +175,9 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 	// Check the transition before any side effect.
 	le := lane.Event(kind)
 	if _, err := lane.Next(lane.State(l.State), le, lane.Captain); err != nil {
+		if (kind == CmdDiscard || kind == CmdCleanup) && (l.State == string(lane.Running) || l.State == string(lane.Verifying)) {
+			return outcome{}, reject("lane %s is %s; cancel it first", l.ID, l.State)
+		}
 		return outcome{}, reject("%v", err)
 	}
 	move := func(detail string, before func(tx *sql.Tx) error) func(tx *sql.Tx) error {
@@ -297,12 +300,22 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		})}, nil
 
 	case CmdDiscard:
+		// A parked lane's run has normally exited already; make sure.
+		r, err := sv.exitCurrent(l)
+		if err != nil {
+			return outcome{}, err
+		}
 		if err := devlane.RemoveWorktree(l.Repo, l.Worktree, l.Branch, true); err != nil {
 			return outcome{}, err
 		}
-		return outcome{"worktree and branch discarded; lane closed", move("", func(*sql.Tx) error {
+		return outcome{"worktree and branch discarded; lane closed", move("", func(tx *sql.Tx) error {
+			if r != nil {
+				if err := sv.endRun(tx, r, "discard by captain"); err != nil {
+					return err
+				}
+			}
 			l.WorktreeState = "removed"
-			return nil
+			return store.CloseDecisions(tx, sv.now(), l.ID, "")
 		})}, nil
 	}
 	return outcome{}, reject("unknown command %q", kind)

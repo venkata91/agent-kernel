@@ -766,6 +766,41 @@ func TestDeliverRetryDeadRedrive(t *testing.T) {
 	}
 }
 
+func TestDiscardParkedAndRunning(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	e.commit(r1, "work.txt")
+	if res := e.send(CmdDiscard, id, Command{}); res != "rejected: lane "+id+" is running; cancel it first" {
+		t.Fatalf("discard while running: %q", res)
+	}
+	if res := e.send(CmdCleanup, id, Command{}); res != "rejected: lane "+id+" is running; cancel it first" {
+		t.Fatalf("cleanup while running: %q", res)
+	}
+	e.hook(r1, adapter.HookBusy)
+	e.declare(r1, worker.Declaration{Kind: worker.NeedsDecision, Question: "Which API?"})
+	e.tick()
+	e.want(id, "parked/decision")
+	if res := e.send(CmdDiscard, id, Command{}); !strings.HasPrefix(res, "worktree and branch discarded") {
+		t.Fatalf("discard parked: %q", res)
+	}
+	l := e.want(id, "closed")
+	if exists(l.Worktree) || git(t, e.repo, "branch", "--list", l.Branch) != "" {
+		t.Fatal("discard left the worktree or branch")
+	}
+	if qs, _ := store.Decisions(e.sv.S.DB, id, true); len(qs) != 0 {
+		t.Fatalf("open questions left: %+v", qs)
+	}
+
+	// A queued lane that never launched has nothing on disk to remove.
+	id2 := e.submit("task 2")
+	if res := e.send(CmdDiscard, id2, Command{}); !strings.HasPrefix(res, "worktree and branch discarded") {
+		t.Fatalf("discard queued: %q", res)
+	}
+	e.want(id2, "closed")
+}
+
 func TestPauseCancelCleanupDiscard(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")

@@ -106,6 +106,7 @@ var Table = []Rule{
 	{Queued, LaunchRefused, Kernel, Failed, ""},
 	{Queued, Pause, Captain, Parked, ReasonPaused},
 	{Queued, Cancel, Captain, Cancelled, ""},
+	{Queued, Discard, Captain, Closed, ""},
 
 	{Running, Progress, Worker, Running, ""},
 	{Running, NeedsDecision, Worker, Parked, ReasonDecision},
@@ -123,6 +124,7 @@ var Table = []Rule{
 	{Parked, Answer, Captain, Queued, ""},
 	{Parked, Resume, Captain, Queued, ""},
 	{Parked, Cancel, Captain, Cancelled, ""},
+	{Parked, Discard, Captain, Closed, ""},
 
 	{Verifying, VerifyPass, Kernel, Done, ""},
 	{Verifying, NoChange, Kernel, Done, ""},
