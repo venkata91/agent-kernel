@@ -53,7 +53,8 @@ type Check struct {
 }
 
 const loginFix = "give the front end (or the shell that runs `ak supervise`) a Claude login: run `claude /login`, " +
-	"or export ANTHROPIC_API_KEY, or the ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN your proxy uses. " +
+	"or export ANTHROPIC_API_KEY, or the ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN your proxy uses, " +
+	"or start workers through a launcher that logs in (AK_CLAUDE=maigent-claude). " +
 	"Variables outside the Claude set (a proxy port, say) need AK_PASS_ENV."
 
 // Run returns every check, in a fixed order. live also sends one test prompt.

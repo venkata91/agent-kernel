@@ -222,10 +222,16 @@ func supervise(args []string) error {
 		where = "hc session " + hc.Session
 	}
 	fmt.Fprintf(os.Stderr, "ak: supervising %s (%s)\n", h, where)
-	if names := ad.LoginEnvNames(); len(names) > 0 {
+	if *claudeBin != "claude" {
+		fmt.Fprintf(os.Stderr, "ak: workers start through %s\n", *claudeBin)
+	}
+	switch names := ad.LoginEnvNames(); {
+	case len(names) > 0:
 		fmt.Fprintf(os.Stderr, "ak: workers get %s from this environment\n", strings.Join(names, " "))
-	} else {
+	case *claudeBin == "claude":
 		fmt.Fprintln(os.Stderr, "ak: no login variables in this environment; workers rely on a stored claude login")
+	default:
+		fmt.Fprintln(os.Stderr, "ak: no login variables in this environment; workers rely on the launcher or a stored claude login")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
