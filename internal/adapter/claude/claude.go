@@ -70,6 +70,17 @@ func (a *Adapter) bin() string {
 	return "claude"
 }
 
+// ResolveBin returns the absolute path of bin, a name on PATH or a path. The
+// supervisor resolves it once so every launch runs that file, whatever PATH
+// the session has.
+func ResolveBin(bin string) (string, error) {
+	p, err := exec.LookPath(bin)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(p)
+}
+
 func (a *Adapter) Version() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

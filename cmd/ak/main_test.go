@@ -225,3 +225,12 @@ func TestSteerCLI(t *testing.T) {
 		}
 	}
 }
+
+// supervise resolves AK_CLAUDE once at start and refuses to run without it.
+func TestSuperviseNeedsClaude(t *testing.T) {
+	env := []string{"AK_HOME=" + filepath.Join(t.TempDir(), "home"), "AK_CLAUDE=no-such-claude-f13"}
+	_, stderr, code := ak(t, env, "", "supervise")
+	if code == 0 || !strings.Contains(stderr, "claude binary") || !strings.Contains(stderr, "no-such-claude-f13") {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+}

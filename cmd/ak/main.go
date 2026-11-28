@@ -201,8 +201,12 @@ func supervise(args []string) error {
 	if self, err = filepath.EvalSymlinks(self); err != nil {
 		return err
 	}
+	bin, err := claude.ResolveBin(*claudeBin)
+	if err != nil {
+		return fmt.Errorf("claude binary: %w", err)
+	}
 	bs := backends(h)
-	ad := &claude.Adapter{Backend: bs[*backend], Bin: *claudeBin, Pass: pass}
+	ad := &claude.Adapter{Backend: bs[*backend], Bin: bin, Pass: pass}
 	if ad.Backend == nil {
 		return fmt.Errorf("unknown session backend %q (want tmux or hc)", *backend)
 	}
@@ -228,7 +232,7 @@ func supervise(args []string) error {
 	}
 	fmt.Fprintf(os.Stderr, "ak: supervising %s (%s)\n", h, where)
 	if *claudeBin != "claude" {
-		fmt.Fprintf(os.Stderr, "ak: workers start through %s\n", *claudeBin)
+		fmt.Fprintf(os.Stderr, "ak: workers start through %s\n", bin)
 	}
 	switch names := ad.LoginEnvNames(); {
 	case len(names) > 0:

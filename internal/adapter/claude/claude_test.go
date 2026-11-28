@@ -331,3 +331,32 @@ func TestParseVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveBin(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "my-claude")
+	os.WriteFile(bin, []byte(fakeClaude), 0o755)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, name := range []string{"my-claude", bin} {
+		if got, err := ResolveBin(name); err != nil || got != bin {
+			t.Fatalf("ResolveBin(%q) = %q, %v", name, got, err)
+		}
+	}
+	t.Chdir(dir)
+	if got, err := ResolveBin("./my-claude"); err != nil || got != bin {
+		t.Fatalf("relative: %q, %v", got, err)
+	}
+	if _, err := ResolveBin("no-such-claude"); err == nil {
+		t.Fatal("found a missing binary")
+	}
+	// The launch script runs the resolved file, not a name looked up on the
+	// session's PATH, and the version check reads the same file.
+	a := &Adapter{Bin: bin}
+	if v, err := a.Version(); err != nil || v != "2.1.332" {
+		t.Fatalf("version %q %v", v, err)
+	}
+	script := a.launchScript(adapter.LaunchSpec{LaneID: "l1", RunDir: "/r", Worktree: "/w"})
+	if !strings.Contains(script, "\nexec '"+bin+"' --mcp-config ") || !strings.Contains(script, " DISABLE_AUTOUPDATER=1\n") {
+		t.Fatalf("launch script:\n%s", script)
+	}
+}

@@ -35,7 +35,9 @@ func TestEndToEndTmux(t *testing.T) {
 func TestEndToEndLauncher(t *testing.T) {
 	needTmux(t)
 	env, calls := launcherEnv(t)
+	var akHome string
 	endToEnd(t, env, func(home string) string { return "(tmux -L " + homeTag(home) + ")" }, func(home string) string {
+		akHome = home
 		out, _ := exec.Command("tmux", "-L", homeTag(home), "list-sessions").CombinedOutput()
 		if strings.Contains(string(out), "no server") {
 			return ""
@@ -46,6 +48,17 @@ func TestEndToEndLauncher(t *testing.T) {
 	b, _ := os.ReadFile(calls)
 	if !regexp.MustCompile(`(?s)--session-id .*--resume `).Match(b) {
 		t.Fatalf("launcher calls:\n%s", b)
+	}
+	// AK_CLAUDE named the launcher on PATH; every launch ran its absolute path.
+	launcher := filepath.Join(filepath.Dir(calls), "maigent-claude")
+	scripts, _ := filepath.Glob(filepath.Join(akHome, "runs", "*", "*", "launch.sh"))
+	if len(scripts) < 2 {
+		t.Fatalf("launch scripts under %s: %v", akHome, scripts)
+	}
+	for _, p := range scripts {
+		if b, _ := os.ReadFile(p); !strings.Contains(string(b), "\nexec '"+launcher+"' ") {
+			t.Fatalf("%s does not exec %s:\n%s", p, launcher, b)
+		}
 	}
 }
 
@@ -65,7 +78,8 @@ exec `+fake+` "$@"
 	key := "sk-maigent-test-launcher-key-0123456789"
 	os.WriteFile(filepath.Join(cfg, ".claude.json"),
 		[]byte(`{"customApiKeyResponses":{"rejected":["`+key[len(key)-20:]+`"]}}`), 0o600)
-	return []string{"AK_CLAUDE=" + launcher, "MAIGENT_API_KEY=" + key, "CLAUDE_CONFIG_DIR=" + cfg}, filepath.Join(dir, "calls")
+	return []string{"AK_CLAUDE=maigent-claude", "PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"MAIGENT_API_KEY=" + key, "CLAUDE_CONFIG_DIR=" + cfg}, filepath.Join(dir, "calls")
 }
 
 // TestEndToEndHc runs on a scratch hc core named by AK_HC_LIVE_SESSION and

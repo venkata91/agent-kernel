@@ -180,6 +180,8 @@ The list is `ANTHROPIC_*`, `CLAUDE_CODE_USE_*` (Bedrock, Vertex, Foundry), `CLAU
 
 The values never touch disk. A tmux server or hc core keeps the environment of whoever started it, which may be an older supervisor or a shell with some other login, so the launch script first unsets every name on the list. Then it reads the login from a FIFO in the run dir (`env.pipe`, mode 0600) that the supervisor writes once the session opens it. Nothing else in the run dir holds a value, and neither do `ak.db`, the audit trail or the logs.
 
+The supervisor resolves `AK_CLAUDE` (default `claude`) to an absolute path when it starts and refuses to start if it can't, so every launch runs that file whatever `PATH` the session has. Workers run with `DISABLE_AUTOUPDATER=1`, so Claude Code never updates itself inside a lane.
+
 ### Launchers such as maigent-claude
 
 `AK_CLAUDE` can name a launcher that sets things up and then runs `exec claude "$@"`. `maigent-claude` is one. It makes sure the local maigent proxy is up, points Claude Code at it with the proxy's key and execs `claude`, so with `AK_CLAUDE=maigent-claude` workers log in through it and nothing has to be copied from your shell. Through a launcher:
