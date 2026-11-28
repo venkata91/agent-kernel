@@ -1,0 +1,291 @@
+#!/usr/bin/env bash
+# The plugin's MCP server entry. It finds an ak binary, or builds one from the
+# plugin's own source with Go, and runs `ak mcp-captain`. Until it has one it
+# serves a small MCP server whose only tool, check_setup, says what is missing
+# and how to fix it; when the build finishes it hands the session over to the
+# real server and tells the client the tool list changed.
+#
+# Lookup order: $AK_BIN, ak on PATH, the build it keeps in $AK_HOME/bin, then
+# a new build. Sources, in order: $AK_SRC, the checkout the plugin sits in,
+# and the marketplace clones Claude Code and Copilot CLI keep.
+# Bash 3.2 (macOS) compatible.
+set -u
+
+module=github.com/venkata91/agent-kernel
+self=$0
+case $self in /*) ;; *) self=$PWD/$self ;; esac
+plugin_root=${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-$(cd "$(dirname "$self")/.." && pwd)}}
+bindir=${AK_HOME:-$HOME/.agent-kernel}/bin
+managed=$bindir/ak
+stampf=$bindir/ak.stamp
+lock=$bindir/build.lock
+log=$bindir/build.log
+statusf=$bindir/build.status
+wait_secs=${AK_LAUNCH_WAIT:-5}
+
+say() { printf 'ak-mcp: %s\n' "$*" >&2; }
+
+valid_src() {
+  [ -f "$1/go.mod" ] && [ -d "$1/cmd/ak" ] && grep -qx "module $module" "$1/go.mod" 2>/dev/null
+}
+
+# find_src sets src to the first valid source, and searched to where it looked.
+find_src() {
+  src='' searched=''
+  local d cands=() cfg mk
+  [ -n "${AK_SRC:-}" ] && cands+=("$AK_SRC")
+  cands+=("$plugin_root/../..")
+  cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+  for d in "$cfg"/plugins/marketplaces/*; do cands+=("$d"); done
+  # A marketplace added from a local directory is used in place.
+  if [ -f "$cfg/plugins/known_marketplaces.json" ]; then
+    while IFS= read -r mk; do cands+=("$mk"); done < <(sed -n 's/.*"installLocation"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+      "$cfg/plugins/known_marketplaces.json")
+  fi
+  for d in "${COPILOT_CACHE_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/copilot}"/marketplaces/*; do cands+=("$d"); done
+  for d in "${cands[@]}"; do
+    [ -e "$d" ] || continue
+    searched="$searched $d"
+    if valid_src "$d"; then
+      src=$(cd "$d" && pwd -P)
+      return 0
+    fi
+  done
+  return 1
+}
+
+find_go() {
+  go=
+  if [ -n "${AK_GO:-}" ]; then
+    [ -x "$AK_GO" ] && go=$AK_GO
+    [ -n "$go" ]
+    return
+  fi
+  go=$(command -v go 2>/dev/null) && [ -n "$go" ] && return 0
+  local g
+  # A client may start servers with a shorter PATH than the user's shell.
+  for g in /usr/local/go/bin/go /opt/homebrew/bin/go /usr/lib/go/bin/go "$HOME/.local/bin/go" \
+    "$HOME/.local/go/bin/go" "$HOME/go/bin/go" "$HOME"/sdk/go*/bin/go; do
+    [ -x "$g" ] && { go=$g; return 0; }
+  done
+  return 1
+}
+
+# stamp identifies the source a build came from, so a changed one is rebuilt.
+stamp() {
+  printf '%s %s %s' "$1" "$(git -C "$1" rev-parse HEAD 2>/dev/null)" \
+    "$(git -C "$1" status --porcelain --untracked-files=no 2>/dev/null | cksum)"
+}
+
+building() {
+  [ -d "$lock" ] || return 1
+  local pid
+  pid=$(cat "$lock/pid" 2>/dev/null)
+  if [ -n "$pid" ]; then
+    kill -0 "$pid" 2>/dev/null && return 0
+  elif [ -n "$(find "$lock" -maxdepth 0 -mmin -1 2>/dev/null)" ]; then
+    return 0 # just taken; its pid is on the way
+  fi
+  rm -rf "$lock"
+  return 1
+}
+
+# start_build starts a build in the background unless one is running.
+start_build() {
+  mkdir -p "$bindir" || return 1
+  building && return 0
+  mkdir "$lock" 2>/dev/null || return 0
+  rm -f "$statusf"
+  # Its own session, so the client stopping this server doesn't stop it.
+  if command -v setsid >/dev/null 2>&1; then
+    setsid bash "$self" --build "$src" "$go" "$(stamp "$src")" </dev/null >/dev/null 2>&1 &
+  else
+    nohup bash "$self" --build "$src" "$go" "$(stamp "$src")" </dev/null >/dev/null 2>&1 &
+  fi
+}
+
+build_main() {
+  local src=$1 go=$2 st=$3 tmp rc
+  echo $$ > "$lock/pid"
+  tmp=$bindir/ak.tmp.$$
+  {
+    echo "building ak from $src with $go ($("$go" version 2>&1)) at $(date)"
+    cd "$src" && CGO_ENABLED=0 "$go" build -o "$tmp" ./cmd/ak
+  } > "$log" 2>&1
+  rc=$?
+  if [ $rc -eq 0 ] && mv -f "$tmp" "$managed"; then
+    printf '%s\n' "$st" > "$stampf"
+    echo ok > "$statusf"
+  else
+    rm -f "$tmp"
+    echo "failed $rc" > "$statusf"
+  fi
+  rm -rf "$lock"
+}
+
+# resolve sets ak_bin and launched when a binary is ready, else why. It may
+# start a build and waits up to wait_secs for it.
+resolve() {
+  ak_bin='' launched='' why=''
+  if [ -n "${AK_BIN:-}" ]; then
+    if [ -x "$AK_BIN" ] && [ ! -d "$AK_BIN" ]; then
+      ak_bin=$AK_BIN launched="AK_BIN"
+      return 0
+    fi
+    why="AK_BIN is set to $AK_BIN, which is not an executable file. Fix: point AK_BIN at an ak binary, or unset it so the plugin builds one; then restart the session."
+    return 1
+  fi
+  local p
+  if p=$(command -v ak 2>/dev/null) && [ -n "$p" ]; then
+    ak_bin=$p launched="found on PATH"
+    return 0
+  fi
+  find_src
+  if [ -x "$managed" ]; then
+    ak_bin=$managed launched="built by the plugin"
+    [ -n "$src" ] || return 0
+    if building; then
+      launched="built by the plugin; a new build from $src for the next session is under way (log: $log)"
+    elif [ "$(cat "$stampf" 2>/dev/null)" != "$(stamp "$src")" ] && find_go; then
+      start_build
+      launched="built by the plugin; $src has changed, so a new build for the next session is under way (log: $log)"
+    else
+      launched="built by the plugin from $src"
+    fi
+    return 0
+  fi
+  if [ -z "$src" ]; then
+    why="agent-kernel is not set up: there is no ak binary, and the plugin could not find its own source to build one (looked in:${searched:- nothing}). Fix: clone https://$module and set AK_SRC to it, or put a built ak on PATH (or set AK_BIN), in the environment that starts this assistant; then restart the session."
+    return 1
+  fi
+  if ! find_go; then
+    why="agent-kernel is not set up: the plugin builds its ak binary from source with Go, and no go command was found (looked on PATH and in the usual install directories). Fix: install Go 1.26 or newer from https://go.dev/dl or a package manager, then call check_setup again; the plugin builds ak by itself."
+    return 1
+  fi
+  start_build
+  local n=$((wait_secs * 5))
+  while building && [ $n -gt 0 ]; do
+    sleep 0.2
+    n=$((n - 1))
+  done
+  if [ -x "$managed" ] && ! building; then
+    ak_bin=$managed launched="built by the plugin from $src"
+    return 0
+  fi
+  if building; then
+    why="agent-kernel is building its ak binary from $src with $go. The first build downloads Go modules and can take a minute or two; the full tool set appears by itself when it finishes. Call check_setup again in a minute. Build log: $log"
+    return 1
+  fi
+  why="building ak from $src failed ($(cat "$statusf" 2>/dev/null)). The end of $log:
+$(tail -n 15 "$log" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013\014\016-\037')
+Fix the cause, then call check_setup again to retry the build."
+  return 1
+}
+
+json_str() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\t'/\\t}
+  printf '"%s"' "$s"
+}
+
+reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
+
+# proxy hands the session to the real server: it replays the client's
+# initialize, drops the server's answer to it, and tells the client the tool
+# list changed. pending is a request the stub took but the server answers.
+proxy() {
+  local pending=$1
+  shift
+  say "handing over to $ak_bin ($launched)"
+  {
+    printf '%s\n' "$init_line" '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+    [ -z "$pending" ] || printf '%s\n' "$pending"
+    exec cat
+  } | AK_LAUNCHER=$launched "$ak_bin" mcp-captain "$@" | {
+    IFS= read -r _
+    printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'
+    exec cat
+  }
+  exit
+}
+
+stub_instructions="agent-kernel runs coding tasks in the background. Its ak binary is not ready yet, so only check_setup is available: call it, tell the user what it reports (each problem comes with a fix), and call it again after a fix. The full tool set appears once ak is ready."
+
+serve_stub() {
+  local line buf='' rc method id name pv inited=0 re_method re_id re_name re_pv timed=0 text
+  re_method='"method"[[:space:]]*:[[:space:]]*"([^"]*)"'
+  re_id='"id"[[:space:]]*:[[:space:]]*("[^"]*"|-?[0-9]+)'
+  re_name='"name"[[:space:]]*:[[:space:]]*"([^"]*)"'
+  re_pv='"protocolVersion"[[:space:]]*:[[:space:]]*"([^"]*)"'
+  init_line=
+  # Bash 4 keeps a timed-out partial line, so it can poll for a finished build.
+  [ "${BASH_VERSINFO[0]}" -ge 4 ] && timed=1
+  while :; do
+    line=
+    if [ $timed = 1 ]; then
+      IFS= read -r -t 2 line
+    else
+      IFS= read -r line
+    fi
+    rc=$?
+    if [ $rc -gt 128 ]; then
+      buf=$buf$line
+      if [ $inited = 1 ] && [ -x "$managed" ] && ! building && resolve; then
+        proxy "" "$@"
+      fi
+      continue
+    fi
+    line=$buf$line
+    buf=
+    [ $rc -ne 0 ] && [ -z "$line" ] && exit 0
+    method='' id='' name=''
+    [[ $line =~ $re_method ]] && method=${BASH_REMATCH[1]}
+    [[ $line =~ $re_id ]] && id=${BASH_REMATCH[1]}
+    case $method in
+      initialize)
+        init_line=$line
+        pv=2025-06-18
+        [[ $line =~ $re_pv ]] && pv=${BASH_REMATCH[1]}
+        reply "$id" "{\"protocolVersion\":$(json_str "$pv"),\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"agent-kernel\",\"version\":\"launcher\"},\"instructions\":$(json_str "$stub_instructions")}"
+        ;;
+      notifications/initialized) inited=1 ;;
+      notifications/*) ;;
+      ping) reply "$id" '{}' ;;
+      tools/list)
+        reply "$id" '{"tools":[{"name":"check_setup","description":"Say whether agent-kernel is ready on this machine and, if not, exactly what is missing and how to fix it. Call it whenever the user asks about agent-kernel or wants to start a background task; it also starts or retries building the ak binary.","inputSchema":{"type":"object","properties":{"live":{"type":"boolean"}}},"annotations":{"readOnlyHint":true}}]}'
+        ;;
+      tools/call)
+        [[ $line =~ $re_name ]] && name=${BASH_REMATCH[1]}
+        if resolve && [ -n "$init_line" ]; then
+          proxy "$line" "$@"
+        fi
+        text=$why
+        if [ "$name" = check_setup ]; then
+          reply "$id" "{\"content\":[{\"type\":\"text\",\"text\":$(json_str "$text")}]}"
+        else
+          reply "$id" "{\"content\":[{\"type\":\"text\",\"text\":$(json_str "$name is not available yet. $text")}],\"isError\":true}"
+        fi
+        ;;
+      *)
+        [ -n "$id" ] && [ -n "$method" ] &&
+          printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"method not found"}}\n' "$id"
+        ;;
+    esac
+  done
+}
+
+if [ "${1:-}" = --build ]; then
+  shift
+  build_main "$@"
+  exit
+fi
+
+if resolve; then
+  AK_LAUNCHER=$launched exec "$ak_bin" mcp-captain "$@"
+fi
+say "$why"
+serve_stub "$@"
