@@ -160,7 +160,7 @@ Review lanes launch ahead of queued lanes, since a finished lane is waiting on t
 
 A failed check or a request for changes sends the lane back to its worker (`verify_reject`) with the evidence: the failed command, its exit code and up to the last 60 lines of its output, or the reviewer's findings. The worker fixes it and reports `complete` again, and its new commit is checked and reviewed from scratch. After 2 returns the next failure fails the lane. Its reason (the failed command and the log path, or what the reviewer asked for) shows in `ak status`, `needs_attention` and the notify command, and `ak show` and `show_lane` print the full feedback.
 
-Two failures aren't the worker's to fix, so they fail the lane at once without counting as a return. One is checks that couldn't run: the setup failed, or a command exited 127 and the program it starts with isn't on the supervisor's PATH (a mistyped saved command, or a tool that isn't installed). A script in the repo that's missing or can't execute is the worker's to fix, like any other failure. The other is a review that ended without a verdict, because the reviewer called `blocked` or sat idle until it was parked. Fix the cause and retry the lane.
+Two failures aren't the worker's to fix, so they fail the lane at once without counting as a return. One is checks that couldn't run: the setup failed, or a command exited 127 and the program it starts with isn't on the supervisor's PATH (a mistyped saved command, or a tool that isn't installed). A script in the repo that's missing or can't execute is the worker's to fix, like any other failure. The other is a review that ended without a verdict: the reviewer stopped without approving or asking for changes (it called `blocked` or `fail`, or sat idle until it was parked), or its run couldn't launch or was lost too many times. Fix the cause and retry the lane.
 
 `set_lane_checks` (`ak lane-checks`) changes a lane's checks or review until the lane is done. Checks running at that moment stop and start again with the new setting, and turning review off stops a running review.
 
@@ -383,6 +383,7 @@ The kernel adds a workspace trust entry for each lane worktree to `~/.claude.jso
 - Check detection looks only at the top of the repo. A monorepo whose tests live in subdirectories needs its commands saved with `repo_checks`.
 - Detected checks use the supervisor's environment. A plain `pytest` sees only the packages installed for it, and a missing dependency fails the check as if the worker broke it. Save a command that sets up the environment (`tox`, say) with `repo_checks`.
 - A process a check starts in a session of its own (`setsid`, or a daemon that detaches) escapes the kill and outlives the check.
+- A supervisor started by an ak from before checks existed delivers lanes without the checks or review saved for their repo. `repo_checks` and `ak checks` say so when you change those settings while one runs, and a lane with settings of its own is refused. Restart the supervisor with the current ak.
 - The no-mistakes hand-off has only run against a bare repo standing in for the gate, never a real no-mistakes daemon. The advice about `no-mistakes axi status` and `sync` comes from no-mistakes' help text.
 
 ## Development
