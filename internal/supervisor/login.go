@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/proc"
 )
 
 // LoginRecord is the supervisor's last login check, kept in AK_HOME so the
@@ -13,8 +14,9 @@ import (
 // supervisor's environment. It never holds secret values.
 type LoginRecord struct {
 	adapter.Login
-	CheckedAt int64 `json:"checked_at"`
-	PID       int   `json:"pid"`
+	CheckedAt int64  `json:"checked_at"`
+	PID       int    `json:"pid"`
+	PIDStart  string `json:"pid_start"` // tells this supervisor from a later process with its pid
 }
 
 func LoginPath(home string) string { return filepath.Join(home, "worker-login.json") }
@@ -36,7 +38,8 @@ func (sv *Supervisor) checkLogin() (l adapter.Login, ok bool) {
 		return adapter.Login{}, false
 	}
 	l = c.CheckLogin()
-	b, _ := json.Marshal(LoginRecord{Login: l, CheckedAt: sv.now(), PID: os.Getpid()})
+	b, _ := json.Marshal(LoginRecord{Login: l, CheckedAt: sv.now(), PID: os.Getpid(),
+		PIDStart: proc.StartTime(os.Getpid())})
 	tmp := LoginPath(sv.cfg.Home) + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err == nil {
 		os.Rename(tmp, LoginPath(sv.cfg.Home))

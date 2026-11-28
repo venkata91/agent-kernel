@@ -192,11 +192,17 @@ func TestWorkerLoginRecord(t *testing.T) {
 		t.Fatalf("own record: %+v %q", l, src)
 	}
 	rec, _ := supervisor.ReadLogin(home)
-	rec.PID++
-	b, _ := json.Marshal(rec)
-	os.WriteFile(supervisor.LoginPath(home), b, 0o600)
-	if l, src := WorkerLogin(home, own); l.Detail != "own" || !strings.Contains(src, "recorded no login check") {
-		t.Fatalf("another process's record: %+v %q", l, src)
+	for _, other := range []func(*supervisor.LoginRecord){
+		func(r *supervisor.LoginRecord) { r.PID++ },
+		func(r *supervisor.LoginRecord) { r.PIDStart += "0" }, // an earlier process with the same pid
+	} {
+		r := rec
+		other(&r)
+		b, _ := json.Marshal(r)
+		os.WriteFile(supervisor.LoginPath(home), b, 0o600)
+		if l, src := WorkerLogin(home, own); l.Detail != "own" || !strings.Contains(src, "recorded no login check") {
+			t.Fatalf("another process's record %+v: %+v %q", r, l, src)
+		}
 	}
 	os.Remove(supervisor.LoginPath(home))
 	if l, src := WorkerLogin(home, own); l.Detail != "own" || !strings.Contains(src, "recorded no login check") {

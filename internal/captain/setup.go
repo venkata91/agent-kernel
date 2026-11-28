@@ -175,7 +175,7 @@ func loginCheck(name string, l adapter.Login, src string, running bool) Check {
 func WorkerLogin(home string, own func() adapter.Login) (adapter.Login, string) {
 	o := Leader(home)
 	if o != nil {
-		if rec, err := supervisor.ReadLogin(home); err == nil && rec.PID == o.PID {
+		if rec, err := supervisor.ReadLogin(home); err == nil && rec.PID == o.PID && rec.PIDStart == o.PIDStart {
 			return rec.Login, fmt.Sprintf("running supervisor (pid %d), checked %s",
 				o.PID, time.Unix(rec.CheckedAt, 0).Format(time.RFC3339))
 		}
