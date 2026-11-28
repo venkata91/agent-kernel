@@ -114,8 +114,24 @@ func Normalize(s string) string {
 	return strings.TrimRight(s, ".!;: ")
 }
 
-var secret = regexp.MustCompile(`(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|` +
-	`AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)`)
+var (
+	secret = regexp.MustCompile(`\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|` +
+		`xox[abprs]-[A-Za-z0-9-]{10,})|-----BEGIN [A-Z ]*PRIVATE KEY-----`)
+	// An sk- key has digits; a kebab-case name after "sk-" usually has none.
+	skKey = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`)
+)
+
+func hasSecret(s string) bool {
+	if secret.MatchString(s) {
+		return true
+	}
+	for _, k := range skKey.FindAllString(s, -1) {
+		if strings.ContainsAny(k, "0123456789") {
+			return true
+		}
+	}
+	return false
+}
 
 // CheckText trims a note, drops control characters other than newline and
 // tab (notes reach terminals), and refuses an empty, oversized or
@@ -133,7 +149,7 @@ func CheckText(s string) (string, error) {
 		return "", refuse("the note is empty")
 	case len(s) > MaxText:
 		return "", refuse("the note is %d bytes; keep one note under %d bytes: one fact, stated briefly", len(s), MaxText)
-	case secret.MatchString(s):
+	case hasSecret(s):
 		return "", refuse("the note looks like it holds a secret (a token or private key), and notes go into every " +
 			"later brief; name where the secret lives instead, such as an environment variable")
 	}
@@ -238,9 +254,10 @@ func scopeName(scope, repo string) string {
 
 // Add records a note. A user's note is active at once; a worker's is
 // unreviewed, and only a repo note. A note whose text matches one already
-// live in its scope reinforces that one instead (and the user restating a
-// worker's note confirms it). Older notes are archived to keep the scope in
-// budget; if pinned notes alone fill it, Add refuses.
+// live in its scope reinforces that one instead: the user restating a
+// worker's note confirms it, and a tier or until the user gives applies to
+// it. Older notes are archived to keep the scope in budget; if pinned notes
+// alone fill it, Add refuses.
 func Add(q store.Q, now int64, n Note) (Result, error) {
 	var res Result
 	text, err := CheckText(n.Text)
@@ -284,14 +301,22 @@ func Add(q store.Q, now int64, n Note) (Result, error) {
 	if same != nil {
 		same.ReinforcedAt = now
 		same.Reinforced++
-		if same.Status == Unreviewed && n.Source == FromUser {
-			same.Status = Active
+		if n.Source == FromUser {
+			if n.Tier != "" || n.Until != "" {
+				same.Tier, same.Until = tier, n.Until
+			}
+			if same.Status == Unreviewed {
+				if res.Archived, err = activate(q, now, same); err != nil {
+					return res, err
+				}
+			}
 		}
 		if err := store.SaveMemory(q, same); err != nil {
 			return res, err
 		}
 		res.Note, res.Existing = *same, true
-		res.Archived, err = fit(q, now, n.Scope, n.Repo, same.ID)
+		arch, err := fit(q, now, n.Scope, n.Repo, same.ID)
+		res.Archived = append(res.Archived, arch...)
 		return res, err
 	}
 	status := Active
@@ -515,14 +540,8 @@ func Confirm(q store.Q, now int64, ids []int64, tier string) ([]Result, error) {
 			m.Tier, m.Until = t, untilFor(t, m.Until)
 		}
 		if m.Status == Unreviewed {
-			m.Status = Active
-			if m.Corrects != 0 {
-				if old, err := store.GetMemory(q, m.Corrects); err == nil && old.Status != Archived {
-					if err := archive(q, now, old, fmt.Sprintf("replaced by #%d", m.ID), m.ID); err != nil {
-						return nil, err
-					}
-					res.Archived = append(res.Archived, *old)
-				}
+			if res.Archived, err = activate(q, now, m); err != nil {
+				return nil, err
 			}
 		}
 		m.ReinforcedAt = now
@@ -538,6 +557,26 @@ func Confirm(q store.Q, now int64, ids []int64, tier string) ([]Result, error) {
 		out = append(out, res)
 	}
 	return out, nil
+}
+
+// activate makes a worker's note active, archiving the note it says is
+// wrong as replaced by it. The caller saves m.
+func activate(q store.Q, now int64, m *store.Memory) ([]store.Memory, error) {
+	m.Status = Active
+	if m.Corrects == 0 {
+		return nil, nil
+	}
+	old, err := store.GetMemory(q, m.Corrects)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil || old.Status == Archived {
+		return nil, err
+	}
+	if err := archive(q, now, old, fmt.Sprintf("replaced by #%d", m.ID), m.ID); err != nil {
+		return nil, err
+	}
+	return []store.Memory{*old}, nil
 }
 
 // untilFor keeps a note's until only for a perishable tier.

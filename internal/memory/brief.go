@@ -99,8 +99,8 @@ func (s Set) Section(now int64) string {
 	return b.String()
 }
 
-// note is one list item; continuation lines are indented so a note cannot
-// start a heading of its own.
+// note is one list item. Continuation lines are indented so a note's own
+// lines read as part of the item, not as a section of the brief.
 func note(m *store.Memory, tag string) string {
 	if tag != "" {
 		tag = "(" + tag + ") "

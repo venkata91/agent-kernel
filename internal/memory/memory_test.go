@@ -62,13 +62,17 @@ func TestNormalizeAndCheckText(t *testing.T) {
 	refused(t, err, "empty")
 	_, err = CheckText(strings.Repeat("x", MaxText+1))
 	refused(t, err, "under 1000 bytes")
-	for _, s := range []string{"token ghp_" + strings.Repeat("a", 36), "AKIAABCDEFGHIJKLMNOP", "sk-" + strings.Repeat("b", 30),
+	for _, s := range []string{"token ghp_" + strings.Repeat("a", 36), "AKIAABCDEFGHIJKLMNOP", "key sk-ant-api03-" + strings.Repeat("b7", 20),
 		"-----BEGIN OPENSSH PRIVATE KEY-----", "github_pat_" + strings.Repeat("c", 30)} {
 		_, err = CheckText(s)
 		refused(t, err, "secret")
 	}
-	if _, err := CheckText("export GH_TOKEN from the keychain; the sk-learn version is pinned"); err != nil {
-		t.Fatalf("plain mention of a token refused: %v", err)
+	for _, s := range []string{"export GH_TOKEN from the keychain; the sk-learn version is pinned",
+		"Run make disk-image-for-integration-tests before go test.", "Use the risk-assessment-integration-suite.",
+		"Flask-sqlalchemy-migrations live in db/."} {
+		if _, err := CheckText(s); err != nil {
+			t.Fatalf("%q refused: %v", s, err)
+		}
 	}
 }
 
@@ -172,10 +176,18 @@ func TestAddDedupReinforces(t *testing.T) {
 	if !again.Existing || again.Note.ID != w.ID || again.Note.Reinforced != 1 || again.Note.Status != Unreviewed {
 		t.Fatalf("worker restating: %+v", again)
 	}
-	// The user restating a worker's note confirms it.
-	user := add(t, s, 300, Note{Scope: Repo, Repo: repo, Text: "Run make gen first"})
-	if !user.Existing || user.Note.Status != Active || user.Note.Reinforced != 2 || user.Note.ReinforcedAt != 300 {
+	// The user restating a worker's note confirms it, with the tier they give.
+	user := add(t, s, 300, Note{Scope: Repo, Repo: repo, Text: "Run make gen first", Tier: Pinned})
+	if !user.Existing || user.Note.Status != Active || user.Note.Reinforced != 2 || user.Note.ReinforcedAt != 300 ||
+		user.Note.Tier != Pinned {
 		t.Fatalf("user restating: %+v", user)
+	}
+	// Restating a worker's correction confirms it, and archives what it corrects.
+	npm := add(t, s, 300, Note{Scope: Repo, Repo: repo, Text: "Tests use npm."}).Note
+	pnpm := add(t, s, 300, Note{Scope: Repo, Repo: repo, Text: "Tests use pnpm.", Source: FromWorker, Corrects: npm.ID}).Note
+	if r := add(t, s, 310, Note{Scope: Repo, Repo: repo, Text: "tests use pnpm"}); !r.Existing || r.Note.ID != pnpm.ID ||
+		len(r.Archived) != 1 || r.Archived[0].ID != npm.ID || get(t, s, npm.ID).ReplacedBy != pnpm.ID {
+		t.Fatalf("restated correction: %+v", r)
 	}
 	// The same text in another repo is another note.
 	if other := add(t, s, 300, Note{Scope: Repo, Repo: "github.com/o/other", Text: "Run make gen first"}); other.Existing {
