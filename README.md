@@ -36,7 +36,7 @@ Then start a session and ask for something:
 
 You don't run any `ak` commands. The plugin's MCP server is a launcher script that finds an `ak` binary or builds one, and while it builds, the assistant sees a single `check_setup` tool that says what's going on. The first build downloads Go modules and can take a minute or two. When it finishes, the launcher hands the session over to the real server and tells the client its tool list changed, so the full tool set shows up mid-session in both Claude Code and Copilot CLI. (With bash older than 4, like macOS's `/bin/bash`, the hand-over waits for the assistant's next call to `check_setup`.)
 
-`check_setup` says what's missing, with a fix for each problem. Until `ak` is built that's whatever stops the build (no Go, or no source to build from). After that it checks git, tmux, Claude Code and its version, whether a worker would be logged in, and `gh` for PR lanes. The plugin's setup skill has the assistant fix what it can, and it asks you before it installs anything, clones a repo, stops a process or spends a model call on a live login check. No tool starts the supervisor while a check it needs is failing, and a submit in that state is refused with nothing queued. A `gh` that isn't logged in is only a warning, since `gh`'s own check can fail while PRs still work.
+`check_setup` says what's missing, with a fix for each problem. Until `ak` is built that's whatever stops the build (no Go, no source to build from, a failed build, or an `AK_HOME` it can't write to). After that it checks git, tmux, Claude Code and its version, whether a worker would be logged in, and `gh` for PR lanes. The plugin's setup skill has the assistant fix what it can, and it asks you before it installs anything, clones a repo, stops a process or spends a model call on a live login check. No tool starts the supervisor while a check it needs is failing, and a submit in that state is refused with nothing queued. A `gh` that isn't logged in is only a warning, since `gh`'s own check can fail while PRs still work.
 
 The first submit (or most other lane tools) starts a supervisor in the background, logging to `~/.agent-kernel/supervise.log`. It keeps running after the assistant exits, and every chat session on the machine shares it.
 
@@ -134,7 +134,7 @@ On start, the supervisor reconciles with the session backend. It adopts live run
 
 ### Steering a worker
 
-`steer_lane` and `ak steer` store the message as a row and leave the run alone. The kernel never pastes the message into the worker's terminal. It types one line telling the worker to call `read_messages`, and the worker gets the text from that call, which also marks it read. A worker that hasn't read it after 2 minutes is told again, up to 3 times. After that the message shows as unread in `ak status` and `needs_attention`, and pausing and resuming the lane hands it over in the prompt.
+`steer_lane` and `ak steer` store the message as a row and leave the run alone. The kernel never pastes the message into the worker's terminal. It types one line telling the worker to call `read_messages`, and the worker gets the text from that call, which also marks it read. A worker that hasn't read it is told again 2 minutes later, 3 times in all. After that the message shows as unread in `ak status` and `needs_attention`, and pausing and resuming the lane hands it over in the prompt.
 
 A lane that isn't running (queued, parked, paused, failed, cancelled) gets its unread messages in the next run's prompt. `ak show` and `show_lane` list every message with how it was delivered and whether it was read. Done and closed lanes refuse new messages, since no worker will run there again.
 
@@ -160,7 +160,7 @@ On 2026-11-28 a real Claude Code 2.1.332 worker on tmux was steered six seconds 
 
 The tools come from `ak mcp-captain`, an MCP server on stdio. It acts as whoever runs it, so it needs no token.
 
-The plugin's launcher (`plugins/agent-kernel/scripts/ak-mcp`) looks for `ak` in this order: `AK_BIN`, `ak` on PATH, the build it keeps in `$AK_HOME/bin`, then a new build. It builds from `AK_SRC`, the checkout the plugin sits in, or the marketplace clone that Claude Code or Copilot CLI keeps. When that source changes, the launcher rebuilds in the background for the next session and keeps serving the old binary until then.
+The plugin's launcher (`plugins/agent-kernel/scripts/ak-mcp`) looks for `ak` in this order: `AK_BIN`, `ak` on PATH, the build it keeps in `$AK_HOME/bin`, then a new build. It builds from `AK_SRC`, the checkout the plugin sits in, or the marketplace clone that Claude Code or Copilot CLI keeps. When that source changes, the launcher rebuilds in the background for the next session and keeps serving the old binary until then. If that rebuild fails, `check_setup` warns that the session runs an older build and names the log.
 
 The plugin also brings two skills. `agent-kernel` tells the model how to drive lanes. `agent-kernel-setup` has it run `check_setup`, explain each failure in a sentence and fix what it can. Some steps need your yes first: installing Go, cloning the source, stopping a running supervisor, or a live login check (`check_setup` with `live: true`, which costs one small model call).
 
@@ -236,7 +236,7 @@ To hear about items without asking, give the supervisor a command with `-notify-
 
 `AK_SESSION_BACKEND=hc` (or `ak supervise -session-backend hc`) starts new runs as Herdr Core terminals. You need `hc` on PATH or `AK_HC` pointing at it. We built and tested against hc 0.1.15. tmux stays the default. `ak mcp-captain` takes the same flag, but it only matters when that call starts the supervisor, since a running one keeps its backend.
 
-The kernel uses a core session of its own, named `ak-` plus 8 hex digits from a hash of `AK_HOME` (the same name as its tmux socket), and never touches your own hc core. Every hc call pins `HC_SESSION` and drops the other inherited `HC_*` variables. The session name `default` is refused, and the kernel only lists, types into or kills terminals labelled with its own `ak.home`. The core keeps running after the supervisor exits, so workers survive a restart the same way they do on tmux. `AK_HC_SESSION` and `AK_HC_SOCKET` move the terminals onto another core.
+The kernel uses a core session of its own, named `ak-` plus 8 hex digits from a hash of `AK_HOME` (the same name as its tmux socket), and never touches your own hc core. Every hc call pins `HC_SESSION` and drops the inherited hc routing variables (`HC_SOCKET`, `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, `HC_SCOPE`). The session name `default` is refused, and the kernel only lists, types into or kills terminals labelled with its own `ak.home`. The core keeps running after the supervisor exits, so workers survive a restart the same way they do on tmux. `AK_HC_SESSION` and `AK_HC_SOCKET` move the terminals onto another core.
 
 If reaching that core needs environment of its own, like a lab core's XDG dirs, put it in `AK_HC_ENV` (`NAME=VALUE` entries separated by commas or newlines) instead of exporting it into the supervisor's shell. The kernel adds it to its hc calls only. Workers on hc do inherit the core's environment, though. hc starts a core on first contact with the caller's environment, `AK_HC_ENV` included, and a core someone else started keeps theirs. The launch script unsets the login and multiplexer variables and turns off Claude Code's autoupdater, but anything else in the core's environment reaches the worker.
 
@@ -290,7 +290,7 @@ The kernel adds a workspace trust entry for each lane worktree to `~/.claude.jso
 
 ## Known gaps
 
-- One adapter, Claude Code. Only 2.1.332 is verified. Workers on other versions are refused at launch, and `check_setup` fails, unless you set `AK_ALLOW_UNVERIFIED=1` (or pass `-allow-unverified` to `ak supervise`).
+- One adapter, Claude Code. Only 2.1.332 is verified. Workers on other versions are refused at launch, and `check_setup` fails, unless you set `AK_ALLOW_UNVERIFIED=1`.
 - Nudges landed in a real idle Claude Code's TUI on tmux. On hc they were sent to a real core, but we haven't confirmed they land. On tmux a TUI can drop an Enter that arrives with pasted text, so the backend waits 300 ms first. On hc, newlines in a nudge become " - ". A nudge that doesn't land just leads to the next one and then a park.
 - The steer doorbell has reached a real Claude Code only on tmux.
 - After switching backends, a stray session on the old one stays until a supervisor runs there again. Runs themselves are handled on either.
@@ -304,7 +304,8 @@ The kernel adds a workspace trust entry for each lane worktree to `~/.claude.jso
 - `check_setup` with `live: true` (and `ak doctor -live`) waits up to 90 seconds for its test prompt. A proxy that hangs on a bad key shows up as unknown, not failed.
 - `busy-stale` is display only.
 - Claude Code times out a tool call after `MCP_TOOL_TIMEOUT` milliseconds, and progress messages don't extend it. If yours is shorter than `wait_attention`'s timeout, the call fails instead of returning "nothing new". Raise it or have the model pass a smaller `timeout_seconds`.
-- After the launcher hands a session over to the real server, the client keeps the stub's short MCP instructions. The skills cover the gap.
+- After the launcher hands a session over to the real server, the client keeps the stub's short MCP instructions, which send it to the agent-kernel skill for the rest.
+- While a setup check fails and no supervisor runs, nothing starts one, so `cancel_lane`, `cleanup_lane` and `discard_lane` stay queued too until the check passes.
 - The plugin needs Go to build `ak`. There are no prebuilt binaries yet.
 - Each hook is a separate `ak` process start, and the tick is single-threaded and blocks on git and `gh` calls.
 - No outbox, attention budget, dashboard, memory or remote access.
