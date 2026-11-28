@@ -40,16 +40,49 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema); err != nil {
+	s := &Store{DB: db}
+	if err := s.Tx(s.applySchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
-	s := &Store{DB: db}
 	if err := s.addColumns(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("upgrade schema: %w", err)
 	}
 	return s, nil
+}
+
+// AttentionSeed is set in meta on a database that had events before it had
+// the attention table: its open items are not news, so the supervisor
+// records them without notifying, then clears it.
+const AttentionSeed = "attention_seed"
+
+func (s *Store) applySchema(tx *sql.Tx) error {
+	var events, attention int
+	if err := tx.QueryRow(`SELECT COALESCE(SUM(name = 'events'), 0), COALESCE(SUM(name = 'attention'), 0)
+		FROM sqlite_master WHERE type = 'table'`).Scan(&events, &attention); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(schema); err != nil {
+		return err
+	}
+	if events == 1 && attention == 0 {
+		_, err := tx.Exec(`INSERT OR IGNORE INTO meta (key, value) VALUES (?, '1')`, AttentionSeed)
+		return err
+	}
+	return nil
+}
+
+// Meta reports whether key is set in meta.
+func Meta(q Q, key string) (bool, error) {
+	var n int
+	err := q.QueryRow(`SELECT COUNT(*) FROM meta WHERE key = ?`, key).Scan(&n)
+	return n > 0, err
+}
+
+func ClearMeta(q Q, key string) error {
+	_, err := q.Exec(`DELETE FROM meta WHERE key = ?`, key)
+	return err
 }
 
 // added lists columns introduced after a table was first created. CREATE

@@ -171,3 +171,9 @@ CREATE TABLE IF NOT EXISTS attention (
   kind       TEXT    NOT NULL,
   created_at INTEGER NOT NULL
 );
+
+-- Facts about the database itself, such as work an upgrade left to do.
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);

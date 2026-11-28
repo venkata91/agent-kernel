@@ -356,9 +356,9 @@ func TestAttentionDeadEventOnLiveLane(t *testing.T) {
 	}
 }
 
-// The first supervisor on a database with no attention rows yet records what
-// is already open without notifying it; later items notify, and ones queued
-// at shutdown still run.
+// The first supervisor on a database from before the attention table records
+// what is already open without notifying it; later items notify, and ones
+// queued at shutdown still run.
 func TestNotifyFirstStartAndShutdown(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "notes")
 	e := newEnv(t, hooked, func(c *Config) { c.NotifyCmd = "sleep 0.3; cat >> " + out })
@@ -369,7 +369,7 @@ func TestNotifyFirstStartAndShutdown(t *testing.T) {
 	e.want(a, "parked/blocked")
 	waitFor(t, "the first note", func() bool { b, _ := os.ReadFile(out); return len(b) > 0 })
 	os.Remove(out)
-	if _, err := e.sv.S.DB.Exec(`DELETE FROM attention`); err != nil { // as before the table existed
+	if _, err := e.sv.S.DB.Exec(`DROP TABLE attention`); err != nil { // as before the table existed
 		t.Fatal(err)
 	}
 	e.reopen()
@@ -414,4 +414,21 @@ func TestAttentionDeadAgainAfterRedrive(t *testing.T) {
 	if items, _ = e.fresh(cur); len(items) != 1 || items[0].Kind != AttnDead {
 		t.Fatalf("second death: %s", kinds(items))
 	}
+}
+
+// A new home whose supervisor dies before recording its first item still
+// notifies it: only a database from before the attention table is seeded.
+func TestNotifyFirstItemAfterCrash(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "notes")
+	e := newEnv(t, hooked, func(c *Config) { c.NotifyCmd = "cat >> " + out })
+	a := e.submit("a")
+	e.tick()
+	e.declare(e.launches(1), worker.Declaration{Kind: worker.Blocked, Note: "no creds"})
+	if err := e.sv.drain(10); err != nil { // the tick's work, then death before its noteAttention
+		t.Fatal(err)
+	}
+	e.want(a, "parked/blocked")
+	e.reopen()
+	e.tick()
+	waitFor(t, "the note", func() bool { b, _ := os.ReadFile(out); return strings.Contains(string(b), "no creds") })
 }

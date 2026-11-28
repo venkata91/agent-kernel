@@ -150,9 +150,11 @@ func Open(cfg Config) (*Supervisor, error) {
 	}
 	// A database from before attention was recorded has open items that are
 	// not news; record them unannounced rather than notify each at once.
-	n, err := store.MaxAttention(s.DB)
-	if err == nil && n == 0 {
-		err = sv.noteAttention()
+	seed, err := store.Meta(s.DB, store.AttentionSeed)
+	if err == nil && seed {
+		if err = sv.noteAttention(); err == nil {
+			err = store.ClearMeta(s.DB, store.AttentionSeed)
+		}
 	}
 	if err != nil {
 		sv.Close()
