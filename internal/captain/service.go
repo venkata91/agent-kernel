@@ -510,11 +510,16 @@ func (c *Service) FormatNew(items []supervisor.AttentionItem, waited time.Durati
 		b.WriteString("\nnext: act on each item above (ask the user where it needs them), then wait again to keep watching.\n")
 		return b.String(), nil
 	}
-	_, busy, err := supervisor.Attention(c.S, c.now(), supervisor.DefaultBusyStale)
+	open, busy, err := supervisor.Attention(c.S, c.now(), supervisor.DefaultBusyStale)
 	if err != nil {
 		return "", err
 	}
 	fmt.Fprintf(&b, "nothing new in %s.\n", waited)
+	// A lane can wait on one of these (a queued lane behind a slot whose dead
+	// event holds it), so say so rather than only "wait again".
+	if len(open) > 0 {
+		fmt.Fprintf(&b, "%d item(s) shown before still need you; needs_attention lists them.\n", len(open))
+	}
 	if busy > 0 {
 		fmt.Fprintf(&b, "next: %d lane(s) still queued, running or delivering; wait again to keep watching.\n", busy)
 	} else {
