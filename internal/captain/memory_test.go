@@ -9,6 +9,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/adapter/stub"
 	"github.com/venkata91/agent-kernel/internal/memory"
 	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/supervisor"
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
@@ -49,7 +50,7 @@ func TestMemoryTools(t *testing.T) {
 	c.ok("add_memory", map[string]any{"text": "CI is red.", "repo": repo, "until": "PR 9 lands"},
 		"saved #3", "(perishable, holds until: PR 9 lands)")
 	c.fails("add_memory", map[string]any{"text": "x", "repo": "github.com/o/nope"}, `no repo "github.com/o/nope"`)
-	c.fails("add_memory", map[string]any{"text": "x", "repo": t.TempDir()}, "Repo notes are kept per origin remote")
+	c.fails("add_memory", map[string]any{"text": "x", "repo": t.TempDir()}, "is not a git checkout. Repo notes are kept per repo by its origin remote")
 	c.fails("add_memory", map[string]any{"text": "token ghp_" + strings.Repeat("a", 36)}, "secret")
 	c.fails("add_memory", map[string]any{"text": "x", "tier": "forever"}, "tier must be")
 
@@ -69,7 +70,7 @@ func TestMemoryTools(t *testing.T) {
 		t.Fatalf("an expired perishable note was listed:\n%s", out)
 	}
 	c.ok("list_memory", map[string]any{"archived": true}, "archived, newest first",
-		"- #3 (archived today: perishable, not reinforced in 7 days; perishable, holds until: PR 9 lands) CI is red.")
+		"- #3 (archived today: perishable, not reinforced in 7 days; repo github.com/o/r; perishable, holds until: PR 9 lands) CI is red.")
 	if m, _ := store.GetMemory(s.DB, 3); m.Status != memory.Active {
 		t.Fatalf("list_memory wrote: %+v", m)
 	}
@@ -127,7 +128,8 @@ func TestMemoryOnLanes(t *testing.T) {
 		}
 		behave(r)
 	}
-	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second})
+	svc := &Service{S: s, Home: home, Wait: 10 * time.Second}
+	c := connect(t, svc)
 	c.ok("add_memory", map[string]any{"text": "Commit subjects in the imperative."}, "saved #1")
 	c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG"},
 		"memory: the worker's brief carries 1 note (1 from the user, 0 about this repo, 0 unreviewed).")
@@ -138,6 +140,19 @@ func TestMemoryOnLanes(t *testing.T) {
 		if !strings.Contains(att, w) {
 			t.Fatalf("needs_attention missing %q:\n%s", w, att)
 		}
+	}
+	items, _, err := supervisor.Attention(s, time.Now().Unix(), supervisor.DefaultBusyStale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []supervisor.MemoryNote
+	for _, it := range items {
+		if n := svc.Note(it); n.Lane == id {
+			got = n.UnreviewedMemory
+		}
+	}
+	if len(got) != 1 || got[0].ID != 2 || got[0].Text != "Run ./gen.sh before ./test.sh." {
+		t.Fatalf("attention JSON memory: %+v", got)
 	}
 	c.ok("show_lane", map[string]any{"lane": id}, "memory notes its workers saved:\n  #2 (unreviewed) Run ./gen.sh",
 		"until confirm_memory makes it one of the repo's notes or forget_memory drops it.", "memory_noted")

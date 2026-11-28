@@ -37,7 +37,7 @@ func (c *Service) memoryRepo(repo string) (string, error) {
 	if fi, err := os.Stat(repo); err == nil && fi.IsDir() {
 		key, err := memory.RepoKey(repo)
 		if err != nil {
-			return "", fmt.Errorf("%s: %v. Repo notes are kept per origin remote, so the checkout needs one", repo, err)
+			return "", fmt.Errorf("%s: %v. Repo notes are kept per repo by its origin remote, so pass a git checkout that has one", repo, err)
 		}
 		return key, nil
 	}
@@ -90,6 +90,12 @@ func tags(m *store.Memory, now int64) string {
 		t = append(t, fmt.Sprintf("unreviewed, from lane %s, %s", m.LaneID, daysAgo(now-m.CreatedAt)))
 	case memory.Archived:
 		t = append(t, "archived "+daysAgo(now-m.ArchivedAt)+": "+m.ArchiveReason)
+		// Saving it again needs its scope.
+		if m.Scope == memory.User {
+			t = append(t, "user note")
+		} else {
+			t = append(t, "repo "+m.Repo)
+		}
 	}
 	switch {
 	case m.Tier == memory.Perishable:
@@ -309,7 +315,7 @@ func (c *Service) ForgetMemory(ids []int64, reason string) (string, error) {
 	if c.CLI {
 		shows = "ak memory list -archived"
 	}
-	fmt.Fprintf(&b, "Later workers no longer see them. %s shows them; adding the same text again brings one back.\n", shows)
+	fmt.Fprintf(&b, "Later workers no longer see them. %s shows them; adding a note's text again saves it as a new note.\n", shows)
 	return b.String(), nil
 }
 

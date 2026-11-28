@@ -11,6 +11,7 @@ import (
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
+	"github.com/venkata91/agent-kernel/internal/memory"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
@@ -576,6 +577,12 @@ func ForCLI(s string) string { return cliNames.Replace(s) }
 func (c *Service) Note(it supervisor.AttentionItem) supervisor.Note {
 	n := it.Note()
 	n.Next = c.next(it)
+	if n.Lane != "" {
+		ms, _ := store.ListMemory(c.S.DB, store.MemoryFilter{LaneID: n.Lane, Statuses: []string{memory.Unreviewed}})
+		for _, m := range ms {
+			n.UnreviewedMemory = append(n.UnreviewedMemory, supervisor.MemoryNote{ID: m.ID, Text: m.Text})
+		}
+	}
 	return n
 }
 

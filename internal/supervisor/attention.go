@@ -58,6 +58,13 @@ type Note struct {
 	PRURL string `json:"pr_url,omitempty"`
 	Event int64  `json:"event,omitempty"`
 	Next  string `json:"next,omitempty"`
+	// UnreviewedMemory is notes the lane's workers saved that await the user.
+	UnreviewedMemory []MemoryNote `json:"unreviewed_memory,omitempty"`
+}
+
+type MemoryNote struct {
+	ID   int64  `json:"id"`
+	Text string `json:"text"`
 }
 
 func (it AttentionItem) Note() Note {

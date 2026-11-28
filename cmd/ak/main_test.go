@@ -712,7 +712,7 @@ func TestMemoryCLI(t *testing.T) {
 	run("confirmed #2 in memory for github.com/o/r (aging, last confirmed today)", "confirm", "-tier", "aging", "2")
 	run("archived #1 (replaced by #3)", "revise", "#1", "Use", "local", "delivery", "for", "agent-kernel.")
 	run("ak memory list -archived shows them", "forget", "-reason", "CI is green", "2")
-	run("- #2 (archived today: forgotten by the user: CI is green; aging) CI is red.", "list", "-archived")
+	run("- #2 (archived today: forgotten by the user: CI is green; repo github.com/o/r; aging) CI is red.", "list", "-archived")
 	run("user memory, for every repo (36 of 3000 bytes):\n- #3 (pinned) Use local delivery for agent-kernel.", "list")
 
 	// ak show lists the notes a lane's workers saved.

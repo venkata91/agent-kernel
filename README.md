@@ -130,7 +130,7 @@ You add them in chat ("remember that the tests need Docker running", "from now o
 
 Workers add them with `remember`, a call that doesn't end the run, when they learn something a later task would otherwise have to work out again. A worker's note goes into memory straight away, marked unreviewed, instead of waiting for your approval. You're usually away while workers run, and a note held for review would miss the very next task. The next worker on that repo sees it under a heading of its own, with the lane that wrote it, and is told to check it before relying on it and never to let it override the task. Unreviewed notes also have a budget of their own, so they can't push out notes you approved.
 
-Wherever the lane is listed (`needs_attention`, `wait_attention`, `list_lanes` and `ak attention`) the note shows under it until you decide, and `show_lane` and `ak show` list every note the lane's workers saved. The assistant asks you about it along with the lane's result. Confirm it and it becomes one of the repo's notes. Reject it and it's archived. One nobody confirms is archived after 14 days unless later workers keep using it. A worker can't write user notes or pin anything. It can flag a note as wrong by passing that note's id as `corrects`, and confirming the correction archives the old note.
+Wherever the lane is listed (`needs_attention`, `wait_attention`, `list_lanes` and `ak attention`, where `-json` puts it in `unreviewed_memory`) the note shows under it until you decide, and `show_lane` and `ak show` list every note the lane's workers saved. The assistant asks you about it along with the lane's result. Confirm it and it becomes one of the repo's notes. Reject it and it's archived. One nobody confirms is archived after 14 days unless later workers keep using it. A worker can't write user notes or pin anything. It can flag one of the repo's notes as wrong by passing that note's id as `corrects`, and confirming the correction archives the old note. A note of yours that doesn't hold on some repo is for the worker to say in its own note, and for you to revise.
 
 ### How notes age
 
@@ -142,13 +142,13 @@ Wherever the lane is listed (`needs_attention`, `wait_attention`, `list_lanes` a
 
 Confirming a note, saving its text again or a worker reporting it as used all reset its clock.
 
-Each scope has a byte budget for note text: 3000 for your notes, 6000 per repo, and another 2000 for a repo's unreviewed notes. One note can be at most 1000 bytes. When a scope goes over, the kernel archives the notes confirmed or used least recently, never pinned ones. The change that went over lists them (for a worker's note, in the lane's audit trail), and `list_memory` with `archived` shows them later. If pinned notes alone fill it, the new note is refused until you merge or forget some.
+Each scope has a byte budget for note text: 3000 for your notes, 6000 per repo, and another 2000 for a repo's unreviewed notes. One note can be at most 1000 bytes, and its `until` 200. When a scope goes over, the kernel archives the notes confirmed or used least recently, never pinned ones. The change that went over lists them (for a worker's note, in the lane's audit trail), and `list_memory` with `archived` shows them later. If pinned notes alone fill it, the new note is refused until you merge or forget some.
 
-Nothing is deleted. Forgotten, replaced and aged-out notes are archived with the reason. `list_memory` with `archived` shows the latest 30, and saving the same text again brings one back.
+Nothing is deleted. Forgotten, replaced and aged-out notes are archived with the reason. `list_memory` with `archived` shows the latest 30, with the scope each was in. Saving one's text again in that scope makes it a live note again, under a new id.
 
 Saving text that matches a live note in the same scope confirms that note rather than adding a copy. Matching ignores case, spacing, quotes and trailing punctuation, nothing more. Two notes that say the same thing in other words are the model's job. The memory skill has the assistant spot them and merge them with `revise_memory` once you agree, because the kernel itself never calls a model.
 
-The kernel refuses text that looks like a token or private key (GitHub, `sk-` style and AWS keys, Slack tokens, PEM private keys), since every later brief would carry it. It drops control characters other than newline and tab, because notes get printed in terminals.
+The kernel refuses a note or `until` that looks like it holds a token or private key (GitHub, `sk-` style and AWS keys, Slack tokens, PEM private keys), since every later brief would carry it. It drops control characters other than newline and tab, because notes get printed in terminals, and keeps an `until` on one line.
 
 Aging and the budgets are applied whenever a worker launches and whenever you change notes. A listing shows notes as they'd stand after that, without changing anything. None of it needs a supervisor.
 
