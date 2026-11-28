@@ -737,11 +737,24 @@ func TestDeliverRetryDeadRedrive(t *testing.T) {
 	if len(dead) != 1 || dead[0].Type != "kernel.deliver" || !strings.Contains(dead[0].LastError, "forge down") {
 		t.Fatalf("dead %+v", dead)
 	}
+	wantAudit := func(action, detail string) {
+		t.Helper()
+		rows, _ := store.AuditLog(e.sv.S.DB, id, 50)
+		for _, a := range rows {
+			if a.Action == action && a.EventID != 0 && strings.Contains(a.Detail, detail) {
+				return
+			}
+		}
+		t.Fatalf("no %s audit with %q in %+v", action, detail, rows)
+	}
+	wantAudit("event_dead", fmt.Sprintf("event %d kernel.deliver went dead after 2 attempts: ", dead[0].ID))
+	wantAudit("event_dead", "forge down")
 
 	e.fg.fail = nil
 	if res := e.send(CmdRedrive, "", Command{Event: dead[0].ID}); !strings.Contains(res, "requeued") {
 		t.Fatalf("redrive: %q", res)
 	}
+	wantAudit("event_redrive", fmt.Sprintf("event %d kernel.deliver requeued", dead[0].ID))
 	e.want(id, "done")
 	effs, _ := store.LaneEffects(e.sv.S.DB, id)
 	if e.fg.creates != 1 || len(effs) != 2 {

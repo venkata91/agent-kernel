@@ -248,9 +248,15 @@ func (sv *Supervisor) drain(max int) error {
 			sv.logf("event %d %s rejected: %s", ev.ID, ev.Type, re.msg)
 			err = store.Ack(sv.S.DB, ev.ID, sv.owner, now, "rejected: "+re.msg)
 		case herr != nil:
-			dead, ferr := store.Fail(sv.S.DB, ev.ID, sv.owner, now, herr.Error(), sv.cfg.MaxAttempts)
-			sv.logf("event %d %s failed (dead=%v): %v", ev.ID, ev.Type, dead, herr)
-			err = ferr
+			err = sv.S.Tx(func(tx *sql.Tx) error {
+				dead, err := store.Fail(tx, ev.ID, sv.owner, now, herr.Error(), sv.cfg.MaxAttempts)
+				sv.logf("event %d %s failed (dead=%v): %v", ev.ID, ev.Type, dead, herr)
+				if err != nil || !dead || ev.LaneID == "" {
+					return err
+				}
+				return sv.auditLane(tx, ev.LaneID, ev.RunID, ev.ID, "event_dead",
+					fmt.Sprintf("event %d %s went dead after %d attempts: %s", ev.ID, ev.Type, ev.Attempts, herr))
+			})
 		default:
 			err = sv.S.Tx(func(tx *sql.Tx) error {
 				if out.apply != nil {
@@ -299,6 +305,18 @@ func (sv *Supervisor) move(q store.Q, l *store.Lane, ev lane.Event, actor lane.A
 	}
 	return store.Audit(q, store.AuditRow{At: now, Actor: string(actor), LaneID: l.ID, RunID: runID, EventID: eventID,
 		Action: string(ev), Before: before, After: l.State, Detail: detail})
+}
+
+// auditLane audits a lane by id; an event can name a lane that is gone.
+func (sv *Supervisor) auditLane(q store.Q, laneID string, runID, eventID int64, action, detail string) error {
+	l, err := store.GetLane(q, laneID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return sv.audit(q, l, runID, eventID, action, detail)
 }
 
 func (sv *Supervisor) audit(q store.Q, l *store.Lane, runID, eventID int64, action, detail string) error {

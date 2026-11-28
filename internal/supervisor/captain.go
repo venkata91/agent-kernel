@@ -97,7 +97,10 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 			return outcome{}, reject("event %d is not dead", c.Event)
 		}
 		return outcome{fmt.Sprintf("event %d requeued", c.Event), func(tx *sql.Tx) error {
-			return store.Redrive(tx, c.Event, sv.now())
+			if err := store.Redrive(tx, c.Event, sv.now()); err != nil || dead.LaneID == "" {
+				return err
+			}
+			return sv.auditLane(tx, dead.LaneID, dead.RunID, ev.ID, "event_redrive", fmt.Sprintf("event %d %s requeued", dead.ID, dead.Type))
 		}}, nil
 	}
 
