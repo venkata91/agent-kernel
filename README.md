@@ -14,7 +14,7 @@ agent-kernel does that bookkeeping. Each task is a lane with a small state machi
 
 ## Quickstart
 
-You need `git`, `tmux` and Claude Code on the machine, plus a logged-in `gh` if you want PRs. You also need Go 1.26 or newer once, because the plugin builds `ak` from source the first time it runs.
+You need `git`, `tmux` and Claude Code on the machine, plus a logged-in `gh` if you want PRs. You also need Go 1.26 or newer, because the plugin builds `ak` from source the first time it runs and again after each plugin update.
 
 Install the plugin in whichever assistant you use:
 
@@ -160,7 +160,7 @@ On 2026-11-28 a real Claude Code 2.1.332 worker on tmux was steered six seconds 
 
 The tools come from `ak mcp-captain`, an MCP server on stdio. It acts as whoever runs it, so it needs no token.
 
-The plugin's launcher (`plugins/agent-kernel/scripts/ak-mcp`) looks for `ak` in this order: `AK_BIN`, `ak` on PATH, the build it keeps in `$AK_HOME/bin`, then a new build. It builds from `AK_SRC`, the checkout the plugin sits in, or the marketplace clone that Claude Code or Copilot CLI keeps. When that source changes, the launcher rebuilds in the background for the next session and keeps serving the old binary until then. If that rebuild fails, `check_setup` warns that the session runs an older build and names the log.
+The plugin's launcher (`plugins/agent-kernel/scripts/ak-mcp`) looks for `ak` in this order: `AK_BIN`, the build it keeps in `$AK_HOME/bin`, `ak` on PATH, then a new build. An `ak` on PATH serves only until the plugin has built its own, which matches the plugin's skills. It builds from `AK_SRC`, the checkout the plugin sits in, or the marketplace clone that Claude Code or Copilot CLI keeps. When that source changes, the launcher rebuilds in the background for the next session and keeps serving the old binary until then. If that rebuild fails, or the source changed and there's no Go to rebuild it, `check_setup` warns and names the fix.
 
 The plugin also brings two skills. `agent-kernel` tells the model how to drive lanes. `agent-kernel-setup` has it run `check_setup`, explain each failure in a sentence and fix what it can. Some steps need your yes first: installing Go, cloning the source, stopping a running supervisor, or a live login check (`check_setup` with `live: true`, which costs one small model call).
 
