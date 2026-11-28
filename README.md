@@ -16,6 +16,8 @@ agent-kernel does that bookkeeping. Each task is a lane with a small state machi
 
 You need `git`, `tmux` and Claude Code on the machine, plus a logged-in `gh` if you want PRs. You also need Go 1.26 or newer, because the plugin builds `ak` from source the first time it runs and again after each plugin update.
 
+Workers run Claude Code 2.1.332, the only version the kernel is verified against. Claude Code updates itself, so yours is likely newer. In that case add `export AK_ALLOW_UNVERIFIED=1` to the shell profile that starts your assistant, or `check_setup` fails and submits are refused. The setup skill walks you through it.
+
 Install the plugin in whichever assistant you use:
 
 ```sh
@@ -126,7 +128,7 @@ The kernel reads Claude Code hooks and checks the worker process by pid plus sta
 - No hook within 120 seconds of launch: the kernel saves the screen to `grace-capture.txt` in the run dir. If it shows a login prompt the lane fails with that reason. Otherwise the run counts as lost.
 - A `StopFailure` hook saying the worker can't authenticate fails the lane.
 - Idle 60 seconds after a `Stop` with no report: the kernel nudges it, up to twice, then parks the lane as stale. Before each nudge it reads the bottom of the screen, and a login error there fails the lane instead. A worker expecting a long silent stretch can call `progress` with `wait_minutes` (120 at most).
-- Busy 30 minutes with no hook shows as `busy-stale` in `ak status`. Nothing acts on it.
+- Busy 30 minutes with no hook shows as `busy-stale` in `ak status` and becomes a `silent` attention item. The kernel doesn't stop the worker.
 
 Whenever the kernel ends a session the worker didn't report on (a stale park, a failed login, pause, cancel), it first saves the screen to `exit-capture.txt`. `ak show` and `show_lane` print the last 15 lines of the newest saved screen, with its path.
 
@@ -160,7 +162,7 @@ On 2026-11-28 a real Claude Code 2.1.332 worker on tmux was steered six seconds 
 
 The tools come from `ak mcp-captain`, an MCP server on stdio. It acts as whoever runs it, so it needs no token.
 
-The plugin's launcher (`plugins/agent-kernel/scripts/ak-mcp`) looks for `ak` in this order: `AK_BIN`, the build it keeps in `$AK_HOME/bin`, `ak` on PATH, then a new build. An `ak` on PATH serves only until the plugin has built its own, which matches the plugin's skills. It builds from `AK_SRC`, the checkout the plugin sits in, or the marketplace clone that Claude Code or Copilot CLI keeps. When that source changes, the launcher rebuilds in the background for the next session and keeps serving the old binary until then. If that rebuild fails, or the source changed and there's no Go to rebuild it, `check_setup` warns and names the fix.
+The plugin's launcher (`plugins/agent-kernel/scripts/ak-mcp`) looks for `ak` in this order: `AK_BIN`, the build it keeps in `$AK_HOME/bin`, `ak` on PATH, then a new build. An `ak` on PATH serves only until the plugin has built its own from that source, and `check_setup` warns if there's no Go to build it. It builds from `AK_SRC`, the checkout the plugin sits in, or the marketplace clone that Claude Code or Copilot CLI keeps. When that source changes, the launcher rebuilds in the background for the next session and keeps serving the old binary until then. If that rebuild fails, or the source changed and there's no Go to rebuild it, `check_setup` warns and names the fix.
 
 The plugin also brings two skills. `agent-kernel` tells the model how to drive lanes. `agent-kernel-setup` has it run `check_setup`, explain each failure in a sentence and fix what it can. Some steps need your yes first: installing Go, cloning the source, stopping a running supervisor, or a live login check (`check_setup` with `live: true`, which costs one small model call).
 
@@ -218,6 +220,7 @@ State lives in `AK_HOME` (default `~/.agent-kernel`): `ak.db`, `leader.lock`, `s
 | `AK_NOTIFY_CMD` | a command to run for each new attention item |
 | `AK_ALLOW_UNVERIFIED` | `1` launches Claude Code versions outside the verified range |
 | `AK_BIN`, `AK_SRC`, `AK_GO` | the plugin's `ak` binary, the source it builds from, and the `go` it builds with |
+| `AK_LAUNCH_WAIT` | seconds the plugin waits for a first build before it serves `check_setup` alone (default 5) |
 | `AK_HC`, `AK_HC_SESSION`, `AK_HC_SOCKET`, `AK_HC_ENV` | the hc backend, below |
 
 `ak supervise` takes the matching flags (`-claude`, `-gh`, `-pass-env`, `-session-backend`, `-notify-cmd`, `-allow-unverified`), plus `-interval` (default 2s) and `-max-live` (default 2). A supervisor that `ak mcp-captain` starts gets the front end's environment, so set these where you start Claude Code or Copilot CLI.
@@ -302,7 +305,7 @@ The kernel adds a workspace trust entry for each lane worktree to `~/.claude.jso
 - For a launcher other than maigent-claude the kernel can't see which key it sets. A worker stuck at the API key question is only caught by the launch grace check, 120 seconds in.
 - The idle login check matches the screen captured from a logged-out Claude Code 2.1.332, but hasn't run against a live one.
 - `check_setup` with `live: true` (and `ak doctor -live`) waits up to 90 seconds for its test prompt. A proxy that hangs on a bad key shows up as unknown, not failed.
-- `busy-stale` is display only.
+- `busy-stale` only reports. Nothing stops or nudges a worker that is busy but silent.
 - Claude Code times out a tool call after `MCP_TOOL_TIMEOUT` milliseconds, and progress messages don't extend it. If yours is shorter than `wait_attention`'s timeout, the call fails instead of returning "nothing new". Raise it or have the model pass a smaller `timeout_seconds`.
 - After the launcher hands a session over to the real server, the client keeps the stub's short MCP instructions, which send it to the agent-kernel skill for the rest.
 - While a setup check fails and no supervisor runs, nothing starts one, so `cancel_lane`, `cleanup_lane` and `discard_lane` stay queued too until the check passes.
