@@ -597,7 +597,7 @@ func show(args []string) error {
 			fmt.Printf("land      %s; then ak cleanup %s (the kernel never merges)\n", devlane.LandLocal(l), l.ID)
 		}
 	}
-	if l.Pack != lane.KindReport {
+	if l.Pack == lane.KindDev {
 		fmt.Printf("checks    %s\n", supervisor.ChecksText(home(), l))
 	}
 	for _, kv := range [][2]string{{"pr", l.PRURL}, {"reason", l.OutcomeReason}, {"feedback", l.Feedback}} {

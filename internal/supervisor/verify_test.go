@@ -96,7 +96,7 @@ func TestChecksReturnThenDeliver(t *testing.T) {
 	e.tick()
 	l = e.want(id, "done")
 	head := git(t, l.Worktree, "rev-parse", "HEAD")
-	if l.CheckedHead != head || l.PRURL == "" || l.Feedback != "" || e.fg.creates != 1 {
+	if l.CheckedHead != checkKey(head, []string{"touch made-by-checks", "test -f ok.txt"}) || l.PRURL == "" || l.Feedback != "" || e.fg.creates != 1 {
 		t.Fatalf("lane %+v head %s", l, head)
 	}
 	if !e.audited(id, "checks_started", "touch made-by-checks; test -f ok.txt (set for this repo)") ||
@@ -130,7 +130,8 @@ func TestChecksFailFinal(t *testing.T) {
 	}
 }
 
-// A check the shell cannot run fails the lane at once, with its output kept.
+// A check whose program is not on PATH fails the lane at once, with its
+// output kept.
 func TestChecksNotRun(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	e.repoChecks(devlane.RepoConfig{Checks: []string{"mak-ak-test test"}})
@@ -143,7 +144,8 @@ func TestChecksNotRun(t *testing.T) {
 	e.waitChecks()
 	e.tick()
 	l := e.want(id, "failed")
-	if l.VerifyAttempts != 0 || !strings.HasPrefix(l.OutcomeReason, "checks could not run: check `mak-ak-test test` could not run (exit 127") ||
+	if l.VerifyAttempts != 0 ||
+		!strings.HasPrefix(l.OutcomeReason, "checks could not run: check `mak-ak-test test` could not run: mak-ak-test is not on") ||
 		!strings.Contains(l.Feedback, "not found") || len(e.ad.Launches()) != 1 {
 		t.Fatalf("lane %+v", l)
 	}
@@ -370,5 +372,78 @@ func TestChecksRefusedByOldSupervisor(t *testing.T) {
 		!strings.Contains(err.Error(), "not sent") {
 		t.Fatalf("send: %v", err)
 	}
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Delivery: devlane.DeliverNoMistakes}); err == nil ||
+		!strings.Contains(err.Error(), "no no-mistakes delivery") {
+		t.Fatalf("submit no-mistakes: %v", err)
+	}
+	if why := OldVerifyLeader(e.cfg.Home); !strings.Contains(why, "older ak") {
+		t.Fatalf("old leader: %q", why)
+	}
 	e.submit("x")
+}
+
+// Checks cut off by a crash run again on the commit the worker reported, even
+// if they had moved HEAD.
+func TestChecksCrashKeepsHead(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.repoChecks(devlane.RepoConfig{Checks: []string{"sleep 30"}})
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	head := git(t, r.Spec.Worktree, "rev-parse", "HEAD")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	if l := e.want(id, "verifying"); l.VerifyHead != head {
+		t.Fatalf("lane %+v", l)
+	}
+	e.sv.Close()
+	e.commit(r, "made-by-checks.txt")
+	e.repoChecks(devlane.RepoConfig{Checks: []string{"test ! -f made-by-checks.txt"}})
+	e.open()
+	e.tick()
+	e.waitChecks()
+	e.tick()
+	l := e.want(id, "done")
+	if got := git(t, l.Worktree, "rev-parse", "HEAD"); got != head || l.CheckedHead != checkKey(head, []string{"test ! -f made-by-checks.txt"}) {
+		t.Fatalf("delivered %s, want %s; lane %+v", got, head, l)
+	}
+}
+
+// A pass counts only for the commands that ran: checks changed for the repo
+// run again on a retry, though the commit is the same.
+func TestChecksPassKeyedToCommands(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.repoChecks(devlane.RepoConfig{Checks: []string{"true"}, Review: true})
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.waitChecks()
+	e.tick()
+	l := e.want(id, "verifying")
+	if l.VerifyStep != StepReview {
+		t.Fatalf("lane %+v", l)
+	}
+	e.tick()
+	e.declare(e.launches(2), worker.Declaration{Kind: worker.Blocked, Note: "stuck"})
+	e.tick()
+	e.tick()
+	e.want(id, "failed")
+
+	e.repoChecks(devlane.RepoConfig{Checks: []string{"false"}})
+	e.send(CmdRetry, id, Command{})
+	r2 := e.launches(3)
+	e.declare(r2, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	if l := e.want(id, "verifying"); l.VerifyStep != StepChecks {
+		t.Fatalf("checks skipped: %+v", l)
+	}
+	e.waitChecks()
+	e.tick()
+	if l := e.want(id, "running"); l.VerifyAttempts != 1 {
+		t.Fatalf("lane %+v", l)
+	}
 }

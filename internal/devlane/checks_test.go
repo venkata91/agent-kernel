@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -48,10 +49,20 @@ func TestDetect(t *testing.T) {
 		{name: "npm default test", files: map[string]string{"package.json": `{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}`}},
 		{name: "pnpm", files: map[string]string{"package.json": `{"scripts":{"test":"vitest"}}`, "pnpm-lock.yaml": ""},
 			cmds: "pnpm test", found: "package.json"},
+		{name: "yarn", files: map[string]string{"package.json": `{"scripts":{"test":"jest","lint":"eslint ."}}`, "yarn.lock": ""},
+			cmds: "yarn test|yarn run lint", found: "package.json"},
+		{name: "bun", files: map[string]string{"package.json": `{"scripts":{"test":"vitest"}}`, "bun.lock": ""},
+			cmds: "bun run test", found: "package.json"},
 		{name: "pytest", files: map[string]string{"pyproject.toml": "[tool.pytest.ini_options]\n[tool.ruff]\n"},
-			cmds: "python3 -m pytest -q|ruff check .", found: "pytest config|ruff config"},
+			cmds: "pytest -q|ruff check .", found: "pytest config|ruff config"},
+		{name: "pytest missing", files: map[string]string{"pytest.ini": ""}, missing: []string{"pytest"},
+			notes: "pytest config found but pytest is not on PATH, so it is not checked"},
+		{name: "uv", files: map[string]string{"pyproject.toml": "[tool.pytest.ini_options]\n", "uv.lock": ""},
+			cmds: "uv run pytest -q", found: "pytest config and uv.lock"},
+		{name: "poetry", files: map[string]string{"conftest.py": "", "poetry.lock": ""},
+			cmds: "poetry run pytest -q", found: "pytest config and poetry.lock"},
 		{name: "ruff missing", files: map[string]string{"conftest.py": "", "ruff.toml": ""}, missing: []string{"ruff"},
-			cmds: "python3 -m pytest -q", found: "pytest config", notes: "ruff config found but ruff is not on PATH, so it is not checked"},
+			cmds: "pytest -q", found: "pytest config", notes: "ruff config found but ruff is not on PATH, so it is not checked"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -187,7 +198,8 @@ func TestRunChecks(t *testing.T) {
 }
 
 // A command that passes but leaves a child running passes at once, and the
-// child is killed. A command the shell cannot run is marked so.
+// child is killed. A program missing from PATH is marked so, and a script in
+// the repo that cannot run is the worker's.
 func TestRunChecksLeftovers(t *testing.T) {
 	isolateGit(t)
 	dir := t.TempDir()
@@ -205,17 +217,21 @@ func TestRunChecksLeftovers(t *testing.T) {
 		t.Fatal("pid file left")
 	}
 
-	for _, c := range []string{"no-such-command-ak test", "./not-executable"} {
-		os.WriteFile(filepath.Join(dir, "not-executable"), []byte("echo hi"), 0o600)
+	for _, c := range []string{"no-such-command-ak test", "CI=1 no-such-command-ak"} {
 		res, err = RunChecks(context.Background(), dir, []string{c}, log, time.Minute)
-		if err != nil || res.Passed || !res.NotRun || !strings.Contains(res.Summary(), "could not run") ||
+		if err != nil || res.Passed || res.Missing != "no-such-command-ak" ||
+			!strings.Contains(res.Summary(), "no-such-command-ak is not on the supervisor's PATH") ||
 			!strings.Contains(res.Feedback(), "could not run") {
 			t.Fatalf("%s: %+v %v", c, res, err)
 		}
 	}
-	res, _ = RunChecks(context.Background(), dir, []string{"exit 2"}, log, time.Minute)
-	if res.NotRun {
-		t.Fatalf("%+v", res)
+	os.WriteFile(filepath.Join(dir, "not-executable"), []byte("echo hi"), 0o600)
+	os.WriteFile(filepath.Join(dir, "calls-missing"), []byte("#!/bin/sh\nno-such-command-ak\n"), 0o700)
+	for _, c := range []string{"exit 2", "exit 127", "./not-executable", "./calls-missing", "sh -c no-such-command-ak", "./gone"} {
+		res, _ = RunChecks(context.Background(), dir, []string{c}, log, time.Minute)
+		if res.Passed || res.Missing != "" {
+			t.Fatalf("%s: %+v", c, res)
+		}
 	}
 }
 
@@ -245,8 +261,12 @@ func TestKillLeftoverChecks(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("leftover check still running")
 	}
-	if err := syscall.Kill(-pg, 0); err == nil {
-		t.Fatal("a process of the group is still there")
+	// A killed member lingers until its new parent reaps it.
+	for i := 0; syscall.Kill(-pg, 0) == nil; i++ {
+		if i == 50 {
+			t.Fatal("a process of the group is still there")
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 
@@ -288,5 +308,24 @@ func TestRunLaneChecksRestores(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "the kernel reset the worktree to "+head) {
 		t.Fatalf("log:\n%s", b)
+	}
+}
+
+// Updates at once all land.
+func TestUpdateRepoConfigConcurrent(t *testing.T) {
+	home := t.TempDir()
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := UpdateRepoConfig(home, fmt.Sprintf("/r%d", i), func(c *RepoConfig) { c.TimeoutMinutes = i + 1 }); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if m, err := RepoConfigs(home); err != nil || len(m) != 20 || m["/r7"].TimeoutMinutes != 8 {
+		t.Fatalf("%d settings: %v %v", len(m), m, err)
 	}
 }

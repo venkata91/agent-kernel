@@ -62,23 +62,44 @@ func LoadRepoConfig(home, repo string) (RepoConfig, error) {
 	return m[repo], err
 }
 
-// SaveRepoConfig sets repo's settings; zero settings remove its entry. The
-// file is replaced whole, so a reader never sees half of it.
+// SaveRepoConfig sets repo's settings; zero settings remove its entry.
 func SaveRepoConfig(home, repo string, c RepoConfig) error {
+	_, err := UpdateRepoConfig(home, repo, func(rc *RepoConfig) { *rc = c })
+	return err
+}
+
+// UpdateRepoConfig applies change to repo's settings and saves them, holding
+// a lock so two updates at once both land. The file is replaced whole, so a
+// reader never sees half of it.
+func UpdateRepoConfig(home, repo string, change func(*RepoConfig)) (RepoConfig, error) {
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return RepoConfig{}, err
+	}
+	lf, err := os.OpenFile(RepoConfigPath(home)+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return RepoConfig{}, err
+	}
+	defer lf.Close() // closing releases the lock
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
+		return RepoConfig{}, err
+	}
 	m, err := RepoConfigs(home)
 	if err != nil {
-		return err
+		return RepoConfig{}, err
 	}
+	c := m[repo]
+	change(&c)
 	if c.IsZero() {
 		delete(m, repo)
 	} else {
 		m[repo] = c
 	}
+	return c, writeRepoConfigs(home, m)
+}
+
+func writeRepoConfigs(home string, m map[string]RepoConfig) error {
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(home, 0o700); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(home, "repos.json.*")
@@ -214,7 +235,11 @@ func Detect(dir string) (cmds, found, notes []string) {
 		var c []string
 		// npm init writes a test script that only fails.
 		if t := pkg.Scripts["test"]; t != "" && !strings.Contains(t, "no test specified") {
-			c = append(c, pm+" test")
+			test := pm + " test"
+			if pm == "bun" {
+				test = "bun run test" // bun test is bun's own runner, not the script
+			}
+			c = append(c, test)
 		}
 		if pkg.Scripts["lint"] != "" {
 			c = append(c, pm+" run lint")
@@ -227,7 +252,16 @@ func Detect(dir string) (cmds, found, notes []string) {
 	switch {
 	case has("pytest.ini"), has("conftest.py"), strings.Contains(pyproject, "[tool.pytest"),
 		strings.Contains(read("setup.cfg"), "[tool:pytest]"), strings.Contains(read("tox.ini"), "[pytest]"):
-		use("pytest config", "python3", "python3 -m pytest -q")
+		// The project's own environment when it has a runner for one, since a
+		// bare pytest sees only what is installed for the supervisor.
+		switch {
+		case has("uv.lock"):
+			use("pytest config and uv.lock", "uv", "uv run pytest -q")
+		case has("poetry.lock"):
+			use("pytest config and poetry.lock", "poetry", "poetry run pytest -q")
+		default:
+			use("pytest config", "pytest", "pytest -q")
+		}
 	}
 	if has("ruff.toml") || has(".ruff.toml") || strings.Contains(pyproject, "[tool.ruff") {
 		use("ruff config", "ruff", "ruff check .")
@@ -245,9 +279,9 @@ type CheckResult struct {
 	Command  string `json:"command,omitempty"` // the command that failed
 	Exit     int    `json:"exit,omitempty"`
 	TimedOut bool   `json:"timed_out,omitempty"`
-	// NotRun is set when the shell could not run the command (exit 126 or
-	// 127): not the worker's to fix.
-	NotRun  bool   `json:"not_run,omitempty"`
+	// Missing is the program the command starts with when it exited 127 and
+	// that program is not on PATH: not the worker's to fix.
+	Missing string `json:"missing,omitempty"`
 	Tail    string `json:"tail,omitempty"` // the end of the failed command's output
 	Log     string `json:"log,omitempty"`
 	Seconds int    `json:"seconds,omitempty"`
@@ -260,9 +294,8 @@ func (r CheckResult) Summary() string {
 		return fmt.Sprintf("checks passed in %ds; log %s", r.Seconds, r.Log)
 	case r.TimedOut:
 		return fmt.Sprintf("checks timed out after %ds in `%s`; log %s", r.Seconds, r.Command, r.Log)
-	case r.NotRun:
-		return fmt.Sprintf("check `%s` could not run (exit %d: a command not found or not executable); log %s",
-			r.Command, r.Exit, r.Log)
+	case r.Missing != "":
+		return fmt.Sprintf("check `%s` could not run: %s is not on the supervisor's PATH; log %s", r.Command, r.Missing, r.Log)
 	}
 	return fmt.Sprintf("check `%s` failed with exit %d; log %s", r.Command, r.Exit, r.Log)
 }
@@ -273,8 +306,8 @@ func (r CheckResult) Feedback() string {
 	switch {
 	case r.TimedOut:
 		what = fmt.Sprintf("`%s` was still running when the checks' time limit ran out", r.Command)
-	case r.NotRun:
-		what = fmt.Sprintf("`%s` could not run (exit %d: a command not found or not executable)", r.Command, r.Exit)
+	case r.Missing != "":
+		what = fmt.Sprintf("`%s` could not run, since %s is not on the supervisor's PATH", r.Command, r.Missing)
 	}
 	return fmt.Sprintf("The kernel ran the repo's checks on your commits, and %s. The end of its output:\n\n%s\n\n"+
 		"The full log is %s. Fix the cause, commit, and make sure the check passes before you report complete.",
@@ -370,7 +403,9 @@ func RunChecks(ctx context.Context, dir string, cmds []string, logPath string, t
 			fmt.Fprintf(f, "\n[killed: the checks' time limit of %s ran out]\n", timeout)
 		case errors.As(err, &ee):
 			res.Exit = ee.ExitCode()
-			res.NotRun = res.Exit == 126 || res.Exit == 127
+			if res.Exit == 127 {
+				res.Missing = missingProgram(c)
+			}
 			fmt.Fprintf(f, "\n[exit %d]\n", res.Exit)
 		default:
 			res.Exit = -1
@@ -381,6 +416,31 @@ func RunChecks(ctx context.Context, dir string, cmds []string, logPath string, t
 	}
 	res.Passed = true
 	return res, nil
+}
+
+// missingProgram is the program c starts with if it is a bare name the shell
+// cannot find, else "". A path is the repo's, so a missing one may be the worker's
+// doing, and anything the shell must expand first is left alone.
+func missingProgram(c string) string {
+	for _, w := range strings.Fields(c) {
+		if strings.ContainsAny(w, "$`'\"\\(){};|&<>*?[]~") {
+			return ""
+		}
+		if strings.Contains(w, "=") { // FOO=1 before the program
+			continue
+		}
+		if strings.Contains(w, "/") {
+			return ""
+		}
+		// command -v knows the shell's builtins as well as PATH.
+		probe := exec.Command("/bin/sh", "-c", `command -v "$1"`, "sh", w)
+		probe.Env = env()
+		if probe.Run() != nil {
+			return w
+		}
+		return ""
+	}
+	return ""
 }
 
 // fileTail is the end of what f holds past off, as tailBuffer.lines gives it.
@@ -397,32 +457,47 @@ func fileTail(f *os.File, off int64) string {
 	return t.lines(tailLines)
 }
 
-// RunLaneChecks runs cmds as RunChecks does in worktree wt, clean at commit
-// head, then puts wt back at head with nothing uncommitted: what the checks
-// wrote (build output, caches the repo does not ignore) must not block or
-// reach the delivery. The worker has exited, so nothing else writes there.
+// RunLaneChecks runs cmds as RunChecks does in worktree wt at commit head,
+// then puts wt back at head with nothing uncommitted: what the checks wrote
+// (build output, caches the repo does not ignore) must not block or reach the
+// delivery. The worker has exited, so nothing else writes there.
 func RunLaneChecks(ctx context.Context, wt, head string, cmds []string, logPath string, timeout time.Duration) (CheckResult, error) {
+	// Checks cut off by a supervisor that died may have left wt off head.
+	if _, err := resetTo(wt, head); err != nil {
+		return CheckResult{Log: logPath}, err
+	}
 	res, err := RunChecks(ctx, wt, cmds, logPath, timeout)
+	left, rerr := resetTo(wt, head)
+	if left != "" {
+		if f, ferr := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0); ferr == nil {
+			fmt.Fprintf(f, "\n[the checks left %s; the kernel reset the worktree to %s]\n", left, head)
+			f.Close()
+		}
+	}
+	return res, errors.Join(err, rerr)
+}
+
+// resetTo puts wt at head with nothing uncommitted, and says what it undid.
+func resetTo(wt, head string) (string, error) {
 	left, derr := Dirty(wt)
 	cur, herr := Head(wt)
 	if derr != nil || herr != nil || (left == "" && cur == head) {
-		return res, errors.Join(err, derr, herr)
+		return "", errors.Join(derr, herr)
 	}
-	if _, rerr := git(wt, "reset", "--hard", head); rerr != nil {
-		return res, errors.Join(err, rerr)
+	if _, err := git(wt, "reset", "--hard", head); err != nil {
+		return "", err
 	}
-	if _, rerr := git(wt, "clean", "-fd"); rerr != nil {
-		return res, errors.Join(err, rerr)
+	if _, err := git(wt, "clean", "-fd"); err != nil {
+		return "", err
 	}
-	if f, ferr := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0); ferr == nil {
-		what := "these changes"
-		if cur != head {
-			what = "HEAD at " + cur + " and these changes"
+	what := "these changes:\n" + left
+	if cur != head {
+		what = "HEAD at " + cur
+		if left != "" {
+			what += " and these changes:\n" + left
 		}
-		fmt.Fprintf(f, "\n[the checks left %s; the kernel reset the worktree to %s:\n%s]\n", what, head, left)
-		f.Close()
 	}
-	return res, err
+	return what, nil
 }
 
 // tailBuffer keeps the last max bytes written to it.

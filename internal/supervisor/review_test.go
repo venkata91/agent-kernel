@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -226,4 +227,42 @@ func TestReviewSettings(t *testing.T) {
 			t.Errorf("submit %+v accepted", c)
 		}
 	}
+}
+
+// A review lane that cannot launch fails the lane it reviews.
+func TestReviewLaunchRefused(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submitReviewed("x")
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.ad.PrepareErr = errors.New("trust store locked")
+	e.tick()
+	e.tick()
+	e.tick()
+	l := e.want(id, "failed")
+	if !strings.Contains(l.OutcomeReason, "review could not finish: review lane "+id+"-r1 ended failed") ||
+		!strings.Contains(l.OutcomeReason, "trust store locked") || l.VerifyAttempts != 0 {
+		t.Fatalf("lane %+v", l)
+	}
+	e.want(id+"-r1", "closed")
+}
+
+// A supervisor restarted while a review runs takes its verdict.
+func TestReviewAcrossRestart(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submitReviewed("x")
+	e.tick()
+	rv, rr := e.finish(id, e.launches(1), "a.txt")
+	e.reopen()
+	e.tick()
+	e.want(rv.ID, "running")
+	e.declare(rr, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictApprove})
+	e.tick()
+	e.tick()
+	if l := e.want(id, "done"); l.ReviewedHead != rv.StartAt {
+		t.Fatalf("lane %+v", l)
+	}
+	e.want(rv.ID, "closed")
 }

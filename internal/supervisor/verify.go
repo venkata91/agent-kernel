@@ -2,7 +2,9 @@ package supervisor
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -165,9 +167,9 @@ func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (o
 	if err != nil {
 		return outcome{}, err
 	}
-	if len(p.Checks) > 0 && l.CheckedHead != head {
+	if len(p.Checks) > 0 && l.CheckedHead != checkKey(head, p.Checks) {
 		return outcome{"running checks: " + p.Describe(), func(tx *sql.Tx) error {
-			l.VerifyStep = StepChecks
+			l.VerifyStep, l.VerifyHead = StepChecks, head
 			l.VerifyRound++
 			if err := store.SaveLane(tx, l, sv.now()); err != nil {
 				return err
@@ -228,6 +230,7 @@ func (sv *Supervisor) queueDeliver(tx *sql.Tx, l *store.Lane) error {
 type checkedPayload struct {
 	Round  int                 `json:"round"`
 	Head   string              `json:"head"`
+	Key    string              `json:"key"` // checkKey of the head and the commands run
 	Result devlane.CheckResult `json:"result"`
 	Error  string              `json:"error,omitempty"` // the checks could not run at all
 }
@@ -246,7 +249,7 @@ func (sv *Supervisor) checked(ev *store.Event) (outcome, error) {
 			l.VerifyStep, l.VerifyRound)
 	}
 	ran := p.Result.Command != ""
-	if p.Error != "" || p.Result.NotRun {
+	if p.Error != "" || p.Result.Missing != "" {
 		// Not the worker's to fix: fail the lane at once, for the captain to
 		// fix the cause and retry.
 		why := p.Result.Summary()
@@ -269,7 +272,7 @@ func (sv *Supervisor) checked(ev *store.Event) (outcome, error) {
 		return sv.verifyReject(ev, l, p.Result.Feedback(), p.Result.Summary())
 	}
 	return outcome{p.Result.Summary(), func(tx *sql.Tx) error {
-		l.CheckedHead, l.VerifyStep = p.Head, ""
+		l.CheckedHead, l.VerifyStep = p.Key, ""
 		if err := store.SaveLane(tx, l, sv.now()); err != nil {
 			return err
 		}
@@ -278,6 +281,13 @@ func (sv *Supervisor) checked(ev *store.Event) (outcome, error) {
 		}
 		return sv.queueDeliver(tx, l)
 	}}, nil
+}
+
+// checkKey names a pass of checks cmds on commit head, so a pass counts only
+// for the same commit and the same commands.
+func checkKey(head string, cmds []string) string {
+	h := sha256.Sum256([]byte(strings.Join(cmds, "\x00")))
+	return head + " " + hex.EncodeToString(h[:6])
 }
 
 // checkJob is a lane's checks running in the background. It stays in
@@ -341,7 +351,12 @@ func (sv *Supervisor) startChecks() error {
 // runChecks starts l's checks; sv.checksMu is held.
 func (sv *Supervisor) runChecks(l *store.Lane, logPath string) {
 	p, perr := sv.plan(l)
-	head, herr := devlane.Head(l.Worktree)
+	// The head advance saw: a check that committed before a crash must not
+	// move it.
+	head, herr := l.VerifyHead, error(nil)
+	if head == "" {
+		head, herr = devlane.Head(l.Worktree)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &checkJob{round: l.VerifyRound, cancel: cancel, done: make(chan struct{})}
 	sv.checks[l.ID] = job
@@ -349,7 +364,7 @@ func (sv *Supervisor) runChecks(l *store.Lane, logPath string) {
 	go func() {
 		defer close(job.done)
 		defer cancel()
-		out := checkedPayload{Round: l.VerifyRound, Head: head}
+		out := checkedPayload{Round: l.VerifyRound, Head: head, Key: checkKey(head, p.Checks)}
 		var err error
 		switch {
 		case perr != nil:

@@ -109,11 +109,28 @@ func oldLeader(s *store.Store, c Command) error {
 	case !l.Kinds && (c.Kind != lane.KindDev || c.Delivery != devlane.DeliverPR):
 		return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which may run this "+
 			"as a dev lane and open a PR; ask the user before restarting it with this ak, then try again", l.PID)
-	case !l.Verify && hasVerify(c):
-		return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which ignores check and review settings; "+
-			"ask the user before restarting it with this ak, then try again", l.PID)
+	case !l.Verify && (hasVerify(c) || c.Delivery == devlane.DeliverNoMistakes):
+		return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which ignores check and review settings "+
+			"and has no no-mistakes delivery; ask the user before restarting it with this ak, then try again", l.PID)
 	}
 	return nil
+}
+
+// OldVerifyLeader says why the live supervisor in home, if any, would ignore
+// check and review settings, or "".
+func OldVerifyLeader(home string) string {
+	if _, err := os.Stat(DBPath(home)); err != nil {
+		return ""
+	}
+	s, err := store.Open(DBPath(home))
+	if err != nil {
+		return ""
+	}
+	defer s.Close()
+	if err := oldLeader(s, Command{Kind: lane.KindDev, Delivery: devlane.DeliverPR, NoChecks: true}); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 var laneIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)

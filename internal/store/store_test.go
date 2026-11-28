@@ -421,7 +421,7 @@ func TestLaneRunRoundTrip(t *testing.T) {
 	}
 	l.State, l.CurrentRunID, l.Report = "running", r.ID, "findings\nin full"
 	l.Checks, l.NoChecks, l.Review, l.Summary = []string{"make test", "go vet ./..."}, true, "on", "did it"
-	l.VerifyStep, l.VerifyRound, l.CheckedHead, l.ReviewedHead, l.ReviewLane, l.Verdict = "review", 3, "c1", "c2", "l1-r3", "approve"
+	l.VerifyStep, l.VerifyRound, l.CheckedHead, l.ReviewedHead, l.ReviewLane, l.Verdict, l.VerifyHead = "review", 3, "c1", "c2", "l1-r3", "approve", "c0"
 	if err := SaveLane(s.DB, l, 3); err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +433,7 @@ func TestLaneRunRoundTrip(t *testing.T) {
 	}
 	if strings.Join(gl.Checks, "|") != "make test|go vet ./..." || !gl.NoChecks || gl.Review != "on" || gl.Summary != "did it" ||
 		gl.VerifyStep != "review" || gl.VerifyRound != 3 || gl.CheckedHead != "c1" || gl.ReviewedHead != "c2" ||
-		gl.ReviewLane != "l1-r3" || gl.Verdict != "approve" {
+		gl.ReviewLane != "l1-r3" || gl.Verdict != "approve" || gl.VerifyHead != "c0" {
 		t.Fatalf("verification: %+v", gl)
 	}
 	if gr.PID != 42 || gr.Phase != PhaseLive || !gr.ExitConfirmed {
@@ -500,7 +500,7 @@ func TestOpenAddsMissingColumns(t *testing.T) {
 	qs := []string{"DROP TRIGGER leader_kinds", "DROP TRIGGER leader_verify", "ALTER TABLE lanes DROP COLUMN delivery",
 		"ALTER TABLE lanes DROP COLUMN report", "ALTER TABLE leader DROP COLUMN verify_epoch"}
 	for _, c := range []string{"checks", "no_checks", "review", "summary", "verify_step", "verify_round", "checked_head",
-		"reviewed_head", "review_lane", "review_of", "start_at", "verdict"} {
+		"reviewed_head", "review_lane", "review_of", "start_at", "verdict", "verify_head"} {
 		qs = append(qs, "ALTER TABLE lanes DROP COLUMN "+c)
 	}
 	for _, q := range qs {

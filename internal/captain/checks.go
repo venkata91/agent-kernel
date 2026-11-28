@@ -40,29 +40,30 @@ func RepoChecks(home, repo string, ch RepoChange) (string, error) {
 	if ch.TimeoutMinutes < 0 {
 		return "", errors.New("timeout_minutes must be positive")
 	}
-	rc, err := devlane.LoadRepoConfig(home, root)
+	changed := set || ch.TimeoutMinutes > 0 || ch.Review != ""
+	var rc devlane.RepoConfig
+	if changed {
+		rc, err = devlane.UpdateRepoConfig(home, root, func(rc *devlane.RepoConfig) {
+			switch {
+			case c.Auto:
+				rc.Checks, rc.NoChecks = nil, false
+			case c.NoChecks:
+				rc.Checks, rc.NoChecks = nil, true
+			case len(c.Checks) > 0:
+				rc.Checks, rc.NoChecks = c.Checks, false
+			}
+			if ch.TimeoutMinutes > 0 {
+				rc.TimeoutMinutes = ch.TimeoutMinutes
+			}
+			if ch.Review != "" {
+				rc.Review = ch.Review == supervisor.ReviewOn
+			}
+		})
+	} else {
+		rc, err = devlane.LoadRepoConfig(home, root)
+	}
 	if err != nil {
 		return "", err
-	}
-	switch {
-	case c.Auto:
-		rc.Checks, rc.NoChecks = nil, false
-	case c.NoChecks:
-		rc.Checks, rc.NoChecks = nil, true
-	case len(c.Checks) > 0:
-		rc.Checks, rc.NoChecks = c.Checks, false
-	}
-	if ch.TimeoutMinutes > 0 {
-		rc.TimeoutMinutes = ch.TimeoutMinutes
-	}
-	if ch.Review != "" {
-		rc.Review = ch.Review == supervisor.ReviewOn
-	}
-	changed := set || ch.TimeoutMinutes > 0 || ch.Review != ""
-	if changed {
-		if err := devlane.SaveRepoConfig(home, root, rc); err != nil {
-			return "", err
-		}
 	}
 
 	var b strings.Builder
@@ -90,6 +91,9 @@ func RepoChecks(home, repo string, ch RepoChange) (string, error) {
 	if changed {
 		b.WriteString("saved. Lanes of this repo that verify from now on use it, unless the lane has its own setting " +
 			"(set_lane_checks).\n")
+		if why := supervisor.OldVerifyLeader(home); why != "" {
+			b.WriteString("but not yet: " + why + "\n")
+		}
 	}
 	return b.String(), nil
 }
