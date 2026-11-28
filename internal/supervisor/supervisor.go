@@ -136,6 +136,15 @@ func Open(cfg Config) (*Supervisor, error) {
 	}
 	sv := &Supervisor{cfg: cfg, S: s, lock: lk, epoch: epoch, owner: fmt.Sprintf("sup-%d-e%d", o.PID, epoch)}
 	sv.logf("leader epoch %d (pid %d)", epoch, o.PID)
+	// Holding the lock means the last leader is gone, so its claims are void.
+	// Left to expire, they would let reconcile's run_exited overtake a
+	// worker's report or a captain's cancel the last leader was handling.
+	if n, err := store.ReleaseClaims(s.DB, sv.owner); err != nil {
+		sv.Close()
+		return nil, err
+	} else if n > 0 {
+		sv.logf("requeued %d event(s) the last supervisor was handling", n)
+	}
 	if err := sv.reconcile(); err != nil {
 		sv.Close()
 		return nil, fmt.Errorf("reconcile: %w", err)

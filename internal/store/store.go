@@ -192,6 +192,19 @@ func Claim(q Q, owner string, now, visibility int64) (*Event, error) {
 	return e, err
 }
 
+// ReleaseClaims puts events claimed by anyone but owner back in the queue
+// at once, keeping their attempts. A new leader calls it before reconcile, so
+// an event a dead supervisor was handling runs again, in id order, ahead of
+// anything reconcile adds about the same run.
+func ReleaseClaims(q Q, owner string) (int64, error) {
+	res, err := q.Exec(`UPDATE events SET status = 'pending', claimed_by = '', claim_expires_at = 0
+		WHERE status = 'claimed' AND claimed_by != ?`, owner)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 var ErrClaimLost = errors.New("event claim lost")
 
 // Ack marks a claimed event done with a result. Call it in the same
