@@ -5,7 +5,7 @@ description: Hand coding tasks to agent-kernel background workers and manage the
 
 # agent-kernel
 
-agent-kernel runs each task as a lane: its own git worktree and branch, a Claude Code worker in a private tmux session, and a PR when the worker finishes. The kernel never merges. You drive it with the `agent-kernel` MCP tools; the user never needs the `ak` CLI.
+agent-kernel runs each task as a lane: its own git worktree and branch, a Claude Code worker in a private tmux session or Herdr Core terminal, and a PR when the worker finishes. The kernel never merges. You drive it with the `agent-kernel` MCP tools; the user never needs the `ak` CLI.
 
 ## Workflow
 
@@ -17,7 +17,7 @@ agent-kernel runs each task as a lane: its own git worktree and branch, a Claude
 
 ## Other tools
 
-- `list_lanes`: every lane with state and next step. `show_lane`: one lane's runs, questions, history, and the `tmux attach` command for watching the worker live in a terminal.
+- `list_lanes`: every lane with state and next step. `show_lane`: one lane's runs, questions, history, and the tmux or hc attach command for watching the worker live in a terminal.
 - `pause_lane`, `resume_lane`, `cancel_lane`, `retry_lane`: follow the `next:` line in tool results.
 - `discard_lane` deletes the worktree and branch even when the work never landed. Use it only when the user explicitly asks to throw the work away, and confirm first.
 - `recent_events`, `redrive_event`: debugging. A dead event shows up in `needs_attention` with its redrive id.

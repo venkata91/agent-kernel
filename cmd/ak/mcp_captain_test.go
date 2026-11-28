@@ -24,9 +24,9 @@ type rpc struct {
 	next int
 }
 
-func startCaptain(t *testing.T, d *demo) *rpc {
+func startCaptain(t *testing.T, d *demo, args ...string) *rpc {
 	t.Helper()
-	cmd := exec.Command(d.bin, "mcp-captain")
+	cmd := exec.Command(d.bin, append([]string{"mcp-captain"}, args...)...)
 	cmd.Env, cmd.Dir = d.env, d.repo
 	in, _ := cmd.StdinPipe()
 	out, _ := cmd.StdoutPipe()
@@ -146,5 +146,26 @@ func TestCaptainMCPStdio(t *testing.T) {
 	out, _ = r2.tool("list_lanes", nil)
 	if !strings.Contains(out, fmt.Sprintf("supervisor: running (pid %d)", leader.PID)) || !strings.Contains(out, "  done") {
 		t.Fatalf("second server: %s", out)
+	}
+}
+
+// TestCaptainMCPBackend checks that a supervisor the captain server starts
+// gets its -session-backend. The hc binary is /bin/false and no run starts,
+// so no hc core is ever contacted.
+func TestCaptainMCPBackend(t *testing.T) {
+	d := newDemo(t)
+	d.env = append(d.env, "AK_HC=/bin/false", "AK_HC_SESSION=ak-mcp-test", "AK_HC_SOCKET="+d.tmp+"/none.sock")
+	t.Cleanup(func() {
+		if o := captain.Leader(d.home); o != nil {
+			syscall.Kill(o.PID, syscall.SIGTERM)
+		}
+	})
+	r := startCaptain(t, d, "-session-backend", "hc")
+	if out, _ := r.tool("needs_attention", nil); !strings.Contains(out, "started one in the background") {
+		t.Fatalf("needs_attention:\n%s", out)
+	}
+	log := d.run("cat", d.home+"/supervise.log")
+	if !strings.Contains(log, "(hc session ak-mcp-test)") {
+		t.Fatalf("supervisor not on hc:\n%s", log)
 	}
 }

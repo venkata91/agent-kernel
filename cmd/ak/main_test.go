@@ -84,6 +84,11 @@ func TestShowAttach(t *testing.T) {
 			t.Fatalf("show %s: code %d %s\n%s\nwant %q", id, code, stderr, out, want)
 		}
 	}
+	for b, want := range map[string]string{"hc": `Ctrl-\`, "tmux": "Ctrl-b d", "zellij": ""} {
+		if _, got := attach(home, &store.Run{Backend: b, SessionName: "x"}); got != want {
+			t.Fatalf("detach keys on %s: %q, want %q", b, got, want)
+		}
+	}
 }
 
 func TestCLI(t *testing.T) {
@@ -106,9 +111,11 @@ func TestCLI(t *testing.T) {
 	if _, _, code := ak(t, env, "", "frobnicate"); code != 2 {
 		t.Fatalf("unknown command exited %d", code)
 	}
-	if _, stderr, code := ak(t, env, "", "supervise", "-session-backend", "screen"); code == 0 ||
-		!strings.Contains(stderr, `unknown session backend "screen"`) {
-		t.Fatalf("supervise with an unknown backend: code %d, stderr %q", code, stderr)
+	for _, cmd := range []string{"supervise", "mcp-captain"} {
+		if _, stderr, code := ak(t, env, "", cmd, "-session-backend", "screen"); code == 0 ||
+			!strings.Contains(stderr, `unknown session backend "screen"`) {
+			t.Fatalf("%s with an unknown backend: code %d, stderr %q", cmd, code, stderr)
+		}
 	}
 
 	// With no supervisor, submit queues the event and says so.

@@ -43,7 +43,8 @@ Captain:
   pause|resume|cancel|retry|cleanup|discard LANE
   redrive EVENT             requeue a dead event
   events [-status S] [-lane L] [-n N]
-  mcp-captain [-no-autostart] captain MCP server on stdio, for Claude Code or
+  mcp-captain [-no-autostart] [-session-backend B]
+                            captain MCP server on stdio, for Claude Code or
                             Copilot CLI; starts a supervisor if none is running
   version
 
@@ -149,6 +150,19 @@ func backends(h string) map[string]session.Backend {
 		"hc": session.Hc{Bin: envOr("AK_HC", "hc"), Session: envOr("AK_HC_SESSION", tag),
 			Socket: os.Getenv("AK_HC_SOCKET"), Owner: tag},
 	}
+}
+
+// attach returns the command that attaches to r's session on the backend r
+// was started on, and the keys that detach from it.
+func attach(h string, r *store.Run) (cmd, detach string) {
+	b := backends(h)[r.Backend]
+	if b == nil {
+		return "", ""
+	}
+	if r.Backend == "hc" {
+		return b.Attach(r.SessionName), `Ctrl-\`
+	}
+	return b.Attach(r.SessionName), "Ctrl-b d"
 }
 
 func supervise(args []string) error {
@@ -373,9 +387,10 @@ func show(args []string) error {
 				r.AdapterVersion, firstOf(r.EndCause, act))
 		}
 		w.Flush()
-		last := runs[len(runs)-1]
-		if b := backends(home())[last.Backend]; b != nil && last.Phase != store.PhaseExited {
-			fmt.Printf("  attach: %s\n", b.Attach(last.SessionName))
+		if last := runs[len(runs)-1]; last.Phase != store.PhaseExited {
+			if cmd, _ := attach(home(), &last); cmd != "" {
+				fmt.Printf("  attach: %s\n", cmd)
+			}
 		}
 	}
 	qs, err := store.Decisions(s.DB, l.ID, false)
@@ -503,8 +518,17 @@ func mcpCaptain(args []string) error {
 	fs := flag.NewFlagSet("mcp-captain", flag.ExitOnError)
 	noStart := fs.Bool("no-autostart", false, "never start a supervisor; commands queue until one runs")
 	wait := fs.Duration("wait", 60*time.Second, "how long a tool waits for the supervisor's verdict")
+	backend := fs.String("session-backend", "", "session backend for a supervisor it starts: tmux or hc "+
+		"(default $AK_SESSION_BACKEND, else tmux)")
 	fs.Parse(args)
 	h := home()
+	var svArgs []string
+	if *backend != "" {
+		if backends(h)[*backend] == nil {
+			return fmt.Errorf("unknown session backend %q (want tmux or hc)", *backend)
+		}
+		svArgs = []string{"-session-backend", *backend}
+	}
 	s, err := openStore()
 	if err != nil {
 		return err
@@ -517,9 +541,9 @@ func mcpCaptain(args []string) error {
 	if self, err = filepath.EvalSymlinks(self); err != nil {
 		return err
 	}
-	st := captain.Starter{Home: h, Bin: self}
+	st := captain.Starter{Home: h, Bin: self, Args: svArgs}
 	svc := &captain.Service{S: s, Home: h, LogPath: st.LogPath(), Wait: *wait,
-		Attach: func(name string) string { return fmt.Sprintf("tmux -L %s attach -t '=%s'", homeTag(h), name) }}
+		Attach: func(r *store.Run) (string, string) { return attach(h, r) }}
 	if !*noStart {
 		svc.Ensure = st.Ensure
 	}

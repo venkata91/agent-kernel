@@ -51,8 +51,9 @@ type Service struct {
 	// started, or 0. Nil means never start one.
 	Ensure  func() (int, error)
 	LogPath string
-	// Attach returns the command that attaches a terminal to a session.
-	Attach func(session string) string
+	// Attach returns the command that attaches a terminal to a run's session
+	// and the keys that detach, or "" when its backend is unknown.
+	Attach func(r *store.Run) (cmd, detach string)
 	Wait   time.Duration
 	Clock  func() int64
 }
@@ -372,8 +373,10 @@ func (c *Service) Show(laneID string) (string, error) {
 		b.WriteString("\n")
 	}
 	if live != nil && c.Attach != nil {
-		fmt.Fprintf(&b, "\nwatch the worker live (in a terminal, not through this tool): %s\n"+
-			"  typing there goes to the worker; detach with Ctrl-b d.\n", c.Attach(live.SessionName))
+		if cmd, detach := c.Attach(live); cmd != "" {
+			fmt.Fprintf(&b, "\nwatch the worker live (in a terminal, not through this tool): %s\n"+
+				"  typing there goes to the worker; detach with %s.\n", cmd, detach)
+		}
 	}
 	v := supervisor.LaneView{Lane: *l, Run: live}
 	if live != nil {

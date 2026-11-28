@@ -217,7 +217,7 @@ func TestToolList(t *testing.T) {
 func TestToolsDriveTheKernel(t *testing.T) {
 	home, repo, s := kernel(t)
 	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second,
-		Attach: func(n string) string { return "attach " + n }})
+		Attach: func(r *store.Run) (string, string) { return "attach " + r.SessionName, "keys" }})
 
 	c.ok("needs_attention", nil, "supervisor: running", "nothing needs you")
 

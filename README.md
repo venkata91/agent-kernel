@@ -34,7 +34,7 @@ Then just ask: "start a task on ~/src/app to fix the flaky retry test", "how are
 
 - `submit_task` starts a lane and returns its id right away.
 - `needs_attention` lists worker questions, blocked, stale and failed lanes, PRs ready for review and dead events, each with what to do next. The server instructions and the skill tell the model to call it when you ask how things are going and after it submits work. The server sends no MCP notifications, so that call is how questions reach you.
-- `list_lanes`, `show_lane` (with the tmux command to watch a worker live) and `recent_events` only read.
+- `list_lanes`, `show_lane` (with the tmux or hc command to watch a worker live) and `recent_events` only read.
 - `answer_question`, `pause_lane`, `resume_lane`, `cancel_lane`, `retry_lane` and `redrive_event` work like the CLI commands.
 - `cleanup_lane` and `discard_lane` are marked destructive, both in their MCP annotations and at the start of their descriptions.
 
@@ -77,6 +77,8 @@ Your own hc core is never touched:
 `AK_HC_SESSION` and `AK_HC_SOCKET` put the terminals on another core session (the live tests use this to target a scratch core). Ownership still goes by `ak.home`, so two kernel homes can share a core.
 
 Each run records the backend it started on. If you restart the supervisor on the other backend, it adopts or stops the old runs through the backend that launched them and starts new runs on the new one.
+
+`ak mcp-captain` starts its supervisor on the backend you give it with `-session-backend` (`claude mcp add agent-kernel -- ak mcp-captain -session-backend hc`), or else on `AK_SESSION_BACKEND` from its environment. That only matters when it starts one. A supervisor that's already running keeps its backend.
 
 ### Watching a worker from Herdr
 
