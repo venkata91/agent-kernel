@@ -137,6 +137,23 @@ func TestRunningText(t *testing.T) {
 	}
 }
 
+// The kernel's review lanes show only as the lane they review.
+func TestCatchUpLeavesOutReviewLanes(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"})
+	c.ok("catch_up", nil)
+	id := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "add hello.txt", "review": "on"}))
+	c.until("needs_attention", nil, "https://example.invalid/pull/1")
+	c.ok("show_lane", map[string]any{"lane": id + "-r1"}, "closed")
+	if out := c.ok("catch_up", nil, "landed since then:\n  "+id); strings.Contains(out, id+"-r") {
+		t.Fatalf("catch-up lists the review lane:\n%s", out)
+	}
+	v := &supervisor.LaneView{Lane: store.Lane{State: "verifying"}, Activity: "in review by lane " + id + "-r1"}
+	if got := runningText(v, nil, 0); !strings.HasSuffix(got, "in review by lane "+id+"-r1") {
+		t.Fatalf("got %q", got)
+	}
+}
+
 // Questions come oldest asked first, whatever the lanes' order.
 func TestQuestionsOldestFirst(t *testing.T) {
 	home, repo, s := kernel(t)

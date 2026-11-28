@@ -154,7 +154,7 @@ The checks run the worker's tree. A detected `make test` is the worker's Makefil
 
 Review is off unless you ask for it, per lane or for every lane of a repo, because each round costs a second Claude Code session and a worker slot. With it on, once the checks pass the kernel starts a review lane `<lane>-r<round>`: a new session in a new worktree at the commit under review. Its prompt has the task and the git commands that show the change, and nothing from the first worker's session or its report. It can run the tests or read anything in the repo, and it answers with `approve` or `request_changes`, which replace `complete` and `needs_decision` for a reviewer. The kernel then closes the review lane and removes its worktree and branch.
 
-Review lanes launch ahead of queued lanes, since a finished lane is waiting on them, but they count against `-max-live`. They show in `ak status` and stay out of `needs_attention`. Commands to a review lane are refused. To stop one, turn the review off on the lane it reviews, or cancel that lane.
+Review lanes launch ahead of queued lanes, since a finished lane is waiting on them, but they count against `-max-live`. They show in `ak status` and stay out of `needs_attention` and the catch-up. Commands to a review lane are refused. To stop one, turn the review off on the lane it reviews, or cancel that lane.
 
 ### When verification fails
 

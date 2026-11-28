@@ -215,8 +215,8 @@ func (c *Service) fill(b *Brief, after int64) error {
 	listed := map[string]bool{} // lanes in Landed or Stopped
 	for _, m := range moves {
 		v := byID[m.LaneID]
-		if v == nil {
-			continue
+		if v == nil || v.ReviewOf != "" {
+			continue // a review lane shows as the lane it reviews
 		}
 		it := c.briefLane(v)
 		it.At = m.At
@@ -311,6 +311,9 @@ func (c *Service) fill(b *Brief, after int64) error {
 		default:
 			continue
 		}
+		if v.ReviewOf != "" {
+			continue
+		}
 		bi := c.briefLane(v)
 		bi.Next = "" // routine; Open has a running lane that needs the user
 		runs, err := store.LaneRuns(c.S.DB, v.ID)
@@ -380,7 +383,7 @@ func runningText(v *supervisor.LaneView, runs []store.Run, now int64) string {
 		}
 		return fmt.Sprintf("queued for run #%d", len(runs)+1)
 	case lane.Verifying:
-		return "the worker finished; the kernel is checking and delivering it"
+		return "the worker finished; the kernel is verifying and delivering it: " + v.Activity
 	}
 	s := "running"
 	if len(runs) > 0 {
