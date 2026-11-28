@@ -162,6 +162,11 @@ func TestCLI(t *testing.T) {
 		}
 	}
 
+	// A worker's brief points it here when its MCP tools are unavailable.
+	if out, _, code := ak(t, env, "", "worker", "-h"); code != 0 || !strings.Contains(out, "read_messages") ||
+		!strings.Contains(out, "-no-change") {
+		t.Fatalf("worker -h: code %d\n%s", code, out)
+	}
 	if _, _, code := ak(t, env, "", "frobnicate"); code != 2 {
 		t.Fatalf("unknown command exited %d", code)
 	}

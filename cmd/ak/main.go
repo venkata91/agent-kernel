@@ -669,11 +669,29 @@ type multi []string
 func (m *multi) String() string     { return strings.Join(*m, ",") }
 func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
 
+// workerUsage maps the worker MCP tools to commands; a worker's brief sends
+// it here when the tools are unavailable.
+const workerUsage = `usage: ak worker COMMAND [flags]
+
+The worker MCP tools as commands, for this run ($AK_TOKEN):
+  progress -note TEXT [-wait MINUTES]
+  needs_decision -question TEXT [-option TEXT]... [-recommend TEXT]
+  blocked -reason TEXT
+  complete -summary TEXT [-no-change]
+  fail -reason TEXT
+  read                      read_messages: print and acknowledge the captain's messages
+`
+
 func workerCmd(args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: ak worker %s [flags]", strings.Join(worker.Kinds, "|"))
+		return errors.New(strings.TrimSuffix(workerUsage, "\n"))
 	}
 	kind := args[0]
+	switch kind {
+	case "-h", "-help", "--help", "help":
+		fmt.Print(workerUsage)
+		return nil
+	}
 	if kind == worker.Read {
 		return readMessages()
 	}

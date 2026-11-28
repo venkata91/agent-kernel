@@ -72,7 +72,7 @@ func Brief(l *store.Lane, incarnation int, answered []store.Decision, messages [
 
 	b.WriteString(`## Reporting
 
-Report through the ak MCP tools. If they are unavailable, run the same command as "$AK_BIN" worker <command> (see "$AK_BIN" worker -h).
+Report through the ak MCP tools. If they are unavailable, "$AK_BIN" worker -h lists the same reports as commands.
 
 - progress: a short note on what you are doing now. Pass wait_minutes when you expect a long stretch with no tool calls, such as a slow build.
 - needs_decision: a question only the captain can answer, with options and your recommendation. Then end your turn. This session stops, and a new one picks up with the answer.
