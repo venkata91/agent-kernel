@@ -37,7 +37,8 @@ The plugin also has an `agent-kernel-setup` skill, so you can just ask your assi
 The tools:
 
 - `submit_task` starts a lane (one task, one worktree) and returns its id right away. Its `delivery` option is `pr`, `push` or `local`, same as `ak submit -deliver` below.
-- `needs_attention` lists worker questions, blocked, stale and failed lanes, PRs ready for review and dead events, each with a next step. The server sends no MCP notifications, so this call is how a worker's question reaches you. The skill tells the model to call it after submitting work and whenever you ask how things are going.
+- `needs_attention` lists worker questions, blocked, stale and failed lanes, work ready for review, unread steer messages and dead events, each with a next step.
+- `wait_attention` blocks until one of those turns up that this chat session hasn't been shown yet, then returns just the new ones. The first call returns whatever is already open. It gives up after `timeout_seconds` (default 600, at most 1800). The skill tells the model to call it after submitting work or when you step away, and to relay what it returns. The server also sends each new item as an MCP log message, but only to clients that set a log level, so don't count on seeing those.
 - `list_lanes`, `show_lane`, `recent_events` and `check_setup` only read. `show_lane` includes the command to watch a worker live.
 - `steer_lane` sends a worker new instructions while it runs, without stopping it. See [Steering a worker](#steering-a-worker).
 - `answer_question`, `pause_lane`, `resume_lane`, `cancel_lane`, `retry_lane` and `redrive_event` work like the CLI commands below.
@@ -57,12 +58,23 @@ bin/ak supervise &                 # the one supervisor per AK_HOME
 bin/ak submit -repo ~/src/app "Fix the flaky retry test in pkg/client"
 bin/ak status                      # lanes, activity, open questions, PR links
 bin/ak show <lane>                 # runs, questions, audit trail, attach command
+bin/ak attention -wait             # block until something new needs you
 bin/ak answer <lane> "use v2"      # answer a worker's question
 bin/ak steer <lane> "add tests"    # new instructions for a worker ("-" reads stdin)
 bin/ak cleanup <lane>              # after the work has landed
 ```
 
 The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` and `events`. Each command is written to the database as an event and the CLI waits for the supervisor's verdict. With no supervisor running it just stays queued.
+
+`ak attention` lists what needs you now. `ak attention -wait` blocks until something new does, or until `-timeout` (default 10m). Each answer ends with a cursor; pass it as `-since` next time so you only hear about newer items. `-json` prints the cursor and the items.
+
+To hear about items without asking, give the supervisor a command with `-notify-cmd` or `AK_NOTIFY_CMD`. It runs through `/bin/sh` once per new item, with the item as one line of JSON on stdin:
+
+```json
+{"id":3,"kind":"question","lane":"l3fa9c1","title":"Fix the flaky retry test","repo":"/home/you/src/app","text":"Which API?"}
+```
+
+`kind` is `question`, `blocked`, `stale`, `failed`, `review` (a PR in `pr_url`, or a pushed or local branch in `text`), `silent` (a busy worker gone quiet), `unread` (a worker that didn't read a steer message) or `dead` (with `event`). Commands run one at a time, off the supervisor's tick. One that runs past `-notify-timeout` (default 10s) is killed, and a failure is only logged. Each item is sent at most once: if the command fails, or the supervisor stops before it runs, the item isn't sent again. `ak attention` still lists it.
 
 `AK_HOME` holds `ak.db`, `leader.lock`, `worktrees/<lane>` and `runs/<lane>/<n>` (each run's launch script, settings, MCP config and prompt). `AK_CLAUDE` and `AK_GH` point at other `claude` and `gh` binaries. `AK_CLAUDE` can also name a launcher, see [Worker login](#worker-login).
 
@@ -234,6 +246,7 @@ The kernel also adds a workspace trust entry for each lane worktree to `~/.claud
 - `ak doctor -live` waits up to 90 seconds for its test prompt. A proxy that hangs on a bad key shows up as unknown, not failed.
 - `busy-stale` is display only.
 - The steer doorbell has reached a real Claude Code only on tmux. On hc it has only reached the fake `hc` in the tests.
+- Claude Code times out a tool call after `MCP_TOOL_TIMEOUT` milliseconds, and progress messages don't extend it. If yours is shorter than `wait_attention`'s timeout, the call fails instead of returning "nothing new". Raise it or have the model pass a smaller `timeout_seconds`.
 - Each hook is a separate `ak` process start, and the tick is single-threaded and blocks on git and `gh` calls.
 - No outbox, attention budget, dashboard, memory or remote access.
 - Tests have never run under the race detector, which needs cgo.
