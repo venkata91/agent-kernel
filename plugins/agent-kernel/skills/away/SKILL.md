@@ -14,7 +14,7 @@ Call `set_mode` with `mode: away`. If the user said how to answer a particular q
 Then tell the user, from the tool result, what away means:
 
 - Worker questions keep their lanes parked until the user answers. The kernel answers nothing.
-- Lanes keep running and delivering PRs.
+- Lanes keep running and delivering PRs while a supervisor runs. `set_mode` starts one if none is running and setup checks pass; if the result says none is running, tell the user nothing runs until one starts.
 - The supervisor's notify command (`AK_NOTIFY_CMD`), if one is set, still runs for worker questions, failures and finished work. A worker that has gone silent is held for the catch-up. Without a notify command nothing reaches the user outside this chat.
 - Coming back gives a catch-up for the whole time away.
 

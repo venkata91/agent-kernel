@@ -7,7 +7,7 @@ description: Catch the user up on their agent-kernel background work and walk th
 
 `catch_up` answers "what happened since I last looked". It lists work that landed (PRs, pushed or local branches, reports, delivered lanes cleaned up), lanes that failed, were cancelled, discarded or stopped, every open worker question with its options and the worker's recommendation, anything else that needs the user (dead events included), what is running now and for how long, and the questions answered in that time. Each open item ends with a `next:` line.
 
-By default it covers the time since this user's last catch-up and then moves their mark to now, so the next one starts there. While away mode is on it covers the whole time away, starting at the user's last catch-up instead if that came before they left. The first catch-up looks back 24 hours.
+By default it covers the time since this user's last catch-up and then moves their mark to now, so the next one starts there. The first catch-up looks back 24 hours. While away mode is on it covers the whole time away, starting earlier if a plain catch-up would: at the user's last catch-up if that came before they left, or 24 hours back if they never had one.
 
 If the user says "I'm back" while away mode is on, call `set_mode` with `present` instead. It ends away mode and returns the same brief for the time away (see the agent-kernel-away skill).
 
