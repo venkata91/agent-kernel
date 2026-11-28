@@ -142,7 +142,7 @@ Wherever the lane is listed (`needs_attention`, `wait_attention`, `list_lanes` a
 
 Confirming a note, saving its text again or a worker reporting it as used all reset its clock.
 
-Each scope has a byte budget for note text: 3000 for your notes, 6000 per repo, and another 2000 for a repo's unreviewed notes. One note can be at most 1000 bytes. When a scope goes over, the kernel archives the notes confirmed or used least recently, never pinned ones, and says which. If pinned notes alone fill it, the new note is refused until you merge or forget some.
+Each scope has a byte budget for note text: 3000 for your notes, 6000 per repo, and another 2000 for a repo's unreviewed notes. One note can be at most 1000 bytes. When a scope goes over, the kernel archives the notes confirmed or used least recently, never pinned ones. The change that went over lists them (for a worker's note, in the lane's audit trail), and `list_memory` with `archived` shows them later. If pinned notes alone fill it, the new note is refused until you merge or forget some.
 
 Nothing is deleted. Forgotten, replaced and aged-out notes are archived with the reason. `list_memory` with `archived` shows the latest 30, and saving the same text again brings one back.
 
@@ -150,7 +150,7 @@ Saving text that matches a live note in the same scope confirms that note rather
 
 The kernel refuses text that looks like a token or private key (GitHub, `sk-` style and AWS keys, Slack tokens, PEM private keys), since every later brief would carry it. It drops control characters other than newline and tab, because notes get printed in terminals.
 
-Aging and the budgets are applied whenever a worker launches and whenever you list or change notes. None of it needs a supervisor.
+Aging and the budgets are applied whenever a worker launches and whenever you change notes. A listing shows notes as they'd stand after that, without changing anything. None of it needs a supervisor.
 
 ### Tools and commands
 

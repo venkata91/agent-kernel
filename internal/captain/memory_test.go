@@ -70,6 +70,9 @@ func TestMemoryTools(t *testing.T) {
 	}
 	c.ok("list_memory", map[string]any{"archived": true}, "archived, newest first",
 		"- #3 (archived today: perishable, not reinforced in 7 days; perishable, holds until: PR 9 lands) CI is red.")
+	if m, _ := store.GetMemory(s.DB, 3); m.Status != memory.Active {
+		t.Fatalf("list_memory wrote: %+v", m)
+	}
 
 	c.ok("confirm_memory", map[string]any{"ids": []int64{w.Note.ID}},
 		"confirmed #4 in memory for github.com/o/r (aging, last confirmed today)",
@@ -84,6 +87,15 @@ func TestMemoryTools(t *testing.T) {
 	c.ok("forget_memory", map[string]any{"ids": []int64{6}, "reason": "Docker is gone"},
 		"archived #6 (forgotten by the user: Docker is gone)", "list_memory with archived shows them")
 	c.ok("list_memory", map[string]any{"repo": "github.com/o/r"}, "no notes for github.com/o/r yet")
+
+	// Revising a worker's correction leaves the note it corrects to the user.
+	c.ok("add_memory", map[string]any{"text": "Tests use npm.", "repo": repo}, "saved #7")
+	if _, err := memory.Add(s.DB, now, memory.Note{Scope: memory.Repo, Repo: "github.com/o/r", Text: "Tests use pnpm.",
+		Source: memory.FromWorker, Corrects: 7}); err != nil {
+		t.Fatal(err)
+	}
+	c.ok("revise_memory", map[string]any{"ids": []int64{8}, "text": "Tests use pnpm 9."}, "archived #8 (replaced by #9)",
+		"#8 said #7 is wrong, and #7 still stands. If the user agrees it's wrong, forget_memory drops it.")
 
 	// The server's instructions carry the user's notes as it started.
 	if ins := connect(t, svc).cs.InitializeResult().Instructions; !strings.Contains(ins, "Memory: the kernel keeps notes") ||

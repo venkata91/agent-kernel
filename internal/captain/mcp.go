@@ -164,7 +164,7 @@ func ptr(b bool) *bool { return &b }
 // no token: it speaks for the user who runs it.
 func NewServer(c *Service, version string) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "agent-kernel", Version: version},
-		&mcp.ServerOptions{Instructions: instructions + userNotes(c.S)})
+		&mcp.ServerOptions{Instructions: instructions + userNotes(c.S, c.now())})
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)}
 	change := &mcp.ToolAnnotations{DestructiveHint: ptr(false), OpenWorldHint: ptr(false)}
 	destroy := &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(false)}

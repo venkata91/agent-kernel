@@ -52,7 +52,7 @@ A lane can show "memory note #N from the worker, unreviewed". Later workers on t
 
 - yes: `confirm_memory`. If the note says another note is wrong, confirming it archives that one.
 - no: `forget_memory`, with their reason if they gave one.
-- partly: `revise_memory` with the user's wording.
+- partly: `revise_memory` with the user's wording. If the worker's note said another note is wrong and the user agrees, drop that one too with `forget_memory`. The result of `revise_memory` reminds you.
 
 Don't confirm a worker's note without the user's yes. One nobody confirms is archived after 14 days unless later workers keep using it.
 
@@ -62,7 +62,7 @@ When `list_memory` shows something to fix, suggest it to the user and do what th
 
 - Notes that overlap or say the same thing: `revise_memory` with all their ids and one merged text. The merged note keeps the strongest tier among them.
 - A note tagged "check it still holds": ask, then `confirm_memory` or `forget_memory`.
-- A scope near its budget (3000 bytes of user notes, 6000 per repo, and 2000 for a repo's unreviewed notes): merge or forget some. Over budget, the kernel archives the notes confirmed or used least recently, never pinned ones, and says which. If pinned notes alone fill a scope, a new note there is refused until some are merged or forgotten.
+- A scope near its budget (3000 bytes of user notes, 6000 per repo, and 2000 for a repo's unreviewed notes): merge or forget some. Over budget, the kernel archives the notes confirmed or used least recently, never pinned ones. Your call's result names them, and for a worker's note they're in the lane's audit trail that `show_lane` prints. If pinned notes alone fill a scope, a new note there is refused until some are merged or forgotten.
 
 ## Following the notes yourself
 

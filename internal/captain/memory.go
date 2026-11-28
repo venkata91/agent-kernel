@@ -2,6 +2,7 @@ package captain
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -52,6 +53,26 @@ func (c *Service) memoryTx(f func(tx *sql.Tx) error) error {
 		}
 		return f(tx)
 	})
+}
+
+var errView = errors.New("memory view")
+
+// memoryView runs f on memory as curating would leave it, then rolls back,
+// so a read writes nothing.
+func memoryView(s *store.Store, now int64, f func(tx *sql.Tx) error) error {
+	err := s.Tx(func(tx *sql.Tx) error {
+		if _, err := memory.Curate(tx, now); err != nil {
+			return err
+		}
+		if err := f(tx); err != nil {
+			return err
+		}
+		return errView
+	})
+	if errors.Is(err, errView) {
+		return nil
+	}
+	return err
 }
 
 func scopeTitle(m *store.Memory) string {
@@ -113,8 +134,8 @@ func writeNotes(b *strings.Builder, title string, ms []store.Memory, now int64) 
 }
 
 // ListMemory lists the user's notes, and one repo's in full or a line for
-// each repo with notes. Notes that aged out are archived first, as a worker's
-// launch would.
+// each repo with notes. It shows notes as curating would leave them (aged-out
+// ones archived) without writing anything.
 func (c *Service) ListMemory(repo string, archived bool) (string, error) {
 	key := ""
 	if strings.TrimSpace(repo) != "" {
@@ -126,7 +147,7 @@ func (c *Service) ListMemory(repo string, archived bool) (string, error) {
 	now := c.now()
 	var set memory.Set
 	var all, gone []store.Memory
-	err := c.memoryTx(func(tx *sql.Tx) error {
+	err := memoryView(c.S, now, func(tx *sql.Tx) error {
 		var err error
 		if set, err = memory.Load(tx, key); err != nil {
 			return err
@@ -325,6 +346,15 @@ func (c *Service) ReviseMemory(ids []int64, text, tier, until string) (string, e
 	var b strings.Builder
 	fmt.Fprintf(&b, "saved #%d in %s (%s).\n", res.Note.ID, scopeTitle(&res.Note), tags(&res.Note, c.now()))
 	writeArchived(&b, res.Archived)
+	for _, old := range res.Archived {
+		if old.Corrects == 0 || old.ReplacedBy != res.Note.ID {
+			continue
+		}
+		if m, err := store.GetMemory(c.S.DB, old.Corrects); err == nil && m.Status != memory.Archived {
+			fmt.Fprintf(&b, "#%d said #%d is wrong, and #%d still stands. If the user agrees it's wrong, %s drops it.\n",
+				old.ID, m.ID, m.ID, c.tool("forget_memory"))
+		}
+	}
 	b.WriteString(reach(&res.Note))
 	return b.String(), nil
 }
@@ -400,8 +430,12 @@ func plural(n int, word string) string {
 }
 
 // userNotes lists the user's notes for the server's instructions.
-func userNotes(s *store.Store) string {
-	set, err := memory.Load(s.DB, "")
+func userNotes(s *store.Store, now int64) string {
+	var set memory.Set
+	err := memoryView(s, now, func(tx *sql.Tx) (err error) {
+		set, err = memory.Load(tx, "")
+		return err
+	})
 	if err != nil || len(set.User) == 0 {
 		return ""
 	}
