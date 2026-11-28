@@ -26,12 +26,20 @@ const (
 
 var Kinds = []string{Progress, NeedsDecision, Blocked, Complete, Fail}
 
+// A reviewer's verdicts. Its complete carries one, with the findings or the
+// summary as the note.
+const (
+	VerdictApprove = "approve"
+	VerdictChanges = "changes"
+)
+
 type Declaration struct {
 	Kind string `json:"kind"`
 	// Note is the progress note, blocked or fail reason, or complete summary
 	// (a report lane's findings).
 	Note           string   `json:"note,omitempty"`
 	NoChange       bool     `json:"no_change,omitempty"` // complete: the task needs no change, and Note says why
+	Verdict        string   `json:"verdict,omitempty"`   // complete: a reviewer's verdict
 	WaitMinutes    int      `json:"wait_minutes,omitempty"`
 	Question       string   `json:"question,omitempty"`
 	Options        []string `json:"options,omitempty"`
@@ -87,6 +95,14 @@ func validate(d *Declaration) error {
 		if d.NoChange && d.Note == "" {
 			return errors.New("complete with no_change needs a summary saying why no change is needed")
 		}
+		switch {
+		case d.Verdict != "" && d.Verdict != VerdictApprove && d.Verdict != VerdictChanges:
+			return fmt.Errorf("unknown verdict %q", d.Verdict)
+		case d.Verdict == VerdictChanges && d.Note == "":
+			return errors.New("request_changes needs the findings")
+		case d.Verdict != "" && d.NoChange:
+			return errors.New("a verdict takes no no_change")
+		}
 	default:
 		return fmt.Errorf("unknown declaration %q", d.Kind)
 	}
@@ -103,12 +119,20 @@ func Declare(s *store.Store, now int64, token string, d Declaration) (int64, err
 	if err != nil {
 		return 0, err
 	}
-	if d.Kind == Complete && d.Note == "" {
+	if d.Kind == Complete || d.Kind == NeedsDecision {
 		l, err := store.GetLane(s.DB, r.LaneID)
 		if err != nil {
 			return 0, err
 		}
-		if l.Pack == lane.KindReport {
+		review := l.Pack == lane.KindReview
+		switch {
+		case review && d.Kind == NeedsDecision:
+			return 0, errors.New("you are reviewing: put what is unclear in request_changes, or call blocked")
+		case review && d.Verdict == "":
+			return 0, errors.New("you are reviewing: call approve or request_changes")
+		case !review && d.Verdict != "":
+			return 0, errors.New("only a reviewer gives a verdict; call complete")
+		case d.Kind == Complete && d.Note == "" && l.Pack == lane.KindReport:
 			return 0, errors.New("this is a report task: pass your findings in full as the summary")
 		}
 	}

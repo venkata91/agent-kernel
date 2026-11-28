@@ -98,9 +98,17 @@ func RepoRoot(path string) (string, error) {
 }
 
 // EnsureWorktree creates the worktree, or accepts one already at path on
-// branch (a launch that crashed after creating it).
-func EnsureWorktree(repo, path, branch, base string) error {
-	if _, err := os.Stat(path); err != nil {
+// branch (a launch that crashed after creating it). The branch starts at
+// commit start if given (a review lane's), else at origin/base.
+func EnsureWorktree(repo, path, branch, base, start string) error {
+	if _, err := os.Stat(path); err != nil && start != "" {
+		if gitOK(repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch) {
+			_, err := git(repo, "worktree", "add", path, branch)
+			return err
+		}
+		_, err := git(repo, "worktree", "add", "-b", branch, path, start)
+		return err
+	} else if err != nil {
 		return CreateWorktree(repo, path, branch, base)
 	}
 	real, err := filepath.EvalSymlinks(path)

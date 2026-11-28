@@ -439,6 +439,10 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 			return "the worker finished; the kernel is running the repo's checks on its commits (show_lane has the log). " +
 				"If they fail, the worker gets the output and tries again. set_lane_checks changes or skips them."
 		}
+		if v.VerifyStep == supervisor.StepReview {
+			return fmt.Sprintf("the worker finished and its checks passed; a fresh worker in lane %s is reviewing the change. "+
+				"If it asks for changes, the worker gets its findings and tries again. set_lane_checks with review off skips it.", v.ReviewLane)
+		}
 		switch v.Delivery {
 		case devlane.DeliverPush:
 			return "the worker finished; the kernel is checking its work and, if it has commits, pushing the branch."
@@ -474,6 +478,14 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 		}
 		if strings.HasPrefix(reason, "checks could not run") {
 			return fmt.Sprintf("%s. Fix that (repo_checks or set_lane_checks changes the checks), then retry_lane.", reason)
+		}
+		if strings.HasPrefix(reason, "review could not finish") {
+			return fmt.Sprintf("%s. The worker's change was not judged. retry_lane runs verification again with a new review; "+
+				"set_lane_checks with review off first skips it.", reason)
+		}
+		if strings.HasPrefix(reason, "failed verification: review") {
+			return fmt.Sprintf("%s. show_lane has the findings. retry_lane gives the worker another go; "+
+				"discard_lane throws the work away.", reason)
 		}
 		if strings.HasPrefix(reason, "failed verification: check") {
 			return fmt.Sprintf("%s. show_lane has the output. retry_lane gives the worker another go; if the checks "+
@@ -680,8 +692,11 @@ func (c *Service) Show(laneID string) (string, error) {
 	}
 	var b strings.Builder
 	delivery := "delivery " + l.Delivery
-	if l.Pack == lane.KindReport {
+	switch l.Pack {
+	case lane.KindReport:
 		delivery = "a report: nothing is delivered"
+	case lane.KindReview:
+		delivery = fmt.Sprintf("the kernel's review of lane %s at %s", l.ReviewOf, l.StartAt)
 	}
 	fmt.Fprintf(&b, "lane %s (%s): %q\nrepo %s onto %s, branch %s, %s\nworktree %s (%s)\n", l.ID, stateOf(l),
 		l.Title, l.Repo, l.BaseBranch, l.Branch, delivery, l.Worktree, l.WorktreeState)
@@ -691,8 +706,11 @@ func (c *Service) Show(laneID string) (string, error) {
 		}
 	}
 	fmt.Fprintf(&b, "task: %s\n", clip(l.Task, 400))
-	if l.Pack != lane.KindReport {
+	if l.Pack == lane.KindDev {
 		fmt.Fprintf(&b, "checks: %s\n", supervisor.ChecksText(c.Home, l))
+	}
+	if l.ReviewLane != "" {
+		fmt.Fprintf(&b, "latest review: lane %s\n", l.ReviewLane)
 	}
 	if l.Report != "" {
 		fmt.Fprintf(&b, "\n%s:\n%s\n", supervisor.ReportHeading(l), l.Report)

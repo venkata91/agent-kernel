@@ -177,15 +177,26 @@ func TestWorktreeLifecycle(t *testing.T) {
 	}
 
 	// EnsureWorktree accepts the existing worktree, and refuses a stranger.
-	if err := EnsureWorktree(f.repo, wtb, "ak/b", "main"); err != nil {
+	if err := EnsureWorktree(f.repo, wtb, "ak/b", "main", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := EnsureWorktree(f.repo, wtb, "ak/other", "main"); err == nil {
+	if err := EnsureWorktree(f.repo, wtb, "ak/other", "main", ""); err == nil {
 		t.Fatal("accepted a worktree on the wrong branch")
+	}
+	// A review lane's worktree starts at the commit it reviews.
+	wtr := filepath.Join(f.tmp, "r")
+	if err := EnsureWorktree(f.repo, wtr, "ak/r", "main", sha); err != nil {
+		t.Fatal(err)
+	}
+	if must(t, wtr, "rev-parse", "HEAD") != sha || must(t, wtr, "symbolic-ref", "--short", "HEAD") != "ak/r" {
+		t.Fatal("review worktree not at its commit")
+	}
+	if err := RemoveWorktree(f.repo, wtr, "ak/r", true); err != nil {
+		t.Fatal(err)
 	}
 	plain := filepath.Join(f.tmp, "plain")
 	os.Mkdir(plain, 0o755)
-	if err := EnsureWorktree(f.repo, plain, "ak/c", "main"); err == nil {
+	if err := EnsureWorktree(f.repo, plain, "ak/c", "main", ""); err == nil {
 		t.Fatal("accepted a plain directory")
 	}
 
@@ -700,5 +711,24 @@ func TestPRBodyFits(t *testing.T) {
 	body := prBody(&store.Lane{ID: "l1", Task: strings.Repeat("a\n", 40000)}, strings.Repeat("s", 40000))
 	if len(body) > 65536 {
 		t.Fatalf("body is %d characters", len(body))
+	}
+}
+
+// A review brief gives the task and how to see the change, and nothing of
+// the worker's own account of it.
+func TestReviewBrief(t *testing.T) {
+	l := &store.Lane{ID: "l1-r1", Pack: "review", Task: "Fix the cache", Repo: "/r", Worktree: "/w",
+		BaseBranch: "main", StartAt: "abc123", ReviewOf: "l1", Summary: "the worker's summary", Feedback: "earlier feedback"}
+	b := Brief(l, 1, []store.Decision{{Question: "q?", Answer: "a"}}, []store.Message{{Text: "a steer"}})
+	for _, want := range []string{"reviewer", "Fix the cache", "at the change's last commit abc123",
+		"git diff origin/main...HEAD", "Do not commit, push or open a PR", "approve:", "request_changes:", "blocked:"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("review brief lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"the worker's summary", "earlier feedback", "q?", "a steer", "needs_decision", "complete", "\u2014"} {
+		if strings.Contains(b, bad) {
+			t.Errorf("review brief has %q:\n%s", bad, b)
+		}
 	}
 }

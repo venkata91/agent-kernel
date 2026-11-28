@@ -259,7 +259,7 @@ func TestLaneChecks(t *testing.T) {
 
 	start := time.Now()
 	res := e.send(CmdSetChecks, id, Command{Checks: []string{"true"}})
-	if !strings.Contains(res, "checks: true (set for this lane)") || !strings.Contains(res, "running checks were stopped") ||
+	if !strings.Contains(res, "checks: true (set for this lane)") || !strings.Contains(res, "the running checks stopped") ||
 		time.Since(start) > 15*time.Second {
 		t.Fatalf("set_checks: %q after %v", res, time.Since(start))
 	}
@@ -317,7 +317,7 @@ func TestChecksRefusedByOldSupervisor(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, NoChecks: true}); err == nil ||
-		!strings.Contains(err.Error(), "ignores check settings") {
+		!strings.Contains(err.Error(), "ignores check and review settings") {
 		t.Fatalf("submit: %v", err)
 	}
 	if _, err := Send(e.sv.S, e.clk.Now(), CmdSetChecks, id, Command{NoChecks: true}); err == nil ||

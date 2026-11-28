@@ -71,11 +71,12 @@ Captain:
   discard LANE              delete the worktree and branch even if unlanded
                             (queued, parked or finished lanes; cancel a running one)
   redrive EVENT             requeue a dead event
-  checks [-repo DIR] [-set CMD]... [-auto] [-off] [-timeout MIN]
+  checks [-repo DIR] [-set CMD]... [-auto] [-off] [-timeout MIN] [-review on|off]
                             show or change the checks a repo's lanes run before
-                            delivery (saved in AK_HOME; default: detected)
-  lane-checks LANE [-set CMD]... [-auto] [-off]
-                            change one lane's checks
+                            delivery, and whether a fresh worker reviews them
+                            (saved in AK_HOME; default: detected checks, no review)
+  lane-checks LANE [-set CMD]... [-auto] [-off] [-review on|off|repo]
+                            change one lane's checks or review
   events [-status S] [-lane L] [-n N]
   mcp-captain [-no-autostart] [-session-backend B]
                             captain MCP server on stdio, for Claude Code or
@@ -338,6 +339,8 @@ func submit(args []string) error {
 	var checks multi
 	fs.Var(&checks, "check", "dev lanes: a command that must pass in the worktree before delivery (repeatable); default: the repo's saved checks, else detected ones")
 	noChecks := fs.Bool("no-checks", false, "dev lanes: run no checks before delivery")
+	review := fs.Bool("review", false, "dev lanes: a fresh worker reviews the change after its checks pass (default: the repo's setting)")
+	noReview := fs.Bool("no-review", false, "dev lanes: no review, whatever the repo's setting")
 	wait := fs.Duration("wait", 30*time.Second, "how long to wait for the supervisor to accept it")
 	fs.Parse(args)
 	task := strings.Join(fs.Args(), " ")
@@ -360,13 +363,22 @@ func submit(args []string) error {
 	if _, _, err := supervisor.KindDelivery(*kind, *deliver); err != nil {
 		return err
 	}
+	var rv string
+	switch {
+	case *review && *noReview:
+		return errors.New("give -review or -no-review, not both")
+	case *review:
+		rv = supervisor.ReviewOn
+	case *noReview:
+		rv = supervisor.ReviewOff
+	}
 	s, err := openStore()
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 	id, ev, err := supervisor.Submit(s, now(), supervisor.Command{Title: *title, Task: task, Repo: *repo, Base: *base,
-		Kind: *kind, Delivery: *deliver, Checks: checks, NoChecks: *noChecks})
+		Kind: *kind, Delivery: *deliver, Checks: checks, NoChecks: *noChecks, Review: rv})
 	if err != nil {
 		return err
 	}
@@ -426,11 +438,13 @@ func repoChecks(args []string) error {
 	auto := fs.Bool("auto", false, "drop the saved commands and the off switch: detect checks again")
 	off := fs.Bool("off", false, "run no checks for this repo's lanes")
 	timeout := fs.Int("timeout", 0, "time limit in minutes for all the checks of one verification (default 15)")
+	review := fs.String("review", "", "on: a fresh worker reviews each lane's change after its checks pass; off: no review unless a lane asks")
 	fs.Parse(args)
 	if fs.NArg() > 0 {
-		return errors.New("usage: ak checks [-repo DIR] [-set CMD]... [-auto] [-off] [-timeout MIN]")
+		return errors.New("usage: ak checks [-repo DIR] [-set CMD]... [-auto] [-off] [-timeout MIN] [-review on|off]")
 	}
-	out, err := captain.RepoChecks(home(), *repo, captain.RepoChange{Checks: set, Auto: *auto, Off: *off, TimeoutMinutes: *timeout})
+	out, err := captain.RepoChecks(home(), *repo, captain.RepoChange{Checks: set, Auto: *auto, Off: *off, TimeoutMinutes: *timeout,
+		Review: *review})
 	if err != nil {
 		return err
 	}
@@ -444,6 +458,7 @@ func laneChecks(args []string) error {
 	fs.Var(&set, "set", "a command the lane must pass before delivery (repeatable)")
 	auto := fs.Bool("auto", false, "drop the lane's own setting: the repo's saved checks, else detected ones")
 	off := fs.Bool("off", false, "run no checks for this lane")
+	review := fs.String("review", "", "on or off: review this lane's change by a fresh worker, or not; repo: the repo's setting")
 	wait := fs.Duration("wait", 60*time.Second, "how long to wait for the result")
 	// The lane may come before or after the flags.
 	var laneID string
@@ -454,7 +469,7 @@ func laneChecks(args []string) error {
 	if laneID == "" && fs.NArg() == 1 {
 		laneID = fs.Arg(0)
 	} else if fs.NArg() > 0 || laneID == "" {
-		return errors.New("usage: ak lane-checks LANE [-set CMD]... [-auto] [-off]")
+		return errors.New("usage: ak lane-checks LANE [-set CMD]... [-auto] [-off] [-review on|off|repo]")
 	}
 	s, err := openStore()
 	if err != nil {
@@ -464,7 +479,8 @@ func laneChecks(args []string) error {
 	if _, err := store.GetLane(s.DB, laneID); err != nil {
 		return fmt.Errorf("lane %s: %w", laneID, err)
 	}
-	ev, err := supervisor.Send(s, now(), supervisor.CmdSetChecks, laneID, supervisor.Command{Checks: set, NoChecks: *off, Auto: *auto})
+	ev, err := supervisor.Send(s, now(), supervisor.CmdSetChecks, laneID, supervisor.Command{Checks: set, NoChecks: *off, Auto: *auto,
+		Review: *review})
 	if err != nil {
 		return err
 	}
@@ -860,6 +876,10 @@ The worker MCP tools as commands, for this run ($AK_TOKEN):
   complete -summary TEXT [-no-change]
   fail -reason TEXT
   read                      read_messages: print and acknowledge the captain's messages
+
+A reviewer's instead of complete and needs_decision:
+  approve [-summary TEXT]
+  request_changes -findings TEXT
 `
 
 func workerCmd(args []string) error {
@@ -885,9 +905,14 @@ func workerCmd(args []string) error {
 	reason := fs.String("reason", "", "blocked, fail: why")
 	summary := fs.String("summary", "", "complete: what you changed; for a report task, your findings")
 	noChange := fs.Bool("no-change", false, "complete: the task needs no change; -summary says why")
+	findings := fs.String("findings", "", "request_changes: what the worker must fix")
 	fs.Parse(args[1:])
 	d := worker.Declaration{Kind: kind}
 	switch kind {
+	case "approve":
+		d = worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictApprove, Note: *summary}
+	case "request_changes":
+		d = worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictChanges, Note: *findings}
 	case worker.Progress:
 		d.Note, d.WaitMinutes = *note, *wait
 	case worker.NeedsDecision:

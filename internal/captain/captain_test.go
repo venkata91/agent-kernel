@@ -94,6 +94,14 @@ func kernelAd(t *testing.T) (home, repo string, s *store.Store, ad *stub.Adapter
 		switch {
 		case strings.Contains(p, "HANG"):
 			return
+		case strings.Contains(p, "You are a reviewer") && strings.Contains(p, "REJECT"):
+			worker.Declare(sv.S, time.Now().Unix(), r.Spec.Token, worker.Declaration{Kind: worker.Complete,
+				Verdict: worker.VerdictChanges, Note: "hello.txt:1 says hi, the task says hello"})
+			return
+		case strings.Contains(p, "You are a reviewer"):
+			worker.Declare(sv.S, time.Now().Unix(), r.Spec.Token, worker.Declaration{Kind: worker.Complete,
+				Verdict: worker.VerdictApprove, Note: "checked hello.txt"})
+			return
 		case strings.Contains(p, "NO LOGIN"):
 			worker.Hook(sv.S, time.Now().Unix(), r.Spec.Token, adapter.HookFatal, "StopFailure",
 				"worker not logged in: Not logged in · Please run /login")

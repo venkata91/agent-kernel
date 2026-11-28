@@ -50,11 +50,20 @@ type Command struct {
 	Event    int64  `json:"event,omitempty"`
 	// Checks are the lane's own check commands, over the repo's settings and
 	// detection; NoChecks runs none. Auto (set_checks only) drops the lane's
-	// own setting.
+	// own setting. Review is on or off, or (set_checks only) repo for the
+	// repo's setting.
 	Checks   []string `json:"checks,omitempty"`
 	NoChecks bool     `json:"no_checks,omitempty"`
 	Auto     bool     `json:"auto,omitempty"`
+	Review   string   `json:"review,omitempty"`
 }
+
+// Review settings; see Command.Review.
+const (
+	ReviewOn   = "on"
+	ReviewOff  = "off"
+	ReviewRepo = "repo"
+)
 
 // VerifyOptions checks and tidies c's check settings. set is true for
 // set_checks, which must change something.
@@ -77,13 +86,17 @@ func VerifyOptions(c *Command, set bool) error {
 		return errors.New("give only one of: check commands, no checks, or auto")
 	case c.Auto && !set:
 		return errors.New("auto only changes an existing lane's checks")
-	case set && n == 0:
-		return errors.New("nothing to change: give check commands, no checks, or auto")
+	case c.Review == ReviewRepo && !set:
+		return errors.New("review repo only changes an existing lane's review; leave it out to use the repo's setting")
+	case c.Review != "" && c.Review != ReviewOn && c.Review != ReviewOff && c.Review != ReviewRepo:
+		return fmt.Errorf("review is on, off or repo, not %q", c.Review)
+	case set && n == 0 && c.Review == "":
+		return errors.New("nothing to change: give check commands, no checks, auto, or a review setting")
 	}
 	return nil
 }
 
-func hasVerify(c Command) bool { return len(c.Checks) > 0 || c.NoChecks }
+func hasVerify(c Command) bool { return len(c.Checks) > 0 || c.NoChecks || c.Review != "" }
 
 // oldLeader refuses c when the live supervisor is too old to honour it.
 func oldLeader(s *store.Store, c Command) error {
@@ -96,7 +109,7 @@ func oldLeader(s *store.Store, c Command) error {
 		return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which may run this "+
 			"as a dev lane and open a PR; ask the user before restarting it with this ak, then try again", l.PID)
 	case !l.Verify && hasVerify(c):
-		return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which ignores check settings; "+
+		return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which ignores check and review settings; "+
 			"ask the user before restarting it with this ak, then try again", l.PID)
 	}
 	return nil
@@ -148,7 +161,7 @@ func submitChecks(c *Command, kind string) error {
 		return err
 	}
 	if kind == lane.KindReport && hasVerify(*c) {
-		return errors.New("a report lane delivers nothing, so it runs no checks; drop the check settings")
+		return errors.New("a report lane delivers nothing, so it runs no checks or review; drop those settings")
 	}
 	return nil
 }
@@ -240,6 +253,10 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 	if err != nil {
 		return outcome{}, err
 	}
+	if l.ReviewOf != "" {
+		return outcome{}, reject("lane %s is the kernel's review of lane %s and closes when it is over; "+
+			"to stop it, turn lane %s's review off or cancel that lane", l.ID, l.ReviewOf, l.ReviewOf)
+	}
 	switch kind {
 	case CmdSteer:
 		return sv.steer(ev, l, c.Text)
@@ -290,6 +307,10 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 
 	case CmdPause, CmdCancel:
 		sv.stopChecks(l.ID)
+		drop, err := sv.dropCurrentReview(ev.ID, l, "the lane it reviews: "+kind+" by captain")
+		if err != nil {
+			return outcome{}, err
+		}
 		r, err := sv.exitCurrent(l)
 		if err != nil {
 			return outcome{}, err
@@ -302,6 +323,11 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 			result = "cancelled; worktree kept at " + l.Worktree
 		}
 		return outcome{result, move("", func(tx *sql.Tx) error {
+			if drop != nil {
+				if err := drop(tx); err != nil {
+					return err
+				}
+			}
 			if r != nil {
 				if err := sv.endRun(tx, r, kind+" by captain"); err != nil {
 					return err
@@ -454,7 +480,8 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	}
 	l := &store.Lane{ID: ev.LaneID, Pack: kind, Title: c.Title, Task: c.Task, Repo: root, BaseBranch: base,
 		Branch: "ak/" + ev.LaneID, Worktree: filepath.Join(sv.cfg.Home, "worktrees", ev.LaneID),
-		WorktreeState: "none", Delivery: delivery, CreatedAt: sv.now(), Checks: c.Checks, NoChecks: c.NoChecks}
+		WorktreeState: "none", Delivery: delivery, CreatedAt: sv.now(), Checks: c.Checks, NoChecks: c.NoChecks,
+		Review: c.Review}
 	detail := fmt.Sprintf("%s lane, %s onto %s, delivery %s", kind, root, base, delivery)
 	if hasVerify(c) {
 		detail += "; checks " + laneChecks(l)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -30,9 +31,16 @@ const (
 		"Otherwise continue."
 )
 
+// ReviewNudgeText is typed into an idle reviewer.
+const ReviewNudgeText = "agent-kernel: you are idle without reporting. If you have reviewed the change, call approve " +
+	"or request_changes with your findings. If you are stuck, call blocked. Otherwise continue."
+
 func nudgeText(l *store.Lane) string {
-	if l.Pack == lane.KindReport {
+	switch l.Pack {
+	case lane.KindReport:
 		return ReportNudgeText
+	case lane.KindReview:
+		return ReviewNudgeText
 	}
 	return NudgeText
 }
@@ -204,6 +212,10 @@ func (sv *Supervisor) launchQueued() error {
 		return err
 	}
 	live := len(runs)
+	// A review holds up a lane that is otherwise finished, so it goes first.
+	sort.SliceStable(lanes, func(i, j int) bool {
+		return lanes[i].Pack == lane.KindReview && lanes[j].Pack != lane.KindReview
+	})
 	for i := range lanes {
 		if live >= sv.cfg.MaxLive {
 			break
@@ -255,7 +267,7 @@ func (sv *Supervisor) launch(l *store.Lane) (bool, error) {
 			return false, nil
 		}
 	}
-	if err := devlane.EnsureWorktree(l.Repo, l.Worktree, l.Branch, l.BaseBranch); err != nil {
+	if err := devlane.EnsureWorktree(l.Repo, l.Worktree, l.Branch, l.BaseBranch, l.StartAt); err != nil {
 		return refuse("worktree: " + err.Error())
 	}
 	// Saved now: a launch that dies before its run is recorded leaves the
@@ -458,6 +470,8 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 
 	case "kernel.checked":
 		return sv.checked(ev)
+	case "kernel.reviewed":
+		return sv.reviewed(ev)
 	}
 	return outcome{}, reject("unknown kernel event %q", ev.Type)
 }

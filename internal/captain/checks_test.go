@@ -49,3 +49,40 @@ func TestCheckTools(t *testing.T) {
 	}
 	c.ok("repo_checks", map[string]any{"repo": repo, "auto": true}, "saved setting: none", "time limit: 2m0s")
 }
+
+// Review from chat: per repo, per lane at submit, and off again.
+func TestReviewTools(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second})
+
+	c.ok("repo_checks", map[string]any{"repo": repo}, "review: off, except for lanes that ask for one")
+	if out, isErr := c.call("repo_checks", map[string]any{"repo": repo, "review": "maybe"}); !isErr || !strings.Contains(out, "on or off") {
+		t.Fatalf("bad review: %s", out)
+	}
+	c.ok("repo_checks", map[string]any{"repo": repo, "review": "on"}, "review: on; a fresh worker reviews", "saved.")
+	ok := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "add hello.txt"},
+		"then a review by a fresh worker (on for this repo)"))
+	c.until("needs_attention", nil, ok+"  done")
+	c.ok("show_lane", map[string]any{"lane": ok}, "latest review: lane "+ok+"-r")
+	c.ok("show_lane", map[string]any{"lane": ok + "-r1"}, "the kernel's review of lane "+ok, "review approve:", "checked hello.txt")
+	c.ok("repo_checks", map[string]any{"repo": repo, "review": "off"}, "review: off")
+
+	bad := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "add hello.txt REJECT", "review": "on"},
+		"then a review by a fresh worker (asked for this lane)"))
+	att := c.until("needs_attention", nil, bad+"  failed")
+	for _, w := range []string{"failed verification: review by lane", "show_lane has the findings", "retry_lane"} {
+		if !strings.Contains(att, w) {
+			t.Fatalf("needs_attention missing %q:\n%s", w, att)
+		}
+	}
+	if strings.Contains(att, "\n"+bad+"-r") {
+		t.Fatalf("needs_attention lists a review lane:\n%s", att)
+	}
+	c.ok("show_lane", map[string]any{"lane": bad}, "verifier feedback: A reviewer", "the task says hello")
+	if out, isErr := c.call("cancel_lane", map[string]any{"lane": bad + "-r1"}); !isErr || !strings.Contains(out, "the kernel's review") {
+		t.Fatalf("cancel a review lane: %s", out)
+	}
+	c.ok("set_lane_checks", map[string]any{"lane": bad, "review": "off"}, "no review (turned off for this lane)")
+	c.ok("retry_lane", map[string]any{"lane": bad}, "lane requeued")
+	c.until("needs_attention", nil, bad+"  done")
+}

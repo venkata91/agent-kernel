@@ -59,7 +59,7 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 	}
 	kind := strings.TrimPrefix(ev.Type, "worker.")
 	le := lane.Event(kind)
-	report := kind == worker.Complete && l.Pack == lane.KindReport
+	report := kind == worker.Complete && (l.Pack == lane.KindReport || l.Pack == lane.KindReview)
 	if report {
 		le = lane.Report
 	}
@@ -101,7 +101,10 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 		case worker.Complete:
 			if report {
 				// Nothing to verify or deliver: the findings are the result.
-				l.Report, l.Feedback = d.Note, ""
+				l.Report, l.Feedback, l.Verdict = d.Note, "", d.Verdict
+				if d.Verdict != "" {
+					detail = d.Verdict + ": " + d.Note
+				}
 				break
 			}
 			l.Summary = d.Note

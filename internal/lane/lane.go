@@ -9,9 +9,12 @@ import "fmt"
 const (
 	KindDev    = "dev"    // change the code; complete hands the branch to delivery
 	KindReport = "report" // investigate or answer; complete carries the findings and nothing is delivered
+	// KindReview reviews another lane's change. Only the kernel makes one,
+	// and closes it when it has the verdict.
+	KindReview = "review"
 )
 
-// ParseKind checks a lane kind. Empty means KindDev.
+// ParseKind checks a lane kind a captain can submit. Empty means KindDev.
 func ParseKind(s string) (string, error) {
 	switch s {
 	case "":
@@ -101,6 +104,7 @@ type Rule struct {
 // rejected.
 var Table = []Rule{
 	{None, Submit, Captain, Queued, ""},
+	{None, Submit, Kernel, Queued, ""}, // a review lane
 
 	{Queued, Launch, Kernel, Running, ""},
 	{Queued, LaunchRefused, Kernel, Failed, ""},
@@ -141,6 +145,15 @@ var Table = []Rule{
 	{Done, Discard, Captain, Closed, ""},
 	{Failed, Discard, Captain, Closed, ""},
 	{Cancelled, Discard, Captain, Closed, ""},
+
+	// The kernel closes a review lane once its verdict is in, or once the lane
+	// it reviews stops waiting for it.
+	{Queued, Discard, Kernel, Closed, ""},
+	{Running, Discard, Kernel, Closed, ""},
+	{Parked, Discard, Kernel, Closed, ""},
+	{Done, Discard, Kernel, Closed, ""},
+	{Failed, Discard, Kernel, Closed, ""},
+	{Cancelled, Discard, Kernel, Closed, ""},
 }
 
 type InvalidError struct {

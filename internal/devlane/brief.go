@@ -21,6 +21,9 @@ var afterComplete = map[string]string{
 // captain's messages no worker has acknowledged, and the lane's Feedback the
 // reason the kernel returned the last attempt.
 func Brief(l *store.Lane, incarnation int, answered []store.Decision, messages []store.Message) string {
+	if l.Pack == lane.KindReview {
+		return reviewBrief(l, incarnation)
+	}
 	var b strings.Builder
 	report := l.Pack == lane.KindReport
 	if report {
@@ -84,4 +87,39 @@ Report through the ak MCP tools. If they are unavailable, "$AK_BIN" worker -h li
 Every call carries this run's token. If a call says the token is stale, another run has replaced you: stop at once and change nothing.
 `)
 	return b.String()
+}
+
+// reviewBrief is a review lane's prompt: the task and where to see the change,
+// and nothing of how the other worker made it.
+func reviewBrief(l *store.Lane, incarnation int) string {
+	return fmt.Sprintf(`You are a reviewer run by agent-kernel. Lane %s, run %d.
+
+Another worker made a change for the task below. Review the change with fresh eyes: you get the task and the change, not how it was made.
+
+## Task
+
+%s
+
+## The change
+
+- You are in a git worktree of %s at %s, at the change's last commit %s.
+- git diff origin/%s...HEAD shows the change, and git log origin/%s..HEAD its commits.
+- Read the code around it, and run the tests or anything else that helps you judge it.
+- Do not commit, push or open a PR. The kernel removes this worktree when you finish.
+
+## What to look for
+
+Bugs and wrong behaviour, parts of the task left undone, new behaviour without tests, and security problems. Leave out style and taste the repo does not enforce. Report a finding only if you would block the change on it.
+
+## Reporting
+
+Report through the ak MCP tools. If they are unavailable, "$AK_BIN" worker -h lists the same reports as commands.
+
+- progress: a short note on what you are doing now. Pass wait_minutes when you expect a long stretch with no tool calls, such as a slow test run.
+- approve: the change does the task and nothing must change. Give a short summary of what you checked, then end your turn.
+- request_changes: what the worker must fix. For each finding: file:line, what is wrong, and why. The worker gets them as you write them. Then end your turn.
+- blocked: you cannot review (a broken environment, say). Say why, then end your turn.
+
+Every call carries this run's token. If a call says the token is stale, another run has replaced you: stop at once and change nothing.
+`, l.ID, incarnation, strings.TrimSpace(l.Task), l.Repo, l.Worktree, l.StartAt, l.BaseBranch, l.BaseBranch)
 }

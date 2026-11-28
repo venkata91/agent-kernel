@@ -230,3 +230,65 @@ func TestCompleteSummaries(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A review lane ends with a verdict through approve or request_changes, and
+// has no complete or needs_decision; other lanes take no verdict.
+func TestReviewVerdicts(t *testing.T) {
+	s, _, r := setup(t)
+	if _, err := Declare(s, 1, r.Token, Declaration{Kind: Complete, Verdict: VerdictApprove}); err == nil ||
+		!strings.Contains(err.Error(), "review") {
+		t.Fatalf("verdict on a dev lane: %v", err)
+	}
+	rl := &store.Lane{ID: "l1-r1", Pack: "review", State: "running", ReviewOf: "l1"}
+	if err := store.InsertLane(s.DB, rl); err != nil {
+		t.Fatal(err)
+	}
+	rr := newRun(t, s, rl, 2)
+	for _, bad := range []Declaration{{Kind: Complete, Note: "fine"}, {Kind: Complete, Verdict: "maybe"},
+		{Kind: Complete, Verdict: VerdictChanges, Note: " "}, {Kind: Complete, Verdict: VerdictApprove, NoChange: true, Note: "x"},
+		{Kind: NeedsDecision, Question: "which?"}} {
+		if _, err := Declare(s, 2, rr.Token, bad); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+
+	ct, st := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	ss, err := NewServer(s, rr.Token, "test", func() int64 { return 3 }).Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	list, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tl := range list.Tools {
+		names = append(names, tl.Name)
+	}
+	sort.Strings(names)
+	if got := strings.Join(names, ","); got != "approve,blocked,progress,request_changes" {
+		t.Fatalf("tools %s", got)
+	}
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "request_changes", Arguments: map[string]any{"findings": ""}})
+	if err != nil || !res.IsError {
+		t.Fatalf("empty findings: %v %+v", err, res)
+	}
+	res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "request_changes",
+		Arguments: map[string]any{"findings": "main.go:3 drops the error"}})
+	if err != nil || res.IsError {
+		t.Fatalf("request_changes: %v %+v", err, res)
+	}
+	evs, _ := store.ListEvents(s.DB, "", rl.ID, 10)
+	var d Declaration
+	if len(evs) != 1 || evs[0].Type != "worker.complete" || json.Unmarshal(evs[0].Payload, &d) != nil ||
+		d.Verdict != VerdictChanges || d.Note != "main.go:3 drops the error" {
+		t.Fatalf("events %+v", evs)
+	}
+}

@@ -505,6 +505,28 @@ func TestChecksCLI(t *testing.T) {
 	if out, _, _ := ak(t, env, "", "show", "l1"); !strings.Contains(out, "checks    make test; make lint (set for this repo)") {
 		t.Fatalf("show:\n%s", out)
 	}
+
+	if out, _, code := ak(t, env, "", "checks", "-repo", repo, "-review", "on"); code != 0 || !strings.Contains(out, "review: on") {
+		t.Fatalf("checks -review on: code %d\n%s", code, out)
+	}
+	if _, stderr, code := ak(t, env, "", "checks", "-repo", repo, "-review", "maybe"); code == 0 || !strings.Contains(stderr, "on or off") {
+		t.Fatalf("checks -review maybe: code %d %q", code, stderr)
+	}
+	out, _, code = ak(t, env, "", "submit", "-repo", repo, "-no-review", "x")
+	evs, _ = store.ListEvents(s.DB, "pending", strings.TrimSpace(out), 1)
+	if code != 0 || len(evs) != 1 || !strings.Contains(string(evs[0].Payload), `"review":"off"`) {
+		t.Fatalf("submit -no-review: code %d %+v", code, evs)
+	}
+	if _, stderr, code := ak(t, env, "", "submit", "-repo", repo, "-review", "-no-review", "x"); code == 0 || !strings.Contains(stderr, "not both") {
+		t.Fatalf("submit -review -no-review: code %d %q", code, stderr)
+	}
+	if _, _, code := ak(t, env, "", "lane-checks", "l1", "-review", "repo"); code != 0 {
+		t.Fatalf("lane-checks -review repo: code %d", code)
+	}
+	evs, _ = store.ListEvents(s.DB, "pending", "l1", 5)
+	if len(evs) != 3 || string(evs[0].Payload) != `{"review":"repo"}` {
+		t.Fatalf("events %+v", evs)
+	}
 }
 
 func TestCatchUpAndModeCLI(t *testing.T) {

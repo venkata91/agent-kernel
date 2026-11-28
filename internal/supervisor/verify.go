@@ -48,18 +48,27 @@ func ChecksText(home string, l *store.Lane) string {
 	if !HasWorktree(l) && (strings.HasPrefix(p.Source, "detected") || p.Source == "none detected") {
 		s += "; found in the repo checkout now, and looked for again in the lane's worktree when it verifies"
 	}
+	switch {
+	case p.Review && l.Review == "on":
+		s += "; then a review by a fresh worker (asked for this lane)"
+	case p.Review:
+		s += "; then a review by a fresh worker (on for this repo)"
+	case l.Review == "off":
+		s += "; no review (turned off for this lane)"
+	}
 	return s
 }
 
-// laneChecks is l's own check setting, for the audit trail.
+// laneChecks is l's own check and review settings, for the audit trail.
 func laneChecks(l *store.Lane) string {
+	s := "auto"
 	switch {
 	case l.NoChecks:
-		return "off"
+		s = "off"
 	case len(l.Checks) > 0:
-		return strings.Join(l.Checks, "; ")
+		s = strings.Join(l.Checks, "; ")
 	}
-	return "auto"
+	return s + ", review " + firstOf(l.Review, "repo")
 }
 
 // LastCheckLog is the newest checks log among runs, or "".
@@ -73,8 +82,9 @@ func LastCheckLog(home string, runs []store.Run) string {
 	return ""
 }
 
-// setChecks changes l's own check settings. Checks already running are
-// stopped and started again with the new ones.
+// setChecks changes l's own check and review settings. Checks already
+// running are stopped and started again with the new ones; a review already
+// running is stopped if the review is now off.
 func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outcome, error) {
 	if err := VerifyOptions(&c, true); err != nil {
 		return outcome{}, reject("%v", err)
@@ -85,25 +95,43 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 	case l.State == string(lane.Done) || l.State == string(lane.Closed):
 		return outcome{}, reject("lane %s is %s; its checks are over", l.ID, l.State)
 	}
+	checks := len(c.Checks) > 0 || c.NoChecks || c.Auto
 	switch {
 	case c.Auto:
 		l.Checks, l.NoChecks = nil, false
 	case c.NoChecks:
 		l.Checks, l.NoChecks = nil, true
-	default:
+	case len(c.Checks) > 0:
 		l.Checks, l.NoChecks = c.Checks, false
 	}
-	// Checks that passed under the old setting don't count for the new one.
-	l.CheckedHead = ""
-	restart := l.State == string(lane.Verifying) && l.VerifyStep == StepChecks
+	if checks {
+		// Checks that passed under the old setting don't count for the new one.
+		l.CheckedHead = ""
+	}
+	if c.Review != "" {
+		l.Review = c.Review
+		if c.Review == ReviewRepo {
+			l.Review = ""
+		}
+	}
+	p, err := sv.plan(l)
+	if err != nil {
+		return outcome{}, err
+	}
+	verifying := l.State == string(lane.Verifying)
+	restart := verifying && ((checks && l.VerifyStep == StepChecks) || (!p.Review && l.VerifyStep == StepReview))
+	var drop func(tx *sql.Tx) error
 	if restart {
 		sv.stopChecks(l.ID)
+		if drop, err = sv.dropCurrentReview(ev.ID, l, "the lane's settings changed"); err != nil {
+			return outcome{}, err
+		}
 	}
 	result := "checks: " + ChecksText(sv.cfg.Home, l)
 	if restart {
-		result += "; the running checks were stopped, and verification starts again with these"
+		result += fmt.Sprintf("; the running %s stopped, and verification goes on with these settings", l.VerifyStep)
 	}
-	return outcome{result, func(tx *sql.Tx) error {
+	return outcome{result, then(drop, func(tx *sql.Tx) error {
 		if restart {
 			l.VerifyStep = ""
 			l.VerifyRound++
@@ -118,7 +146,7 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 			return sv.queueDeliver(tx, l)
 		}
 		return nil
-	}}, nil
+	})}, nil
 }
 
 // advance takes a verifying lane whose worker reported complete one step on:
@@ -146,6 +174,9 @@ func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (o
 			}
 			return sv.audit(tx, l, ev.RunID, ev.ID, "checks_started", p.Describe())
 		}}, nil
+	}
+	if p.Review && l.ReviewedHead != head {
+		return sv.startReview(ev, l, head)
 	}
 	d, err := devlane.Deliver(sv.S, sv.now(), l, sv.cfg.Forge, summary)
 	if err != nil {

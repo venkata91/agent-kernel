@@ -6,6 +6,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
@@ -27,6 +28,14 @@ type ReasonIn struct {
 type SummaryIn struct {
 	Summary  string `json:"summary" jsonschema:"what you changed, in a few sentences; for a report task, your findings in full; with no_change, why no change is needed"`
 	NoChange bool   `json:"no_change,omitempty" jsonschema:"set when the task needs no change (already done, or not a real problem) and you committed nothing"`
+}
+
+type ApproveIn struct {
+	Summary string `json:"summary,omitempty" jsonschema:"what you checked, in a few sentences"`
+}
+
+type FindingsIn struct {
+	Findings string `json:"findings" jsonschema:"what the worker must fix: for each finding, file:line, what is wrong, and why"`
 }
 
 type Ack struct {
@@ -54,6 +63,13 @@ func NewServer(s *store.Store, token, version string, clock func() int64) *mcp.S
 		clock = func() int64 { return time.Now().Unix() }
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "ak", Version: version}, nil)
+	// A reviewer gets verdicts in place of complete, and no questions.
+	review := false
+	if r, err := CurrentRun(s.DB, token); err == nil {
+		if l, err := store.GetLane(s.DB, r.LaneID); err == nil {
+			review = l.Pack == lane.KindReview
+		}
+	}
 	declare := func(d Declaration, next string) (*mcp.CallToolResult, Ack, error) {
 		id, err := Declare(s, clock(), token, d)
 		if err != nil {
@@ -66,6 +82,21 @@ func NewServer(s *store.Store, token, version string, clock func() int64) *mcp.S
 		func(_ context.Context, _ *mcp.CallToolRequest, in ProgressIn) (*mcp.CallToolResult, Ack, error) {
 			return declare(Declaration{Kind: Progress, Note: in.Note, WaitMinutes: in.WaitMinutes}, "Carry on.")
 		})
+	if review {
+		mcp.AddTool(srv, &mcp.Tool{Name: "approve", Description: "Approve the change: it does the task and nothing must change."},
+			func(_ context.Context, _ *mcp.CallToolRequest, in ApproveIn) (*mcp.CallToolResult, Ack, error) {
+				return declare(Declaration{Kind: Complete, Verdict: VerdictApprove, Note: in.Summary}, endTurn)
+			})
+		mcp.AddTool(srv, &mcp.Tool{Name: "request_changes", Description: "Send the change back to its worker with the findings it must fix."},
+			func(_ context.Context, _ *mcp.CallToolRequest, in FindingsIn) (*mcp.CallToolResult, Ack, error) {
+				return declare(Declaration{Kind: Complete, Verdict: VerdictChanges, Note: in.Findings}, endTurn)
+			})
+		mcp.AddTool(srv, &mcp.Tool{Name: Blocked, Description: "Report that you cannot review (a broken environment, say)."},
+			func(_ context.Context, _ *mcp.CallToolRequest, in ReasonIn) (*mcp.CallToolResult, Ack, error) {
+				return declare(Declaration{Kind: Blocked, Note: in.Reason}, endTurn)
+			})
+		return srv
+	}
 	mcp.AddTool(srv, &mcp.Tool{Name: NeedsDecision, Description: "Ask the captain a question you cannot answer yourself. Your session stops and resumes with the answer."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in DecisionIn) (*mcp.CallToolResult, Ack, error) {
 			return declare(Declaration{Kind: NeedsDecision, Question: in.Question, Options: in.Options,

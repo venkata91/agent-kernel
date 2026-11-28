@@ -1,0 +1,182 @@
+package supervisor
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+
+	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/lane"
+	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/worker"
+)
+
+// A review runs in a lane of its own: a fresh worker session in a worktree
+// at the commit under review, told the task and nothing of how the change was
+// made. Its verdict comes back to the lane it reviews as kernel.reviewed.
+
+// startReview starts a review of l at head.
+func (sv *Supervisor) startReview(ev *store.Event, l *store.Lane, head string) (outcome, error) {
+	round := l.VerifyRound + 1
+	id := fmt.Sprintf("%s-r%d", l.ID, round)
+	c := &store.Lane{ID: id, Pack: lane.KindReview, Title: clipLine("review: "+l.Title, 72), Task: l.Task,
+		Repo: l.Repo, BaseBranch: l.BaseBranch, Branch: "ak/" + id, Worktree: filepath.Join(sv.cfg.Home, "worktrees", id),
+		WorktreeState: "none", Delivery: devlane.DeliverNone, CreatedAt: sv.now(), ReviewOf: l.ID, StartAt: head}
+	return outcome{"review started in lane " + id, func(tx *sql.Tx) error {
+		l.VerifyStep, l.VerifyRound, l.ReviewLane = StepReview, round, id
+		if err := store.SaveLane(tx, l, sv.now()); err != nil {
+			return err
+		}
+		if err := store.InsertLane(tx, c); err != nil {
+			return err
+		}
+		if err := sv.move(tx, c, lane.Submit, lane.Kernel, ev.ID, 0, fmt.Sprintf("review of lane %s at %s", l.ID, head)); err != nil {
+			return err
+		}
+		return sv.audit(tx, l, ev.RunID, ev.ID, "review_started", fmt.Sprintf("lane %s reviews %s", id, head))
+	}}, nil
+}
+
+type reviewedPayload struct {
+	Review string `json:"review"` // the review lane
+}
+
+// reviewEnded tells the reviewed lane that review lane l has stopped: with a
+// verdict, or failed, parked or cancelled without one. Called on each move.
+func (sv *Supervisor) reviewEnded(q store.Q, l *store.Lane) error {
+	if l.ReviewOf == "" {
+		return nil
+	}
+	switch lane.State(l.State) {
+	case lane.Done, lane.Failed, lane.Parked, lane.Cancelled:
+	default:
+		return nil
+	}
+	p, err := store.GetLane(q, l.ReviewOf)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, _, err = store.InsertEvent(q, sv.now(), store.NewEvent{Source: "kernel", Type: "kernel.reviewed", LaneID: p.ID,
+		RunID: p.CurrentRunID, DedupKey: "reviewed:" + l.ID, Payload: reviewedPayload{Review: l.ID}})
+	return err
+}
+
+// reviewed applies a review lane's end to the lane it reviews, and closes the
+// review lane.
+func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
+	var p reviewedPayload
+	if err := json.Unmarshal(ev.Payload, &p); err != nil {
+		return outcome{}, reject("bad payload: %v", err)
+	}
+	l, err := store.GetLane(sv.S.DB, ev.LaneID)
+	if err != nil {
+		return outcome{}, err
+	}
+	c, err := store.GetLane(sv.S.DB, p.Review)
+	if errors.Is(err, store.ErrNotFound) {
+		return outcome{}, reject("no review lane %q", p.Review)
+	}
+	if err != nil {
+		return outcome{}, err
+	}
+	state, verdict, findings, why := lane.State(c.State), c.Verdict, c.Report, c.OutcomeReason
+	drop, err := sv.dropReview(ev.ID, c, "review over")
+	if err != nil {
+		return outcome{}, err
+	}
+	if l.State != string(lane.Verifying) || l.VerifyStep != StepReview || l.ReviewLane != c.ID || ev.RunID != l.CurrentRunID {
+		return outcome{"stale: lane " + l.ID + " no longer waits on this review; review lane closed", drop}, nil
+	}
+	switch {
+	case state == lane.Done && verdict == worker.VerdictApprove:
+		return outcome{"review approved by lane " + c.ID, then(drop, func(tx *sql.Tx) error {
+			l.ReviewedHead, l.VerifyStep = c.StartAt, ""
+			if err := store.SaveLane(tx, l, sv.now()); err != nil {
+				return err
+			}
+			if err := sv.audit(tx, l, ev.RunID, ev.ID, "review_approved",
+				fmt.Sprintf("lane %s approved %s: %s", c.ID, c.StartAt, clipLine(findings, 300))); err != nil {
+				return err
+			}
+			return sv.queueDeliver(tx, l)
+		})}, nil
+	case state == lane.Done && verdict == worker.VerdictChanges:
+		out, err := sv.verifyReject(ev, l, reviewFeedback(findings),
+			fmt.Sprintf("review by lane %s asked for changes: %s", c.ID, clipLine(findings, 200)))
+		out.apply = then(drop, out.apply)
+		return out, err
+	}
+	reason := fmt.Sprintf("review could not finish: review lane %s ended %s", c.ID, state)
+	if why != "" {
+		reason += ": " + why
+	}
+	return outcome{reason, then(drop, func(tx *sql.Tx) error {
+		l.VerifyStep, l.OutcomeReason = "", reason
+		return sv.move(tx, l, lane.VerifyRejectFinal, lane.Kernel, ev.ID, ev.RunID, reason)
+	})}, nil
+}
+
+func reviewFeedback(findings string) string {
+	return "A reviewer, a fresh worker that saw only the task and your change, asked for changes:\n\n" + findings +
+		"\n\nFix them, commit, and report complete again. The change is reviewed again from scratch."
+}
+
+// dropCurrentReview stops l's review, if it waits on one; see dropReview.
+func (sv *Supervisor) dropCurrentReview(eventID int64, l *store.Lane, why string) (func(tx *sql.Tx) error, error) {
+	if l.VerifyStep != StepReview || l.ReviewLane == "" {
+		return nil, nil
+	}
+	c, err := store.GetLane(sv.S.DB, l.ReviewLane)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return sv.dropReview(eventID, c, why)
+}
+
+// dropReview ends review lane c's session and removes its worktree and
+// branch, returning the change that closes it.
+func (sv *Supervisor) dropReview(eventID int64, c *store.Lane, why string) (func(tx *sql.Tx) error, error) {
+	if c.State == string(lane.Closed) {
+		return nil, nil
+	}
+	r, err := sv.exitCurrent(c)
+	if err != nil {
+		return nil, err
+	}
+	if err := devlane.RemoveWorktree(c.Repo, c.Worktree, c.Branch, true); err != nil {
+		return nil, err
+	}
+	return func(tx *sql.Tx) error {
+		if r != nil {
+			if err := sv.endRun(tx, r, why); err != nil {
+				return err
+			}
+		}
+		c.WorktreeState = "removed"
+		return sv.move(tx, c, lane.Discard, lane.Kernel, eventID, c.CurrentRunID, why)
+	}, nil
+}
+
+// then runs a, if any, then b.
+func then(a, b func(tx *sql.Tx) error) func(tx *sql.Tx) error {
+	if a == nil {
+		return b
+	}
+	return func(tx *sql.Tx) error {
+		if err := a(tx); err != nil {
+			return err
+		}
+		if b == nil {
+			return nil
+		}
+		return b(tx)
+	}
+}

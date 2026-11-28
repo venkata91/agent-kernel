@@ -9,6 +9,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
 // Attention kinds.
@@ -103,8 +104,13 @@ func (it AttentionItem) Note() Note {
 
 // ReportHeading names what a lane's Report holds.
 func ReportHeading(l *store.Lane) string {
-	if l.Pack == lane.KindReport {
+	switch {
+	case l.Pack == lane.KindReport:
 		return "findings"
+	case l.Pack == lane.KindReview && l.Verdict == worker.VerdictChanges:
+		return "review asked for changes"
+	case l.Pack == lane.KindReview:
+		return "review " + l.Verdict
 	}
 	return "no change needed"
 }
@@ -163,7 +169,8 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 		if kind == "" && unread {
 			kind, unread = AttnUnread, false
 		}
-		if kind == "" {
+		// A review lane is the kernel's: the lane it reviews reports its end.
+		if kind == "" || v.ReviewOf != "" {
 			continue
 		}
 		var key string
@@ -216,7 +223,7 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 }
 
 // stalled reports whether a lane cannot move until a dead event it waits on
-// is redriven: its delivery or checks result, the exit of its current run, the launch check of
+// is redriven: its delivery, checks or review result, the exit of its current run, the launch check of
 // a run with no hook yet, or the idle check of a worker that is still idle.
 // The dead item covers it. Any other dead event leaves the lane working.
 func stalled(v *LaneView) bool {
@@ -225,7 +232,8 @@ func stalled(v *LaneView) bool {
 			continue
 		}
 		switch {
-		case (e.Type == "kernel.deliver" || e.Type == "kernel.checked") && lane.State(v.State) == lane.Verifying,
+		case (e.Type == "kernel.deliver" || e.Type == "kernel.checked" || e.Type == "kernel.reviewed") &&
+			lane.State(v.State) == lane.Verifying,
 			e.Type == "kernel.run_exited" && lane.State(v.State) == lane.Running,
 			e.Type == "timer.launch_grace" && lane.State(v.State) == lane.Running && v.Run != nil && v.Run.LastHookAt == 0,
 			e.Type == "timer.idle_check" && lane.State(v.State) == lane.Running && idleCheckFor(&e, v.Run):
