@@ -147,10 +147,15 @@ func (s *Setup) Run(live bool) []Check {
 	}
 	if s.HarnessBin == "" && s.Launcher != "" {
 		if p, err := exec.LookPath(s.Launcher); err == nil {
-			info("launcher", Warn, fmt.Sprintf("%s is on PATH, but workers start claude directly", p),
-				fmt.Sprintf("if workers should log in through it, start the supervisor with AK_CLAUDE=%[1]s: "+
-					"`claude mcp add -s user -e AK_CLAUDE=%[1]s agent-kernel -- ak mcp-captain`, "+
-					"or export AK_CLAUDE in the shell that starts the front end", s.Launcher))
+			fix := fmt.Sprintf("if workers should log in through it, start the supervisor with AK_CLAUDE=%[1]s: "+
+				"`claude mcp add -s user -e AK_CLAUDE=%[1]s agent-kernel -- ak mcp-captain`, "+
+				"or export AK_CLAUDE in the shell that starts the front end", s.Launcher)
+			if s.Launched != "" {
+				// The plugin's registration takes its environment from the front end.
+				fix = fmt.Sprintf("if workers should log in through it, add `export AK_CLAUDE=%s` to the shell profile "+
+					"that starts the front end, then restart the front end (and the supervisor, if one is running)", s.Launcher)
+			}
+			info("launcher", Warn, fmt.Sprintf("%s is on PATH, but workers start claude directly", p), fix)
 		}
 	}
 

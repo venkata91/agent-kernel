@@ -138,7 +138,11 @@ func TestSetupLauncher(t *testing.T) {
 	if c := status(s.Run(false), "launcher"); c.Status != Warn || !strings.Contains(c.Fix, "-e AK_CLAUDE=my-launcher agent-kernel") {
 		t.Fatalf("%+v", c)
 	}
-	s.HarnessBin = "my-launcher"
+	s.Launched = "built by the plugin"
+	if c := status(s.Run(false), "launcher"); !strings.Contains(c.Fix, "`export AK_CLAUDE=my-launcher` to the shell profile") {
+		t.Fatalf("%+v", c)
+	}
+	s.Launched, s.HarnessBin = "", "my-launcher"
 	cs := s.Run(false)
 	if status(cs, "launcher").Name != "" || status(cs, "claude-code").Detail != "2.1.332 via my-launcher" {
 		t.Fatalf("%s", FormatChecks(cs))
