@@ -66,7 +66,8 @@ Worker side (run by the kernel inside a session):
   hook claude EVENT         Claude Code hook entry point
 
 Environment: AK_HOME (default ~/.agent-kernel),
-AK_CLAUDE (claude, or a launcher that execs it, such as maigent-claude), AK_GH, AK_ALLOW_UNVERIFIED=1,
+AK_CLAUDE (claude, or a launcher that execs it, such as maigent-claude; a launcher
+picks and may update the claude it runs), AK_GH, AK_ALLOW_UNVERIFIED=1,
 AK_SESSION_BACKEND (tmux or hc), AK_HC, AK_HC_SESSION, AK_HC_SOCKET,
 AK_HC_ENV (NAME=VALUE,... added to hc calls only, e.g. a lab core's XDG dirs),
 AK_PASS_ENV (extra variables workers get from the supervisor, e.g. "MAIGENT_*"),

@@ -72,7 +72,8 @@ func (a *Adapter) bin() string {
 
 // ResolveBin returns the absolute path of bin, a name on PATH or a path. The
 // supervisor resolves it once so every launch runs that file, whatever PATH
-// the session has.
+// the session has. A launcher still picks, and may update, the claude it
+// execs; DISABLE_AUTOUPDATER and this path cover only claude's own updater.
 func ResolveBin(bin string) (string, error) {
 	p, err := exec.LookPath(bin)
 	if err != nil {
