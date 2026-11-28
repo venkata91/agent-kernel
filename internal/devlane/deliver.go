@@ -70,7 +70,8 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge) (Delivery, e
 		return Delivery{}, err
 	}
 	if ahead == 0 {
-		return Delivery{Reject: fmt.Sprintf("branch %s has no commits beyond origin/%s; commit your change", l.Branch, l.BaseBranch)}, nil
+		return Delivery{Reject: fmt.Sprintf("branch %s has no commits beyond origin/%s; commit your change, "+
+			"or if the task needs none, report complete with no_change and say why", l.Branch, l.BaseBranch)}, nil
 	}
 	head, err := Head(wt)
 	if err != nil {
@@ -128,6 +129,40 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge) (Delivery, e
 		return Delivery{}, fmt.Errorf("PR %s head is %s, worktree HEAD is %s", pr.URL, pr.HeadRefOid, head)
 	}
 	return Delivery{PRURL: pr.URL, Head: head, Where: pr.URL}, nil
+}
+
+// Changes describes what in worktree wt would be lost if it were removed:
+// uncommitted or untracked files, or commits beyond origin/<base> as last
+// fetched. It returns "" when there is nothing. It does not fetch, so it
+// needs no network.
+func Changes(wt, base string) (string, error) {
+	dirty, err := Dirty(wt)
+	if err != nil {
+		return "", err
+	}
+	if dirty != "" {
+		return "uncommitted changes:\n" + dirty, nil
+	}
+	ahead, err := Ahead(wt, base)
+	if err != nil {
+		return "", err
+	}
+	if ahead > 0 {
+		return fmt.Sprintf("%d commit(s) beyond origin/%s", ahead, base), nil
+	}
+	return "", nil
+}
+
+// ConfirmNoChange checks a dev lane whose worker reported complete with
+// no_change: the worktree must hold no change at all. A non-empty reject goes
+// back to the worker, like a delivery reject.
+func ConfirmNoChange(l *store.Lane) (reject string, err error) {
+	found, err := Changes(l.Worktree, l.BaseBranch)
+	if err != nil || found == "" {
+		return "", err
+	}
+	return "you reported that no change is needed, but the worktree has " + found +
+		"\nRemove them and report no_change again, or commit your change and report complete without no_change.", nil
 }
 
 // Ready says where a delivered lane's work waits: its PR, its pushed branch,

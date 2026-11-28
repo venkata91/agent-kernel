@@ -332,7 +332,7 @@ func openStore(t *testing.T) *store.Store {
 	return s
 }
 
-func lane(t *testing.T, s *store.Store, id, wt string) *store.Lane {
+func newLane(t *testing.T, s *store.Store, id, wt string) *store.Lane {
 	l := &store.Lane{ID: id, Pack: "dev", Title: "Add " + id, Task: "do " + id, Repo: "r", BaseBranch: "main",
 		Branch: "ak/" + id, Worktree: wt, WorktreeState: "present", State: "verifying"}
 	if err := store.InsertLane(s.DB, l); err != nil {
@@ -346,7 +346,7 @@ func TestDeliver(t *testing.T) {
 	s := openStore(t)
 	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
 	wt := f.worktree(t, "d")
-	l := lane(t, s, "d", wt)
+	l := newLane(t, s, "d", wt)
 
 	d, err := Deliver(s, 1, l, forge)
 	if err != nil || !strings.Contains(d.Reject, "no commits") {
@@ -420,7 +420,7 @@ func TestDeliverModes(t *testing.T) {
 
 	// push: the branch reaches origin once, and no PR is looked up or opened.
 	wtp := f.worktree(t, "p")
-	lp := lane(t, s, "p", wtp)
+	lp := newLane(t, s, "p", wtp)
 	lp.Delivery = DeliverPush
 	head := commit(t, wtp, "p.txt", "p")
 	for i := 0; i < 2; i++ {
@@ -435,7 +435,7 @@ func TestDeliverModes(t *testing.T) {
 
 	// local: the same checks as the other modes, then nothing leaves the repo.
 	wtl := f.worktree(t, "l")
-	ll := lane(t, s, "l", wtl)
+	ll := newLane(t, s, "l", wtl)
 	ll.Delivery, ll.Repo = DeliverLocal, f.repo
 	if d, err := Deliver(s, 1, ll, forge); err != nil || !strings.Contains(d.Reject, "no commits") {
 		t.Fatalf("local, no commits: %+v %v", d, err)
@@ -486,7 +486,7 @@ func TestGHForgeWithFakeGH(t *testing.T) {
 		t.Fatalf("find before create: %+v %v", pr, err)
 	}
 	s := openStore(t)
-	l := lane(t, s, "g", wt)
+	l := newLane(t, s, "g", wt)
 	head := commit(t, wt, "g.txt", "g")
 	d, err := Deliver(s, 1, l, gh)
 	if err != nil || d.PRURL != "https://example.invalid/pull/1" || d.Head != head {
@@ -503,7 +503,7 @@ func TestGHForgeWithFakeGH(t *testing.T) {
 	for _, mode := range []string{DeliverPush, DeliverLocal} {
 		id := "g" + mode
 		wt := f.worktree(t, id)
-		l := lane(t, s, id, wt)
+		l := newLane(t, s, id, wt)
 		l.Delivery = mode
 		commit(t, wt, id+".txt", id)
 		if d, err := Deliver(s, 3, l, gh); err != nil || d.Reject != "" || d.PRURL != "" {
@@ -549,5 +549,58 @@ func TestBrief(t *testing.T) {
 		if b := Brief(l, 1, nil, nil); !strings.Contains(b, want) {
 			t.Errorf("%q brief lacks %q", mode, want)
 		}
+	}
+}
+
+// A report brief asks for findings and never for a commit, push or PR; a dev
+// brief offers no_change for a task that needs none.
+func TestBriefByKind(t *testing.T) {
+	l := &store.Lane{ID: "l1", Pack: "dev", Task: "Why is the cache slow?", Repo: "/r", Worktree: "/w",
+		Branch: "ak/l1", BaseBranch: "main"}
+	dev := Brief(l, 1, nil, nil)
+	for _, want := range []string{"coding worker", "Commit your finished change", "no_change", "opens the PR"} {
+		if !strings.Contains(dev, want) {
+			t.Errorf("dev brief lacks %q", want)
+		}
+	}
+	l.Pack, l.Delivery = "report", "none"
+	rep := Brief(l, 1, nil, nil)
+	for _, want := range []string{"findings rather than a change", "Why is the cache slow?", "at /w, started from origin/main",
+		"findings in full as the summary", "Do not commit, push or open a PR", "needs_decision", "read_messages"} {
+		if !strings.Contains(rep, want) {
+			t.Errorf("report brief lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"Commit your", "committed on the branch", "opens the PR", "no_change", "branch ak/l1", "\u2014"} {
+		if strings.Contains(rep, bad) {
+			t.Errorf("report brief has %q:\n%s", bad, rep)
+		}
+	}
+}
+
+func TestChangesAndConfirmNoChange(t *testing.T) {
+	f := newFixture(t)
+	wt := f.worktree(t, "n")
+	l := &store.Lane{ID: "n", Worktree: wt, BaseBranch: "main", Branch: "ak/n"}
+	if got, err := Changes(wt, "main"); err != nil || got != "" {
+		t.Fatalf("fresh worktree: %q %v", got, err)
+	}
+	if rej, err := ConfirmNoChange(l); err != nil || rej != "" {
+		t.Fatalf("fresh worktree: %q %v", rej, err)
+	}
+	write(t, filepath.Join(wt, "scratch.txt"), "x")
+	if got, _ := Changes(wt, "main"); !strings.Contains(got, "uncommitted changes") || !strings.Contains(got, "scratch.txt") {
+		t.Fatalf("untracked file: %q", got)
+	}
+	must(t, wt, "add", ".")
+	must(t, wt, "commit", "-qm", "x")
+	if got, _ := Changes(wt, "main"); got != "1 commit(s) beyond origin/main" {
+		t.Fatalf("commit: %q", got)
+	}
+	if rej, err := ConfirmNoChange(l); err != nil || !strings.Contains(rej, "no change is needed, but the worktree has 1 commit") {
+		t.Fatalf("commit: %q %v", rej, err)
+	}
+	if _, err := Changes(filepath.Join(f.tmp, "gone"), "main"); err == nil {
+		t.Fatal("a missing worktree must be an error, not unchanged")
 	}
 }
