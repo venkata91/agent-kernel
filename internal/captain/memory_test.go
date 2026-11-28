@@ -86,6 +86,7 @@ func TestMemoryTools(t *testing.T) {
 
 	// The server's instructions carry the user's notes as it started.
 	if ins := connect(t, svc).cs.InitializeResult().Instructions; !strings.Contains(ins, "Memory: the kernel keeps notes") ||
+		!strings.Contains(ins, "Before your first submit_task on a repo in a conversation, call list_memory with that repo") ||
 		!strings.Contains(ins, "- #1 Use local delivery for agent-kernel.") {
 		t.Fatalf("instructions:\n%s", ins)
 	}

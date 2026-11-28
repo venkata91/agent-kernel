@@ -117,12 +117,12 @@ Workers start every task knowing nothing, so the kernel keeps notes for them. Th
 
 There are two kinds:
 
-- User notes apply to every repo. They hold your preferences and standing rules, like "use local delivery for ~/src/app" or "write prose like ~/write-like-me.md".
-- Repo notes apply to one repo: how to build and test it, gotchas, conventions, decisions you made. A repo is known by its origin URL minus the scheme, credentials, port and `.git`. So `git@github.com:o/r.git` and `https://github.com/o/r` are both `github.com/o/r`, and every clone and worktree of it shares the notes.
+- User notes apply to every repo. They hold your preferences and standing rules, like "write prose like ~/write-like-me.md".
+- Repo notes apply to one repo: how to build and test it, gotchas, conventions, decisions you made, and how you want work on it submitted (say, "use local delivery here"). A repo is known by its origin URL minus the scheme, credentials, port and `.git`. So `git@github.com:o/r.git` and `https://github.com/o/r` are both `github.com/o/r`, and every clone and worktree of it shares the notes.
 
 Every worker's brief has a Memory section with your notes and its repo's, each with an id. A worker that relied on a note and found it true passes the id as `memory_used` when it completes, and that counts as confirming the note. The section is capped at 16 KB, though the budgets below keep it far smaller.
 
-The assistant follows your notes too. `ak mcp-captain` lists them in its MCP instructions when it starts, and the memory skill has the assistant read them before it submits. A note that names a delivery mode for a repo decides how it submits there.
+The assistant follows your notes too. `ak mcp-captain` lists yours in its MCP instructions when it starts. Before the first submit on a repo in a conversation, the instructions and skills have the assistant read that repo's notes with `list_memory`, so a note like "use local delivery for ~/src/app" decides how it submits there.
 
 ### Where notes come from
 
@@ -312,7 +312,7 @@ bin/ak mode present                # back, with the catch-up for the time away
 bin/ak checks -repo ~/src/app      # the checks this repo's lanes run, and whether they're reviewed
 bin/ak checks -repo ~/src/app -set 'make ci' -review on
 bin/ak lane-checks <lane> -off     # no checks for this one lane
-bin/ak memory add "Use local delivery for ~/src/app"   # a note every later brief carries
+bin/ak memory add "Write commit subjects in the imperative"   # a note every later brief carries
 ```
 
 The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` and `events`. Each command is written to the database as an event, and the CLI waits for the supervisor's verdict. With no supervisor running it stays queued. `catchup` and `mode` are the exceptions: they write to the database directly and need no supervisor.
@@ -437,7 +437,8 @@ The kernel adds a workspace trust entry for each lane worktree to `~/.claude.jso
 - No outbox, attention budget, dashboard or remote access.
 - Memory only spots duplicates whose text matches once case, spacing, quotes and trailing punctuation are ignored. Merging notes that say the same thing in other words needs the assistant and your yes.
 - Repo notes follow the origin URL. Point a repo at a new origin and its notes stay under the old key, where `list_memory` still shows them.
-- The MCP instructions list your notes as they were when the server started. A session that began while the plugin was still building `ak` keeps the stub's instructions, so the memory skill has the assistant call `list_memory` before its first submit.
+- The MCP instructions list your notes as they were when the server started. A session that began while the plugin was still building `ak` keeps the stub's instructions, which don't have them, until the assistant calls `list_memory`.
+- Following a note at submit time is up to the assistant. The kernel doesn't read notes, so a model that skips `list_memory` submits with the defaults.
 - Tests have never run under the race detector, which needs cgo.
 - The reviewer isn't sandboxed. It's told only the task and the change, but it runs as you and could find the first worker's session on disk.
 - Check detection looks only at the top of the repo. A monorepo whose tests live in subdirectories needs its commands saved with `repo_checks`.
