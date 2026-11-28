@@ -94,6 +94,25 @@ func TestMemoryAcrossLanes(t *testing.T) {
 	}
 }
 
+// A note sent alongside complete is kept, though complete ends the run first.
+func TestRememberWithComplete(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("Add hello.txt")
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "hello.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "added"})
+	if _, err := worker.Propose(e.sv.S, e.clk.Now(), r.Spec.Token, worker.Learning{Note: "Run ./gen.sh first."}); err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	e.want(id, "done")
+	ms, _ := store.ListMemory(e.sv.S.DB, store.MemoryFilter{LaneID: id})
+	if len(ms) != 1 || ms[0].Status != memory.Unreviewed || ms[0].Text != "Run ./gen.sh first." {
+		t.Fatalf("notes %+v", ms)
+	}
+}
+
 // Notes age out at launch, before the brief is written.
 func TestMemoryCuratedAtLaunch(t *testing.T) {
 	e := newEnv(t, hooked, nil)
