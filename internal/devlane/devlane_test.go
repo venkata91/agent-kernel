@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -662,5 +663,28 @@ func TestGitIgnoresRepoEnv(t *testing.T) {
 	t.Setenv("GIT_WORK_TREE", other)
 	if got, err := Changes(wt, "main"); err != nil || got != "" {
 		t.Fatalf("changes %q %v", got, err)
+	}
+}
+
+// Every variable git names as repository-local is dropped, and gh runs
+// without them too.
+func TestRepoVarsCoverGit(t *testing.T) {
+	out, err := exec.Command("git", "rev-parse", "--local-env-vars").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range strings.Fields(string(out)) {
+		if !slices.Contains(gitRepoVars, v) {
+			t.Errorf("%s is not dropped", v)
+		}
+	}
+	bin := filepath.Join(t.TempDir(), "gh")
+	write(t, bin, "#!/bin/sh\necho \"${GIT_DIR-unset}\"\n")
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_DIR", "/elsewhere/.git")
+	if got, err := (GH{Bin: bin}).run(t.TempDir()); err != nil || got != "unset" {
+		t.Fatalf("gh saw GIT_DIR %q %v", got, err)
 	}
 }
