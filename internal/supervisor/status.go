@@ -57,9 +57,13 @@ func Status(s *store.Store, now, busyStale int64) ([]LaneView, error) {
 }
 
 // Unread picks the lane's captain messages that no worker will read: the
-// doorbell gave up on them, or the lane finished first.
+// doorbell gave up on them, or the lane finished first. A closed lane has
+// none: nothing can be done about them any more.
 func Unread(l *store.Lane, ms []store.Message) []store.Message {
 	var out []store.Message
+	if l.State == string(lane.Closed) {
+		return nil
+	}
 	for _, m := range ms {
 		if m.AckedAt == 0 && (m.GaveUpAt > 0 || l.State == string(lane.Done)) {
 			out = append(out, m)

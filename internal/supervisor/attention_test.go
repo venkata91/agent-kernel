@@ -280,6 +280,33 @@ func TestAttentionUnreadWhenLaneFinishes(t *testing.T) {
 	}
 }
 
+// A message the doorbell gave up on stops being an item once its lane is
+// closed: nothing can be done about it any more.
+func TestAttentionUnreadOnClosedLane(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submitReport("Why?")
+	e.tick()
+	r := e.launches(1)
+	e.hook(r, adapter.HookBusy)
+	e.send(CmdSteer, id, Command{Text: "also check X"})
+	for i := 0; i <= e.sv.cfg.MaxRings; i++ {
+		e.tick()
+		e.clk.Add(e.sv.cfg.RingEvery)
+		e.tick()
+	}
+	e.hook(r, adapter.HookBusy)
+	if items, _, _ := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale); kinds(items) == "" {
+		t.Fatal("no unread item while running")
+	}
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "the findings"})
+	e.tick()
+	e.send(CmdCleanup, id, Command{})
+	e.want(id, "closed")
+	if items, _, _ := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale); len(items) != 0 {
+		t.Fatalf("closed lane: %s", kinds(items))
+	}
+}
+
 // A message the run's prompt carried was seen, only never acknowledged.
 func TestAttentionUnacknowledgedPromptMessage(t *testing.T) {
 	e := newEnv(t, hooked, nil)
