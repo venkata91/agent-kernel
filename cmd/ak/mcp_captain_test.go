@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/venkata91/agent-kernel/internal/captain"
 )
@@ -163,8 +164,15 @@ func TestCaptainMCPBackend(t *testing.T) {
 	if out, _ := r.tool("needs_attention", nil); !strings.Contains(out, "started one in the background") {
 		t.Fatalf("needs_attention:\n%s", out)
 	}
-	log := d.run("cat", d.home+"/supervise.log")
-	if !strings.Contains(log, "(hc session ak-mcp-test)") {
-		t.Fatalf("supervisor not on hc:\n%s", log)
+	// The server returns once the supervisor holds the lock, before it logs
+	// where it runs.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		log := d.run("cat", d.home+"/supervise.log")
+		if strings.Contains(log, "(hc session ak-mcp-test)") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("supervisor not on hc:\n%s", log)
+		}
 	}
 }
