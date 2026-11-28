@@ -223,11 +223,13 @@ func TestLaunchWithTmux(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var args []byte
-	for i := 0; i < 100 && len(args) == 0; i++ {
+	for i := 0; i < 100; i++ { // login is the last file the fake writes
+		if b, _ := os.ReadFile(filepath.Join(runDir, "login")); len(b) > 0 {
+			break
+		}
 		time.Sleep(50 * time.Millisecond)
-		args, _ = os.ReadFile(filepath.Join(runDir, "args"))
 	}
+	args, _ := os.ReadFile(filepath.Join(runDir, "args"))
 	want := strings.Join([]string{"--mcp-config", filepath.Join(runDir, "mcp.json"), "--strict-mcp-config",
 		"--session-id", "sid-1", "--dangerously-skip-permissions", "--settings", filepath.Join(runDir, "settings.json"),
 		spec.Prompt}, "\n") + "\n"

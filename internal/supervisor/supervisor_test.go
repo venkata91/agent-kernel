@@ -558,7 +558,7 @@ func TestIdleNudgesThenPark(t *testing.T) {
 	e.tick()
 	e.clk.Add(61)
 	e.tick()
-	if s := r1.Sent(); len(s) != 1 || s[0] != NudgeText {
+	if s := r1.Sent(); len(s) != 1 || s[0] != NudgeText || !strings.Contains(s[0], "no_change") {
 		t.Fatalf("sent %q", s)
 	}
 	// A new turn voids the pending check; the next idle starts its own.
