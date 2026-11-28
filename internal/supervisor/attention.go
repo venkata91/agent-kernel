@@ -77,6 +77,10 @@ func (it AttentionItem) Note() Note {
 		n.Text = fmt.Sprintf("the worker has not read message %d: %s", m.Seq, m.Text)
 		if lane.State(v.State) == lane.Done {
 			n.Text = fmt.Sprintf("the lane finished before the worker read message %d: %s", m.Seq, m.Text)
+			if m.Via == "prompt" {
+				n.Text = fmt.Sprintf("the lane finished without the worker acknowledging message %d, "+
+					"which its prompt carried: %s", m.Seq, m.Text)
+			}
 		}
 	case AttnSilent:
 		n.Text = v.Activity

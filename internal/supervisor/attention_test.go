@@ -280,6 +280,29 @@ func TestAttentionUnreadWhenLaneFinishes(t *testing.T) {
 	}
 }
 
+// A message the run's prompt carried was seen, only never acknowledged.
+func TestAttentionUnacknowledgedPromptMessage(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submitReport("Why?")
+	if _, err := Send(e.sv.S, e.clk.Now(), CmdSteer, id, Command{Text: "also check X"}); err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	r := e.launches(1)
+	if !strings.Contains(r.Spec.Prompt, "also check X") {
+		t.Fatalf("prompt %q", r.Spec.Prompt)
+	}
+	e.hook(r, adapter.HookBusy)
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "the findings"})
+	e.tick()
+	e.want(id, "done")
+	items, _ := e.fresh(0)
+	if got := kinds(items); got != "report:findings: the findings,unread:the lane finished without the worker "+
+		"acknowledging message 1, which its prompt carried: also check X" {
+		t.Fatalf("items: %s", got)
+	}
+}
+
 // A message a relaunched run also ignores is news again.
 func TestAttentionUnreadAgainAfterRelaunch(t *testing.T) {
 	e := newEnv(t, hooked, nil)

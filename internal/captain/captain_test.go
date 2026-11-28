@@ -424,3 +424,34 @@ func TestEnsureLeavesALiveLeader(t *testing.T) {
 		t.Fatalf("leader %+v", o)
 	}
 }
+
+// A message's state says what happened to it on the lane it was sent to.
+func TestMessageState(t *testing.T) {
+	for _, c := range []struct {
+		state string
+		m     store.Message
+		want  string
+	}{
+		{"running", store.Message{}, "the doorbell has not rung yet"},
+		{"parked", store.Message{}, "waiting for the next run"},
+		{"done", store.Message{Via: "prompt", DeliveredAt: 1}, "in the run's prompt; never acknowledged before the lane finished"},
+		{"done", store.Message{Via: "doorbell", DeliveredAt: 1, Rings: 1}, "NOT read; the lane finished first"},
+		{"done", store.Message{Via: "prompt", DeliveredAt: 1, AckedAt: 2}, "read by the worker"},
+	} {
+		if got := messageState(&store.Lane{State: c.state}, &c.m); got != c.want {
+			t.Errorf("%s %+v: %q, want %q", c.state, c.m, got, c.want)
+		}
+	}
+}
+
+func TestGuidanceUnreadOnDoneLane(t *testing.T) {
+	v := supervisor.LaneView{Lane: store.Lane{State: "done", Pack: "report", Report: "r", WorktreeState: "present"}}
+	v.Unread = []store.Message{{Via: "prompt", DeliveredAt: 1}}
+	if g := (&Service{}).guidance(v); !strings.HasPrefix(g, "the worker's prompt carried your message") {
+		t.Fatalf("prompt: %q", g)
+	}
+	v.Unread[0].Via = "doorbell"
+	if g := (&Service{}).guidance(v); !strings.HasPrefix(g, "the lane finished before the worker read your message") {
+		t.Fatalf("doorbell: %q", g)
+	}
+}

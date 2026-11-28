@@ -303,8 +303,13 @@ func writeQuestion(b *strings.Builder, q store.Decision) {
 func (c *Service) guidance(v supervisor.LaneView) string {
 	g := c.nextStep(v)
 	if len(v.Unread) > 0 && lane.State(v.State) == lane.Done {
-		g = "the lane finished before the worker read your message, so the work does not include it; " +
-			"submit a follow-up task if it still matters. " + g
+		if v.Unread[len(v.Unread)-1].Via == "prompt" {
+			g = "the worker's prompt carried your message but it never acknowledged it; check the work includes it, " +
+				"and submit a follow-up task if not. " + g
+		} else {
+			g = "the lane finished before the worker read your message, so the work does not include it; " +
+				"submit a follow-up task if it still matters. " + g
+		}
 	}
 	return g
 }
@@ -619,10 +624,16 @@ func (c *Service) Show(laneID string) (string, error) {
 // messageState says how far a steer message got.
 func messageState(l *store.Lane, m *store.Message) string {
 	if m.AckedAt == 0 && lane.State(l.State) == lane.Done {
+		if m.Via == "prompt" {
+			return "in the run's prompt; never acknowledged before the lane finished"
+		}
 		return "NOT read; the lane finished first"
 	}
 	switch m.State() {
 	case "pending":
+		if lane.State(l.State) == lane.Running {
+			return "the doorbell has not rung yet"
+		}
 		return "waiting for the next run"
 	case "delivered":
 		if m.Via == "prompt" {
