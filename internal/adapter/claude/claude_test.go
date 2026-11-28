@@ -361,3 +361,32 @@ func TestResolveBin(t *testing.T) {
 		t.Fatalf("launch script:\n%s", script)
 	}
 }
+
+// A brief longer than one argv string may be is handed over in a file.
+func TestPrepareLongBrief(t *testing.T) {
+	_, wt := scratch(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	a := &Adapter{Bin: "/bin/true"}
+	runDir := filepath.Join(t.TempDir(), "run")
+	long := strings.Repeat("a line of a pasted log\n", 8000)
+	for _, prompt := range []string{"Do it.", long} {
+		if err := a.Prepare(adapter.LaunchSpec{LaneID: "l1", Incarnation: 1, Worktree: wt, RunDir: runDir,
+			Prompt: prompt, HarnessSessionID: "s"}); err != nil {
+			t.Fatal(err)
+		}
+		// What launch.sh hands claude must survive an exec.
+		out, err := exec.Command("bash", "-c", `/bin/echo "$(cat "$1")" | head -c 300`, "x",
+			filepath.Join(runDir, "prompt.md")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("exec with the prompt: %v %s", err, out)
+		}
+		brief, _ := os.ReadFile(filepath.Join(runDir, "brief.md"))
+		switch {
+		case prompt == long && (string(brief) != long || !strings.Contains(string(out), filepath.Join(runDir, "brief.md"))):
+			t.Fatalf("long brief: prompt %q, brief.md %d bytes", out, len(brief))
+		case prompt != long && string(out) != prompt+"\n":
+			t.Fatalf("short brief: prompt %q", out)
+		}
+		os.RemoveAll(runDir)
+	}
+}

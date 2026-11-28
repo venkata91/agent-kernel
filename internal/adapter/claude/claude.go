@@ -218,6 +218,8 @@ exec %s --mcp-config %s --strict-mcp-config %s --dangerously-skip-permissions --
 		shq(s.Worktree), shq(a.bin()), run("mcp.json"), sessionFlag, run("settings.json"), run("prompt.md"))
 }
 
+const maxArgPrompt = 100 << 10
+
 // Prepare writes the run's config files and records workspace trust for the
 // worktree. A refusal here fails the launch before any process starts.
 func (a *Adapter) Prepare(s adapter.LaunchSpec) error {
@@ -237,6 +239,15 @@ func (a *Adapter) Prepare(s adapter.LaunchSpec) error {
 		"mcp.json":      mcp,
 		"prompt.md":     []byte(s.Prompt),
 		"launch.sh":     []byte(a.launchScript(s)),
+	}
+	// The prompt is one argv string, and Linux refuses one over 128 KiB
+	// (MAX_ARG_STRLEN): the exec fails and the session ends with no screen.
+	if len(s.Prompt) > maxArgPrompt {
+		brief := filepath.Join(s.RunDir, "brief.md")
+		files["brief.md"] = []byte(s.Prompt)
+		files["prompt.md"] = []byte(fmt.Sprintf("Your brief is too long for the command line, so it is in %s. "+
+			"Read all of that file before doing anything else: it is your task and your instructions, "+
+			"exactly as if it were this message.", brief))
 	}
 	for name, data := range files {
 		if err := os.WriteFile(filepath.Join(s.RunDir, name), data, 0o600); err != nil {
