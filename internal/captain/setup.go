@@ -1,0 +1,183 @@
+package captain
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/supervisor"
+)
+
+// Harness is what setup checks need from the worker harness's adapter.
+type Harness interface {
+	Name() string
+	Version() (string, error)
+	Verified(v string) bool
+	adapter.LoginChecker
+}
+
+// Setup checks that this machine can run lanes: the binaries, the kernel
+// home, the harness and, most of all, whether a worker would be logged in.
+type Setup struct {
+	Home    string
+	Bin     string // this ak binary
+	Harness Harness
+	// Probe sends the harness one test prompt; nil skips the live check.
+	Probe func() adapter.Login
+	// Tools are other binaries lanes need, by what they are for.
+	Tools []Tool
+}
+
+type Tool struct{ Name, Bin, Fix string }
+
+// Check statuses.
+const (
+	Pass = "ok"
+	Warn = "warn"
+	Fail = "FAIL"
+)
+
+type Check struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Detail string `json:"detail"`
+	Fix    string `json:"fix,omitempty"`
+}
+
+const loginFix = "give the front end (or the shell that runs `ak supervise`) a Claude login: run `claude /login`, " +
+	"or export ANTHROPIC_API_KEY, or the ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN your proxy uses. " +
+	"Variables outside the Claude set (a proxy port, say) need AK_PASS_ENV."
+
+// Run returns every check, in a fixed order. live also sends one test prompt.
+func (s *Setup) Run(live bool) []Check {
+	var cs []Check
+	add := func(name, status, detail, fix string) { cs = append(cs, Check{name, status, detail, fix}) }
+
+	onPath, err := exec.LookPath("ak")
+	switch self, _ := filepath.EvalSymlinks(s.Bin); {
+	case err != nil:
+		add("ak", Warn, s.Bin+"; no ak on PATH",
+			"the plugin's MCP server runs `ak`: put this binary on PATH (cp "+s.Bin+" ~/.local/bin/ak), or register the server with its absolute path")
+	case resolve(onPath) != self:
+		add("ak", Warn, fmt.Sprintf("%s, but PATH's ak is %s", s.Bin, onPath), "make PATH's ak the same build, or register the absolute path")
+	default:
+		add("ak", Pass, s.Bin, "")
+	}
+
+	switch fi, err := os.Stat(s.Home); {
+	case os.IsNotExist(err):
+		add("home", Pass, s.Home+" (created on first use)", "")
+	case err != nil:
+		add("home", Fail, err.Error(), "set AK_HOME to a writable directory")
+	case !fi.IsDir():
+		add("home", Fail, s.Home+" is not a directory", "set AK_HOME to a writable directory")
+	default:
+		add("home", Pass, s.Home, "")
+	}
+
+	for _, t := range s.Tools {
+		if p, err := exec.LookPath(t.Bin); err != nil {
+			add(t.Name, Fail, t.Bin+" not found", t.Fix)
+		} else {
+			add(t.Name, Pass, p, "")
+		}
+	}
+
+	harnessOK := false
+	switch v, err := s.Harness.Version(); {
+	case err != nil:
+		add(s.Harness.Name(), Fail, err.Error(), "install it, or point AK_CLAUDE at it")
+	case !s.Harness.Verified(v):
+		harnessOK = true
+		add(s.Harness.Name(), Warn, v+" is outside the verified range; launches are refused",
+			"set AK_ALLOW_UNVERIFIED=1 for the supervisor to run it anyway")
+	default:
+		harnessOK = true
+		add(s.Harness.Name(), Pass, v, "")
+	}
+
+	leader := Leader(s.Home)
+	if leader != nil {
+		add("supervisor", Pass, fmt.Sprintf("running (pid %d)", leader.PID), "")
+	} else {
+		add("supervisor", Pass, "not running; submit_task starts one with this environment", "")
+	}
+
+	if harnessOK {
+		l, src := WorkerLogin(s.Home, s.Harness.CheckLogin)
+		cs = append(cs, loginCheck("worker login", l, src, leader != nil))
+		if live && s.Probe != nil {
+			src := "test prompt from this environment"
+			if leader != nil {
+				src += "; the running supervisor's may differ"
+			}
+			cs = append(cs, loginCheck("worker login (live)", s.Probe(), src, false))
+		}
+	}
+	return cs
+}
+
+func resolve(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
+}
+
+func loginCheck(name string, l adapter.Login, src string, running bool) Check {
+	c := Check{Name: name, Detail: fmt.Sprintf("%s: %s", src, l.Detail)}
+	switch l.State {
+	case adapter.LoginOK:
+		c.Status = Pass
+	case adapter.LoginMissing:
+		c.Status, c.Fix = Fail, loginFix
+		if running {
+			c.Fix += " The running supervisor keeps the environment it started with, so it must be restarted " +
+				"from one that has the login; ask the user before stopping it."
+		}
+	default:
+		c.Status = Warn
+	}
+	return c
+}
+
+// WorkerLogin says whether workers would be logged in, and where that answer
+// comes from: the running supervisor's last check if it made one, else own,
+// a check with this process's environment (which a supervisor started from
+// here would inherit).
+func WorkerLogin(home string, own func() adapter.Login) (adapter.Login, string) {
+	o := Leader(home)
+	if o != nil {
+		if rec, err := supervisor.ReadLogin(home); err == nil && rec.PID == o.PID {
+			return rec.Login, fmt.Sprintf("running supervisor (pid %d), checked %s",
+				o.PID, time.Unix(rec.CheckedAt, 0).Format(time.RFC3339))
+		}
+		return own(), fmt.Sprintf("this environment; the running supervisor (pid %d) recorded no login check, so its workers may differ", o.PID)
+	}
+	return own(), "this environment"
+}
+
+// Healthy reports whether no check failed.
+func Healthy(cs []Check) bool {
+	for _, c := range cs {
+		if c.Status == Fail {
+			return false
+		}
+	}
+	return true
+}
+
+func FormatChecks(cs []Check) string {
+	var b strings.Builder
+	for _, c := range cs {
+		fmt.Fprintf(&b, "%-4s  %-20s %s\n", c.Status, c.Name, c.Detail)
+		if c.Fix != "" {
+			fmt.Fprintf(&b, "      %-20s fix: %s\n", "", c.Fix)
+		}
+	}
+	return b.String()
+}

@@ -74,9 +74,9 @@ func (a *Adapter) CheckLogin() adapter.Login {
 	}
 	if l.State == adapter.LoginMissing {
 		if names := a.LoginEnvNames(); len(names) > 0 {
-			l.Detail += fmt.Sprintf(" (the supervisor has %s)", strings.Join(names, " "))
+			l.Detail += fmt.Sprintf(" (login variables set: %s)", strings.Join(names, " "))
 		} else {
-			l.Detail += " (the supervisor has no ANTHROPIC_* or provider variables and claude has no stored login)"
+			l.Detail += " (no ANTHROPIC_* or provider variables set, and no stored claude login)"
 		}
 	}
 	return l
@@ -118,4 +118,43 @@ func ParseAuthStatus(b []byte) adapter.Login {
 		d += " (" + s.APIProvider + ")"
 	}
 	return adapter.Login{State: adapter.LoginOK, Detail: d}
+}
+
+// ProbeLogin sends one tiny prompt with the environment a worker would get,
+// which also catches a key or token the API rejects. It costs one model call.
+func (a *Adapter) ProbeLogin(timeout time.Duration) adapter.Login {
+	dir, err := os.MkdirTemp("", "ak-login-probe-")
+	if err != nil {
+		return adapter.Login{State: adapter.LoginUnknown, Detail: err.Error()}
+	}
+	defer os.RemoveAll(dir)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, a.bin(), "-p", "--output-format", "json", "--strict-mcp-config",
+		"--mcp-config", `{"mcpServers":{}}`, "--", "Reply with exactly: OK")
+	cmd.Dir, cmd.Env = dir, a.authEnv()
+	out, _ := cmd.Output()
+	if ctx.Err() != nil {
+		return adapter.Login{State: adapter.LoginUnknown, Detail: fmt.Sprintf("no answer within %s", timeout)}
+	}
+	return ParseProbe(out)
+}
+
+// ParseProbe reads the JSON result of `claude -p --output-format json`.
+func ParseProbe(b []byte) adapter.Login {
+	var r struct {
+		IsError *bool  `json:"is_error"`
+		Result  string `json:"result"`
+	}
+	if json.Unmarshal(b, &r) != nil || r.IsError == nil {
+		return adapter.Login{State: adapter.LoginUnknown, Detail: "test prompt: " + clip(strings.TrimSpace(string(b)), 200)}
+	}
+	msg := clip(strings.TrimSpace(firstLine(r.Result)), 200)
+	switch {
+	case !*r.IsError:
+		return adapter.Login{State: adapter.LoginOK, Detail: "a test prompt got an answer"}
+	case loginText(r.Result):
+		return adapter.Login{State: adapter.LoginMissing, Detail: msg}
+	}
+	return adapter.Login{State: adapter.LoginUnknown, Detail: "test prompt failed: " + msg}
 }

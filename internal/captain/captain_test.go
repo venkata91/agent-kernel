@@ -55,6 +55,11 @@ func git(t *testing.T, dir string, args ...string) {
 // worker asks a question when the task says ASK FIRST, does nothing when it
 // says HANG, and otherwise commits a file and reports complete.
 func kernel(t *testing.T) (home, repo string, s *store.Store) {
+	home, repo, s, _ = kernelAd(t)
+	return
+}
+
+func kernelAd(t *testing.T) (home, repo string, s *store.Store, ad *stub.Adapter) {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
@@ -74,7 +79,7 @@ func kernel(t *testing.T) (home, repo string, s *store.Store) {
 	git(t, repo, "remote", "set-head", "origin", "main")
 
 	home = filepath.Join(tmp, "home")
-	ad := &stub.Adapter{Capability: adapter.Caps{HookLiveness: true, CanResume: true}}
+	ad = &stub.Adapter{Capability: adapter.Caps{HookLiveness: true, CanResume: true}}
 	sv, err := supervisor.Open(supervisor.Config{Home: home, AKBin: "/bin/false", Adapter: ad,
 		Forge: &forge{prs: map[string]*devlane.PR{}}, Log: log.New(io.Discard, "", 0), Backend: "stub",
 		ExitTimeout: 3 * time.Second})
@@ -85,6 +90,10 @@ func kernel(t *testing.T) (home, repo string, s *store.Store) {
 		p := r.Spec.Prompt
 		switch {
 		case strings.Contains(p, "HANG"):
+			return
+		case strings.Contains(p, "NO LOGIN"):
+			worker.Hook(sv.S, time.Now().Unix(), r.Spec.Token, adapter.HookFatal, "StopFailure",
+				"worker not logged in: Not logged in · Please run /login")
 			return
 		case strings.Contains(p, "ASK FIRST") && !strings.Contains(p, "## Captain's answers"):
 			worker.Declare(sv.S, time.Now().Unix(), r.Spec.Token, worker.Declaration{Kind: worker.NeedsDecision,
@@ -107,7 +116,7 @@ func kernel(t *testing.T) (home, repo string, s *store.Store) {
 			r.Crash()
 		}
 	})
-	return home, repo, sv.S
+	return home, repo, sv.S, ad
 }
 
 type client struct {
@@ -204,7 +213,7 @@ func TestToolList(t *testing.T) {
 		}
 	}
 	sort.Strings(names)
-	want := "answer_question,cancel_lane,cleanup_lane,discard_lane,list_lanes,needs_attention,pause_lane," +
+	want := "answer_question,cancel_lane,check_setup,cleanup_lane,discard_lane,list_lanes,needs_attention,pause_lane," +
 		"recent_events,redrive_event,resume_lane,retry_lane,show_lane,submit_task"
 	if got := strings.Join(names, ","); got != want {
 		t.Fatalf("tools %s", got)

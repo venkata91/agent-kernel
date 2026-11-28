@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/venkata91/agent-kernel/internal/captain"
 	"github.com/venkata91/agent-kernel/internal/session"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
@@ -127,5 +130,32 @@ func TestCLI(t *testing.T) {
 	if out, _, _ := ak(t, env, "", "events", "-status", "pending"); !strings.Contains(out, "captain.submit") ||
 		!strings.Contains(out, id) {
 		t.Fatalf("events missing the submit for %s:\n%s", id, out)
+	}
+}
+
+func TestDoctor(t *testing.T) {
+	needTmux(t)
+	fakes, _ := filepath.Abs("../../demo")
+	env := []string{"AK_HOME=" + filepath.Join(t.TempDir(), "home"), "AK_CLAUDE=" + fakes + "/fake-claude",
+		"AK_GH=" + fakes + "/fake-gh", "AK_PASS_ENV=FAKE_CLAUDE_LOGIN"}
+	out, errOut, code := ak(t, env, "", "doctor")
+	if code != 0 || !strings.Contains(out, "ok    worker login         this environment: logged in via api_key") {
+		t.Fatalf("exit %d\n%s%s", code, out, errOut)
+	}
+
+	out, errOut, code = ak(t, append(env, "FAKE_CLAUDE_LOGIN=none"), "", "doctor", "-json")
+	var cs []captain.Check
+	if err := json.Unmarshal([]byte(out), &cs); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	var login captain.Check
+	for _, c := range cs {
+		if c.Name == "worker login" {
+			login = c
+		}
+	}
+	if code != 1 || !strings.Contains(errOut, "some checks failed") || login.Status != captain.Fail ||
+		!strings.Contains(login.Detail, "claude reports no login (login variables set: ") || login.Fix == "" {
+		t.Fatalf("exit %d %+v\n%s", code, login, errOut)
 	}
 }

@@ -15,6 +15,7 @@ Workflow:
 - needs_attention is the one call to make whenever the user asks how things are going, and before ending a turn after submitting work. It lists worker questions, blocked or failed lanes, and PRs ready for review.
 - When a worker asks a question, show it to the user and pass their reply to answer_question. Don't answer for the user unless they told you to.
 - After the user says a PR merged, cleanup_lane removes the lane's worktree. discard_lane deletes unmerged work; use it only when the user asks to throw the work away.
+- check_setup says whether this machine can run lanes (binaries, harness, and whether a worker would be logged in). Call it when the user asks to set up agent-kernel, or when a lane fails with "worker not logged in".
 Every result ends with a "next:" line saying what can be done about the lane now.`
 
 type RepoTask struct {
@@ -48,6 +49,10 @@ type EventsArg struct {
 }
 
 type NoArgs struct{}
+
+type SetupArg struct {
+	Live bool `json:"live,omitempty" jsonschema:"also send the worker harness one tiny test prompt (one small model call) to prove the login works"`
+}
 
 func text(s string, err error) (*mcp.CallToolResult, any, error) {
 	if err != nil {
@@ -106,6 +111,11 @@ func NewServer(c *Service, version string) *mcp.Server {
 	laneCmd(supervisor.CmdCleanup, "DESTRUCTIVE: removes the lane's worktree and local branch and closes the lane. Refused unless the work has landed (pushed and merged, or already in the base branch). Use after the user says the PR merged.", destroy)
 	laneCmd(supervisor.CmdDiscard, "DESTRUCTIVE: deletes the lane's worktree and local branch even if the work never landed, and closes the lane. Unpushed work is lost. Only when the user explicitly asks to throw the work away.", destroy)
 
+	mcp.AddTool(srv, &mcp.Tool{Name: "check_setup", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+		Description: "Check that agent-kernel can run lanes here: the ak binary, AK_HOME, git, gh, the session backend, the Claude Code version, the supervisor, and whether a worker would be logged in. Each failure comes with a fix. Use it to set agent-kernel up for the user and when a lane fails with \"worker not logged in\"."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in SetupArg) (*mcp.CallToolResult, any, error) {
+			return text(c.CheckSetup(in.Live))
+		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "redrive_event", Annotations: change,
 		Description: "Requeue a dead event (one the supervisor gave up on after repeated errors) once its cause is fixed."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in EventArg) (*mcp.CallToolResult, any, error) {

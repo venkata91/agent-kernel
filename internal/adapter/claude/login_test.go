@@ -69,7 +69,7 @@ echo '{"loggedIn": false, "authMethod": "none"}'; exit 1
 	os.Unsetenv("ANTHROPIC_AUTH_TOKEN")
 	t.Setenv("CLAUDE_CONFIG_DIR", "/x")
 	l := a.CheckLogin()
-	if l.State != adapter.LoginMissing || !strings.HasPrefix(l.Detail, "claude reports no login (the supervisor has ") ||
+	if l.State != adapter.LoginMissing || !strings.HasPrefix(l.Detail, "claude reports no login (login variables set: ") ||
 		!strings.Contains(l.Detail, "CLAUDE_CONFIG_DIR") {
 		t.Fatalf("%+v", l)
 	}
@@ -80,5 +80,21 @@ echo '{"loggedIn": false, "authMethod": "none"}'; exit 1
 	a.Bin = filepath.Join(t.TempDir(), "missing")
 	if l := a.CheckLogin(); l.State != adapter.LoginUnknown || !strings.Contains(l.Detail, "claude auth status:") {
 		t.Fatalf("%+v", l)
+	}
+}
+
+func TestParseProbe(t *testing.T) {
+	for in, want := range map[string]adapter.Login{
+		`{"is_error":false,"result":"OK"}`: {State: adapter.LoginOK, Detail: "a test prompt got an answer"},
+		`{"is_error":true,"result":"Not logged in · Please run /login"}`: {State: adapter.LoginMissing,
+			Detail: "Not logged in · Please run /login"},
+		`{"is_error":true,"result":"Invalid API key · Fix external API key\nmore"}`: {State: adapter.LoginMissing,
+			Detail: "Invalid API key · Fix external API key"},
+		`{"is_error":true,"result":"Overloaded"}`: {State: adapter.LoginUnknown, Detail: "test prompt failed: Overloaded"},
+		"crash\n": {State: adapter.LoginUnknown, Detail: "test prompt: crash"},
+	} {
+		if got := ParseProbe([]byte(in)); got != want {
+			t.Errorf("%s: got %+v", in, got)
+		}
 	}
 }

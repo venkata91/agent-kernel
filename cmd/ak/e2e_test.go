@@ -234,7 +234,7 @@ func TestLoginFailureTmux(t *testing.T) {
 	needTmux(t)
 	for _, c := range []struct{ mode, reason string }{
 		{"rejected", "worker not logged in: Invalid API key · Fix external API key"},
-		{"none", "worker not logged in: claude reports no login (the supervisor has "},
+		{"none", "worker not logged in: claude reports no login (login variables set: "},
 	} {
 		t.Run(c.mode, func(t *testing.T) {
 			// FAKE_CLAUDE_LOGIN reaches the worker only through AK_PASS_ENV.

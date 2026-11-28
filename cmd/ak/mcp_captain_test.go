@@ -116,8 +116,12 @@ func TestCaptainMCPStdio(t *testing.T) {
 
 	var list struct{ Tools []struct{ Name string } }
 	json.Unmarshal(r.request("tools/list", map[string]any{}), &list)
-	if len(list.Tools) != 13 {
+	if len(list.Tools) != 14 {
 		t.Fatalf("%d tools: %+v", len(list.Tools), list.Tools)
+	}
+	if out, isErr := r.tool("check_setup", nil); isErr || !strings.Contains(out, "ok    worker login") ||
+		!strings.Contains(out, "submit_task is ready") {
+		t.Fatalf("check_setup: %v\n%s", isErr, out)
 	}
 
 	out, isErr := r.tool("submit_task", map[string]any{"repo": ".", "task": "Add a greeting file"})

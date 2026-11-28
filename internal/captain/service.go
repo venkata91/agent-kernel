@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
@@ -56,6 +57,9 @@ type Service struct {
 	Attach func(r *store.Run) (cmd, detach string)
 	Wait   time.Duration
 	Clock  func() int64
+	// Setup runs check_setup and the login check before a submit; nil skips
+	// both.
+	Setup *Setup
 }
 
 func (c *Service) now() int64 {
@@ -118,7 +122,11 @@ func (c *Service) Submit(repo, task, title, base string) (string, error) {
 	if strings.TrimSpace(repo) == "" {
 		return "", errors.New("repo is required: the path of a local git checkout")
 	}
-	note := c.supervisorNote()
+	warn, err := c.loginGate()
+	if err != nil {
+		return "", err
+	}
+	note := c.supervisorNote() + warn
 	id, ev, err := supervisor.Submit(c.S, c.now(), supervisor.Command{Title: title, Task: task, Repo: repo, Base: base})
 	if err != nil {
 		return "", err
@@ -134,6 +142,40 @@ func (c *Service) Submit(repo, task, title, base string) (string, error) {
 				"Call needs_attention to see questions from the worker, or show_lane to follow it.")
 	}
 	return out, nil
+}
+
+// loginGate refuses a submit that would start a supervisor whose workers
+// cannot log in. A running supervisor checks again at each launch, so a
+// missing login there only warns.
+func (c *Service) loginGate() (string, error) {
+	if c.Setup == nil {
+		return "", nil
+	}
+	running := Leader(c.Home) != nil
+	if !running && c.Ensure == nil {
+		return "", nil // whoever starts the supervisor decides its environment
+	}
+	l, src := WorkerLogin(c.Home, c.Setup.Harness.CheckLogin)
+	if l.State != adapter.LoginMissing {
+		return "", nil
+	}
+	if !running {
+		return "", fmt.Errorf("not submitted: worker not logged in (%s: %s). fix: %s Then call check_setup", src, l.Detail, loginFix)
+	}
+	return fmt.Sprintf("\nWARNING: worker not logged in (%s: %s); the lane will fail at launch. Call check_setup for the fix.", src, l.Detail), nil
+}
+
+// CheckSetup reports whether this machine can run lanes.
+func (c *Service) CheckSetup(live bool) (string, error) {
+	if c.Setup == nil {
+		return "", errors.New("setup checks are not available in this server")
+	}
+	cs := c.Setup.Run(live)
+	next := "next: everything needed is in place; submit_task is ready."
+	if !Healthy(cs) {
+		next = "next: fix each FAIL line (ask the user before stopping a running supervisor), then call check_setup again."
+	}
+	return FormatChecks(cs) + next, nil
 }
 
 // Command sends a captain command for a lane (or, for redrive, an event).

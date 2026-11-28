@@ -47,6 +47,8 @@ Captain:
   mcp-captain [-no-autostart] [-session-backend B]
                             captain MCP server on stdio, for Claude Code or
                             Copilot CLI; starts a supervisor if none is running
+  doctor [-live] [-json]    check this machine can run lanes, including whether
+                            a worker would be logged in (-live sends a test prompt)
   version
 
 Worker side (run by the kernel inside a session):
@@ -88,6 +90,8 @@ func main() {
 		err = mcpCaptain(args)
 	case "hook":
 		hook(args) // never fails the harness
+	case "doctor":
+		err = doctor(args)
 	case "version":
 		err = versionCmd()
 	case "help", "-h", "--help":
@@ -555,8 +559,13 @@ func mcpCaptain(args []string) error {
 		return err
 	}
 	st := captain.Starter{Home: h, Bin: self, Args: svArgs}
+	b := *backend
+	if b == "" {
+		b = envOr("AK_SESSION_BACKEND", "tmux")
+	}
 	svc := &captain.Service{S: s, Home: h, LogPath: st.LogPath(), Wait: *wait,
-		Attach: func(r *store.Run) (string, string) { return attach(h, r) }}
+		Attach: func(r *store.Run) (string, string) { return attach(h, r) },
+		Setup:  newSetup(h, b, self)}
 	if !*noStart {
 		svc.Ensure = st.Ensure
 	}
@@ -596,6 +605,51 @@ func hook(args []string) {
 			}
 		}
 	}
+}
+
+// newSetup builds the setup checks for home h and a supervisor on backend.
+func newSetup(h, backend, self string) *captain.Setup {
+	pass, _ := claude.PassPatterns(os.Getenv("AK_PASS_ENV"))
+	ad := &claude.Adapter{Bin: envOr("AK_CLAUDE", "claude"), Pass: pass}
+	sb := captain.Tool{Name: "tmux", Bin: "tmux", Fix: "install tmux"}
+	if backend == "hc" {
+		sb = captain.Tool{Name: "hc", Bin: envOr("AK_HC", "hc"), Fix: "install Herdr Core, or use the tmux backend"}
+	}
+	return &captain.Setup{Home: h, Bin: self, Harness: ad,
+		Probe: func() adapter.Login { return ad.ProbeLogin(90 * time.Second) },
+		Tools: []captain.Tool{{Name: "git", Bin: "git", Fix: "install git"},
+			{Name: "gh", Bin: envOr("AK_GH", "gh"), Fix: "install the GitHub CLI and run gh auth login; the kernel opens PRs with it"},
+			sb}}
+}
+
+func doctor(args []string) error {
+	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+	live := fs.Bool("live", false, "also send Claude Code one tiny test prompt (one small model call)")
+	asJSON := fs.Bool("json", false, "print JSON")
+	backend := fs.String("session-backend", envOr("AK_SESSION_BACKEND", "tmux"), "the backend to check: tmux or hc")
+	fs.Parse(args)
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cs := newSetup(home(), *backend, resolveBin(self)).Run(*live)
+	if *asJSON {
+		b, _ := json.MarshalIndent(cs, "", "  ")
+		fmt.Println(string(b))
+	} else {
+		fmt.Print(captain.FormatChecks(cs))
+	}
+	if !captain.Healthy(cs) {
+		return errors.New("some checks failed")
+	}
+	return nil
+}
+
+func resolveBin(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
 }
 
 func versionCmd() error {
