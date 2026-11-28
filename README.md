@@ -4,6 +4,8 @@ A small kernel for running long-lived agent workers in the background, with appl
 
 You talk to it from the chat you already use (Claude Code or Copilot CLI). The kernel runs the workers and keeps track of them. An application decides what the work is and what happens to the result.
 
+It's inspired by [firstmate](https://github.com/kunchenguid/firstmate).
+
 It's a v0 prototype: one static Go binary, `ak`, with all state in one SQLite database.
 
 ## The kernel
