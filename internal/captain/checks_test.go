@@ -86,3 +86,29 @@ func TestReviewTools(t *testing.T) {
 	c.ok("retry_lane", map[string]any{"lane": bad}, "lane requeued")
 	c.until("needs_attention", nil, bad+"  done")
 }
+
+// Hand-off to no-mistakes from chat: refused without a gate, then done with
+// the branch on the gate and how to follow the pipeline.
+func TestNoMistakesTool(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second})
+	bin := t.TempDir()
+	os.WriteFile(filepath.Join(bin, "no-mistakes"), []byte("#!/bin/sh\nexit 1\n"), 0o755)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	args := map[string]any{"repo": repo, "task": "add hello.txt", "delivery": "no-mistakes", "skip_checks": true}
+	if out, isErr := c.call("submit_task", args); !isErr || !strings.Contains(out, "no-mistakes init") {
+		t.Fatalf("no gate: %s", out)
+	}
+	gate := filepath.Join(t.TempDir(), "gate.git")
+	git(t, repo, "init", "-q", "--bare", gate)
+	git(t, repo, "remote", "add", "no-mistakes", gate)
+	id := laneID(t, c.ok("submit_task", args, "delivery no-mistakes", "pushes the branch to the repo's no-mistakes gate"))
+	att := c.until("needs_attention", nil, id+"  done")
+	for _, w := range []string{"handed to no-mistakes", "no-mistakes axi status"} {
+		if !strings.Contains(att, w) {
+			t.Fatalf("needs_attention missing %q:\n%s", w, att)
+		}
+	}
+	git(t, gate, "rev-parse", "refs/heads/ak/"+id)
+}

@@ -1,0 +1,58 @@
+package supervisor
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/worker"
+)
+
+// A no-mistakes lane is refused until the repo has a gate, then ends done
+// with its branch on the gate and nothing on origin. The gate is a plain bare
+// repo and the command a stub that records any call.
+func TestNoMistakesDelivery(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	bin := t.TempDir()
+	called := filepath.Join(e.tmp, "called")
+	os.WriteFile(filepath.Join(bin, "no-mistakes"), []byte("#!/bin/sh\ntouch "+called+"\nexit 1\n"), 0o755)
+
+	c := Command{Task: "x", Repo: e.repo, Delivery: devlane.DeliverNoMistakes, NoChecks: true}
+	t.Setenv("PATH", "/usr/bin:/bin")
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "not on PATH") {
+		t.Fatalf("no command: %v", err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "no-mistakes init") {
+		t.Fatalf("no gate: %v", err)
+	}
+	gate := filepath.Join(e.tmp, "gate.git")
+	git(t, e.tmp, "init", "-q", "--bare", "-b", "main", gate)
+	git(t, e.repo, "remote", "add", devlane.NoMistakesRemote, gate)
+
+	id, _, err := Submit(e.sv.S, e.clk.Now(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	r := e.launches(1)
+	if !strings.Contains(r.Spec.Prompt, "hands it to no-mistakes") {
+		t.Fatalf("prompt:\n%s", r.Spec.Prompt)
+	}
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "added a"})
+	e.tick()
+	l := e.want(id, "done")
+	head := git(t, l.Worktree, "rev-parse", "HEAD")
+	if got := git(t, gate, "rev-parse", "refs/heads/"+l.Branch); got != head || l.PRURL != "" || e.fg.creates != 0 {
+		t.Fatalf("gate has %s, want %s; lane %+v", got, head, l)
+	}
+	if out := git(t, e.origin, "branch", "--list", l.Branch); out != "" {
+		t.Fatalf("pushed to origin: %q", out)
+	}
+	if exists(called) {
+		t.Fatal("the kernel ran no-mistakes itself")
+	}
+}

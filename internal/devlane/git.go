@@ -187,9 +187,9 @@ func Ahead(wt, base string) (int, error) {
 	return strconv.Atoi(out)
 }
 
-// RemoteSHA returns the commit origin has for branch, or "" if none.
-func RemoteSHA(wt, branch string) (string, error) {
-	out, err := git(wt, "ls-remote", "origin", "refs/heads/"+branch)
+// remoteSHA returns the commit remote has for branch, or "" if none.
+func remoteSHA(wt, remote, branch string) (string, error) {
+	out, err := git(wt, "ls-remote", remote, "refs/heads/"+branch)
 	if err != nil {
 		return "", err
 	}
@@ -199,9 +199,9 @@ func RemoteSHA(wt, branch string) (string, error) {
 	return "", nil
 }
 
-// Push pushes HEAD to origin/<branch>. It never force-pushes.
-func Push(wt, branch string) error {
-	_, err := git(wt, "push", "origin", "HEAD:refs/heads/"+branch)
+// push pushes HEAD to branch on remote. It never force-pushes.
+func push(wt, remote, branch string) error {
+	_, err := git(wt, "push", remote, "HEAD:refs/heads/"+branch)
 	return err
 }
 

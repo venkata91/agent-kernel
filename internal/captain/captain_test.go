@@ -346,7 +346,7 @@ func TestToolsDeliveryModes(t *testing.T) {
 	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second})
 
 	if out, isErr := c.call("submit_task", map[string]any{"repo": repo, "task": "x", "delivery": "merge"}); !isErr ||
-		!strings.Contains(out, `unknown delivery "merge"; use pr, push or local`) {
+		!strings.Contains(out, `unknown delivery "merge"; use pr, push, local or no-mistakes`) {
 		t.Fatalf("unknown delivery: %v %s", isErr, out)
 	}
 

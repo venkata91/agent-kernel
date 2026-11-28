@@ -15,17 +15,34 @@ const (
 	DeliverPush  = "push"  // push the branch, open no PR
 	DeliverLocal = "local" // push nothing; the branch waits in the repo
 	DeliverNone  = "none"  // a report lane: nothing is delivered
+	// DeliverNoMistakes pushes the branch to the repo's no-mistakes gate,
+	// whose own pipeline reviews and tests it, pushes it and opens the PR.
+	DeliverNoMistakes = "no-mistakes"
 )
+
+// NoMistakesRemote is the git remote `no-mistakes init` adds for its gate.
+const NoMistakesRemote = "no-mistakes"
+
+// NoMistakesReady says why repo cannot hand lanes to no-mistakes, or "".
+func NoMistakesReady(repo string) string {
+	if _, err := lookPath("no-mistakes"); err != nil {
+		return "the no-mistakes command is not on PATH"
+	}
+	if _, err := git(repo, "remote", "get-url", NoMistakesRemote); err != nil {
+		return fmt.Sprintf("%s has no %q remote; run no-mistakes init there first", repo, NoMistakesRemote)
+	}
+	return ""
+}
 
 // ParseDelivery checks a delivery mode. Empty means DeliverPR.
 func ParseDelivery(s string) (string, error) {
 	switch s {
 	case "":
 		return DeliverPR, nil
-	case DeliverPR, DeliverPush, DeliverLocal:
+	case DeliverPR, DeliverPush, DeliverLocal, DeliverNoMistakes:
 		return s, nil
 	}
-	return "", fmt.Errorf("unknown delivery %q; use pr, push or local", s)
+	return "", fmt.Errorf("unknown delivery %q; use pr, push, local or no-mistakes", s)
 }
 
 func modeOf(l *store.Lane) string {
@@ -49,8 +66,9 @@ type Delivery struct {
 // for pr and push it pushes the branch, and for pr it finds or creates the
 // PR. Each external step is an effect row: intent first, then an external
 // lookup, then create only if absent, so a crash or retry never duplicates a
-// push or a PR. A local lane has no external step. summary is the worker's
-// complete summary, which goes into the PR body.
+// push or a PR. A local lane has no external step, and a no-mistakes lane's
+// only one is the push to its gate. summary is the worker's complete summary,
+// which goes into the PR body.
 func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge, summary string) (Delivery, error) {
 	wt := l.Worktree
 	head, reject, err := Precheck(l)
@@ -58,33 +76,20 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge, summary stri
 		return Delivery{Reject: reject}, err
 	}
 	mode := modeOf(l)
-	if mode == DeliverLocal {
+	switch mode {
+	case DeliverLocal:
+		return Delivery{Head: head, Where: Ready(l)}, nil
+	case DeliverNoMistakes:
+		if why := NoMistakesReady(l.Repo); why != "" {
+			return Delivery{}, fmt.Errorf("cannot hand off to no-mistakes: %s", why)
+		}
+		if err := pushOnce(s, now, l, "handoff", NoMistakesRemote, head); err != nil {
+			return Delivery{}, err
+		}
 		return Delivery{Head: head, Where: Ready(l)}, nil
 	}
-
-	push, err := store.EnsureEffect(s.DB, now, l.ID, "push", fmt.Sprintf("push:%s:%s", l.ID, head))
-	if err != nil {
+	if err := pushOnce(s, now, l, "push", "origin", head); err != nil {
 		return Delivery{}, err
-	}
-	if push.Status != "done" {
-		remote, err := RemoteSHA(wt, l.Branch)
-		if err != nil {
-			return Delivery{}, err
-		}
-		if remote != head {
-			if err := Push(wt, l.Branch); err != nil {
-				return Delivery{}, err
-			}
-			if remote, err = RemoteSHA(wt, l.Branch); err != nil {
-				return Delivery{}, err
-			}
-		}
-		if remote != head {
-			return Delivery{}, fmt.Errorf("origin has %s at %q after push, want %s", l.Branch, remote, head)
-		}
-		if err := store.FinishEffect(s.DB, now, push.ID, "done", head, ""); err != nil {
-			return Delivery{}, err
-		}
 	}
 	if mode == DeliverPush {
 		return Delivery{Head: head, Where: Ready(l)}, nil
@@ -110,6 +115,31 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge, summary stri
 		return Delivery{}, fmt.Errorf("PR %s head is %s, worktree HEAD is %s", pr.URL, pr.HeadRefOid, head)
 	}
 	return Delivery{PRURL: pr.URL, Head: head, Where: pr.URL}, nil
+}
+
+// pushOnce pushes head to the lane's branch on remote, recorded as an effect
+// so a retry pushes only what is not there yet.
+func pushOnce(s *store.Store, now int64, l *store.Lane, kind, remote, head string) error {
+	eff, err := store.EnsureEffect(s.DB, now, l.ID, kind, fmt.Sprintf("%s:%s:%s", kind, l.ID, head))
+	if err != nil || eff.Status == "done" {
+		return err
+	}
+	got, err := remoteSHA(l.Worktree, remote, l.Branch)
+	if err != nil {
+		return err
+	}
+	if got != head {
+		if err := push(l.Worktree, remote, l.Branch); err != nil {
+			return err
+		}
+		if got, err = remoteSHA(l.Worktree, remote, l.Branch); err != nil {
+			return err
+		}
+	}
+	if got != head {
+		return fmt.Errorf("%s has %s at %q after push, want %s", remote, l.Branch, got, head)
+	}
+	return store.FinishEffect(s.DB, now, eff.ID, "done", head, "")
 }
 
 // Precheck checks that a lane's worktree is ready to verify and deliver:
@@ -185,6 +215,8 @@ func Ready(l *store.Lane) string {
 		return "origin/" + l.Branch
 	case DeliverLocal:
 		return fmt.Sprintf("branch %s in %s", l.Branch, l.Repo)
+	case DeliverNoMistakes:
+		return fmt.Sprintf("branch %s, handed to no-mistakes", l.Branch)
 	}
 	return l.PRURL
 }

@@ -40,9 +40,11 @@ const usage = `usage: ak <command> [flags] [args]
 
 Captain:
   supervise                 run the supervisor (holds the leader lock)
-  submit -repo DIR [-base B] [-deliver pr|push|local] [-check CMD]... [-no-checks] TASK...
+  submit -repo DIR [-base B] [-deliver pr|push|local|no-mistakes] [-check CMD]...
+         [-no-checks] [-review|-no-review] TASK...
                             queue a coding task (TASK "-" reads stdin); -check
-                            sets the commands that must pass before delivery
+                            sets the commands that must pass before delivery,
+                            -review adds a review by a fresh worker
   submit -repo DIR -kind report TASK...
                             queue a question; the worker reports findings
                             and commits nothing
@@ -334,7 +336,7 @@ func submit(args []string) error {
 	base := fs.String("base", "", "base branch (default: origin's default)")
 	title := fs.String("title", "", "PR title (default: first line of the task)")
 	kind := fs.String("kind", "dev", "dev: change the code and deliver it; report: investigate or answer, ending with findings and no commit")
-	deliver := fs.String("deliver", "", "dev lanes: pr (default): push and open a PR; push: push, no PR; local: push nothing, leave the branch to merge")
+	deliver := fs.String("deliver", "", "dev lanes: pr (default): push and open a PR; push: push, no PR; local: push nothing, leave the branch to merge; no-mistakes: push to the repo's no-mistakes gate, whose pipeline reviews, tests, pushes and opens the PR")
 	file := fs.String("f", "", "read the task from a file")
 	var checks multi
 	fs.Var(&checks, "check", "dev lanes: a command that must pass in the worktree before delivery (repeatable); default: the repo's saved checks, else detected ones")

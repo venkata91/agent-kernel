@@ -492,14 +492,62 @@ func TestDeliverModes(t *testing.T) {
 	}
 }
 
+// no-mistakes: the branch goes to the gate remote once, never to origin, and
+// only while the command and the remote are both there. The gate here is a
+// plain bare repo, so nothing runs a pipeline.
+func TestDeliverNoMistakes(t *testing.T) {
+	f := newFixture(t)
+	s := openStore(t)
+	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
+	t.Cleanup(func() { lookPath = exec.LookPath })
+	lookPath = func(string) (string, error) { return "", errors.New("not found") }
+	wt := f.worktree(t, "n")
+	l := newLane(t, s, "n", wt)
+	l.Delivery, l.Repo = DeliverNoMistakes, f.repo
+	head := commit(t, wt, "n.txt", "n")
+
+	if why := NoMistakesReady(f.repo); why != "the no-mistakes command is not on PATH" {
+		t.Fatalf("no command: %q", why)
+	}
+	lookPath = func(f string) (string, error) { return "/bin/" + f, nil }
+	if why := NoMistakesReady(f.repo); !strings.Contains(why, "no-mistakes init") {
+		t.Fatalf("no remote: %q", why)
+	}
+	if _, err := Deliver(s, 1, l, forge, ""); err == nil || !strings.Contains(err.Error(), "cannot hand off to no-mistakes") {
+		t.Fatalf("deliver with no gate: %v", err)
+	}
+	gate := filepath.Join(f.tmp, "gate.git")
+	must(t, f.tmp, "init", "--bare", "-b", "main", gate)
+	must(t, f.repo, "remote", "add", NoMistakesRemote, gate)
+	if why := NoMistakesReady(f.repo); why != "" {
+		t.Fatalf("ready: %q", why)
+	}
+	for i := 0; i < 2; i++ {
+		d, err := Deliver(s, int64(i), l, forge, "")
+		if err != nil || d.Reject != "" || d.PRURL != "" || d.Head != head || d.Where != "branch ak/n, handed to no-mistakes" {
+			t.Fatalf("deliver %d: %+v %v", i, d, err)
+		}
+	}
+	if must(t, gate, "rev-parse", "refs/heads/ak/n") != head || forge.creates != 0 {
+		t.Fatalf("gate: creates=%d", forge.creates)
+	}
+	if out := must(t, f.origin, "branch", "--list", "ak/n"); out != "" {
+		t.Fatalf("pushed to origin: %q", out)
+	}
+	effs, _ := store.LaneEffects(s.DB, "n")
+	if len(effs) != 1 || effs[0].Kind != "handoff" || effs[0].Status != "done" {
+		t.Fatalf("effects %+v", effs)
+	}
+}
+
 func TestParseDelivery(t *testing.T) {
-	for in, want := range map[string]string{"": "pr", "pr": "pr", "push": "push", "local": "local"} {
+	for in, want := range map[string]string{"": "pr", "pr": "pr", "push": "push", "local": "local", "no-mistakes": "no-mistakes"} {
 		if got, err := ParseDelivery(in); err != nil || got != want {
 			t.Errorf("ParseDelivery(%q) = %q, %v", in, got, err)
 		}
 	}
 	for _, in := range []string{"merge", DeliverNone} {
-		if _, err := ParseDelivery(in); err == nil || !strings.Contains(err.Error(), "use pr, push or local") {
+		if _, err := ParseDelivery(in); err == nil || !strings.Contains(err.Error(), "use pr, push, local or no-mistakes") {
 			t.Errorf("ParseDelivery(%q): %v", in, err)
 		}
 	}

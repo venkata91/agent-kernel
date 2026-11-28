@@ -43,7 +43,8 @@ type Command struct {
 	Base  string `json:"base,omitempty"`
 	// Kind is dev or report; empty means dev.
 	Kind string `json:"kind,omitempty"`
-	// Delivery is pr, push or local; empty means pr. A report lane takes none.
+	// Delivery is pr, push, local or no-mistakes; empty means pr. A report
+	// lane takes none.
 	Delivery string `json:"delivery,omitempty"`
 	Answer   string `json:"answer,omitempty"`
 	Text     string `json:"text,omitempty"` // a steer message
@@ -141,6 +142,11 @@ func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 		return "", 0, err
 	}
 	c.Repo = repo
+	if c.Delivery == devlane.DeliverNoMistakes {
+		if why := devlane.NoMistakesReady(repo); why != "" {
+			return "", 0, fmt.Errorf("not submitted: delivery no-mistakes: %s", why)
+		}
+	}
 	if c.Title == "" {
 		c.Title = defaultTitle(c.Task)
 	}
@@ -470,6 +476,11 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	root, err := devlane.RepoRoot(c.Repo)
 	if err != nil {
 		return outcome{}, reject("%v", err)
+	}
+	if delivery == devlane.DeliverNoMistakes {
+		if why := devlane.NoMistakesReady(root); why != "" {
+			return outcome{}, reject("delivery no-mistakes: %s", why)
+		}
 	}
 	base := c.Base
 	if base == "" {

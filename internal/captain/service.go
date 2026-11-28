@@ -190,6 +190,8 @@ var onFinish = map[string]string{
 	devlane.DeliverPR:    "when it finishes the kernel runs the checks, then pushes the branch and opens a PR.",
 	devlane.DeliverPush:  "when it finishes the kernel runs the checks, then pushes the branch without opening a PR.",
 	devlane.DeliverLocal: "when it finishes the kernel runs the checks and leaves the branch in the repo; nothing is pushed.",
+	devlane.DeliverNoMistakes: "when it finishes the kernel runs the checks, then pushes the branch to the repo's no-mistakes gate, " +
+		"whose pipeline reviews and tests it, pushes it and opens the PR.",
 }
 
 // preflight runs the setup checks that matter to a submit. When the submit
@@ -448,6 +450,8 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 			return "the worker finished; the kernel is checking its work and, if it has commits, pushing the branch."
 		case devlane.DeliverLocal:
 			return "the worker finished; the kernel is checking the branch."
+		case devlane.DeliverNoMistakes:
+			return "the worker finished; the kernel is checking its work and, if it has commits, handing the branch to no-mistakes."
 		}
 		return "the worker finished; the kernel is checking its work and, if it has commits, pushing the branch and opening the PR."
 	case lane.Done:
@@ -469,6 +473,11 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 			return fmt.Sprintf("%s is ready; nothing was pushed. The kernel never merges: to land it, %s. "+
 				"After it lands, cleanup_lane removes the worktree; discard_lane throws the work away.",
 				devlane.Ready(&v.Lane), devlane.LandLocal(&v.Lane))
+		case devlane.DeliverNoMistakes:
+			return fmt.Sprintf("handed to no-mistakes, whose pipeline now reviews and tests %s, pushes it and opens the PR, "+
+				"stopping wherever it asks for approval. The kernel does not follow it: in the worktree %s, "+
+				"no-mistakes axi status shows the run. cleanup_lane removes the worktree once the work is on origin; "+
+				"if the pipeline changed the branch, no-mistakes sync there first.", v.Branch, v.Worktree)
 		}
 		return "ready for review in the PR. The kernel never merges and does not check whether the PR merged; the branch is safe on origin, " +
 			"so cleanup_lane can remove the worktree once the user is done with it."
