@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -79,6 +80,9 @@ Captain:
                             (saved in AK_HOME; default: detected checks, no review)
   lane-checks LANE [-set CMD]... [-auto] [-off] [-review on|off|repo]
                             change one lane's checks or review
+  memory list|add|confirm|forget|revise [flags] [args]
+                            notes kept between tasks, which every worker's
+                            brief carries; ak memory -h says more
   events [-status S] [-lane L] [-n N]
   mcp-captain [-no-autostart] [-session-backend B]
                             captain MCP server on stdio, for Claude Code or
@@ -112,7 +116,7 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	flush := func() {}
 	switch cmd {
-	case "status", "show", "attention", "events", "catchup", "mode":
+	case "status", "show", "attention", "events", "catchup", "mode", "memory":
 		flush = cleanStdout()
 	}
 	var err error
@@ -140,6 +144,8 @@ func main() {
 		err = repoChecks(args)
 	case "lane-checks":
 		err = laneChecks(args)
+	case "memory":
+		err = memoryCmd(args)
 	case "worker":
 		err = workerCmd(args)
 	case "mcp":
@@ -860,6 +866,115 @@ func events(args []string) error {
 			clip(firstOf(e.Result, e.LastError), 70))
 	}
 	return w.Flush()
+}
+
+const memoryUsage = `usage: ak memory COMMAND [flags] [args]
+
+Notes agent-kernel keeps between tasks, outside any repo. Every worker's brief
+carries the user's notes and its repo's notes; workers save repo notes as
+unreviewed until the user confirms them.
+  list [-repo DIR|KEY] [-archived]
+                            the user's notes and a line per repo, or one repo's
+                            notes in full, unreviewed ones included
+  add [-repo DIR|KEY] [-tier T] [-until TEXT] TEXT...
+                            save a note about the user (every repo) or, with
+                            -repo, about one repo
+  confirm [-tier T] ID...   keep a worker's note, or confirm a note still holds
+  forget [-reason TEXT] ID...
+                            archive notes; nothing is deleted
+  revise [-tier T] [-until TEXT] ID[,ID...] TEXT...
+                            replace notes with one: correct one, or merge several
+
+Tiers: pinned never ages (the default for user notes); aging is archived after
+90 days unconfirmed (the default for repo notes); perishable holds until a known
+point, given with -until, and is archived after 7 days unconfirmed.
+`
+
+// memoryFlags are the flags each memory command takes.
+var memoryFlags = map[string][]string{
+	"list": {"repo", "archived"}, "add": {"repo", "tier", "until"}, "confirm": {"tier"}, "forget": {"reason"},
+	"revise": {"tier", "until"},
+}
+
+func memoryCmd(args []string) error {
+	if len(args) < 1 {
+		return errors.New(strings.TrimSuffix(memoryUsage, "\n"))
+	}
+	sub, args := args[0], args[1:]
+	switch sub {
+	case "-h", "-help", "--help", "help":
+		fmt.Print(memoryUsage)
+		return nil
+	}
+	allowed, ok := memoryFlags[sub]
+	if !ok {
+		return fmt.Errorf("unknown memory command %q\n\n%s", sub, strings.TrimSuffix(memoryUsage, "\n"))
+	}
+	fs := flag.NewFlagSet("memory "+sub, flag.ExitOnError)
+	repo := fs.String("repo", "", "a local checkout's path, or a repo key ak memory list shows")
+	tier := fs.String("tier", "", "pinned, aging or perishable")
+	until := fs.String("until", "", "for a perishable note: when it stops holding, such as \"PR 42 merges\"")
+	reason := fs.String("reason", "", "why, kept with the archived notes")
+	archived := fs.Bool("archived", false, "also list archived notes, newest first")
+	fs.Parse(args)
+	var err error
+	fs.Visit(func(f *flag.Flag) {
+		if !slices.Contains(allowed, f.Name) {
+			err = fmt.Errorf("-%s does not apply to ak memory %s", f.Name, sub)
+		}
+	})
+	if err != nil {
+		return err
+	}
+	rest := fs.Args()
+	text := strings.Join(rest, " ")
+	var ids []int64
+	switch sub {
+	case "list":
+		if len(rest) > 0 {
+			return errors.New("usage: ak memory list [-repo DIR|KEY] [-archived]")
+		}
+	case "add":
+		if text == "" {
+			return errors.New("usage: ak memory add [-repo DIR|KEY] [-tier T] [-until TEXT] TEXT...")
+		}
+	case "revise":
+		if len(rest) < 2 {
+			return errors.New("usage: ak memory revise [-tier T] [-until TEXT] ID[,ID...] TEXT...")
+		}
+		if ids, err = parseIDs(rest[0]); err != nil {
+			return err
+		}
+		text = strings.Join(rest[1:], " ")
+	default:
+		if ids, err = parseIDs(text); err != nil {
+			return err
+		}
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	svc := &captain.Service{S: s, Home: home(), CLI: true}
+	var out string
+	switch sub {
+	case "list":
+		out, err = svc.ListMemory(*repo, *archived)
+	case "add":
+		out, err = svc.AddMemory(*repo, text, *tier, *until)
+	case "confirm":
+		out, err = svc.ConfirmMemory(ids, *tier)
+	case "forget":
+		out, err = svc.ForgetMemory(ids, *reason)
+	case "revise":
+		out, err = svc.ReviseMemory(ids, text, *tier, *until)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Print(strings.TrimSuffix(out, "\n") + "\n")
+	return nil
 }
 
 type multi []string

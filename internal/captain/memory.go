@@ -281,8 +281,11 @@ func (c *Service) ForgetMemory(ids []int64, reason string) (string, error) {
 	}
 	var b strings.Builder
 	writeArchived(&b, gone)
-	fmt.Fprintf(&b, "Later workers no longer see them. %s with archived shows them; adding the same text again brings "+
-		"one back.\n", c.tool("list_memory"))
+	shows := "list_memory with archived"
+	if c.CLI {
+		shows = "ak memory list -archived"
+	}
+	fmt.Fprintf(&b, "Later workers no longer see them. %s shows them; adding the same text again brings one back.\n", shows)
 	return b.String(), nil
 }
 

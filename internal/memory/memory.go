@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -116,10 +117,17 @@ func Normalize(s string) string {
 var secret = regexp.MustCompile(`(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|` +
 	`AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)`)
 
-// CheckText trims a note and refuses an empty, oversized or secret-bearing
-// one. Notes go into every later brief, so a secret in one would spread.
+// CheckText trims a note, drops control characters other than newline and
+// tab (notes reach terminals), and refuses an empty, oversized or
+// secret-bearing one. Notes go into every later brief, so a secret in one
+// would spread.
 func CheckText(s string) (string, error) {
-	s = strings.TrimSpace(s)
+	s = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, s))
 	switch {
 	case s == "":
 		return "", refuse("the note is empty")

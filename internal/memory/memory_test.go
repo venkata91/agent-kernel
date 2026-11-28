@@ -55,6 +55,9 @@ func TestNormalizeAndCheckText(t *testing.T) {
 	if got, err := CheckText("  keep it  \n"); err != nil || got != "keep it" {
 		t.Fatalf("%q %v", got, err)
 	}
+	if got, _ := CheckText("\x1b[31mred\x1b[0m\r\nnext\tline\x07"); got != "[31mred[0m\nnext\tline" {
+		t.Fatalf("controls kept: %q", got)
+	}
 	_, err := CheckText(" ")
 	refused(t, err, "empty")
 	_, err = CheckText(strings.Repeat("x", MaxText+1))

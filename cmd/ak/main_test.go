@@ -179,6 +179,9 @@ func TestCLI(t *testing.T) {
 		!strings.Contains(out, "-no-change") || !strings.Contains(out, "remember -note TEXT") || !strings.Contains(out, "-used") {
 		t.Fatalf("worker -h: code %d\n%s", code, out)
 	}
+	if out, _, _ := ak(t, env, "", "help"); !strings.Contains(out, "memory list|add|confirm|forget|revise") {
+		t.Fatalf("usage lacks memory:\n%s", out)
+	}
 	if _, _, code := ak(t, env, "", "frobnicate"); code != 2 {
 		t.Fatalf("unknown command exited %d", code)
 	}
@@ -653,4 +656,58 @@ func TestWorkerMemoryCLI(t *testing.T) {
 	if strings.Join(got, "|") != want {
 		t.Fatalf("events:\n%s\nwant\n%s", strings.Join(got, "\n"), want)
 	}
+}
+
+// The user's memory commands, which name ak commands in their hints.
+func TestMemoryCLI(t *testing.T) {
+	home := t.TempDir()
+	repo := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://github.com/o/r.git"}} {
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		for _, kv := range os.Environ() {
+			if !strings.HasPrefix(kv, "GIT_") {
+				cmd.Env = append(cmd.Env, kv)
+			}
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	env := []string{"AK_HOME=" + home}
+	run := func(want string, args ...string) string {
+		t.Helper()
+		out, stderr, code := ak(t, env, "", append([]string{"memory"}, args...)...)
+		if code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("ak memory %v: code %d, want %q\n%s%s", args, code, want, out, stderr)
+		}
+		return out
+	}
+	fails := func(want string, args ...string) {
+		t.Helper()
+		if out, stderr, code := ak(t, env, "", append([]string{"memory"}, args...)...); code == 0 || !strings.Contains(stderr, want) {
+			t.Fatalf("ak memory %v: code %d, want %q\n%s%s", args, code, want, out, stderr)
+		}
+	}
+
+	run("confirm [-tier T] ID...", "-h")
+	fails("usage: ak memory COMMAND")
+	fails(`unknown memory command "frob"`, "frob")
+	run("no notes yet. ak memory add saves one", "list")
+	run("saved #1 in user memory (pinned)", "add", "Use", "local", "delivery.")
+	run("saved #2 in memory for github.com/o/r (perishable, holds until: PR 9 lands)",
+		"add", "-repo", repo, "-until", "PR 9 lands", "CI is red.")
+	run("- github.com/o/r: 1 note", "list")
+	out := run("- #2 (perishable, holds until: PR 9 lands) CI is red.", "list", "-repo", "github.com/o/r")
+	if !strings.Contains(out, "next: ak memory revise corrects or merges notes, ak memory forget drops one") {
+		t.Fatalf("hints name tools:\n%s", out)
+	}
+	fails("-reason does not apply to ak memory confirm", "confirm", "-reason", "x", "2")
+	fails(`"x" is not a note id`, "forget", "x")
+	fails("there is no note #9", "confirm", "9")
+	fails("usage: ak memory revise", "revise", "1")
+	run("confirmed #2 in memory for github.com/o/r (aging, last confirmed today)", "confirm", "-tier", "aging", "2")
+	run("archived #1 (replaced by #3)", "revise", "#1", "Use", "local", "delivery", "for", "agent-kernel.")
+	run("ak memory list -archived shows them", "forget", "-reason", "CI is green", "2")
+	run("- #2 (archived today: forgotten by the user: CI is green; aging) CI is red.", "list", "-archived")
+	run("user memory, for every repo (36 of 3000 bytes):\n- #3 (pinned) Use local delivery for agent-kernel.", "list")
 }
