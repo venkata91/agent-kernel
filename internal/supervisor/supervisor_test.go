@@ -1496,3 +1496,25 @@ func TestSubmitRefusedByOldSupervisor(t *testing.T) {
 	exec(`UPDATE leader SET pid = 999999999`) // the old supervisor is gone
 	e.submitReport("x")
 }
+
+// A launch that fails after making the worktree still records it, so a later
+// cleanup removes it instead of reporting it removed and leaving it.
+func TestFailedLaunchKeepsWorktreeState(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	if _, err := e.sv.S.DB.Exec(`CREATE TRIGGER no_run BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT, 'no run'); END`); err != nil {
+		t.Fatal(err)
+	}
+	id := e.submit("x")
+	if err := e.sv.Tick(); err == nil || !strings.Contains(err.Error(), "no run") {
+		t.Fatal(err)
+	}
+	l := e.want(id, "queued")
+	if _, err := os.Stat(l.Worktree); err != nil || l.WorktreeState != "present" {
+		t.Fatalf("worktree %v, state %q", err, l.WorktreeState)
+	}
+	e.send(CmdCancel, id, Command{})
+	e.send(CmdCleanup, id, Command{})
+	if _, err := os.Stat(l.Worktree); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("worktree left after cleanup: %v", err)
+	}
+}

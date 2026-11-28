@@ -251,7 +251,12 @@ func (sv *Supervisor) launch(l *store.Lane) (bool, error) {
 	if err := devlane.EnsureWorktree(l.Repo, l.Worktree, l.Branch, l.BaseBranch); err != nil {
 		return refuse("worktree: " + err.Error())
 	}
+	// Saved now: a launch that dies before its run is recorded leaves the
+	// worktree, and cleanup must know it is there.
 	l.WorktreeState = "present"
+	if err := store.SaveLane(sv.S.DB, l, sv.now()); err != nil {
+		return false, err
+	}
 
 	inc, err := store.MaxIncarnation(sv.S.DB, l.ID)
 	if err != nil {
