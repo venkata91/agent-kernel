@@ -150,11 +150,13 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 			kind, unread = AttnUnread, false
 		}
 		if kind == "" {
-			// The dead event's own item covers the lane; it is not busy.
-			if len(v.Dead) > 0 {
-				continue
-			}
-			if s := lane.State(v.State); s == lane.Queued || s == lane.Running || s == lane.Verifying {
+			// A lane that cannot move until its dead event is redriven is
+			// covered by the dead item and is not busy. A live worker is busy
+			// whatever an old event did.
+			s := lane.State(v.State)
+			stalled := len(v.Dead) > 0 &&
+				(s == lane.Verifying || s == lane.Running && (v.Run == nil || v.Run.Phase == store.PhaseExited))
+			if !stalled && (s == lane.Queued || s == lane.Running || s == lane.Verifying) {
 				busy++
 			}
 			continue
@@ -183,10 +185,23 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 	if err != nil {
 		return nil, 0, err
 	}
+	// Each lane's own dead events too, so a lane stalled on one is listed
+	// however many newer ones there are.
+	seen := map[int64]bool{}
+	for _, e := range dead {
+		seen[e.ID] = true
+	}
 	byID := map[string]*LaneView{}
 	for i := range views {
 		byID[views[i].ID] = &views[i]
+		for _, e := range views[i].Dead {
+			if !seen[e.ID] {
+				seen[e.ID] = true
+				dead = append(dead, e)
+			}
+		}
 	}
+	sort.SliceStable(dead, func(i, j int) bool { return dead[i].ID > dead[j].ID })
 	for i := range dead {
 		e := &dead[i]
 		items = append(items, AttentionItem{Key: fmt.Sprintf("dead:%d:%d", e.ID, e.DoneAt), Kind: AttnDead, Event: e,

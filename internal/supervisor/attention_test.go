@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
@@ -311,5 +313,45 @@ func TestAttentionUnreadAgainAfterRelaunch(t *testing.T) {
 	ignore()
 	if items, _ := e.fresh(cur); len(items) != 1 || items[0].Kind != AttnUnread {
 		t.Fatalf("second give-up: %s", kinds(items))
+	}
+}
+
+// killEvent stores an event for the lane that has gone dead.
+func (e *env) killEvent(laneID string, runID int64, key string) int64 {
+	e.t.Helper()
+	id, _, err := store.InsertEvent(e.sv.S.DB, e.clk.Now(), store.NewEvent{Source: "kernel", Type: "kernel.ring",
+		LaneID: laneID, RunID: runID, DedupKey: key})
+	if err == nil {
+		_, err = e.sv.S.DB.Exec(`UPDATE events SET status = 'dead', attempts = 5, last_error = 'boom', done_at = ?
+			WHERE id = ?`, e.clk.Now(), id)
+	}
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return id
+}
+
+// A dead event does not hide a lane whose worker is still running, and a
+// lane's dead event is listed however many newer ones other lanes have.
+func TestAttentionDeadEventOnLiveLane(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.hook(r, adapter.HookBusy)
+	mine := e.killEvent(id, e.lane(id).CurrentRunID, "old-ring")
+	for i := 0; i < 25; i++ {
+		e.killEvent("", 0, fmt.Sprintf("other-%d", i))
+	}
+	items, busy, err := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale)
+	if err != nil || busy != 1 {
+		t.Fatalf("busy %d, %v", busy, err)
+	}
+	found := false
+	for _, it := range items {
+		found = found || it.Event != nil && it.Event.ID == mine
+	}
+	if len(items) != 21 || !found {
+		t.Fatalf("%d items, lane's dead event listed: %v", len(items), found)
 	}
 }
