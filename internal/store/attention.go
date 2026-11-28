@@ -1,0 +1,55 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+)
+
+// RecordAttention stores an attention item unless its key is already
+// recorded, and returns its id and whether this call added it.
+func RecordAttention(q Q, now int64, key, laneID, kind string) (int64, bool, error) {
+	var id int64
+	err := q.QueryRow(`SELECT id FROM attention WHERE key = ?`, key).Scan(&id)
+	if err == nil || !errors.Is(err, sql.ErrNoRows) {
+		return id, false, err
+	}
+	res, err := q.Exec(`INSERT INTO attention (key, lane_id, kind, created_at) VALUES (?,?,?,?)`, key, laneID, kind, now)
+	if err != nil {
+		return 0, false, err
+	}
+	id, err = res.LastInsertId()
+	return id, true, err
+}
+
+// MaxAttention is the id of the newest attention item, or 0.
+func MaxAttention(q Q) (int64, error) {
+	var id int64
+	err := q.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM attention`).Scan(&id)
+	return id, err
+}
+
+// AttentionBetween maps the keys of items with after < id <= upTo to their ids.
+func AttentionBetween(q Q, after, upTo int64) (map[string]int64, error) {
+	rows, err := q.Query(`SELECT key, id FROM attention WHERE id > ? AND id <= ?`, after, upTo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var k string
+		var id int64
+		if err := rows.Scan(&k, &id); err != nil {
+			return nil, err
+		}
+		out[k] = id
+	}
+	return out, rows.Err()
+}
+
+// LastMove is the id of the audit row of the lane's latest state change, or 0.
+func LastMove(q Q, laneID string) (int64, error) {
+	var id int64
+	err := q.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM audit WHERE lane_id = ? AND before != after`, laneID).Scan(&id)
+	return id, err
+}

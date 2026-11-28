@@ -158,3 +158,15 @@ CREATE TABLE IF NOT EXISTS messages (
   acked_at     INTEGER NOT NULL DEFAULT 0,
   UNIQUE (lane_id, seq)
 );
+
+-- Attention items the supervisor has recorded: a worker question, a blocked,
+-- stale or failed lane, a PR to review, a silent worker, a dead event. One
+-- row per occurrence, so ids order them and a caller's cursor is the last id
+-- it was shown.
+CREATE TABLE IF NOT EXISTS attention (
+  id         INTEGER PRIMARY KEY,
+  key        TEXT    NOT NULL UNIQUE,
+  lane_id    TEXT    NOT NULL DEFAULT '',
+  kind       TEXT    NOT NULL,
+  created_at INTEGER NOT NULL
+);
