@@ -345,8 +345,9 @@ func TestLauncher(t *testing.T) {
 		c2 := e.start(t, "AK_SRC="+e.src)
 		must(t, c2.init, realInstr)
 
-		// A changed source is rebuilt in the background for the session after.
-		os.WriteFile(filepath.Join(e.akHome, "bin", "ak.stamp"), []byte("old\n"), 0o644)
+		// A changed source, here one outside git, is rebuilt in the background
+		// for the session after.
+		os.WriteFile(filepath.Join(e.src, "cmd", "ak", "main.go"), []byte("package main\n"), 0o644)
 		c3 := e.start(t, "AK_SRC="+e.src, "FAKE_GO_SLEEP=2")
 		must(t, c3.init, realInstr)
 		out, _ = c3.call("check_setup")
@@ -432,6 +433,14 @@ func TestLauncher(t *testing.T) {
 		c := e.start(t, "AK_SRC="+e.src, "AK_GO="+filepath.Join(e.dir, "no-such-go"))
 		out, _ := c.call("check_setup")
 		must(t, out, "warn  ak", "with no go command the plugin can't build its own ak")
+
+		ro := filepath.Join(e.akHome, "bin")
+		os.MkdirAll(ro, 0o555)
+		os.Chmod(ro, 0o555)
+		t.Cleanup(func() { os.Chmod(ro, 0o755) })
+		c2 := e.start(t, "AK_SRC="+e.src)
+		out, _ = c2.call("check_setup")
+		must(t, out, "warn  ak", "the plugin can't write to "+ro+" to build its own ak")
 	})
 
 	t.Run("read-only AK_HOME", func(t *testing.T) {

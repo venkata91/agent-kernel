@@ -75,8 +75,14 @@ find_go() {
 
 # stamp identifies the source a build came from, so a changed one is rebuilt.
 stamp() {
-  printf '%s %s %s' "$1" "$(git -C "$1" rev-parse HEAD 2>/dev/null)" \
-    "$(git -C "$1" --no-optional-locks status --porcelain --untracked-files=no 2>/dev/null | cksum)"
+  local head
+  if head=$(git -C "$1" rev-parse HEAD 2>/dev/null); then
+    printf '%s %s %s' "$1" "$head" \
+      "$(git -C "$1" --no-optional-locks status --porcelain --untracked-files=no 2>/dev/null | cksum)"
+  else
+    printf '%s files %s' "$1" "$( (cd "$1" && find . \( -name '*.go' -o -name go.mod -o -name go.sum \) -type f \
+      -exec cksum {} + 2>/dev/null) | LC_ALL=C sort | cksum)"
+  fi
 }
 
 building() {
@@ -186,11 +192,15 @@ resolve() {
   local p
   if p=$(command -v ak 2>/dev/null) && [ -n "$p" ]; then
     ak_bin=$p launched="found on PATH"
-    if [ -n "$src" ] && find_go && start_build; then
+    if [ -z "$src" ]; then
+      :
+    elif ! find_go; then
+      launch_warn="found on PATH, and with no go command the plugin can't build its own ak from $src, so tools may not match the plugin's skills|install Go 1.26 or newer, or set AK_GO to a go binary, in the environment that starts this assistant, then restart the session"
+    elif start_build; then
       launch_build=$statusf
       launched="found on PATH; a build from $src for the next session is under way (log: $log)"
-    elif [ -n "$src" ] && ! find_go; then
-      launch_warn="found on PATH, and with no go command the plugin can't build its own ak from $src, so tools may not match the plugin's skills|install Go 1.26 or newer, or set AK_GO to a go binary, in the environment that starts this assistant, then restart the session"
+    else
+      launch_warn="found on PATH, and the plugin can't write to $bindir to build its own ak from $src, so tools may not match the plugin's skills|make $bindir writable, or set AK_HOME to a writable directory in the environment that starts this assistant, then restart the session"
     fi
     return 0
   fi
