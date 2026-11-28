@@ -492,6 +492,12 @@ func show(args []string) error {
 				fmt.Printf("  attach: %s\n", cmd)
 			}
 		}
+		if r, path, screen := supervisor.LastScreen(home(), runs); r != nil {
+			fmt.Printf("\nscreen when the kernel stopped run #%d (%s):\n", r.Incarnation, path)
+			for _, line := range strings.Split(supervisor.ScreenTail(screen, 15), "\n") {
+				fmt.Printf("  | %s\n", line)
+			}
+		}
 	}
 	qs, err := store.Decisions(s.DB, l.ID, false)
 	if err != nil {

@@ -609,6 +609,11 @@ func TestIdleLoginScreenFails(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(e.cfg.Home, "runs", id, "1", ExitCapture)); string(b) != e.ad.Screen {
 		t.Fatalf("capture %q", b)
 	}
+	// The notify command gets the login reason, not "idle without reporting".
+	items, _, err := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale)
+	if err != nil || len(items) != 1 || items[0].Note().Kind != AttnFailed || items[0].Note().Text != l.OutcomeReason {
+		t.Fatalf("attention %+v %v", items, err)
+	}
 }
 
 // Login text above the screen's foot is the worker's own output, not an error.

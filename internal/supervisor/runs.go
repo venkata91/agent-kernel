@@ -62,6 +62,21 @@ func (sv *Supervisor) keepScreen(r *store.Run, name, screen string) string {
 	return path
 }
 
+// LastScreen finds the newest screen the kernel saved for a lane's runs
+// (oldest first): the run it belongs to, its path and its contents.
+func LastScreen(home string, runs []store.Run) (*store.Run, string, string) {
+	for i := len(runs) - 1; i >= 0; i-- {
+		r := &runs[i]
+		for _, name := range []string{ExitCapture, GraceCapture} {
+			path := filepath.Join(RunDir(home, r.LaneID, r.Incarnation), name)
+			if b, err := os.ReadFile(path); err == nil {
+				return r, path, string(b)
+			}
+		}
+	}
+	return nil, "", ""
+}
+
 // captureExit saves the run's screen before the kernel ends its session.
 func (sv *Supervisor) captureExit(r *store.Run) string {
 	return sv.keepScreen(r, ExitCapture, sv.cfg.Adapter.Capture(handleOf(r)))

@@ -238,6 +238,35 @@ func TestDoctor(t *testing.T) {
 	}
 }
 
+// show prints the tail of the screen the kernel saved when it stopped a run.
+func TestShowScreen(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(supervisor.DBPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InsertLane(s.DB, &store.Lane{ID: "l1", State: "parked", ParkedReason: "stale"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InsertRun(s.DB, &store.Run{LaneID: "l1", Incarnation: 1, Token: "t", Phase: store.PhaseExited}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	dir := supervisor.RunDir(home, "l1", 1)
+	os.MkdirAll(dir, 0o700)
+	var screen []string
+	for i := 1; i <= 20; i++ {
+		screen = append(screen, fmt.Sprintf("line %d", i))
+	}
+	path := filepath.Join(dir, supervisor.ExitCapture)
+	os.WriteFile(path, []byte(strings.Join(screen, "\n")+"\n\n\n"), 0o600)
+	out, stderr, code := ak(t, []string{"AK_HOME=" + home}, "", "show", "l1")
+	if code != 0 || !strings.Contains(out, "screen when the kernel stopped run #1 ("+path+"):\n  | line 6\n") ||
+		!strings.HasSuffix(out[:strings.Index(out, "\naudit:")], "  | line 20\n") || strings.Contains(out, "line 5\n") {
+		t.Fatalf("show: code %d %s\n%s", code, stderr, out)
+	}
+}
+
 // steer queues its text as an event; status and show report the lane's messages.
 func TestSteerCLI(t *testing.T) {
 	home := t.TempDir()

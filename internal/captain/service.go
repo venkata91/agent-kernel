@@ -314,7 +314,7 @@ func (c *Service) guidance(v supervisor.LaneView) string {
 		case lane.ReasonBlocked:
 			return fmt.Sprintf("the worker is blocked: %s. Once that is fixed, resume_lane; or cancel_lane.", reason)
 		case lane.ReasonStale:
-			return "the worker went quiet without reporting, so the kernel stopped it. resume_lane relaunches it; show_lane shows what happened."
+			return "the worker went quiet without reporting, so the kernel stopped it. show_lane shows its last screen; resume_lane relaunches it."
 		case lane.ReasonPaused:
 			return "paused by the captain. resume_lane continues it."
 		}
@@ -338,6 +338,9 @@ func (c *Service) guidance(v supervisor.LaneView) string {
 		}
 		return "ready for review in the PR. The kernel never merges; after the PR merges, cleanup_lane removes the worktree."
 	case lane.Failed:
+		if strings.HasPrefix(reason, "worker not logged in") {
+			return fmt.Sprintf("%s. Retrying won't help until the login is fixed: check_setup says how, then retry_lane.", reason)
+		}
 		return fmt.Sprintf("failed: %s. retry_lane runs it again; discard_lane throws the work away.", reason)
 	case lane.Cancelled:
 		return "cancelled; the worktree is kept. retry_lane runs it again; discard_lane throws the work away."
@@ -501,6 +504,12 @@ func (c *Service) Show(laneID string) (string, error) {
 				firstOf(r.EndCause, supervisor.Activity(r, c.now(), supervisor.DefaultBusyStale)))
 			if r.Phase != store.PhaseExited {
 				live = r
+			}
+		}
+		if r, path, screen := supervisor.LastScreen(c.Home, runs); r != nil {
+			fmt.Fprintf(&b, "\nscreen when the kernel stopped run #%d (last lines; all of it in %s):\n", r.Incarnation, path)
+			for _, line := range strings.Split(supervisor.ScreenTail(screen, 15), "\n") {
+				fmt.Fprintf(&b, "  | %s\n", line)
 			}
 		}
 	}

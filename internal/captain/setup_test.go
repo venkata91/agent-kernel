@@ -10,6 +10,7 @@ import (
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
 
 type harness struct {
@@ -137,12 +138,14 @@ func TestLoginReachesCaptain(t *testing.T) {
 
 	id := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "NO LOGIN"}, "queued lane"))
 	att := c.until("needs_attention", nil, "worker not logged in")
-	for _, w := range []string{id + "  failed", "worker not logged in: Not logged in · Please run /login", "retry_lane"} {
+	for _, w := range []string{id + "  failed", "worker not logged in: Not logged in · Please run /login",
+		"check_setup says how, then retry_lane"} {
 		if !strings.Contains(att, w) {
 			t.Fatalf("needs_attention missing %q:\n%s", w, att)
 		}
 	}
-	c.ok("show_lane", map[string]any{"lane": id}, "harness_failed")
+	c.ok("show_lane", map[string]any{"lane": id}, "harness_failed", "screen when the kernel stopped run #1",
+		filepath.Join(home, "runs", id, "1", supervisor.ExitCapture), "  | stub screen\n")
 
 	ad.SetLogin(&noLogin)
 	id2 := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "x"}, "queued lane"))
