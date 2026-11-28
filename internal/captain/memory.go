@@ -346,15 +346,28 @@ func (c *Service) laneNotes(b *strings.Builder, laneID string) error {
 		return err
 	}
 	b.WriteString("\nmemory notes its workers saved:\n")
+	unreviewed := false
 	for i := range ms {
 		m := &ms[i]
 		state := m.Status
 		if m.Status == memory.Archived {
 			state = "archived: " + m.ArchiveReason
 		}
+		unreviewed = unreviewed || m.Status == memory.Unreviewed
 		fmt.Fprintf(b, "  #%d (%s) %s\n", m.ID, state, clip(m.Text, 300))
 	}
+	if unreviewed {
+		fmt.Fprintf(b, "  %s keeps an unreviewed note for later tasks on this repo, %s drops it.\n",
+			c.tool("confirm_memory"), c.tool("forget_memory"))
+	}
 	return nil
+}
+
+// LaneNotes is the notes a lane's workers saved, for ak show, or "".
+func (c *Service) LaneNotes(laneID string) (string, error) {
+	var b strings.Builder
+	err := c.laneNotes(&b, laneID)
+	return b.String(), err
 }
 
 // briefNotes says how many notes a lane's worker gets, or "".

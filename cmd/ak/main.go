@@ -676,6 +676,11 @@ func show(args []string) error {
 		}
 		fmt.Printf("):\n  %s\n", strings.ReplaceAll(m.Text, "\n", "\n  "))
 	}
+	notes, err := (&captain.Service{S: s, Home: home(), CLI: true}).LaneNotes(l.ID)
+	if err != nil {
+		return err
+	}
+	fmt.Print(notes)
 	audit, err := store.AuditLog(s.DB, l.ID, 30)
 	if err != nil {
 		return err

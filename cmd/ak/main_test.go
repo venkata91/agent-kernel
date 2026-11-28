@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/captain"
+	"github.com/venkata91/agent-kernel/internal/memory"
 	"github.com/venkata91/agent-kernel/internal/session"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
@@ -710,4 +711,23 @@ func TestMemoryCLI(t *testing.T) {
 	run("ak memory list -archived shows them", "forget", "-reason", "CI is green", "2")
 	run("- #2 (archived today: forgotten by the user: CI is green; aging) CI is red.", "list", "-archived")
 	run("user memory, for every repo (36 of 3000 bytes):\n- #3 (pinned) Use local delivery for agent-kernel.", "list")
+
+	// ak show lists the notes a lane's workers saved.
+	s, err := store.Open(supervisor.DBPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := store.InsertLane(s.DB, &store.Lane{ID: "l1", Pack: "dev", Title: "t", Repo: repo, State: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memory.Add(s.DB, 1, memory.Note{Scope: memory.Repo, Repo: "github.com/o/r", Text: "Tests need Docker.",
+		Source: memory.FromWorker, LaneID: "l1"}); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, code := ak(t, env, "", "show", "l1")
+	if code != 0 || !strings.Contains(out, "memory notes its workers saved:\n  #4 (unreviewed) Tests need Docker.\n"+
+		"  ak memory confirm keeps an unreviewed note for later tasks on this repo, ak memory forget drops it.") {
+		t.Fatalf("ak show: code %d\n%s%s", code, out, stderr)
+	}
 }
