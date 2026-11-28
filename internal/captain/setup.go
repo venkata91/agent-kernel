@@ -30,6 +30,9 @@ type Setup struct {
 	// a launcher that may log workers in, suggested when it is on PATH and
 	// HarnessBin is empty.
 	HarnessBin, Launcher string
+	// AllowUnverified is AK_ALLOW_UNVERIFIED=1 here, which a supervisor
+	// started from this environment inherits.
+	AllowUnverified bool
 	// Probe sends the harness one test prompt; nil skips the live check.
 	Probe func() adapter.Login
 	// Tools are other binaries lanes need, by what they are for.
@@ -96,9 +99,12 @@ func (s *Setup) Run(live bool) []Check {
 	switch v, err := s.Harness.Version(); {
 	case err != nil:
 		add(s.Harness.Name(), Fail, err.Error(), "install it, or point AK_CLAUDE at it")
+	case !s.Harness.Verified(v) && s.AllowUnverified:
+		harnessOK = true
+		add(s.Harness.Name(), Warn, v+" is outside the verified range; AK_ALLOW_UNVERIFIED=1 runs it anyway", "")
 	case !s.Harness.Verified(v):
 		harnessOK = true
-		add(s.Harness.Name(), Warn, v+" is outside the verified range; launches are refused",
+		add(s.Harness.Name(), Fail, v+" is outside the verified range; launches are refused",
 			"set AK_ALLOW_UNVERIFIED=1 for the supervisor to run it anyway")
 	default:
 		harnessOK = true
@@ -120,7 +126,8 @@ func (s *Setup) Run(live bool) []Check {
 	if leader != nil {
 		add("supervisor", Pass, fmt.Sprintf("running (pid %d)", leader.PID), "")
 	} else {
-		add("supervisor", Pass, "not running; submit_task starts one with this environment", "")
+		add("supervisor", Pass, "not running; the captain's MCP server starts one with its environment "+
+			"(unless -no-autostart), or run `ak supervise`", "")
 	}
 
 	if harnessOK {

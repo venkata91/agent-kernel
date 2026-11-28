@@ -859,7 +859,8 @@ func newSetup(h, backend, self string) *captain.Setup {
 		sb = captain.Tool{Name: "hc", Bin: envOr("AK_HC", "hc"), Fix: "install Herdr Core, or use the tmux backend"}
 	}
 	return &captain.Setup{Home: h, Bin: self, Harness: ad, HarnessBin: os.Getenv("AK_CLAUDE"), Launcher: claude.Launcher,
-		Probe: func() adapter.Login { return ad.ProbeLogin(90 * time.Second) },
+		AllowUnverified: os.Getenv("AK_ALLOW_UNVERIFIED") == "1",
+		Probe:           func() adapter.Login { return ad.ProbeLogin(90 * time.Second) },
 		Tools: []captain.Tool{{Name: "git", Bin: "git", Fix: "install git"},
 			{Name: "gh", Bin: envOr("AK_GH", "gh"), Fix: "install the GitHub CLI and run gh auth login; the kernel opens PRs with it"},
 			sb}}

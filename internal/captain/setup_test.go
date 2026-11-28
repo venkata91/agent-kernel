@@ -76,9 +76,15 @@ func TestSetupChecks(t *testing.T) {
 		t.Fatal(out)
 	}
 
-	h.ver = "9.9.9"
-	if c := status(s.Run(false), "claude-code"); c.Status != Warn || !strings.Contains(c.Fix, "AK_ALLOW_UNVERIFIED") {
-		t.Fatalf("%+v", c)
+	h.ver, h.login, s.Probe = "9.9.9", loggedIn, nil
+	if cs := s.Run(false); status(cs, "claude-code").Status != Fail || !strings.Contains(status(cs, "claude-code").Fix, "AK_ALLOW_UNVERIFIED") ||
+		Healthy(cs) {
+		t.Fatalf("%s", FormatChecks(cs))
+	}
+	s.AllowUnverified = true
+	if cs := s.Run(false); status(cs, "claude-code").Status != Warn || strings.Contains(status(cs, "claude-code").Detail, "refused") ||
+		!Healthy(cs) {
+		t.Fatalf("%s", FormatChecks(cs))
 	}
 	h.ver, h.calls = "", 0
 	if cs := s.Run(true); status(cs, "claude-code").Status != Fail || status(cs, "worker login").Name != "" || h.calls != 0 {
