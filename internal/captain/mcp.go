@@ -8,14 +8,16 @@ import (
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
 
-const instructions = `agent-kernel runs coding tasks for the user in the background. Each task is a lane: the kernel gives it a git worktree and branch, runs a Claude Code worker in it, and opens a PR when the worker finishes. It never merges.
+const instructions = `agent-kernel runs coding tasks for the user in the background. Each task is a lane: the kernel gives it a git worktree and branch, runs a Claude Code worker in it, and delivers the branch when the worker finishes. It never merges.
+
+Delivery is chosen per lane at submit_task: "pr" (default) pushes the branch and opens a PR, "push" pushes the branch without a PR, and "local" pushes nothing and leaves the finished branch in the repo for the user to merge. Use push or local only when the user asks for no PR or for nothing to leave the machine.
 
 Workflow:
 - submit_task starts a lane for a local git checkout. It returns at once; the work runs in the background.
 - needs_attention is the one call to make whenever the user asks how things are going, and before ending a turn after submitting work. It lists worker questions, blocked or failed lanes, and PRs ready for review.
 - When a worker asks a question, show it to the user and pass their reply to answer_question. Don't answer for the user unless they told you to.
 - steer_lane sends the user's new instructions to a lane's worker while it runs (or to its next run).
-- After the user says a PR merged, cleanup_lane removes the lane's worktree. discard_lane deletes unmerged work; use it only when the user asks to throw the work away.
+- After the user says the work merged (the PR, or a local branch merged into the base branch), cleanup_lane removes the lane's worktree. discard_lane deletes unmerged work; use it only when the user asks to throw the work away.
 - check_setup says whether this machine can run lanes (binaries, harness, and whether a worker would be logged in). Call it when the user asks to set up agent-kernel, or when a lane fails with "worker not logged in".
 Every result ends with a "next:" line saying what can be done about the lane now.`
 
@@ -24,6 +26,8 @@ type RepoTask struct {
 	Task  string `json:"task" jsonschema:"the full task for the worker, as you would brief a colleague: goal, constraints, how to verify"`
 	Title string `json:"title,omitempty" jsonschema:"PR title; default is the task's first line"`
 	Base  string `json:"base,omitempty" jsonschema:"base branch; default is origin's default branch"`
+	// Delivery is checked by Service.Submit, which refuses anything else.
+	Delivery string `json:"delivery,omitempty" jsonschema:"how the finished branch is delivered: pr (default) pushes it and opens a PR; push pushes it with no PR; local pushes nothing and leaves the branch in the repo for the user to merge"`
 }
 
 type LaneArg struct {
@@ -79,9 +83,9 @@ func NewServer(c *Service, version string) *mcp.Server {
 	destroy := &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(false)}
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "submit_task", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false)},
-		Description: "Start a background coding task (a lane) on a local git repo. A worker does it on its own branch and worktree, and the kernel pushes the branch and opens a PR when it is done (it never merges). Returns the lane id at once; use needs_attention later for questions and results. Starts the kernel's supervisor if none is running."},
+		Description: "Start a background coding task (a lane) on a local git repo. A worker does it on its own branch and worktree. When it is done the kernel delivers the branch by the delivery option: by default it pushes the branch and opens a PR; it never merges. Returns the lane id at once; use needs_attention later for questions and results. Starts the kernel's supervisor if none is running."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in RepoTask) (*mcp.CallToolResult, any, error) {
-			return text(c.Submit(in.Repo, in.Task, in.Title, in.Base))
+			return text(c.Submit(in.Repo, in.Task, in.Title, in.Base, in.Delivery))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "needs_attention", Annotations: readOnly,
 		Description: "What needs the user now: questions from workers, blocked, stale or failed lanes, PRs ready for review, silent workers and dead events, each with what to do next. Call it when the user asks how their tasks are going, and before ending a turn after submitting work."},
@@ -119,7 +123,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 	laneCmd(supervisor.CmdResume, "Resume a parked lane (paused, blocked or stale) so a worker picks it up again. An unanswered question is withdrawn; use answer_question to answer it instead.", change)
 	laneCmd(supervisor.CmdCancel, "Cancel a lane: stops its worker. The worktree and branch are kept, so retry_lane can run it again.", change)
 	laneCmd(supervisor.CmdRetry, "Run a failed or cancelled lane again from its current worktree, with fresh relaunch and verify budgets.", change)
-	laneCmd(supervisor.CmdCleanup, "DESTRUCTIVE: removes the lane's worktree and local branch and closes the lane. Refused unless the work has landed (pushed and merged, or already in the base branch). Use after the user says the PR merged.", destroy)
+	laneCmd(supervisor.CmdCleanup, "DESTRUCTIVE: removes the lane's worktree and local branch and closes the lane. Refused unless the work has landed: for pr and push lanes, pushed or already in the base branch; for local lanes, merged into the base branch. Use after the user says the work merged.", destroy)
 	laneCmd(supervisor.CmdDiscard, "DESTRUCTIVE: deletes the lane's worktree and local branch even if the work never landed, and closes the lane. Unpushed work is lost. Only when the user explicitly asks to throw the work away.", destroy)
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "check_setup", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},

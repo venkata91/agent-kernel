@@ -133,6 +133,25 @@ func TestCLI(t *testing.T) {
 		!strings.Contains(out, id) {
 		t.Fatalf("events missing the submit for %s:\n%s", id, out)
 	}
+
+	if _, stderr, code := ak(t, env, "", "submit", "-repo", home, "-deliver", "email", "x"); code == 0 ||
+		!strings.Contains(stderr, `unknown delivery "email"`) {
+		t.Fatalf("submit -deliver email: code %d, stderr %q", code, stderr)
+	}
+	out, _, code = ak(t, env, "", "submit", "-repo", home, "-deliver", "local", "keep it here")
+	if code != 0 {
+		t.Fatalf("submit -deliver local exited %d", code)
+	}
+	id = strings.TrimSpace(out)
+	s, err := store.Open(supervisor.DBPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	evs, err := store.ListEvents(s.DB, "pending", id, 1)
+	if err != nil || len(evs) != 1 || !strings.Contains(string(evs[0].Payload), `"delivery":"local"`) {
+		t.Fatalf("submit -deliver local queued %+v, %v", evs, err)
+	}
 }
 
 func TestDoctor(t *testing.T) {

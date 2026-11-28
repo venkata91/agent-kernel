@@ -24,6 +24,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/adapter/claude"
 	"github.com/venkata91/agent-kernel/internal/captain"
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/lock"
 	"github.com/venkata91/agent-kernel/internal/session"
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -37,7 +38,8 @@ const usage = `usage: ak <command> [flags] [args]
 
 Captain:
   supervise                 run the supervisor (holds the leader lock)
-  submit -repo DIR TASK...  queue a coding task (TASK "-" reads stdin)
+  submit -repo DIR [-deliver pr|push|local] TASK...
+                            queue a coding task (TASK "-" reads stdin)
   status [-json]            list lanes
   show LANE                 lane detail: runs, questions, audit trail
   answer LANE TEXT...       answer the lane's open question
@@ -246,6 +248,7 @@ func submit(args []string) error {
 	repo := fs.String("repo", ".", "target repository checkout")
 	base := fs.String("base", "", "base branch (default: origin's default)")
 	title := fs.String("title", "", "PR title (default: first line of the task)")
+	deliver := fs.String("deliver", "pr", "pr: push and open a PR; push: push, no PR; local: push nothing, leave the branch to merge")
 	file := fs.String("f", "", "read the task from a file")
 	wait := fs.Duration("wait", 30*time.Second, "how long to wait for the supervisor to accept it")
 	fs.Parse(args)
@@ -266,12 +269,16 @@ func submit(args []string) error {
 		}
 		task = string(b)
 	}
+	if _, err := devlane.ParseDelivery(*deliver); err != nil {
+		return err
+	}
 	s, err := openStore()
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	id, ev, err := supervisor.Submit(s, now(), supervisor.Command{Title: *title, Task: task, Repo: *repo, Base: *base})
+	id, ev, err := supervisor.Submit(s, now(), supervisor.Command{Title: *title, Task: task, Repo: *repo, Base: *base,
+		Delivery: *deliver})
 	if err != nil {
 		return err
 	}
@@ -364,13 +371,16 @@ func status(args []string) error {
 		return enc.Encode(views)
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "LANE\tSTATE\tACTIVITY\tTITLE\tNOTE")
+	fmt.Fprintln(w, "LANE\tSTATE\tDELIVERY\tACTIVITY\tTITLE\tNOTE")
 	for _, v := range views {
 		st := v.State
 		if v.ParkedReason != "" {
 			st += "/" + v.ParkedReason
 		}
 		note := v.PRURL
+		if note == "" && v.State == string(lane.Done) && v.WorktreeState == "present" {
+			note = "ready: " + devlane.Ready(&v.Lane)
+		}
 		if len(v.Questions) > 0 {
 			note = "question: " + v.Questions[0].Question
 		} else if len(v.Unread) > 0 {
@@ -378,7 +388,7 @@ func status(args []string) error {
 		} else if note == "" {
 			note = v.OutcomeReason
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", v.ID, st, v.Activity, clip(v.Title, 40), clip(note, 60))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", v.ID, st, v.Delivery, v.Activity, clip(v.Title, 40), clip(note, 60))
 	}
 	return w.Flush()
 }
@@ -408,8 +418,14 @@ func show(args []string) error {
 	if l.ParkedReason != "" {
 		st += "/" + l.ParkedReason
 	}
-	fmt.Printf("lane      %s (%s)\ntitle     %s\nrepo      %s onto %s\nbranch    %s\nworktree  %s (%s)\n",
-		l.ID, st, l.Title, l.Repo, l.BaseBranch, l.Branch, l.Worktree, l.WorktreeState)
+	fmt.Printf("lane      %s (%s)\ntitle     %s\nrepo      %s onto %s\nbranch    %s\nworktree  %s (%s)\ndelivery  %s\n",
+		l.ID, st, l.Title, l.Repo, l.BaseBranch, l.Branch, l.Worktree, l.WorktreeState, l.Delivery)
+	if l.State == string(lane.Done) && l.WorktreeState == "present" && l.Delivery != devlane.DeliverPR {
+		fmt.Printf("ready     %s\n", devlane.Ready(l))
+		if l.Delivery == devlane.DeliverLocal {
+			fmt.Printf("land      %s; then ak cleanup %s (the kernel never merges)\n", devlane.LandLocal(l), l.ID)
+		}
+	}
 	for _, kv := range [][2]string{{"pr", l.PRURL}, {"reason", l.OutcomeReason}, {"feedback", l.Feedback}} {
 		if kv[1] != "" {
 			fmt.Printf("%-9s %s\n", kv[0], kv[1])

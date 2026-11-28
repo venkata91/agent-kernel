@@ -77,7 +77,7 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge) (Delivery, e
 		return Delivery{}, err
 	}
 	if mode == DeliverLocal {
-		return Delivery{Head: head, Where: fmt.Sprintf("branch %s in %s", l.Branch, l.Repo)}, nil
+		return Delivery{Head: head, Where: Ready(l)}, nil
 	}
 
 	push, err := store.EnsureEffect(s.DB, now, l.ID, "push", fmt.Sprintf("push:%s:%s", l.ID, head))
@@ -105,7 +105,7 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge) (Delivery, e
 		}
 	}
 	if mode == DeliverPush {
-		return Delivery{Head: head, Where: "origin/" + l.Branch}, nil
+		return Delivery{Head: head, Where: Ready(l)}, nil
 	}
 
 	prEff, err := store.EnsureEffect(s.DB, now, l.ID, "pr", "pr:"+l.ID)
@@ -128,6 +128,23 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge) (Delivery, e
 		return Delivery{}, fmt.Errorf("PR %s head is %s, worktree HEAD is %s", pr.URL, pr.HeadRefOid, head)
 	}
 	return Delivery{PRURL: pr.URL, Head: head, Where: pr.URL}, nil
+}
+
+// Ready says where a delivered lane's work waits: its PR, its pushed branch,
+// or its local branch.
+func Ready(l *store.Lane) string {
+	switch modeOf(l) {
+	case DeliverPush:
+		return "origin/" + l.Branch
+	case DeliverLocal:
+		return fmt.Sprintf("branch %s in %s", l.Branch, l.Repo)
+	}
+	return l.PRURL
+}
+
+// LandLocal says how to land a local lane's branch. The kernel never runs it.
+func LandLocal(l *store.Lane) string {
+	return fmt.Sprintf("with %s checked out in %s, run git -C %s merge %s", l.BaseBranch, l.Repo, l.Repo, l.Branch)
 }
 
 func prBody(l *store.Lane) string {

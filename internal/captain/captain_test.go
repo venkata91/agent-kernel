@@ -315,6 +315,44 @@ func TestSteerTool(t *testing.T) {
 	}
 }
 
+// submit_task takes a delivery mode, and the tools say where each finished
+// lane's branch is and how it lands.
+func TestToolsDeliveryModes(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second})
+
+	if out, isErr := c.call("submit_task", map[string]any{"repo": repo, "task": "x", "delivery": "merge"}); !isErr ||
+		!strings.Contains(out, `unknown delivery "merge"; use pr, push or local`) {
+		t.Fatalf("unknown delivery: %v %s", isErr, out)
+	}
+
+	out := c.ok("submit_task", map[string]any{"repo": repo, "task": "add hello.txt", "delivery": "local"},
+		"delivery local", "nothing is pushed")
+	loc := laneID(t, out)
+	att := c.until("needs_attention", nil, loc+"  done")
+	for _, w := range []string{"ready: branch ak/" + loc + " in " + repo, "nothing was pushed",
+		"git -C " + repo + " merge ak/" + loc, "cleanup_lane"} {
+		if !strings.Contains(att, w) {
+			t.Fatalf("needs_attention missing %q:\n%s", w, att)
+		}
+	}
+	c.ok("show_lane", map[string]any{"lane": loc}, "delivery local", "git -C "+repo+" merge ak/"+loc)
+	if out, isErr := c.call("cleanup_lane", map[string]any{"lane": loc}); !isErr || !strings.Contains(out, "not in main yet") {
+		t.Fatalf("cleanup before merge: %v %s", isErr, out)
+	}
+	git(t, repo, "merge", "-q", "--ff-only", "ak/"+loc)
+	c.ok("cleanup_lane", map[string]any{"lane": loc}, "worktree removed", "now closed")
+
+	push := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "add hello.txt", "delivery": "push"},
+		"delivery push", "without opening a PR"))
+	att = c.until("needs_attention", nil, push+"  done")
+	if !strings.Contains(att, "ready: origin/ak/"+push) || !strings.Contains(att, "no PR was opened") ||
+		strings.Contains(att, "example.invalid/pull") {
+		t.Fatalf("push lane:\n%s", att)
+	}
+	c.ok("cleanup_lane", map[string]any{"lane": push}, "worktree removed")
+}
+
 func TestNoSupervisor(t *testing.T) {
 	home := t.TempDir()
 	s, err := store.Open(filepath.Join(home, "ak.db"))

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
@@ -118,7 +119,7 @@ func (c *Service) verdict(id int64, note string) (string, error) {
 	return msg + ". Check recent_events later.", nil
 }
 
-func (c *Service) Submit(repo, task, title, base string) (string, error) {
+func (c *Service) Submit(repo, task, title, base, delivery string) (string, error) {
 	if strings.TrimSpace(repo) == "" {
 		return "", errors.New("repo is required: the path of a local git checkout")
 	}
@@ -126,8 +127,12 @@ func (c *Service) Submit(repo, task, title, base string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if _, err := devlane.ParseDelivery(delivery); err != nil {
+		return "", err
+	}
 	note := c.supervisorNote() + warn
-	id, ev, err := supervisor.Submit(c.S, c.now(), supervisor.Command{Title: title, Task: task, Repo: repo, Base: base})
+	id, ev, err := supervisor.Submit(c.S, c.now(), supervisor.Command{Title: title, Task: task, Repo: repo, Base: base,
+		Delivery: delivery})
 	if err != nil {
 		return "", err
 	}
@@ -137,11 +142,19 @@ func (c *Service) Submit(repo, task, title, base string) (string, error) {
 	}
 	out := note + "\n" + res
 	if l, err := store.GetLane(c.S.DB, id); err == nil {
-		out += fmt.Sprintf("\nlane %s: %s onto %s, branch %s.\n%s", l.ID, l.Repo, l.BaseBranch, l.Branch,
-			"next: a worker picks it up in the background and the kernel opens a PR when it finishes. "+
-				"Call needs_attention to see questions from the worker, or show_lane to follow it.")
+		out += fmt.Sprintf("\nlane %s: %s onto %s, branch %s, delivery %s.\nnext: a worker picks it up in the background and %s "+
+			"Call needs_attention to see questions from the worker, or show_lane to follow it.",
+			l.ID, l.Repo, l.BaseBranch, l.Branch, l.Delivery, onFinish[l.Delivery])
 	}
 	return out, nil
+}
+
+// onFinish says what the kernel does with a lane's branch when its worker
+// finishes, by delivery mode.
+var onFinish = map[string]string{
+	devlane.DeliverPR:    "the kernel pushes the branch and opens a PR when it finishes.",
+	devlane.DeliverPush:  "the kernel pushes the branch when it finishes, without opening a PR.",
+	devlane.DeliverLocal: "the kernel checks the branch when it finishes and leaves it in the repo; nothing is pushed.",
 }
 
 // loginGate refuses a submit that would start a supervisor whose workers
@@ -245,6 +258,8 @@ func (c *Service) writeLane(b *strings.Builder, v supervisor.LaneView) {
 	}
 	if v.PRURL != "" {
 		fmt.Fprintf(b, "  pr: %s\n", v.PRURL)
+	} else if lane.State(v.State) == lane.Done && v.WorktreeState == "present" {
+		fmt.Fprintf(b, "  ready: %s\n", devlane.Ready(&v.Lane))
 	}
 	for _, q := range v.Questions {
 		writeQuestion(b, q)
@@ -297,8 +312,23 @@ func (c *Service) guidance(v supervisor.LaneView) string {
 			return "paused by the captain. resume_lane continues it."
 		}
 	case lane.Verifying:
+		switch v.Delivery {
+		case devlane.DeliverPush:
+			return "the worker finished; the kernel is checking and pushing the branch."
+		case devlane.DeliverLocal:
+			return "the worker finished; the kernel is checking the branch."
+		}
 		return "the worker finished; the kernel is pushing the branch and opening the PR."
 	case lane.Done:
+		switch v.Delivery {
+		case devlane.DeliverPush:
+			return fmt.Sprintf("pushed to %s; no PR was opened. The user opens a PR or merges it; the kernel never merges. "+
+				"The work is safe on origin, so cleanup_lane can remove the worktree.", devlane.Ready(&v.Lane))
+		case devlane.DeliverLocal:
+			return fmt.Sprintf("%s is ready; nothing was pushed. The kernel never merges: to land it, %s. "+
+				"After it lands, cleanup_lane removes the worktree; discard_lane throws the work away.",
+				devlane.Ready(&v.Lane), devlane.LandLocal(&v.Lane))
+		}
 		return "ready for review in the PR. The kernel never merges; after the PR merges, cleanup_lane removes the worktree."
 	case lane.Failed:
 		return fmt.Sprintf("failed: %s. retry_lane runs it again; discard_lane throws the work away.", reason)
@@ -363,8 +393,8 @@ func (c *Service) Show(laneID string) (string, error) {
 		return "", fmt.Errorf("no lane %q; list_lanes shows the lane ids", laneID)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "lane %s (%s): %q\nrepo %s onto %s, branch %s\nworktree %s (%s)\n", l.ID, stateOf(l), l.Title,
-		l.Repo, l.BaseBranch, l.Branch, l.Worktree, l.WorktreeState)
+	fmt.Fprintf(&b, "lane %s (%s): %q\nrepo %s onto %s, branch %s, delivery %s\nworktree %s (%s)\n", l.ID, stateOf(l),
+		l.Title, l.Repo, l.BaseBranch, l.Branch, l.Delivery, l.Worktree, l.WorktreeState)
 	for _, kv := range [][2]string{{"pr", l.PRURL}, {"reason", l.OutcomeReason}, {"verifier feedback", l.Feedback}} {
 		if kv[1] != "" {
 			fmt.Fprintf(&b, "%s: %s\n", kv[0], kv[1])
