@@ -459,3 +459,24 @@ func TestGuidanceUnreadOnDoneLane(t *testing.T) {
 		t.Fatalf("doorbell: %q", g)
 	}
 }
+
+// A limit over the cap gives the cap, not the default.
+func TestEventsLimit(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(filepath.Join(home, "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for i := 0; i < 210; i++ {
+		if _, _, err := store.InsertEvent(s.DB, 1, store.NewEvent{Source: "kernel", Type: "kernel.x", DedupKey: fmt.Sprint(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for n, want := range map[int]int{0: 30, 50: 50, 500: 200} {
+		out, err := (&Service{S: s, Home: home}).Events("", "", n)
+		if got := strings.Count(out, "kernel.x"); err != nil || got != want {
+			t.Errorf("limit %d: %d events, want %d (%v)", n, got, want, err)
+		}
+	}
+}

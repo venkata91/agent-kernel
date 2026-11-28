@@ -681,9 +681,10 @@ func messageState(l *store.Lane, m *store.Message) string {
 
 // Events lists recent kernel events, newest first.
 func (c *Service) Events(status, laneID string, n int) (string, error) {
-	if n <= 0 || n > 200 {
+	if n <= 0 {
 		n = 30
 	}
+	n = min(n, 200)
 	evs, err := store.ListEvents(c.S.DB, status, laneID, n)
 	if err != nil {
 		return "", err

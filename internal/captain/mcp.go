@@ -20,7 +20,7 @@ Delivery (dev lanes only) is chosen per lane at submit_task: "pr" (default) push
 
 Workflow:
 - submit_task starts a lane for a local git checkout. It returns at once; the work runs in the background.
-- needs_attention is the one call to make whenever the user asks how things are going, and before ending a turn after submitting work. It lists worker questions, blocked or failed lanes, PRs ready for review, and finished reports.
+- needs_attention is the one call to make whenever the user asks how things are going, and before ending a turn after submitting work. It lists worker questions, blocked or failed lanes, PRs ready for review, finished reports, and messages a worker never read.
 - wait_attention blocks until something new needs the user, then returns it. Call it after submitting work when the user waits for results or says they are stepping away, relay what it returns, and call it again to keep watching.
 - When a worker asks a question, show it to the user and pass their reply to answer_question. Don't answer for the user unless they told you to.
 - steer_lane sends the user's new instructions to a lane's worker while it runs (or to its next run).
@@ -64,7 +64,7 @@ type ListArg struct {
 type EventsArg struct {
 	Status string `json:"status,omitempty" jsonschema:"only events in this status: pending, claimed, done or dead"`
 	Lane   string `json:"lane,omitempty" jsonschema:"only this lane's events"`
-	Limit  int    `json:"limit,omitempty" jsonschema:"how many, newest first (default 30)"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"how many, newest first (default 30, at most 200)"`
 }
 
 type NoArgs struct{}
@@ -103,12 +103,12 @@ func NewServer(c *Service, version string) *mcp.Server {
 	// The tools that start a supervisor if none runs can launch queued
 	// workers, so they are not read-only.
 	mcp.AddTool(srv, &mcp.Tool{Name: "needs_attention", Annotations: change,
-		Description: "What needs the user now: questions from workers, blocked, stale or failed lanes, PRs ready for review, finished reports, silent workers and dead events, each with what to do next. Call it when the user asks how their tasks are going, and before ending a turn after submitting work. Starts the kernel's supervisor if none is running."},
+		Description: "What needs the user now: questions from workers, blocked, stale or failed lanes, PRs ready for review, finished reports, silent workers, steer messages a worker never read, and dead events, each with what to do next. Call it when the user asks how their tasks are going, and before ending a turn after submitting work. Starts the kernel's supervisor if none is running."},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ NoArgs) (*mcp.CallToolResult, any, error) {
 			return text(c.Attention())
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "wait_attention", Annotations: change,
-		Description: "Block until something new needs the user (a worker question, a blocked, stale or failed lane, a PR ready for review, a finished report, a silent worker or a dead event), or until timeout_seconds pass, and return the new items with what to do next. The first call returns every open item the supervisor has recorded (a paused lane is no news, so only needs_attention lists it); later calls return only items not shown yet. Call it after submitting work when the user waits for results or says they are stepping away. Starts the kernel's supervisor if none is running."},
+		Description: "Block until something new needs the user (a worker question, a blocked, stale or failed lane, a PR ready for review, a finished report, a silent worker, a steer message the worker never read, or a dead event), or until timeout_seconds pass, and return the new items with what to do next. The first call returns every open item the supervisor has recorded (a paused lane is no news, so only needs_attention lists it); later calls return only items not shown yet. Call it after submitting work when the user waits for results or says they are stepping away. Starts the kernel's supervisor if none is running."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in WaitArg) (*mcp.CallToolResult, any, error) {
 			secs := in.TimeoutSeconds
 			if secs <= 0 {
@@ -147,7 +147,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 	laneCmd(supervisor.CmdResume, "Resume a parked lane (paused, blocked or stale) so a worker picks it up again. An unanswered question is withdrawn; use answer_question to answer it instead.", change)
 	laneCmd(supervisor.CmdCancel, "Cancel a lane: stops its worker. The worktree and branch are kept, so retry_lane can run it again.", change)
 	laneCmd(supervisor.CmdRetry, "Run a failed or cancelled lane again from its current worktree, with fresh relaunch and verify budgets.", change)
-	laneCmd(supervisor.CmdCleanup, "DESTRUCTIVE: removes the lane's worktree and local branch and closes the lane. Refused unless the work has landed: for pr and push lanes, pushed or already in the base branch; for local lanes, merged into the base branch. Use after the user says the work merged.", destroy)
+	laneCmd(supervisor.CmdCleanup, "DESTRUCTIVE: removes the lane's worktree and local branch and closes the lane. Refused unless the work has landed: for pr and push lanes, pushed or already in the base branch; for local lanes, merged into the base branch. A report lane is refused only if its worktree has changes. If the worktree is already gone, the lane closes and the branch is kept. Use after the user says the work merged.", destroy)
 	laneCmd(supervisor.CmdDiscard, "DESTRUCTIVE: deletes the lane's worktree and local branch even if the work never landed, and closes the lane. Unpushed work is lost. Only when the user explicitly asks to throw the work away.", destroy)
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "check_setup", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
