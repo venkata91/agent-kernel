@@ -164,6 +164,8 @@ Aging and the budgets are applied whenever a worker launches and whenever you li
 
 A repo is a checkout's path or a key that `list_memory` shows. A change reaches workers launched after it, not ones already running. `submit_task` says how many notes the new worker will get.
 
+On 2026-11-28 we tried this with Claude Code 2.1.332 on a scratch repo whose `./test.sh` fails unless `./tools/gen-version.sh` has run. We told the assistant that we always want local delivery on that repo, and it saved a pinned repo note. In a new conversation we asked for a `-l` flag without naming a delivery mode. The assistant called `list_memory` first and submitted with `delivery: local`. The worker read `test.sh` and `tools/gen-version.sh` to find the missing step and saved it with `remember`. The assistant showed us the note with the lane's result and confirmed it when we said to keep it. Two tasks later, the worker adding a `-b` flag had the note in its brief. It ran `./tools/gen-version.sh && ./test.sh` without opening `gen-version.sh` and reported the note as used. It took 5 tool calls and 10 seconds from launch to `complete`, where the first worker took 8 calls and 18 seconds.
+
 ## How it works
 
 ```
