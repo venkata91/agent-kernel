@@ -411,6 +411,11 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 		if l.State != string(lane.Verifying) {
 			return outcome{}, reject("lane is %s, not verifying", l.State)
 		}
+		// A redriven delivery of an earlier run would check this run's work
+		// against that run's claim.
+		if ev.RunID != l.CurrentRunID {
+			return outcome{}, reject("stale: for run %d; the lane's run is %d", ev.RunID, l.CurrentRunID)
+		}
 		var p deliverPayload
 		if len(ev.Payload) > 0 {
 			if err := json.Unmarshal(ev.Payload, &p); err != nil {

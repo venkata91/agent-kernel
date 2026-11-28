@@ -1437,3 +1437,37 @@ func TestSteerReadAcksOnlyWhatWasRead(t *testing.T) {
 		t.Fatalf("messages %+v", ms)
 	}
 }
+
+// A delivery of an earlier run that is redriven while a later run is being
+// verified does not check the later run's work.
+func TestStaleDeliverRejected(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	e.declare(r1, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	r2 := e.launches(2)
+	evs, _ := store.ListEvents(e.sv.S.DB, "done", id, 50)
+	var d1 int64
+	for _, ev := range evs {
+		if ev.Type == "kernel.deliver" {
+			d1 = ev.ID
+		}
+	}
+	git(t, r2.Spec.Worktree, "reset", "-q", "--hard", "origin/main")
+	e.declare(r2, worker.Declaration{Kind: worker.Complete, NoChange: true, Note: "nothing to do"})
+	if err := e.sv.drain(1); err != nil { // verifying run 2, its delivery queued
+		t.Fatal(err)
+	}
+	if _, err := e.sv.S.DB.Exec(`UPDATE events SET status = 'pending', attempts = 0 WHERE id = ?`, d1); err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	if l := e.want(id, "done"); l.Report != "nothing to do" {
+		t.Fatalf("lane %+v", l)
+	}
+	if ev, _ := store.GetEvent(e.sv.S.DB, d1); !strings.HasPrefix(ev.Result, "rejected: stale") {
+		t.Fatalf("run 1's delivery: %q", ev.Result)
+	}
+}
