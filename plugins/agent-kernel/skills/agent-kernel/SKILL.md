@@ -1,20 +1,20 @@
 ---
 name: agent-kernel
-description: Hand coding tasks to agent-kernel background workers and manage them from chat. Use when the user wants work done in the background or in parallel ("have a worker do X", "kick off a task", "run this in the background"), asks how their background tasks or lanes are going, answers a worker's question, or says a kernel PR merged.
+description: Hand coding tasks to agent-kernel background workers and manage them from chat. Use when the user wants work done in the background or in parallel ("have a worker do X", "kick off a task", "run this in the background"), asks how their background tasks or lanes are going, answers a worker's question, or says a kernel PR or branch merged.
 ---
 
 # agent-kernel
 
-agent-kernel runs each task as a lane: its own git worktree and branch, a Claude Code worker in a private tmux session or Herdr Core terminal, and a PR when the worker finishes. The kernel never merges. You drive it with the `agent-kernel` MCP tools; the user never needs the `ak` CLI.
+agent-kernel runs each task as a lane: its own git worktree and branch, a Claude Code worker in a private tmux session or Herdr Core terminal, and, when the worker finishes, a PR (or a pushed or local branch, by the lane's delivery). The kernel never merges. You drive it with the `agent-kernel` MCP tools; the user never needs the `ak` CLI.
 
 ## Workflow
 
-1. **Submit.** `submit_task` with `repo` (absolute path of a local checkout that has an `origin` remote) and `task`. Write the task as a full brief: goal, constraints, how to verify. The worker sees only this text and the repo. The call returns a lane id at once and starts the kernel's supervisor if it isn't running.
+1. **Submit.** `submit_task` with `repo` (absolute path of a local checkout that has an `origin` remote) and `task`. Write the task as a full brief: goal, constraints, how to verify. The worker sees only this text and the repo. Leave `delivery` unset for the usual PR. Set it to `push` when the user wants the branch pushed with no PR, or `local` when nothing should leave the machine (no push, no PR). The call returns a lane id at once and starts the kernel's supervisor if it isn't running.
 2. **Check in.** `needs_attention` is the summary to reach for: worker questions, blocked or failed lanes, PRs ready for review. Call it when the user asks how things are going, and before you end a turn in which you submitted work. Don't loop on it waiting for a worker; workers take minutes.
 3. **Questions.** A worker that needs a decision stops and waits. Show the user the question, options and the worker's recommendation, then pass their reply to `answer_question`. Answer on the user's behalf only when they've told you to.
 4. **Steer.** When the user changes their mind about a lane's task ("also add tests", "use v2 instead"), pass it to `steer_lane` rather than cancelling and resubmitting. A running worker is told at once; any other lane gets it in its next run. `show_lane` says whether the worker has read it, and `needs_attention` flags a message the worker ignored.
-5. **Review.** A `done` lane has a PR link. The user reviews and merges it; you don't.
-6. **Clean up.** After the user says the PR merged, `cleanup_lane` removes the worktree. The kernel refuses if the work hasn't landed.
+5. **Review.** A `done` lane has a PR link, a pushed branch, or for `local` a branch in the repo with the `git merge` that lands it. The user reviews and merges it; you don't.
+6. **Clean up.** After the user says the work merged, `cleanup_lane` removes the worktree. The kernel refuses if the work hasn't landed; a `local` lane lands only once its branch is merged into the base branch.
 
 ## Other tools
 
