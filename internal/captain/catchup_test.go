@@ -112,6 +112,81 @@ func TestCatchUpRunningAndStopped(t *testing.T) {
 	c.ok("catch_up", nil, "running now:\n  "+hang, "running for", "wait_attention tells you")
 	c.ok("cancel_lane", map[string]any{"lane": hang}, "cancelled")
 	c.ok("catch_up", nil, "stopped since then:\n  "+hang, "cancelled", "retry_lane")
+	c.ok("discard_lane", map[string]any{"lane": hang}, "discarded")
+	c.until("show_lane", map[string]any{"lane": hang}, "closed")
+	c.ok("catch_up", nil, "stopped since then:\n  "+hang, "discarded: the worktree and local branch were deleted")
+}
+
+// A retried lane's time running counts from its current run.
+func TestRunningText(t *testing.T) {
+	now := int64(1_000_000)
+	v := &supervisor.LaneView{Lane: store.Lane{State: "running"}, Run: &store.Run{Incarnation: 2}}
+	runs := []store.Run{{Incarnation: 1, StartedAt: now - 2*86400}, {Incarnation: 2, StartedAt: now - 90}}
+	if got := runningText(v, runs, now); got != "running for 1m, run #2" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// Questions come oldest asked first, whatever the lanes' order.
+func TestQuestionsOldestFirst(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"})
+	first := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "ASK FIRST: one"}))
+	second := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "ASK FIRST: two"}))
+	c.until("needs_attention", nil, second)
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		var n int
+		s.DB.QueryRow(`SELECT COUNT(*) FROM decisions WHERE status = 'open'`).Scan(&n)
+		if n == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("two questions never opened")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// The first lane asked later.
+	s.DB.Exec(`UPDATE decisions SET created_at = created_at + 60 WHERE lane_id = ?`, first)
+	out := c.ok("catch_up", nil)
+	if i, j := strings.Index(out, "  "+second), strings.Index(out, "  "+first); i < 0 || j < 0 || i > j {
+		t.Fatalf("want %s before %s:\n%s", second, first, out)
+	}
+}
+
+// Going away after a catch-up: the brief on return starts at that catch-up,
+// so what happened between the two is not lost.
+func TestBackCoversTimeBeforeAway(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"})
+	c.ok("catch_up", nil)
+	hang := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG"}))
+	c.until("list_lanes", nil, hang+"  running")
+	c.ok("cancel_lane", map[string]any{"lane": hang}, "cancelled")
+	// The away start must come after the catch-up's second.
+	time.Sleep(1100 * time.Millisecond)
+	c.ok("set_mode", map[string]any{"mode": "away"})
+	c.ok("catch_up", map[string]any{"keep_mark": true}, "your last catch-up, before you went away", hang)
+	c.ok("set_mode", map[string]any{"mode": "present"}, "away mode is off",
+		"your last catch-up, before you went away", "stopped since then:\n  "+hang, "cancelled")
+	out := c.ok("catch_up", nil, "your last catch-up")
+	if strings.Contains(out, hang) {
+		t.Fatalf("the return moved no mark:\n%s", out)
+	}
+}
+
+// A supervisor built before away mode writes no notify meta; set_mode says
+// so rather than claiming there is no notify command.
+func TestAwayWithOldSupervisor(t *testing.T) {
+	home, _, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, User: "ann"})
+	if err := store.ClearMeta(s.DB, store.NotifyMeta); err != nil {
+		t.Fatal(err)
+	}
+	out := c.ok("set_mode", map[string]any{"mode": "away"}, "older build", "Restarting the supervisor")
+	if strings.Contains(out, "no notify command") {
+		t.Fatalf("claims no notify command:\n%s", out)
+	}
+	c.ok("set_mode", map[string]any{"mode": "quiet"}, "older build")
 }
 
 // Away keeps questions for the user and records their instructions; coming
@@ -165,7 +240,8 @@ func TestAwayAndBack(t *testing.T) {
 func TestQuietMode(t *testing.T) {
 	home, _, s := kernel(t)
 	c := connect(t, &Service{S: s, Home: home, User: "ann"})
-	c.ok("set_mode", map[string]any{"mode": "quiet"}, "quiet mode is on", "only worker questions, failures")
+	c.ok("set_mode", map[string]any{"mode": "quiet"}, "quiet mode is on", "A silent worker",
+		"tell the user only about worker questions, failures")
 	c.ok("set_mode", map[string]any{"mode": "quiet"}, "quiet mode was already on")
 	c.ok("set_mode", nil, "mode: quiet since")
 	c.ok("needs_attention", nil, "mode: quiet since", "skip routine progress")

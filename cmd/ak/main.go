@@ -56,9 +56,9 @@ Captain:
                             to now (-since: 3h, 2d, 09:00, 2026-11-28 09:00)
   mode [present|away|quiet] [-note TEXT]
                             show or set your presence: away keeps questions
-                            parked for you and sends only what needs you;
-                            quiet sends only questions, failures and finished
-                            work; leaving away prints the catch-up
+                            parked for you; away and quiet both keep silent
+                            workers out of the notify command and attention
+                            -wait; leaving away prints the catch-up
   answer LANE TEXT...       answer the lane's open question
   steer LANE TEXT...        send the lane's worker new instructions (TEXT "-"
                             reads stdin); a running worker is told at once

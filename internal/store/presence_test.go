@@ -100,3 +100,26 @@ func TestAnsweredSince(t *testing.T) {
 		t.Fatalf("answered since 10: %+v %v", got, err)
 	}
 }
+
+// A database from before presence modes gains the tables on open.
+func TestPresenceTablesOnOldDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ak.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`DROP TABLE presence; DROP TABLE seen`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if p, err := GetPresence(s.DB); err != nil || p.Mode != Present {
+		t.Fatalf("%+v %v", p, err)
+	}
+	if err := MarkSeen(s.DB, "ann", 1, 1); err != nil {
+		t.Fatal(err)
+	}
+}

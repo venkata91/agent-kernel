@@ -57,7 +57,8 @@ func Open(path string) (*Store, error) {
 // records them without notifying, then clears it.
 const AttentionSeed = "attention_seed"
 
-// NotifyMeta is set while the leader has a notify command.
+// NotifyMeta is "1" while the leader has a notify command and "0" while it
+// has none. A supervisor built before away and quiet modes never writes it.
 const NotifyMeta = "notify_cmd"
 
 func (s *Store) applySchema(tx *sql.Tx) error {
@@ -81,6 +82,15 @@ func Meta(q Q, key string) (bool, error) {
 	var n int
 	err := q.QueryRow(`SELECT COUNT(*) FROM meta WHERE key = ?`, key).Scan(&n)
 	return n > 0, err
+}
+
+// MetaValue reads a meta key's value; ok is false when the key is absent.
+func MetaValue(q Q, key string) (value string, ok bool, err error) {
+	err = q.QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return value, err == nil, err
 }
 
 func SetMeta(q Q, key, value string) error {

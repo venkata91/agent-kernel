@@ -164,13 +164,13 @@ func Open(cfg Config) (*Supervisor, error) {
 	if l, ok := sv.checkLogin(); ok && l.State != adapter.LoginOK {
 		sv.logf("worker login %s: %s", l.State, l.Detail)
 	}
-	// Captain tools say whether a notification can reach the user away.
+	// Captain tools say whether a notification can reach the user away, and
+	// that this supervisor holds silent items back in away and quiet modes.
+	notify := "0"
 	if cfg.NotifyCmd != "" {
-		err = store.SetMeta(s.DB, store.NotifyMeta, "1")
-	} else {
-		err = store.ClearMeta(s.DB, store.NotifyMeta)
+		notify = "1"
 	}
-	if err != nil {
+	if err = store.SetMeta(s.DB, store.NotifyMeta, notify); err != nil {
 		sv.Close()
 		return nil, err
 	}

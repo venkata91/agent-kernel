@@ -723,8 +723,8 @@ func TestNewAttentionOldestFirst(t *testing.T) {
 func TestNotifyHoldsSilentWhileAway(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "notes")
 	e := newEnv(t, hooked, func(c *Config) { c.NotifyCmd = "cat >> " + out })
-	if on, err := store.Meta(e.sv.S.DB, store.NotifyMeta); err != nil || !on {
-		t.Fatalf("notify meta: %v %v", on, err)
+	if v, ok, err := store.MetaValue(e.sv.S.DB, store.NotifyMeta); err != nil || !ok || v != "1" {
+		t.Fatalf("notify meta: %q %v %v", v, ok, err)
 	}
 	if err := store.SetPresence(e.sv.S.DB, store.Presence{Mode: store.Away, Since: e.clk.Now()}); err != nil {
 		t.Fatal(err)
@@ -768,5 +768,14 @@ func TestNotifyHoldsSilentWhileAway(t *testing.T) {
 	e.sv.S.DB.QueryRow(`SELECT COUNT(*) FROM attention WHERE kind = 'silent'`).Scan(&silences)
 	if silences != 3 {
 		t.Fatalf("recorded %d silences, want 3", silences)
+	}
+}
+
+// Every supervisor records whether it has a notify command, so captain tools
+// can tell one that knows away mode from an older build.
+func TestNotifyMetaWithoutCommand(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	if v, ok, err := store.MetaValue(e.sv.S.DB, store.NotifyMeta); err != nil || !ok || v != "0" {
+		t.Fatalf("notify meta: %q %v %v", v, ok, err)
 	}
 }

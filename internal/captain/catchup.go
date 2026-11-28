@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -80,7 +81,7 @@ type BriefItem struct {
 	Options        []string `json:"options,omitempty"`
 	Recommendation string   `json:"recommendation,omitempty"`
 	Event          int64    `json:"event,omitempty"`
-	At             int64    `json:"at,omitempty"` // when it happened; for a running lane, when its first run started
+	At             int64    `json:"at,omitempty"` // when it happened; for a running lane, when its current run started
 	Next           string   `json:"next,omitempty"`
 }
 
@@ -146,7 +147,7 @@ func (c *Service) CatchUp(since string, keep bool) (*Brief, error) {
 			return nil, err
 		}
 	case p.Mode == store.Away:
-		b.Since, after, b.SinceReason = p.Since, p.AuditMark, "when you went away"
+		b.Since, after, b.SinceReason = awayFrom(p, seen)
 	case seen.At > 0:
 		b.Since, after, b.SinceReason = seen.At, seen.AuditMark, "your last catch-up"
 	default:
@@ -164,6 +165,16 @@ func (c *Service) CatchUp(since string, keep bool) (*Brief, error) {
 		}
 	}
 	return b, nil
+}
+
+// awayFrom is where a brief for the time away starts: when the user went
+// away, or their last catch-up if that came first, so the time between the
+// two is never skipped.
+func awayFrom(p store.Presence, seen store.Seen) (since, after int64, reason string) {
+	if seen.At > 0 && seen.At < p.Since {
+		return seen.At, seen.AuditMark, "your last catch-up, before you went away"
+	}
+	return p.Since, p.AuditMark, "when you went away"
 }
 
 func (c *Service) fill(b *Brief, after int64) error {
@@ -278,11 +289,13 @@ func (c *Service) fill(b *Brief, after int64) error {
 			return err
 		}
 		if len(runs) > 0 {
-			bi.At = runs[0].StartedAt
+			bi.At = runs[len(runs)-1].StartedAt
 		}
 		bi.Text = runningText(v, runs, b.Now)
 		b.Running = append(b.Running, bi)
 	}
+
+	sort.SliceStable(b.Questions, func(i, j int) bool { return b.Questions[i].At < b.Questions[j].At })
 
 	answered, err := store.AnsweredSince(c.S.DB, b.Since)
 	if err != nil {
@@ -342,7 +355,7 @@ func runningText(v *supervisor.LaneView, runs []store.Run, now int64) string {
 	}
 	s := "running"
 	if len(runs) > 0 {
-		s += " for " + ago(now-runs[0].StartedAt)
+		s += " for " + ago(now-runs[len(runs)-1].StartedAt)
 	}
 	if v.Run != nil && v.Run.Incarnation > 1 {
 		s += fmt.Sprintf(", run #%d", v.Run.Incarnation)
@@ -474,8 +487,8 @@ func (c *Service) modeLine() string {
 	}
 	now := c.now()
 	if p.Mode == store.Quiet {
-		return fmt.Sprintf("mode: quiet since %s (%s ago). Relay only worker questions, failures and finished work; "+
-			"skip routine progress. set_mode present ends it.\n", clock(p.Since, now), ago(now-p.Since))
+		return fmt.Sprintf("mode: quiet since %s (%s ago). Tell the user only about worker questions, failures and "+
+			"finished work; skip routine progress. set_mode present ends it.\n", clock(p.Since, now), ago(now-p.Since))
 	}
 	s := fmt.Sprintf("mode: away since %s (%s ago). ", clock(p.Since, now), ago(now-p.Since))
 	if p.Instructions == "" {
@@ -534,22 +547,18 @@ func (c *Service) SetMode(mode, instructions string) (string, error) {
 	}
 	var out strings.Builder
 	if prev.Mode == store.Away && m != store.Away {
-		// The user is back: the brief covers the time away.
-		b := newBrief(c.user(), now, m)
-		b.Since, b.SinceReason = prev.Since, "when you went away"
-		mark, err := store.MaxAudit(c.S.DB)
+		// The user is back: the brief covers the time away. If it can't be
+		// built, stay away so a retry still has the start of the time away.
+		b, err := c.backBrief(prev, m, now)
 		if err != nil {
-			return "", err
-		}
-		if err := c.fill(b, prev.AuditMark); err != nil {
-			return "", err
-		}
-		if err := store.MarkSeen(c.S.DB, b.User, now, mark); err != nil {
+			if rerr := store.SetPresence(c.S.DB, prev); rerr != nil {
+				err = errors.Join(err, rerr)
+			}
 			return "", err
 		}
 		fmt.Fprintf(&out, "away mode is off; the user is back after %s.\n", ago(now-prev.Since))
 		if m == store.Quiet {
-			out.WriteString("quiet mode is on. " + quietText)
+			out.WriteString("quiet mode is on. " + c.quietText())
 		}
 		out.WriteString("\n" + c.FormatBrief(b))
 		return out.String(), nil
@@ -573,7 +582,7 @@ func (c *Service) SetMode(mode, instructions string) (string, error) {
 		} else {
 			out.WriteString("quiet mode is on.\n")
 		}
-		out.WriteString(quietText)
+		out.WriteString(c.quietText())
 	default:
 		if prev.Mode == store.Quiet {
 			out.WriteString("quiet mode is off: the notify command and wait_attention carry everything again.\n")
@@ -584,10 +593,42 @@ func (c *Service) SetMode(mode, instructions string) (string, error) {
 	return out.String(), nil
 }
 
-const quietText = "The notify command and wait_attention now carry only worker questions, failures (failed, blocked or " +
-	"stale lanes, unread messages, dead events) and finished work (PRs, branches, reports). A silent worker waits in " +
-	"needs_attention and the catch-up. Nothing else changes: lanes run, questions reach the user at once, and the " +
-	"mode survives supervisor restarts.\nnext: relay only those items and skip routine progress; set_mode present ends it.\n"
+// backBrief is the catch-up for the time away, and moves the user's mark.
+func (c *Service) backBrief(prev store.Presence, m string, now int64) (*Brief, error) {
+	b := newBrief(c.user(), now, m)
+	mark, err := store.MaxAudit(c.S.DB)
+	if err != nil {
+		return nil, err
+	}
+	seen, err := store.GetSeen(c.S.DB, b.User)
+	if err != nil {
+		return nil, err
+	}
+	var after int64
+	b.Since, after, b.SinceReason = awayFrom(prev, seen)
+	if err := c.fill(b, after); err != nil {
+		return nil, err
+	}
+	return b, store.MarkSeen(c.S.DB, b.User, now, mark)
+}
+
+func (c *Service) quietText() string {
+	return "A silent worker (busy, with no hooks for a while) no longer reaches the notify command or wait_attention; " +
+		"needs_attention and the catch-up still list it. Worker questions, failures and finished work go out as before, " +
+		"lanes run as before, and the mode survives supervisor restarts.\n" + c.oldSupervisor() +
+		"next: from now on tell the user only about worker questions, failures and finished work (PRs, branches, " +
+		"reports), not routine progress; set_mode present ends it.\n"
+}
+
+// oldSupervisor warns when the running supervisor predates away and quiet
+// modes, so its notify command still sends a silent worker.
+func (c *Service) oldSupervisor() string {
+	if _, ok, err := store.MetaValue(c.S.DB, store.NotifyMeta); err != nil || ok || Leader(c.Home) == nil {
+		return ""
+	}
+	return "- The running supervisor is an older build that doesn't know away or quiet mode, so its notify command, " +
+		"if it has one, still sends a silent worker. Restarting the supervisor fixes that.\n"
+}
 
 func (c *Service) awayText() string {
 	p, _ := store.GetPresence(c.S.DB)
@@ -599,10 +640,12 @@ func (c *Service) awayText() string {
 		fmt.Fprintf(&b, "- The user's instructions, recorded verbatim: %q. The assistant may answer a question only "+
 			"when these words answer that exact question; anything else waits. The kernel never reads them.\n", p.Instructions)
 	}
-	switch on, err := store.Meta(c.S.DB, store.NotifyMeta); {
+	switch v, ok, err := store.MetaValue(c.S.DB, store.NotifyMeta); {
 	case Leader(c.Home) == nil:
 		b.WriteString("- No supervisor is running, so nothing is notified until one starts.\n")
-	case err == nil && on:
+	case err == nil && !ok:
+		b.WriteString(c.oldSupervisor())
+	case v == "1":
 		b.WriteString("- The supervisor's notify command runs only for worker questions, failures and finished work.\n")
 	default:
 		b.WriteString("- The supervisor has no notify command (AK_NOTIFY_CMD), so nothing reaches the user outside " +
