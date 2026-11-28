@@ -48,7 +48,7 @@ A worker that relied on a note and found it true reports it as used when it comp
 
 ## A worker's note
 
-A lane can show "memory note #N from the worker, unreviewed". Tell the user what the worker wants remembered, along with the lane's result, and ask whether it should stay. Then:
+A lane can show "memory note #N from the worker, unreviewed". Later workers on the repo already get it, marked unreviewed. Tell the user what the worker wants remembered, along with the lane's result, and ask whether it should become one of the repo's notes. Then:
 
 - yes: `confirm_memory`. If the note says another note is wrong, confirming it archives that one.
 - no: `forget_memory`, with their reason if they gave one.

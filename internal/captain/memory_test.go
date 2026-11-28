@@ -120,20 +120,20 @@ func TestMemoryOnLanes(t *testing.T) {
 	id := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "LEARN: add hello.txt"}))
 	att := c.until("needs_attention", nil, "memory note #2")
 	for _, w := range []string{"memory note #2 from the worker, unreviewed: Run ./gen.sh before ./test.sh.",
-		"show it to the user: confirm_memory keeps it"} {
+		"already get it, marked unreviewed. Ask the user: confirm_memory makes it one of the repo's notes, forget_memory drops it."} {
 		if !strings.Contains(att, w) {
 			t.Fatalf("needs_attention missing %q:\n%s", w, att)
 		}
 	}
 	c.ok("show_lane", map[string]any{"lane": id}, "memory notes its workers saved:\n  #2 (unreviewed) Run ./gen.sh",
-		"confirm_memory keeps an unreviewed note for later tasks on this repo, forget_memory drops it.", "memory_noted")
+		"until confirm_memory makes it one of the repo's notes or forget_memory drops it.", "memory_noted")
 	c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG"},
 		"memory: the worker's brief carries 2 notes (1 from the user, 0 about this repo, 1 unreviewed).")
 	c.ok("confirm_memory", map[string]any{"ids": []int64{2}}, "confirmed #2")
 	if att := c.ok("needs_attention", nil); strings.Contains(att, "memory note #2") {
 		t.Fatalf("a confirmed note still asks for review:\n%s", att)
 	}
-	if sh := c.ok("show_lane", map[string]any{"lane": id}, "#2 (active) Run ./gen.sh"); strings.Contains(sh, "keeps an unreviewed") {
+	if sh := c.ok("show_lane", map[string]any{"lane": id}, "#2 (active) Run ./gen.sh"); strings.Contains(sh, "marked as such") {
 		t.Fatalf("show_lane still asks for review:\n%s", sh)
 	}
 }

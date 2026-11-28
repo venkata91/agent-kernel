@@ -335,7 +335,8 @@ func (c *Service) writeLaneNotes(b *strings.Builder, laneID string) {
 	for _, m := range ms {
 		fmt.Fprintf(b, "  memory note #%d from the worker, unreviewed: %s\n", m.ID, clip(m.Text, 200))
 	}
-	fmt.Fprintf(b, "    show it to the user: %s keeps it for later tasks on this repo, %s drops it.\n",
+	fmt.Fprintf(b, "    later workers on this repo already get it, marked unreviewed. Ask the user: %s makes it one of "+
+		"the repo's notes, %s drops it.\n",
 		c.tool("confirm_memory"), c.tool("forget_memory"))
 }
 
@@ -357,7 +358,8 @@ func (c *Service) laneNotes(b *strings.Builder, laneID string) error {
 		fmt.Fprintf(b, "  #%d (%s) %s\n", m.ID, state, clip(m.Text, 300))
 	}
 	if unreviewed {
-		fmt.Fprintf(b, "  %s keeps an unreviewed note for later tasks on this repo, %s drops it.\n",
+		fmt.Fprintf(b, "  later workers on this repo get an unreviewed note, marked as such, until %s makes it one of "+
+			"the repo's notes or %s drops it.\n",
 			c.tool("confirm_memory"), c.tool("forget_memory"))
 	}
 	return nil

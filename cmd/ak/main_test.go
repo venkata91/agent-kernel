@@ -727,7 +727,7 @@ func TestMemoryCLI(t *testing.T) {
 	}
 	out, stderr, code := ak(t, env, "", "show", "l1")
 	if code != 0 || !strings.Contains(out, "memory notes its workers saved:\n  #4 (unreviewed) Tests need Docker.\n"+
-		"  ak memory confirm keeps an unreviewed note for later tasks on this repo, ak memory forget drops it.") {
+		"  later workers on this repo get an unreviewed note, marked as such, until ak memory confirm makes it one of the repo's notes or ak memory forget drops it.") {
 		t.Fatalf("ak show: code %d\n%s%s", code, out, stderr)
 	}
 }
