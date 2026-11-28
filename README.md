@@ -109,7 +109,7 @@ Anything you type goes to Claude Code. Detach with ctrl+\, or add `--observe` af
                                                      └─> lanes, runs, timers, effects, decisions, audit
 ```
 
-Only the supervisor changes state. Everything else (your commands, worker reports, Claude Code hooks) just inserts an event with a dedup key. The supervisor holds an `flock` leader lock, and each tick it fires due timers, drains events, polls live runs and launches queued lanes up to `-max-live` (default 2). An event is acked in the same transaction as the state change it causes. A failing one backs off and goes dead after 5 attempts, and `ak redrive` puts it back. Pushes and PRs are effect rows that check for an existing branch head or PR first, so a retried delivery never opens a second PR.
+Only the supervisor changes state. Everything else (your commands, worker reports, Claude Code hooks) just inserts an event with a dedup key. The supervisor holds an `flock` leader lock, and each tick it fires due timers, drains events, polls live runs and launches queued lanes up to `-max-live` (default 2). An event is acked in the same transaction as the state change it causes. A failing one backs off and goes dead after 5 attempts, and `ak redrive` puts it back. A dead event goes into its lane's audit trail, and `ak status`, `ak show` and `needs_attention` show it on the lane with the redrive command. Such a lane isn't counted as busy. Pushes and PRs are effect rows that check for an existing branch head or PR first, so a retried delivery never opens a second PR.
 
 A lane moves through these states:
 
