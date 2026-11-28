@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,10 @@ func TestTmux(t *testing.T) {
 	if l, err := tm.List(); err != nil || len(l) != 0 {
 		t.Fatalf("list before start: %v %v", l, err)
 	}
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "a#{session_name}b")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	script := `pwd; while read -r line; do echo "got:$line"; done`
 	pid, err := tm.Start(Spec{Name: "ak-a", Dir: dir, Argv: []string{"sh", "-c", script}})
 	if err != nil {

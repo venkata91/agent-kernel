@@ -64,7 +64,8 @@ func (t Tmux) Start(s Spec) (int, error) {
 	}
 	args := []string{"new-session", "-d", "-s", s.Name, "-x", "200", "-y", "50", "-P", "-F", "#{pane_pid}"}
 	if s.Dir != "" {
-		args = append(args, "-c", s.Dir)
+		// tmux expands formats in -c, so #(...) in a path would run.
+		args = append(args, "-c", strings.ReplaceAll(s.Dir, "#", "##"))
 	}
 	out, err := t.run(append(append(args, "--"), s.Argv...)...)
 	if err != nil {
