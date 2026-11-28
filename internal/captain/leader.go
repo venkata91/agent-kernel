@@ -6,9 +6,11 @@ package captain
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -70,17 +72,33 @@ func (st Starter) Ensure() (int, error) {
 	}
 	defer logf.Close()
 	fmt.Fprintf(logf, "--- %s started by the captain MCP server (pid %d)\n", time.Now().Format(time.RFC3339), os.Getpid())
-	cmd := exec.Command(st.Bin, append([]string{"supervise"}, st.Args...)...)
+	// The supervisor must outlive the assistant. Its own session keeps it out
+	// of the assistant's process group and signals, and a shell that exits at
+	// once takes it out of the assistant's process tree: Copilot CLI kills an
+	// MCP server's descendants when it exits. The shell reports the pid on fd 3.
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		return 0, err
+	}
+	defer pr.Close()
+	cmd := exec.Command("/bin/sh", append([]string{"-c", `"$0" supervise "$@" </dev/null 3>&- & echo $! >&3`, st.Bin}, st.Args...)...)
 	cmd.Env = append(os.Environ(), "AK_HOME="+st.Home)
 	cmd.Dir = st.Home
 	cmd.Stdout, cmd.Stderr = logf, logf
-	// Its own session, so it outlives the assistant and ignores its signals.
+	cmd.ExtraFiles = []*os.File{pw}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
+	err = cmd.Start()
+	pw.Close()
+	if err != nil {
 		return 0, fmt.Errorf("start supervisor: %w", err)
 	}
-	exited := make(chan struct{})
-	go func() { cmd.Wait(); close(exited) }() // reap it if it exits while we run
+	out, _ := io.ReadAll(pr)
+	cmd.Wait()
+	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return 0, fmt.Errorf("start supervisor: no pid from the shell (%q); see %s", out, st.LogPath())
+	}
+	pidStart := proc.StartTime(pid)
 
 	timeout := st.Timeout
 	if timeout == 0 {
@@ -89,22 +107,21 @@ func (st Starter) Ensure() (int, error) {
 	deadline := time.Now().Add(timeout)
 	for {
 		if o := Leader(st.Home); o != nil {
-			if o.PID == cmd.Process.Pid {
+			if o.PID == pid {
 				return o.PID, nil
 			}
 			return 0, nil // another starter won; ours exits on its own
 		}
-		select {
-		case <-exited:
+		if !proc.Alive(pid, pidStart) {
 			if Leader(st.Home) != nil {
 				return 0, nil
 			}
 			return 0, fmt.Errorf("supervisor exited at start: %s", tail(st.LogPath(), 5))
-		case <-time.After(100 * time.Millisecond):
 		}
 		if time.Now().After(deadline) {
 			return 0, errors.New("supervisor did not take the leader lock in time; see " + st.LogPath())
 		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 

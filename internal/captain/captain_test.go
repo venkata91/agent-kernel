@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -498,5 +499,21 @@ func TestEventsLimit(t *testing.T) {
 		if got := strings.Count(out, "kernel.x"); err != nil || got != want {
 			t.Errorf("limit %d: %d events, want %d (%v)", n, got, want, err)
 		}
+	}
+}
+
+// The supervisor is started outside the caller's process tree, since Copilot
+// CLI kills an MCP server's descendants when it exits.
+func TestEnsureDetaches(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	bin, ppid := filepath.Join(dir, "fake-ak"), filepath.Join(dir, "ppid")
+	os.WriteFile(bin, []byte("#!/bin/sh\nsleep 1\nps -o ppid= -p $$ > "+ppid+"\n"), 0o755)
+	_, err := Starter{Home: home, Bin: bin, Timeout: 3 * time.Second}.Ensure()
+	if err == nil || !strings.Contains(err.Error(), "supervisor exited at start") {
+		t.Fatalf("Ensure: %v", err)
+	}
+	b, _ := os.ReadFile(ppid)
+	if p := strings.TrimSpace(string(b)); p == "" || p == strconv.Itoa(os.Getpid()) {
+		t.Fatalf("supervisor's parent is %q; the test is %d", p, os.Getpid())
 	}
 }
