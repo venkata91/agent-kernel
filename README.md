@@ -2,7 +2,7 @@
 
 Hand a coding task to a background Claude Code worker from the chat you already use, and get a PR back.
 
-You tell Claude Code or Copilot CLI what you want done and in which repo. agent-kernel gives the task its own git worktree and branch, starts a Claude Code worker there in a private tmux session and watches it. When the worker says it's done, the kernel runs the repo's tests and lint, then pushes the branch and opens a PR. It never merges. You can keep asking how things are going, answer a worker's questions, change its task or throw the work away, all in plain words.
+You tell Claude Code or Copilot CLI what you want done and in which repo. agent-kernel gives the task its own git worktree and branch, starts a Claude Code worker there in a private tmux session and watches it. When the worker says it's done, the kernel runs the repo's tests and lint, then pushes the branch and opens a PR. It never merges. You can keep asking how things are going, answer a worker's questions, change its task or throw the work away, all in plain words. It also keeps notes between tasks. What a worker learns about a repo reaches later workers on that repo, and a preference you state once reaches all of them.
 
 It's a v0 prototype: one static Go binary, `ak`, with all state in one SQLite database.
 
@@ -87,6 +87,8 @@ The plugin's skill maps what people usually say to a tool:
 | "the PR merged, clean it up" | `cleanup_lane` |
 | "throw it away" | `discard_lane`, after confirming with you |
 | "is agent-kernel set up?" | `check_setup` |
+| "remember that the tests need Docker", "forget that" | `add_memory`, `forget_memory` (see [Memory](#memory)) |
+| "what do you know about ~/src/app?" | `list_memory` |
 
 - `wait_attention` blocks until a worker asks something, a lane blocks, goes stale, goes silent or fails, a message goes unread, an event goes dead, or work is ready. The first call returns every open item the supervisor has recorded, and later calls only items this chat session hasn't been shown. `needs_attention` lists everything open, a paused lane included. `wait_attention` gives up after `timeout_seconds` (default 600, at most 1800).
 - `list_lanes`, `show_lane` and `recent_events` only read lane state (`list_lanes`, like `needs_attention`, does start a supervisor if none is running). `show_lane` prints the `tmux attach` command if you want to watch a worker live.
@@ -108,6 +110,59 @@ Away and quiet are modes stored in `ak.db`, so they survive a supervisor restart
 The kernel's part in both modes is small. It holds back one kind of item, `silent` (a busy worker with no hooks for a while). `needs_attention` and the catch-up still list it, but the notify command and `wait_attention` skip it, and ending the mode doesn't make the notify command send it late. Every other kind goes out as before. The rest of quiet mode is the assistant following the skill. There's no phone channel: away from the chat, only the notify command reaches you, and only if you set one. A supervisor from an older build doesn't know these modes and still sends `silent` items. `set_mode` says so when that's the one running, and restarting it fixes that.
 
 Cleanup and discard are easy to mix up. `cleanup_lane` removes the worktree and branch once the work has landed, and for a PR lane that means pushed, not merged (the exact check is under [CLI](#cli)). `discard_lane` removes the worktree and the local branch whether anything landed or not. A pushed branch or open PR stays, and it's yours to close. `cleanup_lane` works only on done, failed and cancelled lanes, and `discard_lane` on those and on queued and parked ones. Cancel a running lane first.
+
+## Memory
+
+Workers start every task knowing nothing, so the kernel keeps notes for them. The second task on a repo shouldn't have to work out again how to run its tests. Notes live in `ak.db` under `AK_HOME` and never go into your repo. A repo's own `AGENTS.md` or `CLAUDE.md` stays its owner's.
+
+There are two kinds:
+
+- User notes apply to every repo. They hold your preferences and standing rules, like "use local delivery for ~/src/app" or "write prose like ~/write-like-me.md".
+- Repo notes apply to one repo: how to build and test it, gotchas, conventions, decisions you made. A repo is known by its origin URL minus the scheme, credentials, port and `.git`. So `git@github.com:o/r.git` and `https://github.com/o/r` are both `github.com/o/r`, and every clone and worktree of it shares the notes.
+
+Every worker's brief has a Memory section with your notes and its repo's, each with an id. A worker that relied on a note and found it true passes the id as `memory_used` when it completes, and that counts as confirming the note. The section is capped at 16 KB, though the budgets below keep it far smaller.
+
+The assistant follows your notes too. `ak mcp-captain` lists them in its MCP instructions when it starts, and the memory skill has the assistant read them before it submits. A note that names a delivery mode for a repo decides how it submits there.
+
+### Where notes come from
+
+You add them in chat ("remember that the tests need Docker running", "from now on keep work on ~/src/app local") or with `ak memory add`. Yours count at once.
+
+Workers add them with `remember`, a call that doesn't end the run, when they learn something a later task would otherwise have to work out again. A worker's note goes into memory straight away, marked unreviewed, instead of waiting for your approval. You're usually away while workers run, and a note held for review would miss the very next task. The next worker on that repo sees it under a heading of its own, with the lane that wrote it, and is told to check it before relying on it and never to let it override the task. Unreviewed notes also have a budget of their own, so they can't push out notes you approved.
+
+Wherever the lane is listed (`needs_attention`, `wait_attention`, `list_lanes` and `ak attention`) the note shows under it until you decide, and `show_lane` and `ak show` list every note the lane's workers saved. The assistant asks you about it along with the lane's result. Confirm it and it becomes one of the repo's notes. Reject it and it's archived. One nobody confirms is archived after 14 days unless later workers keep using it. A worker can't write user notes or pin anything. It can flag a note as wrong by passing that note's id as `corrects`, and confirming the correction archives the old note.
+
+### How notes age
+
+| tier | default for | archived after |
+|---|---|---|
+| pinned | user notes | never |
+| aging | repo notes | 90 days without being confirmed or used, and flagged "check it still holds" in briefs and listings from day 30 |
+| perishable | notes given an `until`, like "until PR 42 lands" | 7 days without being confirmed or used |
+
+Confirming a note, saving its text again or a worker reporting it as used all reset its clock.
+
+Each scope has a byte budget for note text: 3000 for your notes, 6000 per repo, and another 2000 for a repo's unreviewed notes. One note can be at most 1000 bytes. When a scope goes over, the kernel archives the notes confirmed or used least recently, never pinned ones, and says which. If pinned notes alone fill it, the new note is refused until you merge or forget some.
+
+Nothing is deleted. Forgotten, replaced and aged-out notes are archived with the reason. `list_memory` with `archived` shows the latest 30, and saving the same text again brings one back.
+
+Saving text that matches a live note in the same scope confirms that note rather than adding a copy. Matching ignores case, spacing, quotes and trailing punctuation, nothing more. Two notes that say the same thing in other words are the model's job. The memory skill has the assistant spot them and merge them with `revise_memory` once you agree, because the kernel itself never calls a model.
+
+The kernel refuses text that looks like a token or private key (GitHub, `sk-` style and AWS keys, Slack tokens, PEM private keys), since every later brief would carry it. It drops control characters other than newline and tab, because notes get printed in terminals.
+
+Aging and the budgets are applied whenever a worker launches and whenever you list or change notes. None of it needs a supervisor.
+
+### Tools and commands
+
+| tool | command | what it does |
+|---|---|---|
+| `list_memory` | `ak memory list [-repo DIR\|KEY] [-archived]` | your notes and a line per repo, or one repo's notes in full |
+| `add_memory` | `ak memory add [-repo DIR\|KEY] [-tier T] [-until TEXT] TEXT` | save a note about you, or with a repo, about that repo |
+| `confirm_memory` | `ak memory confirm [-tier T] ID...` | keep a worker's note, or say a note still holds. `pinned` stops it aging |
+| `forget_memory` | `ak memory forget [-reason TEXT] ID...` | archive notes |
+| `revise_memory` | `ak memory revise [-tier T] [-until TEXT] ID[,ID...] TEXT` | replace notes with one, to correct one or merge several |
+
+A repo is a checkout's path or a key that `list_memory` shows. A change reaches workers launched after it, not ones already running. `submit_task` says how many notes the new worker will get.
 
 ## How it works
 
@@ -172,7 +227,7 @@ The kernel never runs the `no-mistakes` command and doesn't follow the pipeline.
 
 ### Workers
 
-Workers talk back through five calls: `progress`, `needs_decision`, `blocked`, `complete` and `fail`. They're served over MCP (`ak mcp`) and as `ak worker <call>`. A sixth, `read_messages`, fetches messages from you. Each run gets a fresh token in `AK_TOKEN`, and a call from an ended or replaced run is refused (the CLI exits 3). Of the five, every call except `progress` ends the run and keeps the worktree. `read_messages` doesn't end it either.
+Workers talk back through five calls: `progress`, `needs_decision`, `blocked`, `complete` and `fail`. They're served over MCP (`ak mcp`) and as `ak worker <call>`. A sixth, `read_messages`, fetches messages from you, and a seventh, `remember`, saves a note for later tasks on the repo (see [Memory](#memory)). Each run gets a fresh token in `AK_TOKEN`, and a call from an ended or replaced run is refused (the CLI exits 3). Of the five, every call except `progress` ends the run and keeps the worktree. `read_messages` and `remember` don't end it either.
 
 ### Liveness
 
@@ -208,6 +263,7 @@ On 2026-11-28 a real Claude Code 2.1.332 worker on tmux was steered six seconds 
 | `internal/session` | tmux and hc backends, each private to `AK_HOME` |
 | `internal/worker` | worker protocol, as a CLI and an MCP server |
 | `internal/devlane` | worktrees, the task brief, check detection and running, delivery, landed check, `gh` |
+| `internal/memory` | notes kept between tasks: scopes, tiers, budgets, aging and the brief's Memory section |
 | `internal/captain` | captain MCP server, setup checks and supervisor autostart |
 | `cmd/ak` | the CLI |
 | `plugins/agent-kernel` | the Claude Code and Copilot CLI plugin: launcher and skills |
@@ -218,7 +274,7 @@ The tools come from `ak mcp-captain`, an MCP server on stdio. It acts as whoever
 
 The plugin's launcher (`plugins/agent-kernel/scripts/ak-mcp`) builds `ak` from `AK_SRC`, the checkout the plugin sits in, or the marketplace clone that Claude Code or Copilot CLI keeps. It looks for `ak` in this order: `AK_BIN`, the build it keeps in `$AK_HOME/bin`, `ak` on PATH, then a new build. An `ak` on PATH serves only until the plugin has built its own, and if the launcher finds the source but no Go, `check_setup` warns. When the source changes, the launcher builds a new `ak` in the background, and the next session runs it. A supervisor that's already running keeps the build it started with, for its workers and hooks too, until you restart it. The launcher keeps the five newest builds, so a supervisor that outlives more rebuilds than that loses its binary. If a rebuild fails, or the source changed and there's no Go to rebuild it, `check_setup` warns and names the fix.
 
-The plugin also brings four skills. `agent-kernel` tells the model how to drive lanes. `agent-kernel-catch-up` has it brief you and walk you through open questions one at a time. `agent-kernel-away` maps "I'm going afk", "quiet mode" and "I'm back" to `set_mode`. `agent-kernel-setup` has it run `check_setup`, explain each failure in a sentence and fix what it can. Some steps need your yes first: installing Go, cloning the source, stopping a running supervisor, or a live login check (`check_setup` with `live: true`, which costs one small model call).
+The plugin also brings five skills. `agent-kernel` tells the model how to drive lanes. `agent-kernel-catch-up` has it brief you and walk you through open questions one at a time. `agent-kernel-away` maps "I'm going afk", "quiet mode" and "I'm back" to `set_mode`. `agent-kernel-memory` covers saving, reviewing and tidying notes, and whether a rule is yours or a repo's. `agent-kernel-setup` has it run `check_setup`, explain each failure in a sentence and fix what it can. Some steps need your yes first: installing Go, cloning the source, stopping a running supervisor, or a live login check (`check_setup` with `live: true`, which costs one small model call).
 
 Without the plugin, build `ak` and register the server yourself:
 
@@ -256,6 +312,7 @@ bin/ak mode present                # back, with the catch-up for the time away
 bin/ak checks -repo ~/src/app      # the checks this repo's lanes run, and whether they're reviewed
 bin/ak checks -repo ~/src/app -set 'make ci' -review on
 bin/ak lane-checks <lane> -off     # no checks for this one lane
+bin/ak memory add "Use local delivery for ~/src/app"   # a note every later brief carries
 ```
 
 The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` and `events`. Each command is written to the database as an event, and the CLI waits for the supervisor's verdict. With no supervisor running it stays queued. `catchup` and `mode` are the exceptions: they write to the database directly and need no supervisor.
@@ -272,7 +329,7 @@ The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` 
 
 ## Configuration
 
-State lives in `AK_HOME` (default `~/.agent-kernel`): `ak.db`, `leader.lock`, `supervise.log`, `repos.json` (each repo's check and review settings), `worktrees/<lane>`, `runs/<lane>/<n>` (each run's launch script, settings, MCP config, prompt and `checks.log`) and the plugin's `bin/`.
+State lives in `AK_HOME` (default `~/.agent-kernel`): `ak.db` (lanes, events and memory notes), `leader.lock`, `supervise.log`, `repos.json` (each repo's check and review settings), `worktrees/<lane>`, `runs/<lane>/<n>` (each run's launch script, settings, MCP config, prompt and `checks.log`) and the plugin's `bin/`.
 
 | Variable | What it does |
 |---|---|
@@ -377,7 +434,10 @@ The kernel adds a workspace trust entry for each lane worktree to `~/.claude.jso
 - While a setup check fails and no supervisor runs, nothing starts one, so `cancel_lane`, `cleanup_lane` and `discard_lane` stay queued too until the check passes.
 - The plugin needs Go to build `ak`. There are no prebuilt binaries yet.
 - Each hook is a separate `ak` process start, and the tick is single-threaded and blocks on git and `gh` calls.
-- No outbox, attention budget, dashboard, memory or remote access.
+- No outbox, attention budget, dashboard or remote access.
+- Memory only spots duplicates whose text matches once case, spacing, quotes and trailing punctuation are ignored. Merging notes that say the same thing in other words needs the assistant and your yes.
+- Repo notes follow the origin URL. Point a repo at a new origin and its notes stay under the old key, where `list_memory` still shows them.
+- The MCP instructions list your notes as they were when the server started. A session that began while the plugin was still building `ak` keeps the stub's instructions, so the memory skill has the assistant call `list_memory` before its first submit.
 - Tests have never run under the race detector, which needs cgo.
 - The reviewer isn't sandboxed. It's told only the task and the change, but it runs as you and could find the first worker's session on disk.
 - Check detection looks only at the top of the repo. A monorepo whose tests live in subdirectories needs its commands saved with `repo_checks`.
@@ -395,6 +455,7 @@ The kernel adds a workspace trust entry for each lane worktree to `~/.claude.jso
 - the supervisor over a stub adapter: crash and relaunch, decisions, nudges, each delivery mode, delivery retry, cancel, cleanup, reconcile and more
 - check detection for each stack, the time limit and the worktree reset, and verification end to end: failing checks, review rounds, the failure bound, settings changed mid-check, and no-mistakes delivery with a fake `no-mistakes` on PATH that must never run
 - every captain tool, setup check and the submit preflight in `internal/captain`
+- memory rules in `internal/memory` (repo keys, dedup, budgets, aging, corrections and merges), and in the supervisor a worker's note reaching the next lane's brief and being confirmed
 - in `cmd/ak`, the real binary end to end over tmux with `demo/fake-claude` and `demo/fake-gh` (once directly and once through a stand-in for maigent-claude), login failures, `ak doctor`, `ak mcp-captain` over stdio, and the plugin launcher (finding, building and handing over, with a fake `go`)
 
 `go test ./cmd/ak -run EndToEnd` is the quickest demo. Commits should pass `CGO_ENABLED=0 go vet ./...` and `go test ./...`.
