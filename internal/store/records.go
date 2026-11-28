@@ -340,14 +340,19 @@ type Leader struct {
 	BootID     string
 	Host       string
 	AcquiredAt int64
+	// Kinds: the leader runs report lanes and delivery modes. One from an
+	// older ak bumps the epoch without setting it, and runs every lane as a
+	// dev lane delivered as a PR.
+	Kinds bool
 }
 
 // BumpEpoch records a new leader and returns its epoch. Only call it while
 // holding the leader file lock.
 func BumpEpoch(q Q, l Leader) (int64, error) {
 	var epoch int64
-	err := q.QueryRow(`INSERT INTO leader (id, epoch, pid, pid_start, boot_id, host, acquired_at) VALUES (1, 1, ?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, pid = excluded.pid, pid_start = excluded.pid_start,
+	err := q.QueryRow(`INSERT INTO leader (id, epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch)
+		VALUES (1, 1, ?,?,?,?,?, 1)
+		ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, kinds_epoch = epoch + 1, pid = excluded.pid, pid_start = excluded.pid_start,
 		boot_id = excluded.boot_id, host = excluded.host, acquired_at = excluded.acquired_at
 		RETURNING epoch`, l.PID, l.PIDStart, l.BootID, l.Host, l.AcquiredAt).Scan(&epoch)
 	return epoch, err
@@ -355,8 +360,8 @@ func BumpEpoch(q Q, l Leader) (int64, error) {
 
 func CurrentLeader(q Q) (*Leader, error) {
 	var l Leader
-	err := q.QueryRow(`SELECT epoch, pid, pid_start, boot_id, host, acquired_at FROM leader WHERE id = 1`).Scan(
-		&l.Epoch, &l.PID, &l.PIDStart, &l.BootID, &l.Host, &l.AcquiredAt)
+	err := q.QueryRow(`SELECT epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch = epoch FROM leader
+		WHERE id = 1`).Scan(&l.Epoch, &l.PID, &l.PIDStart, &l.BootID, &l.Host, &l.AcquiredAt, &l.Kinds)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

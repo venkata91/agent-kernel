@@ -1471,3 +1471,28 @@ func TestStaleDeliverRejected(t *testing.T) {
 		t.Fatalf("run 1's delivery: %q", ev.Result)
 	}
 }
+
+// A supervisor from before lane kinds and delivery modes would run a report
+// or local lane as a dev lane and open a PR, so such a submit is refused
+// while one runs.
+func TestSubmitRefusedByOldSupervisor(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	exec := func(q string) {
+		if _, err := e.sv.S.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Delivery: devlane.DeliverLocal}); err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE leader SET kinds_epoch = 0`)
+	for _, c := range []Command{{Kind: lane.KindReport}, {Delivery: devlane.DeliverLocal}, {Delivery: devlane.DeliverPush}} {
+		c.Task, c.Repo = "x", e.repo
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "older ak") {
+			t.Fatalf("%+v: %v", c, err)
+		}
+	}
+	e.submit("x")
+	exec(`UPDATE leader SET pid = 999999999`) // the old supervisor is gone
+	e.submitReport("x")
+}

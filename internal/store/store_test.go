@@ -278,7 +278,7 @@ func TestLeaderEpoch(t *testing.T) {
 	}
 	e2, _ := BumpEpoch(s.DB, Leader{PID: 2, PIDStart: "b", Host: "h"})
 	l, _ := CurrentLeader(s.DB)
-	if e2 != 2 || l.Epoch != 2 || l.PID != 2 {
+	if e2 != 2 || l.Epoch != 2 || l.PID != 2 || !l.Kinds {
 		t.Fatalf("epoch %d leader %+v", e2, l)
 	}
 }

@@ -125,7 +125,8 @@ CREATE TABLE IF NOT EXISTS leader (
   pid_start   TEXT    NOT NULL,
   boot_id     TEXT    NOT NULL,
   host        TEXT    NOT NULL,
-  acquired_at INTEGER NOT NULL
+  acquired_at INTEGER NOT NULL,
+  kinds_epoch INTEGER NOT NULL DEFAULT 0   -- = epoch: the leader runs lane kinds and delivery modes
 );
 
 CREATE TABLE IF NOT EXISTS audit (

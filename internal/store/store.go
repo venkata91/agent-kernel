@@ -91,6 +91,7 @@ func ClearMeta(q Q, key string) error {
 var added = []struct{ table, column, def string }{
 	{"lanes", "delivery", "TEXT NOT NULL DEFAULT 'pr'"},
 	{"lanes", "report", "TEXT NOT NULL DEFAULT ''"},
+	{"leader", "kinds_epoch", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 func (s *Store) addColumns() error {

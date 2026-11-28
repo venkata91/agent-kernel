@@ -15,6 +15,7 @@ import (
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
+	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
@@ -61,6 +62,12 @@ func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 	}
 	if c.Base != "" && !devlane.ValidBranch(c.Base) {
 		return "", 0, fmt.Errorf("bad base branch %q", c.Base)
+	}
+	if c.Kind != lane.KindDev || c.Delivery != devlane.DeliverPR {
+		if l, err := store.CurrentLeader(s.DB); err == nil && !l.Kinds && proc.Alive(l.PID, l.PIDStart) {
+			return "", 0, fmt.Errorf("not submitted: the running supervisor (pid %d) is from an older ak, "+
+				"which would run this as a dev lane and open a PR; ask the user before stopping it, then submit again", l.PID)
+		}
 	}
 	repo, err := filepath.Abs(c.Repo)
 	if err != nil {
