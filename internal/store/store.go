@@ -57,6 +57,7 @@ func Open(path string) (*Store, error) {
 // any that are missing.
 var added = []struct{ table, column, def string }{
 	{"lanes", "delivery", "TEXT NOT NULL DEFAULT 'pr'"},
+	{"lanes", "report", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func (s *Store) addColumns() error {

@@ -26,20 +26,24 @@ type Lane struct {
 	NotBefore      int64
 	Feedback       string
 	PRURL          string
-	Delivery       string // pr | push | local; see devlane.Deliver
-	OutcomeReason  string
-	CreatedAt      int64
-	UpdatedAt      int64
+	Delivery       string // pr | push | local, or none for a report lane; see devlane.Deliver
+	// Report is what a lane ended with instead of a delivery: a report lane's
+	// findings, or a dev lane's reason that no change was needed.
+	Report        string
+	OutcomeReason string
+	CreatedAt     int64
+	UpdatedAt     int64
 }
 
 const laneCols = `id, pack, title, task, repo, base_branch, branch, worktree, worktree_state, state, parked_reason,
-	current_run_id, relaunches, verify_attempts, not_before, feedback, pr_url, outcome_reason, created_at, updated_at, delivery`
+	current_run_id, relaunches, verify_attempts, not_before, feedback, pr_url, outcome_reason, created_at, updated_at, delivery,
+	report`
 
 func scanLane(sc interface{ Scan(...any) error }) (*Lane, error) {
 	var l Lane
 	err := sc.Scan(&l.ID, &l.Pack, &l.Title, &l.Task, &l.Repo, &l.BaseBranch, &l.Branch, &l.Worktree, &l.WorktreeState,
 		&l.State, &l.ParkedReason, &l.CurrentRunID, &l.Relaunches, &l.VerifyAttempts, &l.NotBefore, &l.Feedback,
-		&l.PRURL, &l.OutcomeReason, &l.CreatedAt, &l.UpdatedAt, &l.Delivery)
+		&l.PRURL, &l.OutcomeReason, &l.CreatedAt, &l.UpdatedAt, &l.Delivery, &l.Report)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -50,10 +54,10 @@ func InsertLane(q Q, l *Lane) error {
 	if l.Delivery == "" {
 		l.Delivery = "pr"
 	}
-	_, err := q.Exec(`INSERT INTO lanes (`+laneCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := q.Exec(`INSERT INTO lanes (`+laneCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		l.ID, l.Pack, l.Title, l.Task, l.Repo, l.BaseBranch, l.Branch, l.Worktree, l.WorktreeState, l.State,
 		l.ParkedReason, l.CurrentRunID, l.Relaunches, l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL,
-		l.OutcomeReason, l.CreatedAt, l.UpdatedAt, l.Delivery)
+		l.OutcomeReason, l.CreatedAt, l.UpdatedAt, l.Delivery, l.Report)
 	return err
 }
 
@@ -61,9 +65,9 @@ func InsertLane(q Q, l *Lane) error {
 func SaveLane(q Q, l *Lane, now int64) error {
 	l.UpdatedAt = now
 	_, err := q.Exec(`UPDATE lanes SET worktree = ?, worktree_state = ?, state = ?, parked_reason = ?, current_run_id = ?,
-		relaunches = ?, verify_attempts = ?, not_before = ?, feedback = ?, pr_url = ?, outcome_reason = ?, updated_at = ?
-		WHERE id = ?`, l.Worktree, l.WorktreeState, l.State, l.ParkedReason, l.CurrentRunID, l.Relaunches,
-		l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL, l.OutcomeReason, l.UpdatedAt, l.ID)
+		relaunches = ?, verify_attempts = ?, not_before = ?, feedback = ?, pr_url = ?, outcome_reason = ?, report = ?,
+		updated_at = ? WHERE id = ?`, l.Worktree, l.WorktreeState, l.State, l.ParkedReason, l.CurrentRunID, l.Relaunches,
+		l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL, l.OutcomeReason, l.Report, l.UpdatedAt, l.ID)
 	return err
 }
 

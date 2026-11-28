@@ -298,13 +298,14 @@ func TestLaneRunRoundTrip(t *testing.T) {
 	if err := SaveRun(s.DB, r); err != nil {
 		t.Fatal(err)
 	}
-	l.State, l.CurrentRunID = "running", r.ID
+	l.State, l.CurrentRunID, l.Report = "running", r.ID, "findings\nin full"
 	if err := SaveLane(s.DB, l, 3); err != nil {
 		t.Fatal(err)
 	}
 	gl, _ := GetLane(s.DB, "l1")
 	gr, _ := GetRunByToken(s.DB, "tok")
-	if gl.State != "running" || gl.CurrentRunID != r.ID || gl.UpdatedAt != 3 || gl.Delivery != "pr" {
+	if gl.State != "running" || gl.CurrentRunID != r.ID || gl.UpdatedAt != 3 || gl.Delivery != "pr" ||
+		gl.Report != "findings\nin full" {
 		t.Fatalf("lane: %+v", gl)
 	}
 	if gr.PID != 42 || gr.Phase != PhaseLive || !gr.ExitConfirmed {
@@ -356,8 +357,8 @@ func TestMessages(t *testing.T) {
 	}
 }
 
-// A database made before the delivery column gains it on open, and its lanes
-// read as delivering by PR.
+// A database made before the delivery and report columns gains them on open,
+// and its lanes read as delivering by PR with no report.
 func TestOpenAddsMissingColumns(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ak.db")
 	s, err := Open(path)
@@ -368,15 +369,17 @@ func TestOpenAddsMissingColumns(t *testing.T) {
 		Branch: "ak/old", State: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.DB.Exec(`ALTER TABLE lanes DROP COLUMN delivery`); err != nil {
-		t.Fatal(err)
+	for _, col := range []string{"delivery", "report"} {
+		if _, err := s.DB.Exec(`ALTER TABLE lanes DROP COLUMN ` + col); err != nil {
+			t.Fatal(err)
+		}
 	}
 	s.Close()
 	if s, err = Open(path); err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if l, err := GetLane(s.DB, "old"); err != nil || l.Delivery != "pr" {
+	if l, err := GetLane(s.DB, "old"); err != nil || l.Delivery != "pr" || l.Report != "" {
 		t.Fatalf("old lane: %+v %v", l, err)
 	}
 	if err := InsertLane(s.DB, &Lane{ID: "new", Pack: "dev", Title: "t", Task: "do", Repo: "/r", BaseBranch: "main",
