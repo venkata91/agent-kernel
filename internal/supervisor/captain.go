@@ -54,7 +54,7 @@ func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 		return "", 0, errors.New("empty task")
 	}
 	var err error
-	if c.Kind, c.Delivery, err = kindDelivery(c.Kind, c.Delivery); err != nil {
+	if c.Kind, c.Delivery, err = KindDelivery(c.Kind, c.Delivery); err != nil {
 		return "", 0, err
 	}
 	repo, err := filepath.Abs(c.Repo)
@@ -78,9 +78,9 @@ func Send(s *store.Store, now int64, kind, laneID string, c Command) (int64, err
 	return id, err
 }
 
-// kindDelivery checks a lane kind and its delivery mode. A report lane
+// KindDelivery checks a lane kind and its delivery mode. A report lane
 // delivers nothing, so it takes no delivery.
-func kindDelivery(kind, delivery string) (string, string, error) {
+func KindDelivery(kind, delivery string) (string, string, error) {
 	kind, err := lane.ParseKind(kind)
 	if err != nil {
 		return "", "", err
@@ -275,7 +275,7 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	if strings.TrimSpace(c.Task) == "" {
 		return outcome{}, reject("empty task")
 	}
-	kind, delivery, err := kindDelivery(c.Kind, c.Delivery)
+	kind, delivery, err := KindDelivery(c.Kind, c.Delivery)
 	if err != nil {
 		return outcome{}, reject("%v", err)
 	}

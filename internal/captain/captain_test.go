@@ -53,7 +53,8 @@ func git(t *testing.T, dir string, args ...string) {
 
 // kernel runs a real supervisor over a stub adapter in this process. The stub
 // worker asks a question when the task says ASK FIRST, does nothing when it
-// says HANG, and otherwise commits a file and reports complete.
+// says HANG, reports no change needed when it says ALREADY DONE, reports
+// findings on a report lane, and otherwise commits a file and reports complete.
 func kernel(t *testing.T) (home, repo string, s *store.Store) {
 	home, repo, s, _ = kernelAd(t)
 	return
@@ -94,6 +95,14 @@ func kernelAd(t *testing.T) (home, repo string, s *store.Store, ad *stub.Adapter
 		case strings.Contains(p, "NO LOGIN"):
 			worker.Hook(sv.S, time.Now().Unix(), r.Spec.Token, adapter.HookFatal, "StopFailure",
 				"worker not logged in: Not logged in · Please run /login")
+			return
+		case strings.Contains(p, "asked for findings rather than a change"):
+			worker.Declare(sv.S, time.Now().Unix(), r.Spec.Token, worker.Declaration{Kind: worker.Complete,
+				Note: "The cache key includes a timestamp.\nEvidence: cache.go:12."})
+			return
+		case strings.Contains(p, "ALREADY DONE"):
+			worker.Declare(sv.S, time.Now().Unix(), r.Spec.Token, worker.Declaration{Kind: worker.Complete,
+				NoChange: true, Note: "already fixed upstream"})
 			return
 		case strings.Contains(p, "ASK FIRST") && !strings.Contains(p, "## Captain's answers"):
 			worker.Declare(sv.S, time.Now().Unix(), r.Spec.Token, worker.Declaration{Kind: worker.NeedsDecision,
@@ -351,6 +360,39 @@ func TestToolsDeliveryModes(t *testing.T) {
 		t.Fatalf("push lane:\n%s", att)
 	}
 	c.ok("cleanup_lane", map[string]any{"lane": push}, "worktree removed")
+}
+
+// A report lane ends with findings the tools relay, and cleans up without a
+// landed check. A dev lane can end with no change needed.
+func TestToolsReportKind(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second})
+
+	for _, bad := range []map[string]any{{"kind": "review"}, {"kind": "report", "delivery": "pr"}} {
+		bad["repo"], bad["task"] = repo, "x"
+		if out, isErr := c.call("submit_task", bad); !isErr {
+			t.Fatalf("submit %v: %s", bad, out)
+		}
+	}
+	id := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "Why is the cache slow?", "kind": "report"},
+		"queued lane", "a report on", "nothing is committed or pushed"))
+	att := c.until("needs_attention", nil, id+"  done")
+	for _, w := range []string{"(" + filepath.Base(repo) + ", report)",
+		"findings: The cache key includes a timestamp. Evidence: cache.go:12.", "Nothing was committed or pushed", "cleanup_lane"} {
+		if !strings.Contains(att, w) {
+			t.Fatalf("needs_attention missing %q:\n%s", w, att)
+		}
+	}
+	c.ok("show_lane", map[string]any{"lane": id}, "a report: nothing is delivered",
+		"findings:\nThe cache key includes a timestamp.\nEvidence: cache.go:12.\n")
+	c.ok("cleanup_lane", map[string]any{"lane": id}, "worktree removed", "now closed")
+
+	nc := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "ALREADY DONE: fix the typo"}, "queued lane"))
+	att = c.until("needs_attention", nil, nc+"  done")
+	if !strings.Contains(att, "no change needed: already fixed upstream") || strings.Contains(att, "example.invalid/pull") {
+		t.Fatalf("no-change lane:\n%s", att)
+	}
+	c.ok("cleanup_lane", map[string]any{"lane": nc}, "worktree removed")
 }
 
 func TestNoSupervisor(t *testing.T) {

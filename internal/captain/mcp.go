@@ -12,14 +12,19 @@ import (
 
 const instructions = `agent-kernel runs coding tasks for the user in the background. Each task is a lane: the kernel gives it a git worktree and branch, runs a Claude Code worker in it, and delivers the branch when the worker finishes. It never merges.
 
-Delivery is chosen per lane at submit_task: "pr" (default) pushes the branch and opens a PR, "push" pushes the branch without a PR, and "local" pushes nothing and leaves the finished branch in the repo for the user to merge. Use push or local only when the user asks for no PR or for nothing to leave the machine.
+Kind is chosen per lane at submit_task: "dev" (default) for a change to the code, "report" for a question or investigation the user wants answered. A report worker reads the code, runs what it needs, and finishes with its findings; it commits nothing and nothing is pushed. Use report whenever the user asks a question, wants something explained or investigated, or wants a review, and no change made.
+
+A dev worker that finds no change is needed finishes with its reason instead of a branch; the lane ends done with nothing delivered.
+
+Delivery (dev lanes only) is chosen per lane at submit_task: "pr" (default) pushes the branch and opens a PR, "push" pushes the branch without a PR, and "local" pushes nothing and leaves the finished branch in the repo for the user to merge. Use push or local only when the user asks for no PR or for nothing to leave the machine.
 
 Workflow:
 - submit_task starts a lane for a local git checkout. It returns at once; the work runs in the background.
-- needs_attention is the one call to make whenever the user asks how things are going, and before ending a turn after submitting work. It lists worker questions, blocked or failed lanes, and PRs ready for review.
+- needs_attention is the one call to make whenever the user asks how things are going, and before ending a turn after submitting work. It lists worker questions, blocked or failed lanes, PRs ready for review, and finished reports.
 - wait_attention blocks until something new needs the user, then returns it. Call it after submitting work when the user waits for results or says they are stepping away, relay what it returns, and call it again to keep watching.
 - When a worker asks a question, show it to the user and pass their reply to answer_question. Don't answer for the user unless they told you to.
 - steer_lane sends the user's new instructions to a lane's worker while it runs (or to its next run).
+- When a report lane finishes, relay its findings to the user (show_lane has them in full), then cleanup_lane removes its worktree.
 - After the user says the work merged (the PR, or a local branch merged into the base branch), cleanup_lane removes the lane's worktree. discard_lane deletes unmerged work; use it only when the user asks to throw the work away.
 - check_setup says whether this machine can run lanes (binaries, harness, and whether a worker would be logged in). Call it when the user asks to set up agent-kernel, or when a lane fails with "worker not logged in".
 Every result ends with a "next:" line saying what can be done about the lane now.`
@@ -28,9 +33,10 @@ type RepoTask struct {
 	Repo  string `json:"repo" jsonschema:"path of a local git checkout with an origin remote; prefer an absolute path (a relative one resolves against the assistant's working directory)"`
 	Task  string `json:"task" jsonschema:"the full task for the worker, as you would brief a colleague: goal, constraints, how to verify"`
 	Title string `json:"title,omitempty" jsonschema:"PR title; default is the task's first line"`
+	Kind  string `json:"kind,omitempty" jsonschema:"dev (default) to change the code; report to answer a question or investigate, with findings and no commit, push or PR"`
 	Base  string `json:"base,omitempty" jsonschema:"base branch; default is origin's default branch"`
 	// Delivery is checked by Service.Submit, which refuses anything else.
-	Delivery string `json:"delivery,omitempty" jsonschema:"how the finished branch is delivered: pr (default) pushes it and opens a PR; push pushes it with no PR; local pushes nothing and leaves the branch in the repo for the user to merge"`
+	Delivery string `json:"delivery,omitempty" jsonschema:"dev lanes only; how the finished branch is delivered: pr (default) pushes it and opens a PR; push pushes it with no PR; local pushes nothing and leaves the branch in the repo for the user to merge"`
 }
 
 type LaneArg struct {
@@ -90,17 +96,17 @@ func NewServer(c *Service, version string) *mcp.Server {
 	destroy := &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(false)}
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "submit_task", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false)},
-		Description: "Start a background coding task (a lane) on a local git repo. A worker does it on its own branch and worktree. When it is done the kernel delivers the branch by the delivery option: by default it pushes the branch and opens a PR; it never merges. Returns the lane id at once; use needs_attention later for questions and results. Starts the kernel's supervisor if none is running."},
+		Description: "Start a background task (a lane) on a local git repo. A worker does it on its own branch and worktree. For a dev lane (the default), when it is done the kernel delivers the branch by the delivery option: by default it pushes the branch and opens a PR; it never merges. For kind=report the worker investigates or answers a question and finishes with its findings; nothing is committed, pushed or opened. Returns the lane id at once; use needs_attention later for questions and results. Starts the kernel's supervisor if none is running."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in RepoTask) (*mcp.CallToolResult, any, error) {
-			return text(c.Submit(in.Repo, in.Task, in.Title, in.Base, in.Delivery))
+			return text(c.Submit(in.Repo, in.Task, in.Title, in.Base, in.Kind, in.Delivery))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "needs_attention", Annotations: readOnly,
-		Description: "What needs the user now: questions from workers, blocked, stale or failed lanes, PRs ready for review, silent workers and dead events, each with what to do next. Call it when the user asks how their tasks are going, and before ending a turn after submitting work."},
+		Description: "What needs the user now: questions from workers, blocked, stale or failed lanes, PRs ready for review, finished reports, silent workers and dead events, each with what to do next. Call it when the user asks how their tasks are going, and before ending a turn after submitting work."},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ NoArgs) (*mcp.CallToolResult, any, error) {
 			return text(c.Attention())
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "wait_attention", Annotations: readOnly,
-		Description: "Block until something new needs the user (a worker question, a blocked, stale or failed lane, a PR ready for review, a silent worker or a dead event), or until timeout_seconds pass, and return the new items with what to do next. The first call returns whatever is already open; later calls return only items not shown yet. Call it after submitting work when the user waits for results or says they are stepping away."},
+		Description: "Block until something new needs the user (a worker question, a blocked, stale or failed lane, a PR ready for review, a finished report, a silent worker or a dead event), or until timeout_seconds pass, and return the new items with what to do next. The first call returns whatever is already open; later calls return only items not shown yet. Call it after submitting work when the user waits for results or says they are stepping away."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in WaitArg) (*mcp.CallToolResult, any, error) {
 			secs := in.TimeoutSeconds
 			if secs <= 0 {
@@ -114,7 +120,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 			return text(c.Lanes(in.All))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "show_lane", Annotations: readOnly,
-		Description: "Details of one lane: task, branch, worktree, PR, every run, every question and answer, recent history, and the terminal command to watch its worker live."},
+		Description: "Details of one lane: task, branch, worktree, PR or report findings in full, every run, every question and answer, recent history, and the terminal command to watch its worker live."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in LaneArg) (*mcp.CallToolResult, any, error) {
 			return text(c.Show(in.Lane))
 		})

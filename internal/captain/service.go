@@ -126,7 +126,7 @@ func (c *Service) verdict(id int64, note string) (string, error) {
 	return msg + ". Check recent_events later.", nil
 }
 
-func (c *Service) Submit(repo, task, title, base, delivery string) (string, error) {
+func (c *Service) Submit(repo, task, title, base, kind, delivery string) (string, error) {
 	if strings.TrimSpace(repo) == "" {
 		return "", errors.New("repo is required: the path of a local git checkout")
 	}
@@ -134,12 +134,12 @@ func (c *Service) Submit(repo, task, title, base, delivery string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if _, err := devlane.ParseDelivery(delivery); err != nil {
+	if _, _, err := supervisor.KindDelivery(kind, delivery); err != nil {
 		return "", err
 	}
 	note := c.supervisorNote() + warn
 	id, ev, err := supervisor.Submit(c.S, c.now(), supervisor.Command{Title: title, Task: task, Repo: repo, Base: base,
-		Delivery: delivery})
+		Kind: kind, Delivery: delivery})
 	if err != nil {
 		return "", err
 	}
@@ -148,7 +148,11 @@ func (c *Service) Submit(repo, task, title, base, delivery string) (string, erro
 		return "", err
 	}
 	out := note + "\n" + res
-	if l, err := store.GetLane(c.S.DB, id); err == nil {
+	if l, err := store.GetLane(c.S.DB, id); err == nil && l.Pack == lane.KindReport {
+		out += fmt.Sprintf("\nlane %s: a report on %s at %s.\nnext: a worker investigates in the background and "+
+			"reports its findings; nothing is committed or pushed. Call wait_attention to hear when the findings are ready, "+
+			"or show_lane to follow it.", l.ID, l.Repo, l.BaseBranch)
+	} else if err == nil {
 		out += fmt.Sprintf("\nlane %s: %s onto %s, branch %s, delivery %s.\nnext: a worker picks it up in the background and %s "+
 			"Call wait_attention to hear when the worker asks a question or the work is ready, or show_lane to follow it.",
 			l.ID, l.Repo, l.BaseBranch, l.Branch, l.Delivery, onFinish[l.Delivery])
@@ -259,11 +263,17 @@ func (c *Service) Lanes(all bool) (string, error) {
 }
 
 func (c *Service) writeLane(b *strings.Builder, v supervisor.LaneView) {
-	fmt.Fprintf(b, "\n%s  %s  %q  (%s)\n", v.ID, stateOf(&v.Lane), v.Title, filepath.Base(v.Repo))
+	repo := filepath.Base(v.Repo)
+	if v.Pack == lane.KindReport {
+		repo += ", report"
+	}
+	fmt.Fprintf(b, "\n%s  %s  %q  (%s)\n", v.ID, stateOf(&v.Lane), v.Title, repo)
 	if v.Activity != "" {
 		fmt.Fprintf(b, "  activity: %s\n", v.Activity)
 	}
-	if v.PRURL != "" {
+	if v.Report != "" {
+		fmt.Fprintf(b, "  %s: %s\n", supervisor.ReportHeading(&v.Lane), clip(v.Report, 300))
+	} else if v.PRURL != "" {
 		fmt.Fprintf(b, "  pr: %s\n", v.PRURL)
 	} else if lane.State(v.State) == lane.Done && v.WorktreeState == "present" {
 		fmt.Fprintf(b, "  ready: %s\n", devlane.Ready(&v.Lane))
@@ -331,6 +341,14 @@ func (c *Service) guidance(v supervisor.LaneView) string {
 		}
 		return "the worker finished; the kernel is pushing the branch and opening the PR."
 	case lane.Done:
+		if v.Report != "" {
+			what := "the findings"
+			if v.Pack != lane.KindReport {
+				what = "the worker's reason that no change is needed"
+			}
+			return fmt.Sprintf("tell the user %s; show_lane gives them in full. Nothing was committed or pushed. "+
+				"cleanup_lane removes the worktree.", what)
+		}
 		switch v.Delivery {
 		case devlane.DeliverPush:
 			return fmt.Sprintf("pushed to %s; no PR was opened. The user opens a PR or merges it; the kernel never merges. "+
@@ -489,14 +507,21 @@ func (c *Service) Show(laneID string) (string, error) {
 		return "", fmt.Errorf("no lane %q; list_lanes shows the lane ids", laneID)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "lane %s (%s): %q\nrepo %s onto %s, branch %s, delivery %s\nworktree %s (%s)\n", l.ID, stateOf(l),
-		l.Title, l.Repo, l.BaseBranch, l.Branch, l.Delivery, l.Worktree, l.WorktreeState)
+	delivery := "delivery " + l.Delivery
+	if l.Pack == lane.KindReport {
+		delivery = "a report: nothing is delivered"
+	}
+	fmt.Fprintf(&b, "lane %s (%s): %q\nrepo %s onto %s, branch %s, %s\nworktree %s (%s)\n", l.ID, stateOf(l),
+		l.Title, l.Repo, l.BaseBranch, l.Branch, delivery, l.Worktree, l.WorktreeState)
 	for _, kv := range [][2]string{{"pr", l.PRURL}, {"reason", l.OutcomeReason}, {"verifier feedback", l.Feedback}} {
 		if kv[1] != "" {
 			fmt.Fprintf(&b, "%s: %s\n", kv[0], kv[1])
 		}
 	}
 	fmt.Fprintf(&b, "task: %s\n", clip(l.Task, 400))
+	if l.Report != "" {
+		fmt.Fprintf(&b, "\n%s:\n%s\n", supervisor.ReportHeading(l), l.Report)
+	}
 
 	runs, err := store.LaneRuns(c.S.DB, l.ID)
 	if err != nil {

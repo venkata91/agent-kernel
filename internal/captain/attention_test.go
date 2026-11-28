@@ -86,7 +86,7 @@ func TestPushLogs(t *testing.T) {
 	if err := cs.SetLoggingLevel(ctx, &mcp.SetLoggingLevelParams{Level: "info"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Submit(repo, "ASK FIRST: add hello.txt", "", "", ""); err != nil {
+	if _, err := svc.Submit(repo, "ASK FIRST: add hello.txt", "", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	select {
