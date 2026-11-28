@@ -187,6 +187,15 @@ func TestLoginScreen(t *testing.T) {
 	if r, ok := a.LoginScreen("> hi\n  Not logged in · Please run /login\n"); !ok || r != "worker not logged in: Not logged in · Please run /login" {
 		t.Fatalf("%v %q", ok, r)
 	}
+	// The foot of a logged-out 2.1.332 worker's screen after its first turn,
+	// with its hooks still firing.
+	idle := `  Every call carries this run's token.
+  ⎿  Not logged in · Please run /login
+❯ Once fixed, resend your message
+  ⏵⏵ bypass permissions on (shift+tab to cycle)        Not logged in · run /login`
+	if r, ok := a.LoginScreen(idle); !ok || r != "worker not logged in: Not logged in · Please run /login" {
+		t.Fatalf("%v %q", ok, r)
+	}
 	if _, ok := a.LoginScreen("> Try \"fix lint errors\"\n"); ok {
 		t.Fatal("matched a plain prompt")
 	}

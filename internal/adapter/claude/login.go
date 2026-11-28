@@ -167,7 +167,7 @@ func (a *Adapter) LoginScreen(screen string) (string, bool) {
 	}
 	for _, line := range strings.Split(screen, "\n") {
 		if loginText(line) {
-			return "worker not logged in: " + clip(strings.TrimSpace(line), 200), true
+			return "worker not logged in: " + clip(strings.TrimLeft(line, " \t⎿❯>│"), 200), true
 		}
 	}
 	return "", false
