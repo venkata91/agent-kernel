@@ -6,6 +6,7 @@ package stub
 import (
 	"fmt"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +41,7 @@ type Adapter struct {
 	PrepareErr error
 	LaunchErr  error
 	Login      *adapter.Login // nil reports logged in
+	Screen     string         // what Capture returns; "" means "stub screen"
 
 	mu       sync.Mutex
 	runs     map[string]*Run
@@ -154,7 +156,22 @@ func (a *Adapter) Exit(h adapter.Handle, timeout time.Duration) error {
 	return nil
 }
 
-func (a *Adapter) Capture(adapter.Handle) string { return "stub screen" }
+func (a *Adapter) Capture(adapter.Handle) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.Screen != "" {
+		return a.Screen
+	}
+	return "stub screen"
+}
+
+// LoginScreen matches a screen containing "LOGIN PROMPT".
+func (a *Adapter) LoginScreen(screen string) (string, bool) {
+	if strings.Contains(screen, "LOGIN PROMPT") {
+		return "worker not logged in: login prompt on screen", true
+	}
+	return "", false
+}
 
 // Sessions lists sessions whose stand-in process is alive, as a tmux session
 // disappears when its process exits.

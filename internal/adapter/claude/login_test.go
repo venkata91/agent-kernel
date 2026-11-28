@@ -67,14 +67,29 @@ echo '{"loggedIn": false, "authMethod": "none"}'; exit 1
 	os.Unsetenv("ANTHROPIC_API_KEY")
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
 	os.Unsetenv("ANTHROPIC_AUTH_TOKEN")
-	t.Setenv("CLAUDE_CONFIG_DIR", "/x")
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
 	l := a.CheckLogin()
 	if l.State != adapter.LoginMissing || !strings.HasPrefix(l.Detail, "claude reports no login (login variables set: ") ||
 		!strings.Contains(l.Detail, "CLAUDE_CONFIG_DIR") {
 		t.Fatalf("%+v", l)
 	}
-	t.Setenv("ANTHROPIC_API_KEY", "sk-secret")
-	if l := a.CheckLogin(); l.State != adapter.LoginOK || strings.Contains(l.Detail, "sk-secret") {
+	// A key Claude Code never asked about stops an interactive worker at a
+	// prompt. Either answer on record lets it start.
+	key := "sk-secret-0123456789abcdefghij"
+	t.Setenv("ANTHROPIC_API_KEY", key)
+	if l := a.CheckLogin(); l.State != adapter.LoginMissing || !strings.Contains(l.Detail, "Do you want to use this API key?") {
+		t.Fatalf("%+v", l)
+	}
+	for _, answer := range []string{"approved", "rejected"} {
+		os.WriteFile(filepath.Join(cfg, ".claude.json"),
+			[]byte(`{"customApiKeyResponses":{"`+answer+`":["`+key[len(key)-20:]+`"]}}`), 0o600)
+		if l := a.CheckLogin(); l.State != adapter.LoginOK || strings.Contains(l.Detail, key) {
+			t.Fatalf("%s: %+v", answer, l)
+		}
+	}
+	os.WriteFile(filepath.Join(cfg, ".claude.json"), []byte(`{"customApiKeyResponses":{"approved":["other"]}}`), 0o600)
+	if l := a.CheckLogin(); l.State != adapter.LoginMissing {
 		t.Fatalf("%+v", l)
 	}
 	a.Bin = filepath.Join(t.TempDir(), "missing")
@@ -96,5 +111,29 @@ func TestParseProbe(t *testing.T) {
 		if got := ParseProbe([]byte(in)); got != want {
 			t.Errorf("%s: got %+v", in, got)
 		}
+	}
+}
+
+func TestLoginScreen(t *testing.T) {
+	a := &Adapter{}
+	// The screen Claude Code 2.1.332 showed for a key it had no answer for.
+	prompt := `────────────────────────────
+  Detected a custom API key in your environment
+
+  ANTHROPIC_API_KEY: sk-ant-...l-key-ak-worker-auth
+
+  Do you want to use this API key?
+
+    Yes
+  ❯ No (recommended)`
+	if r, ok := a.LoginScreen(prompt); !ok || !strings.HasPrefix(r, "worker not logged in: Claude Code has no answer") ||
+		strings.Contains(r, "sk-ant") {
+		t.Fatalf("%v %q", ok, r)
+	}
+	if r, ok := a.LoginScreen("> hi\n  Not logged in · Please run /login\n"); !ok || r != "worker not logged in: Not logged in · Please run /login" {
+		t.Fatalf("%v %q", ok, r)
+	}
+	if _, ok := a.LoginScreen("> Try \"fix lint errors\"\n"); ok {
+		t.Fatal("matched a plain prompt")
 	}
 }

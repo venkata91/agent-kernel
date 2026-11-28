@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -72,6 +73,9 @@ func (a *Adapter) CheckLogin() adapter.Login {
 	if l.State == adapter.LoginUnknown && err != nil {
 		l.Detail = fmt.Sprintf("claude auth status: %v", err)
 	}
+	if l.State == adapter.LoginOK && keyUnanswered(cmd.Env) {
+		l = adapter.Login{State: adapter.LoginMissing, Detail: keyPromptDetail}
+	}
 	if l.State == adapter.LoginMissing {
 		if names := a.LoginEnvNames(); len(names) > 0 {
 			l.Detail += fmt.Sprintf(" (login variables set: %s)", strings.Join(names, " "))
@@ -80,6 +84,53 @@ func (a *Adapter) CheckLogin() adapter.Login {
 		}
 	}
 	return l
+}
+
+// An interactive Claude Code asks once whether to use an ANTHROPIC_API_KEY it
+// has no answer for, and a worker can't answer. The answer is kept in
+// customApiKeyResponses under the key's last 20 characters.
+const keyPrompt = "Detected a custom API key in your environment"
+
+const keyPromptDetail = "Claude Code has no answer on record for this ANTHROPIC_API_KEY, so a worker would stop at " +
+	`"Do you want to use this API key?". Run claude once in a shell with this key and answer it`
+
+func keyUnanswered(env []string) bool {
+	var key string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "ANTHROPIC_API_KEY="); ok {
+			key = v
+		}
+	}
+	if key == "" {
+		return false
+	}
+	path, err := StorePath()
+	if err != nil {
+		return false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	var c struct {
+		R struct{ Approved, Rejected []string } `json:"customApiKeyResponses"`
+	}
+	json.Unmarshal(b, &c)
+	tail := key[max(0, len(key)-20):]
+	return !slices.Contains(c.R.Approved, tail) && !slices.Contains(c.R.Rejected, tail)
+}
+
+// LoginScreen recognizes a worker stuck at a login prompt before any hook.
+func (a *Adapter) LoginScreen(screen string) (string, bool) {
+	if strings.Contains(screen, keyPrompt) {
+		return "worker not logged in: " + keyPromptDetail, true
+	}
+	for _, line := range strings.Split(screen, "\n") {
+		if loginText(line) {
+			return "worker not logged in: " + clip(strings.TrimSpace(line), 200), true
+		}
+	}
+	return "", false
 }
 
 // authEnv is what a worker would see: the supervisor's environment minus

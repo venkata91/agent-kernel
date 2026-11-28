@@ -137,7 +137,7 @@ func TestDoctor(t *testing.T) {
 	needTmux(t)
 	fakes, _ := filepath.Abs("../../demo")
 	env := []string{"AK_HOME=" + filepath.Join(t.TempDir(), "home"), "AK_CLAUDE=" + fakes + "/fake-claude",
-		"AK_GH=" + fakes + "/fake-gh", "AK_PASS_ENV=FAKE_CLAUDE_LOGIN"}
+		"AK_GH=" + fakes + "/fake-gh", "AK_PASS_ENV=FAKE_CLAUDE_LOGIN", "ANTHROPIC_API_KEY="}
 	out, errOut, code := ak(t, env, "", "doctor")
 	if code != 0 || !strings.Contains(out, "ok    worker login         this environment: logged in via api_key") {
 		t.Fatalf("exit %d\n%s%s", code, out, errOut)

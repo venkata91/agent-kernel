@@ -108,3 +108,9 @@ type Login struct {
 type LoginChecker interface {
 	CheckLogin() Login
 }
+
+// LoginScreen is implemented by adapters that can tell from the screen of a
+// session that never sent a hook that it is stuck at a login prompt.
+type LoginScreen interface {
+	LoginScreen(screen string) (reason string, ok bool)
+}

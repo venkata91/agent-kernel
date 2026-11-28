@@ -485,6 +485,25 @@ func TestLaunchGrace(t *testing.T) {
 	}
 }
 
+// A worker stuck at a login prompt sends no hook. The grace check reads its
+// screen and fails the lane instead of relaunching.
+func TestLaunchGraceLoginPrompt(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.LaunchGrace = 120 })
+	e.ad.Screen = "Do you want to use this key? LOGIN PROMPT"
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	e.clk.Add(121)
+	e.tick()
+	l := e.want(id, "failed")
+	if l.OutcomeReason != "worker not logged in: login prompt on screen" || alive(r1) || l.Relaunches != 0 {
+		t.Fatalf("lane %+v alive=%v", l, alive(r1))
+	}
+	if len(e.ad.Launches()) != 1 {
+		t.Fatal("relaunched")
+	}
+}
+
 func TestVerifyRejectFeedback(t *testing.T) {
 	e := newEnv(t, hooked, func(c *Config) { c.MaxVerifyRejects = 1 })
 	id := e.submit("task")

@@ -340,11 +340,23 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return outcome{}, err
 		}
-		if err := os.WriteFile(path, []byte(a.Capture(h)), 0o600); err != nil {
+		screen := a.Capture(h)
+		if err := os.WriteFile(path, []byte(screen), 0o600); err != nil {
 			return outcome{}, err
 		}
 		if err := a.Exit(h, sv.cfg.ExitTimeout); err != nil {
 			return outcome{}, err
+		}
+		if ls, ok := a.(adapter.LoginScreen); ok {
+			if reason, ok := ls.LoginScreen(screen); ok {
+				return outcome{"failed: " + reason, func(tx *sql.Tx) error {
+					if err := sv.endRun(tx, r, reason); err != nil {
+						return err
+					}
+					l.OutcomeReason = reason
+					return sv.move(tx, l, lane.HarnessFailed, lane.Kernel, ev.ID, r.ID, reason+"; screen saved to "+path)
+				}}, nil
+			}
 		}
 		cause := fmt.Sprintf("no hook within %ds of launch; screen saved to %s", sv.cfg.LaunchGrace, path)
 		return outcome{cause, func(tx *sql.Tx) error { return sv.runLost(tx, l, r, ev.ID, cause) }}, nil

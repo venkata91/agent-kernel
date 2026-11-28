@@ -192,7 +192,7 @@ func newDemo(t *testing.T, extraEnv ...string) *demo {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	fakes, _ := filepath.Abs("../../demo")
-	d.env = append(os.Environ(), "AK_HOME="+d.home, "AK_CLAUDE="+fakes+"/fake-claude", "AK_GH="+fakes+"/fake-gh",
+	d.env = append(noLoginEnv(os.Environ()), "AK_HOME="+d.home, "AK_CLAUDE="+fakes+"/fake-claude", "AK_GH="+fakes+"/fake-gh",
 		"FAKE_GH_DIR="+filepath.Join(tmp, "gh"), "CLAUDE_CONFIG_DIR="+tmp,
 		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=ak test", "GIT_COMMITTER_NAME=ak test",
