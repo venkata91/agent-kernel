@@ -48,7 +48,7 @@ func TestWaitAttention(t *testing.T) {
 	c.until("list_lanes", nil, hang+"  running")
 	c.ok("pause_lane", map[string]any{"lane": hang}, "now parked/paused")
 	c.ok("needs_attention", nil, hang+"  parked/paused")
-	if out := c.ok("wait_attention", wait, "nothing new in 1s"); strings.Contains(out, hang) {
+	if out := c.ok("wait_attention", wait, "nothing new in 1s", "1 item(s) shown before"); strings.Contains(out, hang) {
 		t.Fatalf("the paused lane was pushed:\n%s", out)
 	}
 
