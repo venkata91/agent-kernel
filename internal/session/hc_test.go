@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/proc"
+	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
 // fakeHc returns an Hc wired to the fake, with a listening socket standing in
@@ -192,6 +193,30 @@ func TestHcFake(t *testing.T) {
 		"--label ak.session=ak-l1-1 --label herdr.space=ak-test --label herdr.tab=ak-l1-1 --cwd " + wt + " -- sleep 60"
 	if started == nil || strings.Join(started.Args, " ") != want {
 		t.Fatalf("run args:\n%v\nwant\n%s", started, want)
+	}
+}
+
+// The steer doorbell reaches an hc worker as one send of one line, unchanged.
+func TestHcDoorbell(t *testing.T) {
+	h, dir := fakeHc(t)
+	if _, err := h.Start(Spec{Name: "ak-l1-1", Dir: t.TempDir(), Argv: []string{"sleep", "60"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.Kill("ak-l1-1") })
+	if err := h.Send("ak-l1-1", worker.Doorbell); err != nil {
+		t.Fatal(err)
+	}
+	if screen, err := h.Capture("ak-l1-1", 50); err != nil || screen != worker.Doorbell {
+		t.Fatalf("capture %q %v", screen, err)
+	}
+	var sends []string
+	for _, c := range fakeCalls(t, dir) {
+		if c.Args[0] == "send" {
+			sends = append(sends, c.Args[len(c.Args)-1])
+		}
+	}
+	if len(sends) != 1 || sends[0] != worker.Doorbell {
+		t.Fatalf("sends %q", sends)
 	}
 }
 

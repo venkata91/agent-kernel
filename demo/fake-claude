@@ -2,7 +2,8 @@
 # Stand-in for Claude Code, for the offline demo and the CLI end-to-end test.
 # It answers --version, then plays a worker: one commit, reported through the
 # same hooks and worker commands the real harness uses. A task containing
-# "ASK FIRST" makes it ask the captain before working. FAKE_CLAUDE_LOGIN=none
+# "ASK FIRST" makes it ask the captain before working; "WAIT FOR CAPTAIN" makes
+# it wait for the steer doorbell and use the message. FAKE_CLAUDE_LOGIN=none
 # makes it report no login; =rejected makes the API refuse it at run time.
 set -euo pipefail
 if [ "${1:-}" = --version ]; then
@@ -34,6 +35,12 @@ if [[ $prompt == *"ASK FIRST"* && $prompt != *"## Captain's answers"* ]]; then
   exec sleep 3600
 fi
 answer=$(sed -n 's/^A: //p' <<<"$prompt" | tail -n1)
+if [[ $prompt == *"WAIT FOR CAPTAIN"* ]]; then
+  hook PostToolUse
+  line=
+  until [[ $line == *read_messages* ]]; do read -r line; done
+  answer=$("$ak" worker read | sed -n 2p)
+fi
 echo "${answer:-hello} from lane $AK_LANE" > GREETING.txt
 git add GREETING.txt
 hook PostToolUse

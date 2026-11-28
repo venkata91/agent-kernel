@@ -203,6 +203,60 @@ func endToEnd(t *testing.T, extraEnv []string, banner, sessions func(home string
 	}
 }
 
+// TestSteerTmux steers a running fake-claude worker: the doorbell typed into
+// its session makes it run ak worker read and use the message.
+func TestSteerTmux(t *testing.T) {
+	needTmux(t)
+	d := newDemo(t)
+	var svLog syncBuf
+	sv := exec.Command(d.bin, "supervise", "-interval", "200ms")
+	sv.Env, sv.Stdout, sv.Stderr = d.env, &svLog, &svLog
+	if err := sv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		sv.Process.Signal(syscall.SIGTERM)
+		sv.Wait()
+		exec.Command("tmux", "-L", homeTag(d.home), "kill-server").Run()
+		if t.Failed() {
+			t.Logf("supervisor log:\n%s", svLog.String())
+		}
+	})
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(svLog.String(), "supervising"); {
+		if time.Now().After(deadline) {
+			t.Fatal("supervisor did not start")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	id := strings.Fields(d.run(d.bin, "submit", "-repo", d.repo, "WAIT FOR CAPTAIN: add a greeting file"))[0]
+	waitState := func(want string) {
+		t.Helper()
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+			var vs []supervisor.LaneView
+			json.Unmarshal([]byte(d.run(d.bin, "status", "-json")), &vs)
+			if vs[0].State == want && (want != "running" || strings.HasPrefix(vs[0].Activity, "busy")) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("lane is %s (%s), want %s\n%s", vs[0].State, vs[0].Activity, want, d.run(d.bin, "show", id))
+			}
+		}
+	}
+	waitState("running")
+	c := exec.Command(d.bin, "steer", id, "-")
+	c.Env, c.Stdin = d.env, strings.NewReader("howdy\n")
+	if out, err := c.CombinedOutput(); err != nil || !strings.Contains(string(out), "the running worker is told") {
+		t.Fatalf("steer: %v %s", err, out)
+	}
+	waitState("done")
+	if got := d.run("git", "-C", d.origin, "show", "ak/"+id+":GREETING.txt"); got != "howdy from lane "+id+"\n" {
+		t.Fatalf("pushed GREETING.txt is %q", got)
+	}
+	if out := d.run(d.bin, "show", id); !strings.Contains(out, "message 1 (acked via doorbell, run 1, 1 doorbell(s))") {
+		t.Fatalf("show:\n%s", out)
+	}
+}
+
 // demo is a built ak binary, a kernel home, and a scratch repo with a local
 // bare origin, wired to demo/fake-claude and demo/fake-gh.
 type demo struct {
