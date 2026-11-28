@@ -1,9 +1,11 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -283,6 +285,71 @@ func TestLeaderEpoch(t *testing.T) {
 	}
 }
 
+// An ak from before kinds_epoch bumps the epoch as below. It may not lead
+// while a lane or queued submit needs a kind or delivery mode.
+func TestOldLeaderRefused(t *testing.T) {
+	const old = `INSERT INTO leader (id, epoch, pid, pid_start, boot_id, host, acquired_at) VALUES (1, 1, 9, 's', 'b', 'h', 1)
+		ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, pid = excluded.pid`
+	submit := func(s *Store, key, payload string) {
+		if _, _, err := InsertEvent(s.DB, 1, NewEvent{Source: "captain", Type: "captain.submit", DedupKey: key,
+			Payload: json.RawMessage(payload)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := open(t)
+	submit(s, "b", `{"task":"x","kind":"report"}`)
+	if _, err := s.DB.Exec(old); err == nil {
+		t.Fatal("first leader with a report submit queued")
+	}
+	for _, first := range []bool{true, false} {
+		s := open(t)
+		if !first {
+			if _, err := BumpEpoch(s.DB, Leader{PID: 1}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		submit(s, "a", `{"task":"x","delivery":"pr"}`)
+		l := &Lane{ID: "l1", Pack: "dev", Title: "t", Task: "do", Repo: "/r", BaseBranch: "main", Branch: "ak/l1",
+			WorktreeState: "none", State: "queued", Delivery: "pr"}
+		if err := InsertLane(s.DB, l); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(old); err != nil {
+			t.Fatalf("dev lanes only: %v", err)
+		}
+		submit(s, "b", `{"task":"x","delivery":"local"}`)
+		if _, err := s.DB.Exec(old); err == nil || !strings.Contains(err.Error(), "older than the lanes") {
+			t.Fatalf("local submit queued: %v", err)
+		}
+		if _, err := BumpEpoch(s.DB, Leader{PID: 2}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(`UPDATE events SET status = 'done'`); err != nil {
+			t.Fatal(err)
+		}
+		r := *l
+		r.ID, r.Pack, r.Delivery = "l2", "report", "none"
+		if err := InsertLane(s.DB, &r); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(old); err == nil {
+			t.Fatal("report lane open")
+		}
+		for _, st := range []string{"done", "closed"} {
+			r.State = st
+			if err := SaveLane(s.DB, &r, 3); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.DB.Exec(old); err != nil {
+				t.Fatalf("report lane %s: %v", st, err)
+			}
+			if _, err := BumpEpoch(s.DB, Leader{PID: 2}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 func TestLaneRunRoundTrip(t *testing.T) {
 	s := open(t)
 	l := &Lane{ID: "l1", Pack: "dev", Title: "t", Task: "do", Repo: "/r", BaseBranch: "main", Branch: "ak/l1",
@@ -369,8 +436,8 @@ func TestOpenAddsMissingColumns(t *testing.T) {
 		Branch: "ak/old", State: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, col := range []string{"delivery", "report"} {
-		if _, err := s.DB.Exec(`ALTER TABLE lanes DROP COLUMN ` + col); err != nil {
+	for _, q := range []string{"DROP TRIGGER leader_kinds", "ALTER TABLE lanes DROP COLUMN delivery", "ALTER TABLE lanes DROP COLUMN report"} {
+		if _, err := s.DB.Exec(q); err != nil {
 			t.Fatal(err)
 		}
 	}

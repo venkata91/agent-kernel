@@ -108,9 +108,24 @@ func (s *Store) addColumns() error {
 				}
 			}
 		}
-		return nil
+		_, err := tx.Exec(kindsGuard)
+		return err
 	})
 }
+
+// kindsGuard stops an ak that predates kinds_epoch from becoming leader while
+// a lane that can still run, or a queued submit, needs a kind or delivery mode: it would run them as
+// dev lanes and open PRs. Its BumpEpoch upsert leaves kinds_epoch behind the
+// epoch, and SQLite runs BEFORE INSERT triggers for an upsert that updates.
+// It lives in the database because only that constrains an older binary.
+const kindsGuard = `CREATE TRIGGER IF NOT EXISTS leader_kinds BEFORE INSERT ON leader
+	WHEN NEW.kinds_epoch != NEW.epoch AND (
+		EXISTS (SELECT 1 FROM lanes WHERE state NOT IN ('done', 'closed') AND (pack != 'dev' OR delivery != 'pr'))
+		OR EXISTS (SELECT 1 FROM events WHERE type = 'captain.submit' AND status IN ('pending', 'claimed')
+			AND (COALESCE(json_extract(payload, '$.kind'), '') NOT IN ('', 'dev')
+				OR COALESCE(json_extract(payload, '$.delivery'), '') NOT IN ('', 'pr'))))
+	BEGIN SELECT RAISE(ABORT, 'this ak is older than the lanes in ak.db: some are report lanes or deliver by push or local, '
+		|| 'and it may run them as dev lanes that open a PR; supervise with a newer ak'); END`
 
 func (s *Store) Close() error { return s.DB.Close() }
 
