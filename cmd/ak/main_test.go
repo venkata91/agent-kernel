@@ -443,6 +443,70 @@ func TestAttentionJSON(t *testing.T) {
 	}
 }
 
+func TestChecksCLI(t *testing.T) {
+	home := t.TempDir()
+	env := []string{"AK_HOME=" + home, "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}
+	repo, _ := filepath.EvalSymlinks(t.TempDir())
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", filepath.Join(home, "origin.git")}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	if out, _, code := ak(t, env, "", "checks", "-repo", repo); code != 0 || !strings.Contains(out, "saved setting: none") ||
+		!strings.Contains(out, "no checks (none detected)") {
+		t.Fatalf("checks: code %d\n%s", code, out)
+	}
+	out, _, code := ak(t, env, "", "checks", "-repo", repo, "-set", "make test", "-set", "make lint", "-timeout", "5")
+	if code != 0 || !strings.Contains(out, "a new lane runs: make test; make lint (set for this repo)") ||
+		!strings.Contains(out, "time limit: 5m0s") || !strings.Contains(out, "(ak lane-checks)") {
+		t.Fatalf("checks -set: code %d\n%s", code, out)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, "repos.json")); err != nil || !strings.Contains(string(b), `"make lint"`) {
+		t.Fatalf("repos.json %s %v", b, err)
+	}
+	if _, stderr, code := ak(t, env, "", "checks", "-repo", repo, "-off", "-auto"); code == 0 || !strings.Contains(stderr, "only one of") {
+		t.Fatalf("checks -off -auto: code %d %q", code, stderr)
+	}
+
+	out, _, code = ak(t, env, "", "submit", "-repo", repo, "-check", "make test", "-check", "go vet ./...", "x")
+	if code != 0 {
+		t.Fatalf("submit -check exited %d", code)
+	}
+	s, err := store.Open(supervisor.DBPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	evs, _ := store.ListEvents(s.DB, "pending", strings.TrimSpace(out), 1)
+	if len(evs) != 1 || !strings.Contains(string(evs[0].Payload), `"checks":["make test","go vet ./..."]`) {
+		t.Fatalf("submit -check queued %+v", evs)
+	}
+	if _, stderr, code := ak(t, env, "", "submit", "-repo", repo, "-check", "x", "-no-checks", "x"); code == 0 ||
+		!strings.Contains(stderr, "only one of") {
+		t.Fatalf("submit -check -no-checks: code %d %q", code, stderr)
+	}
+
+	if err := store.InsertLane(s.DB, &store.Lane{ID: "l1", Title: "t", State: "running", Repo: repo, Pack: "dev"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := ak(t, env, "", "lane-checks", "l1"); code == 0 || !strings.Contains(stderr, "nothing to change") {
+		t.Fatalf("lane-checks with nothing: code %d %q", code, stderr)
+	}
+	for _, args := range [][]string{{"lane-checks", "l1", "-off"}, {"lane-checks", "-set", "go test ./...", "l1"}} {
+		if _, stderr, code := ak(t, env, "", args...); code != 0 || !strings.Contains(stderr, "no supervisor is running") {
+			t.Fatalf("%v: code %d %q", args, code, stderr)
+		}
+	}
+	evs, _ = store.ListEvents(s.DB, "pending", "l1", 5)
+	if len(evs) != 2 || evs[0].Type != "captain.set_checks" || string(evs[0].Payload) != `{"checks":["go test ./..."]}` ||
+		string(evs[1].Payload) != `{"no_checks":true}` {
+		t.Fatalf("events %+v", evs)
+	}
+	if out, _, _ := ak(t, env, "", "show", "l1"); !strings.Contains(out, "checks    make test; make lint (set for this repo)") {
+		t.Fatalf("show:\n%s", out)
+	}
+}
+
 func TestCatchUpAndModeCLI(t *testing.T) {
 	home := t.TempDir()
 	env := []string{"AK_HOME=" + home}

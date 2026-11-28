@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
@@ -18,14 +20,105 @@ const (
 	StepReview = "review"
 )
 
-// plan is what verification runs for l: the lane's settings over the repo's
-// (in AK_HOME), else what the worktree shows.
-func (sv *Supervisor) plan(l *store.Lane) (devlane.Plan, error) {
-	rc, err := devlane.LoadRepoConfig(sv.cfg.Home, l.Repo)
+// plan is what verification runs for l.
+func (sv *Supervisor) plan(l *store.Lane) (devlane.Plan, error) { return CheckPlan(sv.cfg.Home, l) }
+
+// CheckPlan is what verification would run for l now: the lane's settings
+// over the repo's (in AK_HOME), else what its worktree shows, or before it
+// has one, the repo checkout.
+func CheckPlan(home string, l *store.Lane) (devlane.Plan, error) {
+	rc, err := devlane.LoadRepoConfig(home, l.Repo)
 	if err != nil {
 		return devlane.Plan{}, err
 	}
-	return devlane.Resolve(rc, devlane.LaneChecks{Checks: l.Checks, NoChecks: l.NoChecks, Review: l.Review}, l.Worktree), nil
+	dir := l.Worktree
+	if !HasWorktree(l) {
+		dir = l.Repo
+	}
+	return devlane.Resolve(rc, devlane.LaneChecks{Checks: l.Checks, NoChecks: l.NoChecks, Review: l.Review}, dir), nil
+}
+
+// ChecksText says in one line which checks l runs before delivery, and why.
+func ChecksText(home string, l *store.Lane) string {
+	p, err := CheckPlan(home, l)
+	if err != nil {
+		return "unknown: " + err.Error()
+	}
+	s := p.Describe()
+	if !HasWorktree(l) && (strings.HasPrefix(p.Source, "detected") || p.Source == "none detected") {
+		s += "; found in the repo checkout now, and looked for again in the lane's worktree when it verifies"
+	}
+	return s
+}
+
+// laneChecks is l's own check setting, for the audit trail.
+func laneChecks(l *store.Lane) string {
+	switch {
+	case l.NoChecks:
+		return "off"
+	case len(l.Checks) > 0:
+		return strings.Join(l.Checks, "; ")
+	}
+	return "auto"
+}
+
+// LastCheckLog is the newest checks log among runs, or "".
+func LastCheckLog(home string, runs []store.Run) string {
+	for i := len(runs) - 1; i >= 0; i-- {
+		p := filepath.Join(RunDir(home, runs[i].LaneID, runs[i].Incarnation), devlane.CheckLog)
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// setChecks changes l's own check settings. Checks already running are
+// stopped and started again with the new ones.
+func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outcome, error) {
+	if err := VerifyOptions(&c, true); err != nil {
+		return outcome{}, reject("%v", err)
+	}
+	switch {
+	case l.Pack == lane.KindReport:
+		return outcome{}, reject("lane %s is a report; it delivers nothing, so it runs no checks", l.ID)
+	case l.State == string(lane.Done) || l.State == string(lane.Closed):
+		return outcome{}, reject("lane %s is %s; its checks are over", l.ID, l.State)
+	}
+	switch {
+	case c.Auto:
+		l.Checks, l.NoChecks = nil, false
+	case c.NoChecks:
+		l.Checks, l.NoChecks = nil, true
+	default:
+		l.Checks, l.NoChecks = c.Checks, false
+	}
+	// Checks that passed under the old setting don't count for the new one.
+	l.CheckedHead = ""
+	restart := l.State == string(lane.Verifying) && l.VerifyStep == StepChecks
+	if restart {
+		sv.stopChecks(l.ID)
+	}
+	result := "checks: " + ChecksText(sv.cfg.Home, l)
+	if restart {
+		result += "; the running checks were stopped, and verification starts again with these"
+	}
+	return outcome{result, func(tx *sql.Tx) error {
+		if restart {
+			l.VerifyStep = ""
+			l.VerifyRound++
+		}
+		if err := store.SaveLane(tx, l, sv.now()); err != nil {
+			return err
+		}
+		if err := sv.audit(tx, l, l.CurrentRunID, ev.ID, "set_checks", laneChecks(l)); err != nil {
+			return err
+		}
+		if restart {
+			return sv.queueDeliver(tx, l)
+		}
+		return nil
+	}}, nil
 }
 
 // advance takes a verifying lane whose worker reported complete one step on:

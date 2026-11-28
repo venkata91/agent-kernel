@@ -40,8 +40,9 @@ const usage = `usage: ak <command> [flags] [args]
 
 Captain:
   supervise                 run the supervisor (holds the leader lock)
-  submit -repo DIR [-base B] [-deliver pr|push|local] TASK...
-                            queue a coding task (TASK "-" reads stdin)
+  submit -repo DIR [-base B] [-deliver pr|push|local] [-check CMD]... [-no-checks] TASK...
+                            queue a coding task (TASK "-" reads stdin); -check
+                            sets the commands that must pass before delivery
   submit -repo DIR -kind report TASK...
                             queue a question; the worker reports findings
                             and commits nothing
@@ -70,6 +71,11 @@ Captain:
   discard LANE              delete the worktree and branch even if unlanded
                             (queued, parked or finished lanes; cancel a running one)
   redrive EVENT             requeue a dead event
+  checks [-repo DIR] [-set CMD]... [-auto] [-off] [-timeout MIN]
+                            show or change the checks a repo's lanes run before
+                            delivery (saved in AK_HOME; default: detected)
+  lane-checks LANE [-set CMD]... [-auto] [-off]
+                            change one lane's checks
   events [-status S] [-lane L] [-n N]
   mcp-captain [-no-autostart] [-session-backend B]
                             captain MCP server on stdio, for Claude Code or
@@ -127,6 +133,10 @@ func main() {
 		err = command(cmd, args)
 	case "events":
 		err = events(args)
+	case "checks":
+		err = repoChecks(args)
+	case "lane-checks":
+		err = laneChecks(args)
 	case "worker":
 		err = workerCmd(args)
 	case "mcp":
@@ -325,6 +335,9 @@ func submit(args []string) error {
 	kind := fs.String("kind", "dev", "dev: change the code and deliver it; report: investigate or answer, ending with findings and no commit")
 	deliver := fs.String("deliver", "", "dev lanes: pr (default): push and open a PR; push: push, no PR; local: push nothing, leave the branch to merge")
 	file := fs.String("f", "", "read the task from a file")
+	var checks multi
+	fs.Var(&checks, "check", "dev lanes: a command that must pass in the worktree before delivery (repeatable); default: the repo's saved checks, else detected ones")
+	noChecks := fs.Bool("no-checks", false, "dev lanes: run no checks before delivery")
 	wait := fs.Duration("wait", 30*time.Second, "how long to wait for the supervisor to accept it")
 	fs.Parse(args)
 	task := strings.Join(fs.Args(), " ")
@@ -353,7 +366,7 @@ func submit(args []string) error {
 	}
 	defer s.Close()
 	id, ev, err := supervisor.Submit(s, now(), supervisor.Command{Title: *title, Task: task, Repo: *repo, Base: *base,
-		Kind: *kind, Delivery: *deliver})
+		Kind: *kind, Delivery: *deliver, Checks: checks, NoChecks: *noChecks})
 	if err != nil {
 		return err
 	}
@@ -399,6 +412,59 @@ func command(kind string, args []string) error {
 	}
 	defer s.Close()
 	ev, err := supervisor.Send(s, now(), kind, laneID, c)
+	if err != nil {
+		return err
+	}
+	return waitEvent(s, ev, *wait)
+}
+
+func repoChecks(args []string) error {
+	fs := flag.NewFlagSet("checks", flag.ExitOnError)
+	repo := fs.String("repo", ".", "repository checkout")
+	var set multi
+	fs.Var(&set, "set", "a command every lane must pass before delivery (repeatable); replaces detection")
+	auto := fs.Bool("auto", false, "drop the saved commands and the off switch: detect checks again")
+	off := fs.Bool("off", false, "run no checks for this repo's lanes")
+	timeout := fs.Int("timeout", 0, "time limit in minutes for all the checks of one verification (default 15)")
+	fs.Parse(args)
+	if fs.NArg() > 0 {
+		return errors.New("usage: ak checks [-repo DIR] [-set CMD]... [-auto] [-off] [-timeout MIN]")
+	}
+	out, err := captain.RepoChecks(home(), *repo, captain.RepoChange{Checks: set, Auto: *auto, Off: *off, TimeoutMinutes: *timeout})
+	if err != nil {
+		return err
+	}
+	fmt.Print(captain.ForCLI(out))
+	return nil
+}
+
+func laneChecks(args []string) error {
+	fs := flag.NewFlagSet("lane-checks", flag.ExitOnError)
+	var set multi
+	fs.Var(&set, "set", "a command the lane must pass before delivery (repeatable)")
+	auto := fs.Bool("auto", false, "drop the lane's own setting: the repo's saved checks, else detected ones")
+	off := fs.Bool("off", false, "run no checks for this lane")
+	wait := fs.Duration("wait", 60*time.Second, "how long to wait for the result")
+	// The lane may come before or after the flags.
+	var laneID string
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		laneID, args = args[0], args[1:]
+	}
+	fs.Parse(args)
+	if laneID == "" && fs.NArg() == 1 {
+		laneID = fs.Arg(0)
+	} else if fs.NArg() > 0 || laneID == "" {
+		return errors.New("usage: ak lane-checks LANE [-set CMD]... [-auto] [-off]")
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	if _, err := store.GetLane(s.DB, laneID); err != nil {
+		return fmt.Errorf("lane %s: %w", laneID, err)
+	}
+	ev, err := supervisor.Send(s, now(), supervisor.CmdSetChecks, laneID, supervisor.Command{Checks: set, NoChecks: *off, Auto: *auto})
 	if err != nil {
 		return err
 	}
@@ -513,6 +579,9 @@ func show(args []string) error {
 			fmt.Printf("land      %s; then ak cleanup %s (the kernel never merges)\n", devlane.LandLocal(l), l.ID)
 		}
 	}
+	if l.Pack != lane.KindReport {
+		fmt.Printf("checks    %s\n", supervisor.ChecksText(home(), l))
+	}
 	for _, kv := range [][2]string{{"pr", l.PRURL}, {"reason", l.OutcomeReason}, {"feedback", l.Feedback}} {
 		if kv[1] != "" {
 			fmt.Printf("%-9s %s\n", kv[0], kv[1])
@@ -531,6 +600,9 @@ func show(args []string) error {
 	runs, err := store.LaneRuns(s.DB, l.ID)
 	if err != nil {
 		return err
+	}
+	if p := supervisor.LastCheckLog(home(), runs); p != "" {
+		fmt.Printf("checks log %s\n", p)
 	}
 	if len(runs) > 0 {
 		fmt.Println("\nruns:")

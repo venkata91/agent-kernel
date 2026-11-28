@@ -11,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
 
 func TestWaitAttention(t *testing.T) {
@@ -74,7 +75,7 @@ func TestWaitAttentionNoSupervisor(t *testing.T) {
 func TestPushLogs(t *testing.T) {
 	home, repo, s := kernel(t)
 	svc := &Service{S: s, Home: home, Wait: 10 * time.Second}
-	old := laneID(t, must(svc.Submit(repo, "ASK FIRST: add hello.txt", "", "", "", "")))
+	old := laneID(t, must(svc.Submit(supervisor.Command{Repo: repo, Task: "ASK FIRST: add hello.txt"})))
 	for deadline := time.Now().Add(15 * time.Second); ; {
 		if n, _ := store.MaxAttention(s.DB); n > 0 {
 			break
@@ -106,7 +107,7 @@ func TestPushLogs(t *testing.T) {
 	if err := cs.SetLoggingLevel(ctx, &mcp.SetLoggingLevelParams{Level: "info"}); err != nil {
 		t.Fatal(err)
 	}
-	id := laneID(t, must(svc.Submit(repo, "ASK FIRST: add hello.txt", "", "", "", "")))
+	id := laneID(t, must(svc.Submit(supervisor.Command{Repo: repo, Task: "ASK FIRST: add hello.txt"})))
 	select {
 	case m := <-got:
 		b, _ := json.Marshal(m.Data)

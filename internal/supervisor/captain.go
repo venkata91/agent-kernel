@@ -32,6 +32,8 @@ const (
 	CmdDiscard = "discard"
 	CmdRedrive = "redrive"
 	CmdSteer   = "steer"
+	// CmdSetChecks changes a lane's check settings.
+	CmdSetChecks = "set_checks"
 )
 
 type Command struct {
@@ -46,6 +48,58 @@ type Command struct {
 	Answer   string `json:"answer,omitempty"`
 	Text     string `json:"text,omitempty"` // a steer message
 	Event    int64  `json:"event,omitempty"`
+	// Checks are the lane's own check commands, over the repo's settings and
+	// detection; NoChecks runs none. Auto (set_checks only) drops the lane's
+	// own setting.
+	Checks   []string `json:"checks,omitempty"`
+	NoChecks bool     `json:"no_checks,omitempty"`
+	Auto     bool     `json:"auto,omitempty"`
+}
+
+// VerifyOptions checks and tidies c's check settings. set is true for
+// set_checks, which must change something.
+func VerifyOptions(c *Command, set bool) error {
+	var cmds []string
+	for _, x := range c.Checks {
+		if x = strings.TrimSpace(x); x != "" {
+			cmds = append(cmds, x)
+		}
+	}
+	c.Checks = cmds
+	n := 0
+	for _, b := range []bool{len(cmds) > 0, c.NoChecks, c.Auto} {
+		if b {
+			n++
+		}
+	}
+	switch {
+	case n > 1:
+		return errors.New("give only one of: check commands, no checks, or auto")
+	case c.Auto && !set:
+		return errors.New("auto only changes an existing lane's checks")
+	case set && n == 0:
+		return errors.New("nothing to change: give check commands, no checks, or auto")
+	}
+	return nil
+}
+
+func hasVerify(c Command) bool { return len(c.Checks) > 0 || c.NoChecks }
+
+// oldLeader refuses c when the live supervisor is too old to honour it.
+func oldLeader(s *store.Store, c Command) error {
+	l, err := store.CurrentLeader(s.DB)
+	if err != nil || !proc.Alive(l.PID, l.PIDStart) {
+		return nil
+	}
+	switch {
+	case !l.Kinds && (c.Kind != lane.KindDev || c.Delivery != devlane.DeliverPR):
+		return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which may run this "+
+			"as a dev lane and open a PR; ask the user before restarting it with this ak, then try again", l.PID)
+	case !l.Verify && hasVerify(c):
+		return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which ignores check settings; "+
+			"ask the user before restarting it with this ak, then try again", l.PID)
+	}
+	return nil
 }
 
 var laneIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
@@ -63,11 +117,11 @@ func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 	if c.Base != "" && !devlane.ValidBranch(c.Base) {
 		return "", 0, fmt.Errorf("bad base branch %q", c.Base)
 	}
-	if c.Kind != lane.KindDev || c.Delivery != devlane.DeliverPR {
-		if l, err := store.CurrentLeader(s.DB); err == nil && !l.Kinds && proc.Alive(l.PID, l.PIDStart) {
-			return "", 0, fmt.Errorf("not submitted: the running supervisor (pid %d) was started by an older ak, which may run this "+
-				"as a dev lane and open a PR; ask the user before restarting it with this ak, then submit again", l.PID)
-		}
+	if err := submitChecks(&c, c.Kind); err != nil {
+		return "", 0, err
+	}
+	if err := oldLeader(s, c); err != nil {
+		return "", 0, fmt.Errorf("not submitted: %w", err)
 	}
 	repo, err := filepath.Abs(c.Repo)
 	if err != nil {
@@ -89,6 +143,16 @@ func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 	return "", 0, errors.New("not submitted: no free lane id")
 }
 
+func submitChecks(c *Command, kind string) error {
+	if err := VerifyOptions(c, false); err != nil {
+		return err
+	}
+	if kind == lane.KindReport && hasVerify(*c) {
+		return errors.New("a report lane delivers nothing, so it runs no checks; drop the check settings")
+	}
+	return nil
+}
+
 var newLaneID = func() string { return "l" + randHex(3) }
 
 // Send queues a captain command for an existing lane.
@@ -100,6 +164,13 @@ func Send(s *store.Store, now int64, kind, laneID string, c Command) (int64, err
 		return 0, errors.New("empty message")
 	case kind == CmdAnswer && strings.TrimSpace(c.Answer) == "":
 		return 0, errors.New("empty answer")
+	case kind == CmdSetChecks:
+		if err := VerifyOptions(&c, true); err != nil {
+			return 0, err
+		}
+		if err := oldLeader(s, Command{Kind: lane.KindDev, Delivery: devlane.DeliverPR, NoChecks: true}); err != nil {
+			return 0, fmt.Errorf("not sent: %w", err)
+		}
 	}
 	id, _, err := store.InsertEvent(s.DB, now, store.NewEvent{Source: "captain", Type: "captain." + kind,
 		LaneID: laneID, DedupKey: fmt.Sprintf("captain:%s:%s:%s", kind, laneID, randHex(8)), Payload: c})
@@ -169,8 +240,11 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 	if err != nil {
 		return outcome{}, err
 	}
-	if kind == CmdSteer {
+	switch kind {
+	case CmdSteer:
 		return sv.steer(ev, l, c.Text)
+	case CmdSetChecks:
+		return sv.setChecks(ev, l, c)
 	}
 	// Check the transition before any side effect.
 	le := lane.Event(kind)
@@ -364,6 +438,9 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	if err != nil {
 		return outcome{}, reject("%v", err)
 	}
+	if err := submitChecks(&c, kind); err != nil {
+		return outcome{}, reject("%v", err)
+	}
 	root, err := devlane.RepoRoot(c.Repo)
 	if err != nil {
 		return outcome{}, reject("%v", err)
@@ -377,13 +454,16 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	}
 	l := &store.Lane{ID: ev.LaneID, Pack: kind, Title: c.Title, Task: c.Task, Repo: root, BaseBranch: base,
 		Branch: "ak/" + ev.LaneID, Worktree: filepath.Join(sv.cfg.Home, "worktrees", ev.LaneID),
-		WorktreeState: "none", Delivery: delivery, CreatedAt: sv.now()}
+		WorktreeState: "none", Delivery: delivery, CreatedAt: sv.now(), Checks: c.Checks, NoChecks: c.NoChecks}
+	detail := fmt.Sprintf("%s lane, %s onto %s, delivery %s", kind, root, base, delivery)
+	if hasVerify(c) {
+		detail += "; checks " + laneChecks(l)
+	}
 	return outcome{"queued lane " + l.ID, func(tx *sql.Tx) error {
 		if err := store.InsertLane(tx, l); err != nil {
 			return err
 		}
-		return sv.move(tx, l, lane.Submit, lane.Captain, ev.ID, 0,
-			fmt.Sprintf("%s lane, %s onto %s, delivery %s", kind, root, base, delivery))
+		return sv.move(tx, l, lane.Submit, lane.Captain, ev.ID, 0, detail)
 	}}, nil
 }
 

@@ -1,0 +1,51 @@
+package captain
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// repo_checks shows and saves a repo's checks; submit_task and
+// set_lane_checks set a lane's own; failing checks end in a failed lane whose
+// evidence the tools show.
+func TestCheckTools(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second})
+
+	c.ok("repo_checks", map[string]any{"repo": repo}, "repo "+repo, "saved setting: none", "a new lane runs: no checks (none detected)")
+	os.WriteFile(filepath.Join(repo, "Makefile"), []byte("test:\n\ttrue\n"), 0o644)
+	c.ok("repo_checks", map[string]any{"repo": repo}, "a new lane runs: make test (detected from Makefile)")
+	if out, isErr := c.call("repo_checks", map[string]any{"repo": repo, "off": true, "auto": true}); !isErr ||
+		!strings.Contains(out, "only one of") {
+		t.Fatalf("off and auto: %s", out)
+	}
+	c.ok("repo_checks", map[string]any{"repo": repo, "checks": []string{"test -f nope"}, "timeout_minutes": 2},
+		"saved setting: run test -f nope", "a new lane runs: test -f nope (set for this repo)", "time limit: 2m0s", "saved.")
+	os.Remove(filepath.Join(repo, "Makefile"))
+
+	skip := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "add hello.txt", "skip_checks": true},
+		"checks before delivery: no checks (turned off for this lane)"))
+	c.until("needs_attention", nil, skip+"  done")
+
+	id := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "add hello.txt"},
+		"checks before delivery: test -f nope (set for this repo)"))
+	att := c.until("needs_attention", nil, id+"  failed")
+	for _, w := range []string{"failed verification: check `test -f nope` failed with exit 1", "set_lane_checks", "retry_lane"} {
+		if !strings.Contains(att, w) {
+			t.Fatalf("needs_attention missing %q:\n%s", w, att)
+		}
+	}
+	c.ok("show_lane", map[string]any{"lane": id}, "checks: test -f nope (set for this repo)", "latest checks log: "+home,
+		"verifier feedback: The kernel ran the repo's checks")
+
+	c.ok("set_lane_checks", map[string]any{"lane": id, "checks": []string{"true"}}, "checks: true (set for this lane)")
+	c.ok("retry_lane", map[string]any{"lane": id}, "lane requeued")
+	c.until("needs_attention", nil, id+"  done")
+	if out, isErr := c.call("set_lane_checks", map[string]any{"lane": id, "auto": true}); !isErr || !strings.Contains(out, "is done") {
+		t.Fatalf("set on a done lane: %s", out)
+	}
+	c.ok("repo_checks", map[string]any{"repo": repo, "auto": true}, "saved setting: none", "time limit: 2m0s")
+}

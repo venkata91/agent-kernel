@@ -228,7 +228,8 @@ func TestToolList(t *testing.T) {
 	}
 	sort.Strings(names)
 	want := "answer_question,cancel_lane,catch_up,check_setup,cleanup_lane,discard_lane,list_lanes,needs_attention," +
-		"pause_lane,recent_events,redrive_event,resume_lane,retry_lane,set_mode,show_lane,steer_lane,submit_task,wait_attention"
+		"pause_lane,recent_events,redrive_event,repo_checks,resume_lane,retry_lane,set_lane_checks,set_mode,show_lane,steer_lane," +
+		"submit_task,wait_attention"
 	if got := strings.Join(names, ","); got != want {
 		t.Fatalf("tools %s", got)
 	}

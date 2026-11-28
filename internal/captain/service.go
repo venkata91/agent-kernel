@@ -140,12 +140,17 @@ func (c *Service) verdict(id int64) (res string, done bool, err error) {
 	return msg + ". Check recent_events later.", false, nil
 }
 
-func (c *Service) Submit(repo, task, title, base, kind, delivery string) (string, error) {
-	if strings.TrimSpace(repo) == "" {
+// Submit queues a lane from the submit fields of cmd: title, task, repo,
+// base, kind, delivery and the check settings.
+func (c *Service) Submit(cmd supervisor.Command) (string, error) {
+	if strings.TrimSpace(cmd.Repo) == "" {
 		return "", errors.New("repo is required: the path of a local git checkout")
 	}
-	k, d, err := supervisor.KindDelivery(kind, delivery)
+	k, d, err := supervisor.KindDelivery(cmd.Kind, cmd.Delivery)
 	if err != nil {
+		return "", err
+	}
+	if err := supervisor.VerifyOptions(&cmd, false); err != nil {
 		return "", err
 	}
 	warn, err := c.preflight(k == lane.KindDev && d == devlane.DeliverPR)
@@ -153,8 +158,7 @@ func (c *Service) Submit(repo, task, title, base, kind, delivery string) (string
 		return "", err
 	}
 	note := c.supervisorNote() + warn
-	id, ev, err := supervisor.Submit(c.S, c.now(), supervisor.Command{Title: title, Task: task, Repo: repo, Base: base,
-		Kind: kind, Delivery: delivery})
+	id, ev, err := supervisor.Submit(c.S, c.now(), cmd)
 	if err != nil {
 		return "", err
 	}
@@ -172,9 +176,10 @@ func (c *Service) Submit(repo, task, title, base, kind, delivery string) (string
 			"reports its findings; nothing is pushed. Call wait_attention to hear when the findings are ready, "+
 			"or show_lane to follow it.", l.ID, l.Repo, l.BaseBranch)
 	} else if err == nil {
-		out += fmt.Sprintf("\nlane %s: %s onto %s, branch %s, delivery %s.\nnext: a worker picks it up in the background and %s "+
+		out += fmt.Sprintf("\nlane %s: %s onto %s, branch %s, delivery %s.\nchecks before delivery: %s\n"+
+			"next: a worker picks it up in the background and %s "+
 			"Call wait_attention to hear when the worker asks a question or the work is ready, or show_lane to follow it.",
-			l.ID, l.Repo, l.BaseBranch, l.Branch, l.Delivery, onFinish[l.Delivery])
+			l.ID, l.Repo, l.BaseBranch, l.Branch, l.Delivery, supervisor.ChecksText(c.Home, l), onFinish[l.Delivery])
 	}
 	return out, nil
 }
@@ -182,9 +187,9 @@ func (c *Service) Submit(repo, task, title, base, kind, delivery string) (string
 // onFinish says what the kernel does with a lane's branch when its worker
 // finishes, by delivery mode.
 var onFinish = map[string]string{
-	devlane.DeliverPR:    "the kernel pushes the branch and opens a PR when it finishes.",
-	devlane.DeliverPush:  "the kernel pushes the branch when it finishes, without opening a PR.",
-	devlane.DeliverLocal: "the kernel checks the branch when it finishes and leaves it in the repo; nothing is pushed.",
+	devlane.DeliverPR:    "when it finishes the kernel runs the checks, then pushes the branch and opens a PR.",
+	devlane.DeliverPush:  "when it finishes the kernel runs the checks, then pushes the branch without opening a PR.",
+	devlane.DeliverLocal: "when it finishes the kernel runs the checks and leaves the branch in the repo; nothing is pushed.",
 }
 
 // preflight runs the setup checks that matter to a submit. When the submit
@@ -430,6 +435,10 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 			return "paused by the captain. resume_lane continues it."
 		}
 	case lane.Verifying:
+		if v.VerifyStep == supervisor.StepChecks {
+			return "the worker finished; the kernel is running the repo's checks on its commits (show_lane has the log). " +
+				"If they fail, the worker gets the output and tries again. set_lane_checks changes or skips them."
+		}
 		switch v.Delivery {
 		case devlane.DeliverPush:
 			return "the worker finished; the kernel is checking its work and, if it has commits, pushing the branch."
@@ -462,6 +471,13 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 	case lane.Failed:
 		if strings.HasPrefix(reason, "worker not logged in") {
 			return fmt.Sprintf("%s. Retrying won't help until the login is fixed: check_setup says how, then retry_lane.", reason)
+		}
+		if strings.HasPrefix(reason, "checks could not run") {
+			return fmt.Sprintf("%s. Fix that (repo_checks or set_lane_checks changes the checks), then retry_lane.", reason)
+		}
+		if strings.HasPrefix(reason, "failed verification: check") {
+			return fmt.Sprintf("%s. show_lane has the output. retry_lane gives the worker another go; if the checks "+
+				"themselves are wrong, set_lane_checks changes or skips them first. discard_lane throws the work away.", reason)
 		}
 		return fmt.Sprintf("failed: %s. retry_lane runs it again; discard_lane throws the work away.", reason)
 	case lane.Cancelled:
@@ -521,7 +537,8 @@ var cliNames = strings.NewReplacer("answer_question", "ak answer", "check_setup"
 	"recent_events", "ak events", "redrive_event", "ak redrive", "submit_task", "ak submit",
 	"cancel_lane", "ak cancel", "cleanup_lane", "ak cleanup", "discard_lane", "ak discard",
 	"pause_lane", "ak pause", "resume_lane", "ak resume", "retry_lane", "ak retry",
-	"show_lane", "ak show", "steer_lane", "ak steer", "catch_up", "ak catchup", "set_mode", "ak mode")
+	"show_lane", "ak show", "steer_lane", "ak steer", "catch_up", "ak catchup", "set_mode", "ak mode",
+	"repo_checks", "ak checks", "set_lane_checks", "ak lane-checks")
 
 // ForCLI names the ak command for each captain tool text mentions.
 func ForCLI(s string) string { return cliNames.Replace(s) }
@@ -674,6 +691,9 @@ func (c *Service) Show(laneID string) (string, error) {
 		}
 	}
 	fmt.Fprintf(&b, "task: %s\n", clip(l.Task, 400))
+	if l.Pack != lane.KindReport {
+		fmt.Fprintf(&b, "checks: %s\n", supervisor.ChecksText(c.Home, l))
+	}
 	if l.Report != "" {
 		fmt.Fprintf(&b, "\n%s:\n%s\n", supervisor.ReportHeading(l), l.Report)
 	}
@@ -681,6 +701,9 @@ func (c *Service) Show(laneID string) (string, error) {
 	runs, err := store.LaneRuns(c.S.DB, l.ID)
 	if err != nil {
 		return "", err
+	}
+	if p := supervisor.LastCheckLog(c.Home, runs); p != "" {
+		fmt.Fprintf(&b, "latest checks log: %s\n", p)
 	}
 	var live *store.Run
 	if len(runs) > 0 {

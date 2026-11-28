@@ -214,3 +214,115 @@ func TestChecksBadRepoConfig(t *testing.T) {
 		t.Fatalf("attention %+v", items)
 	}
 }
+
+func TestVerifyOptions(t *testing.T) {
+	c := Command{Checks: []string{" make test ", "", "  "}}
+	if err := VerifyOptions(&c, false); err != nil || len(c.Checks) != 1 || c.Checks[0] != "make test" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	for _, bad := range []struct {
+		c   Command
+		set bool
+		err string
+	}{
+		{Command{Checks: []string{"x"}, NoChecks: true}, false, "only one of"},
+		{Command{NoChecks: true, Auto: true}, true, "only one of"},
+		{Command{Auto: true}, false, "auto only"},
+		{Command{Checks: []string{" "}}, true, "nothing to change"},
+	} {
+		if err := VerifyOptions(&bad.c, bad.set); err == nil || !strings.Contains(err.Error(), bad.err) {
+			t.Errorf("%+v: %v", bad.c, err)
+		}
+	}
+}
+
+// A lane's own checks win over the repo's; set_checks changes them, and on a
+// lane running checks starts them again with the new ones.
+func TestLaneChecks(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.repoChecks(devlane.RepoConfig{Checks: []string{"false"}})
+	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Checks: []string{"sleep 30"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	if l := e.lane(id); len(l.Checks) != 1 || !e.audited(id, "submit", "checks sleep 30") {
+		t.Fatalf("lane %+v", l)
+	}
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	if l := e.want(id, "verifying"); l.VerifyStep != StepChecks || l.VerifyRound != 1 {
+		t.Fatalf("lane %+v", l)
+	}
+
+	start := time.Now()
+	res := e.send(CmdSetChecks, id, Command{Checks: []string{"true"}})
+	if !strings.Contains(res, "checks: true (set for this lane)") || !strings.Contains(res, "running checks were stopped") ||
+		time.Since(start) > 15*time.Second {
+		t.Fatalf("set_checks: %q after %v", res, time.Since(start))
+	}
+	e.tick() // the queued delivery starts the new checks
+	l := e.want(id, "verifying")
+	if l.VerifyRound != 3 || l.VerifyStep != StepChecks {
+		t.Fatalf("lane %+v", l)
+	}
+	e.waitChecks()
+	e.tick()
+	if l := e.want(id, "done"); l.CheckedHead == "" {
+		t.Fatalf("lane %+v", l)
+	}
+	if !e.audited(id, "set_checks", "true") || !e.audited(id, "checks_passed", "") {
+		t.Fatal("audit trail")
+	}
+	if res := e.send(CmdSetChecks, id, Command{NoChecks: true}); !strings.Contains(res, "rejected: lane "+id+" is done") {
+		t.Fatalf("done lane: %q", res)
+	}
+
+	// skip, then auto back to the repo's
+	id2, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, NoChecks: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	if res := e.send(CmdSetChecks, id2, Command{Auto: true}); !strings.Contains(res, "checks: false (set for this repo)") {
+		t.Fatalf("auto: %q", res)
+	}
+	if l := e.lane(id2); l.NoChecks || l.Checks != nil {
+		t.Fatalf("lane %+v", l)
+	}
+	if res := e.send(CmdSetChecks, id2, Command{NoChecks: true}); !strings.Contains(res, "no checks (turned off for this lane)") {
+		t.Fatalf("skip: %q", res)
+	}
+
+	rep := e.submitReport("x")
+	if res := e.send(CmdSetChecks, rep, Command{NoChecks: true}); !strings.Contains(res, "is a report") {
+		t.Fatalf("report: %q", res)
+	}
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Kind: "report",
+		Checks: []string{"x"}}); err == nil || !strings.Contains(err.Error(), "runs no checks") {
+		t.Fatalf("report with checks: %v", err)
+	}
+	if _, err := Send(e.sv.S, e.clk.Now(), CmdSetChecks, id2, Command{}); err == nil {
+		t.Fatal("empty set_checks sent")
+	}
+}
+
+// A supervisor from before checks would ignore a lane's check settings.
+func TestChecksRefusedByOldSupervisor(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("x")
+	if _, err := e.sv.S.DB.Exec(`UPDATE leader SET verify_epoch = 0`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, NoChecks: true}); err == nil ||
+		!strings.Contains(err.Error(), "ignores check settings") {
+		t.Fatalf("submit: %v", err)
+	}
+	if _, err := Send(e.sv.S, e.clk.Now(), CmdSetChecks, id, Command{NoChecks: true}); err == nil ||
+		!strings.Contains(err.Error(), "not sent") {
+		t.Fatalf("send: %v", err)
+	}
+	e.submit("x")
+}

@@ -18,6 +18,11 @@ A dev worker that finds no change is needed finishes with its reason instead of 
 
 Delivery (dev lanes only) is chosen per lane at submit_task: "pr" (default) pushes the branch and opens a PR, "push" pushes the branch without a PR, and "local" pushes nothing and leaves the finished branch in the repo for the user to merge. Use push or local only when the user asks for no PR or for nothing to leave the machine.
 
+Checks (dev lanes): before delivering, the kernel runs the repo's test and lint commands in the lane's worktree. They are the lane's own if submit_task or set_lane_checks gave some, else the repo's saved ones (repo_checks), else what the kernel detects: make test and make lint targets, go vet and go test, the package.json test and lint scripts, pytest, ruff. If a check fails, the worker gets its output and fixes the work, at most twice; then the lane fails with the output. submit_task says which checks the lane will run.
+- "make sure tests pass before you open the PR": submit as usual and tell the user which checks submit_task reports. If it reports no checks, ask the user for the command, then pass it in checks (or save it for the repo with repo_checks).
+- "skip checks for this one": submit_task with skip_checks=true, or set_lane_checks with skip_checks=true on a lane already submitted.
+- "always run X for this repo", "stop running checks in this repo": repo_checks with checks, or off=true; auto=true goes back to detection.
+
 Workflow:
 - submit_task starts a lane for a local git checkout. It returns at once; the work runs in the background.
 - needs_attention is the one call to make whenever the user asks how things are going, and before ending a turn after submitting work. It lists worker questions, blocked or failed lanes, PRs ready for review, finished reports, and messages a worker never read.
@@ -38,7 +43,24 @@ type RepoTask struct {
 	Kind  string `json:"kind,omitempty" jsonschema:"dev (default) to change the code; report to answer a question or investigate, with findings and no commit, push or PR"`
 	Base  string `json:"base,omitempty" jsonschema:"base branch; default is origin's default branch"`
 	// Delivery is checked by Service.Submit, which refuses anything else.
-	Delivery string `json:"delivery,omitempty" jsonschema:"dev lanes only; how the finished branch is delivered: pr (default) pushes it and opens a PR; push pushes it with no PR; local pushes nothing and leaves the branch in the repo for the user to merge"`
+	Delivery   string   `json:"delivery,omitempty" jsonschema:"dev lanes only; how the finished branch is delivered: pr (default) pushes it and opens a PR; push pushes it with no PR; local pushes nothing and leaves the branch in the repo for the user to merge"`
+	Checks     []string `json:"checks,omitempty" jsonschema:"dev lanes only; shell commands that must pass in the lane's worktree before delivery, in order (such as \"make test\"); default: the repo's saved checks, else detected ones"`
+	SkipChecks bool     `json:"skip_checks,omitempty" jsonschema:"dev lanes only; run no checks before delivery for this lane"`
+}
+
+type RepoChecksArg struct {
+	Repo           string   `json:"repo" jsonschema:"path of a local git checkout"`
+	Checks         []string `json:"checks,omitempty" jsonschema:"shell commands every lane of this repo must pass before delivery, in order; replaces detection"`
+	Auto           bool     `json:"auto,omitempty" jsonschema:"drop the saved commands and the off switch, so checks are detected again"`
+	Off            bool     `json:"off,omitempty" jsonschema:"run no checks for this repo's lanes"`
+	TimeoutMinutes int      `json:"timeout_minutes,omitempty" jsonschema:"time limit for all the checks of one verification, in minutes (default 15)"`
+}
+
+type LaneChecksArg struct {
+	Lane       string   `json:"lane" jsonschema:"lane id"`
+	Checks     []string `json:"checks,omitempty" jsonschema:"shell commands this lane must pass before delivery, in order"`
+	SkipChecks bool     `json:"skip_checks,omitempty" jsonschema:"run no checks for this lane"`
+	Auto       bool     `json:"auto,omitempty" jsonschema:"drop the lane's own setting: use the repo's saved checks, else detected ones"`
 }
 
 type LaneArg struct {
@@ -110,7 +132,20 @@ func NewServer(c *Service, version string) *mcp.Server {
 	mcp.AddTool(srv, &mcp.Tool{Name: "submit_task", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false)},
 		Description: "Start a background task (a lane) on a local git repo. A worker does it on its own branch and worktree. For a dev lane (the default), when it is done the kernel delivers the branch by the delivery option: by default it pushes the branch and opens a PR; it never merges. For kind=report the worker investigates or answers a question and finishes with its findings; nothing is committed, pushed or opened. Returns the lane id at once; use needs_attention later for questions and results. Starts the kernel's supervisor if none is running."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in RepoTask) (*mcp.CallToolResult, any, error) {
-			return text(c.Submit(in.Repo, in.Task, in.Title, in.Base, in.Kind, in.Delivery))
+			return text(c.Submit(supervisor.Command{Repo: in.Repo, Task: in.Task, Title: in.Title, Base: in.Base, Kind: in.Kind,
+				Delivery: in.Delivery, Checks: in.Checks, NoChecks: in.SkipChecks}))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "repo_checks", Annotations: change,
+		Description: "Show, or change, the checks the kernel runs on a repo's dev lanes before delivery: saved commands, off, or detected (make, go, node, python). With no setting it only shows them, with what detection finds now. The setting is the user's, kept in the kernel's home, not in the repo; a lane's own setting (submit_task or set_lane_checks) wins over it."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in RepoChecksArg) (*mcp.CallToolResult, any, error) {
+			return text(RepoChecks(c.Home, in.Repo, RepoChange{Checks: in.Checks, Auto: in.Auto, Off: in.Off,
+				TimeoutMinutes: in.TimeoutMinutes}))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "set_lane_checks", Annotations: change,
+		Description: "Change the checks one dev lane runs before delivery: its own commands, skip_checks, or auto (the repo's). Give exactly one. Works until the lane is done; checks running now are stopped and run again with the new setting."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in LaneChecksArg) (*mcp.CallToolResult, any, error) {
+			return text(c.Command(supervisor.CmdSetChecks, in.Lane, supervisor.Command{Checks: in.Checks,
+				NoChecks: in.SkipChecks, Auto: in.Auto}))
 		})
 	// The tools that start a supervisor if none runs can launch queued
 	// workers, so they are not read-only.
