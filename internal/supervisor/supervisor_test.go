@@ -1022,6 +1022,20 @@ func messages(t *testing.T, e *env, id string) []store.Message {
 	return ms
 }
 
+// A worker without liveness hooks never reports busy, so it is rung without
+// waiting for its first hook.
+func TestSteerWorkerWithoutHooks(t *testing.T) {
+	e := newEnv(t, adapter.Caps{CanResume: true}, nil)
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.send(CmdSteer, id, Command{Text: "use v2"})
+	e.tick()
+	if s := r.Sent(); len(s) != 1 || s[0] != worker.Doorbell {
+		t.Fatalf("sent %q", s)
+	}
+}
+
 func TestSteerRunningWorker(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")

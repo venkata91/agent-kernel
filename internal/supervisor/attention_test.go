@@ -647,3 +647,17 @@ func TestNotifyStopKillsRunning(t *testing.T) {
 		}
 	}
 }
+
+// NewAttention returns items in the order they were recorded, though
+// Attention lists dead events newest first.
+func TestNewAttentionOldestFirst(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	first := e.killEvent("", 0, "first")
+	e.tick()
+	second := e.killEvent("", 0, "second")
+	e.tick()
+	items, _, err := NewAttention(e.sv.S, e.clk.Now(), DefaultBusyStale, 0)
+	if err != nil || len(items) != 2 || items[0].Event.ID != first || items[1].Event.ID != second {
+		t.Fatalf("%v %s", err, kinds(items))
+	}
+}

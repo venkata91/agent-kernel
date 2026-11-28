@@ -142,6 +142,10 @@ echo '{"loggedIn": true, "authMethod": "oauth_token"}'
 	if l := a.CheckLogin(); l.State != adapter.LoginOK || l.Detail != "logged in via oauth_token" {
 		t.Fatalf("%+v", l)
 	}
+	t.Setenv("XDG_CONFIG_HOME", "relative") // ignored, as the XDG spec says
+	if l := a.CheckLogin(); l.State != adapter.LoginOK {
+		t.Fatalf("relative XDG_CONFIG_HOME: %+v", l)
+	}
 	xdg := t.TempDir() // XDG_CONFIG_HOME moves the key file
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	if l := a.CheckLogin(); l.State != adapter.LoginMissing || !strings.Contains(l.Detail, "Run maigent-claude once") {
