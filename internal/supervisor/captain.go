@@ -57,6 +57,9 @@ func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 	if c.Kind, c.Delivery, err = KindDelivery(c.Kind, c.Delivery); err != nil {
 		return "", 0, err
 	}
+	if c.Base != "" && !devlane.ValidBranch(c.Base) {
+		return "", 0, fmt.Errorf("bad base branch %q", c.Base)
+	}
 	repo, err := filepath.Abs(c.Repo)
 	if err != nil {
 		return "", 0, err
@@ -289,6 +292,9 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	base := c.Base
 	if base == "" {
 		base = devlane.DefaultBranch(root)
+	}
+	if !devlane.ValidBranch(base) {
+		return outcome{}, reject("bad base branch %q", base)
 	}
 	l := &store.Lane{ID: ev.LaneID, Pack: kind, Title: c.Title, Task: c.Task, Repo: root, BaseBranch: base,
 		Branch: "ak/" + ev.LaneID, Worktree: filepath.Join(sv.cfg.Home, "worktrees", ev.LaneID),

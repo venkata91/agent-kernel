@@ -1329,3 +1329,33 @@ func TestDevNoChange(t *testing.T) {
 		t.Fatalf("transitions %s", got)
 	}
 }
+
+// A base branch reaches `git fetch`, so one that git would read as an option
+// or a refspec is refused before any git runs.
+func TestSubmitRejectsBadBase(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	pwned := filepath.Join(e.tmp, "pwned")
+	for _, base := range []string{"--upload-pack=touch " + pwned + "; git-upload-pack", "+main:refs/heads/x", "a..b"} {
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Base: base}); err == nil ||
+			!strings.Contains(err.Error(), "bad base branch") {
+			t.Fatalf("submit %q: %v", base, err)
+		}
+		key := "submit:l" + fmt.Sprint(len(base))
+		evID, _, err := store.InsertEvent(e.sv.S.DB, e.clk.Now(), store.NewEvent{Source: "captain", Type: "captain.submit",
+			LaneID: "l" + fmt.Sprint(len(base)), DedupKey: key, Payload: Command{Task: "x", Repo: e.repo, Base: base}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.tick()
+		if ev, _ := store.GetEvent(e.sv.S.DB, evID); !strings.Contains(ev.Result, "rejected: bad base branch") {
+			t.Fatalf("%q: result %q", base, ev.Result)
+		}
+	}
+	if _, err := os.Stat(pwned); err == nil {
+		t.Fatal("the base ran a command")
+	}
+	e.launches(0)
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Base: "release/1.2"}); err != nil {
+		t.Fatal(err)
+	}
+}

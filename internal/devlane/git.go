@@ -41,6 +41,16 @@ func DefaultBranch(repo string) string {
 	return "main"
 }
 
+// ValidBranch reports whether name is a plain branch name. Base branches reach
+// `git fetch origin <base>`, where a leading dash would be read as an option
+// and a refspec could overwrite a local branch.
+func ValidBranch(name string) bool {
+	if name == "" || strings.HasPrefix(name, "-") || strings.ContainsAny(name, ":+") {
+		return false
+	}
+	return exec.Command("git", "check-ref-format", "refs/heads/"+name).Run() == nil
+}
+
 // CreateWorktree creates path on branch, starting a new branch from
 // origin/<base>, or reusing the branch if it already exists.
 func CreateWorktree(repo, path, branch, base string) error {
