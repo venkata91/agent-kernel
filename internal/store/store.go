@@ -192,17 +192,45 @@ func Claim(q Q, owner string, now, visibility int64) (*Event, error) {
 	return e, err
 }
 
-// ReleaseClaims puts events claimed by anyone but owner back in the queue
-// at once, keeping their attempts. A new leader calls it before reconcile, so
-// an event a dead supervisor was handling runs again, in id order, ahead of
-// anything reconcile adds about the same run.
-func ReleaseClaims(q Q, owner string) (int64, error) {
-	res, err := q.Exec(`UPDATE events SET status = 'pending', claimed_by = '', claim_expires_at = 0
-		WHERE status = 'claimed' AND claimed_by != ?`, owner)
+// ClaimOwners lists who holds claimed events.
+func ClaimOwners(q Q) ([]string, error) {
+	rows, err := q.Query(`SELECT DISTINCT claimed_by FROM events WHERE status = 'claimed'`)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return res.RowsAffected()
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var o string
+		if err := rows.Scan(&o); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// ReleaseClaims puts events claimed by from back in the queue at once,
+// keeping their attempts. A new leader calls it for a dead supervisor before
+// reconcile, so an event it was handling runs again, in id order, ahead of
+// anything reconcile adds about the same run. An event that has used up its
+// attempts goes dead instead: one that kills its handler would otherwise be
+// the first thing every restart runs.
+func ReleaseClaims(q Q, from string, now int64, maxAttempts int) (released, dead int64, err error) {
+	res, err := q.Exec(`UPDATE events SET status = 'dead', done_at = ?,
+		last_error = 'the supervisor stopped while handling it, ' || attempts || ' time(s)'
+		WHERE status = 'claimed' AND claimed_by = ? AND attempts >= ?`, now, from, maxAttempts)
+	if err != nil {
+		return 0, 0, err
+	}
+	dead, _ = res.RowsAffected()
+	res, err = q.Exec(`UPDATE events SET status = 'pending', claimed_by = '', claim_expires_at = 0
+		WHERE status = 'claimed' AND claimed_by = ?`, from)
+	if err != nil {
+		return 0, 0, err
+	}
+	released, _ = res.RowsAffected()
+	return released, dead, nil
 }
 
 var ErrClaimLost = errors.New("event claim lost")

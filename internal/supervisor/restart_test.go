@@ -1,7 +1,9 @@
 package supervisor
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -87,4 +89,61 @@ func TestRestartReplaysInFlightEvent(t *testing.T) {
 		e.want(id, "cancelled")
 		e.launches(1)
 	})
+}
+
+type noCrash struct{}
+
+func (noCrash) Crash() {}
+
+// An event that kills every supervisor handling it goes dead once it has used
+// its attempts, instead of being the first thing each restart runs.
+func TestRestartPoisonEventGoesDead(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.MaxAttempts = 3 })
+	id := e.submit("x")
+	e.tick()
+	e.launches(1)
+	evID, err := Send(e.sv.S, e.clk.Now(), CmdCancel, id, Command{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		e.claimAndDie(evID, noCrash{})
+	}
+	if ev, _ := store.GetEvent(e.sv.S.DB, evID); ev.Status != "dead" || !strings.Contains(ev.LastError, "stopped while handling") {
+		t.Fatalf("event %s %q", ev.Status, ev.LastError)
+	}
+	e.tick()
+	e.want(id, "running")
+}
+
+// A claim held by a process that still runs is left to expire rather than
+// handed to a second supervisor.
+func TestRestartKeepsClaimOfLiveProcess(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("x")
+	e.tick()
+	e.launches(1)
+	evID, err := Send(e.sv.S, e.clk.Now(), CmdCancel, id, Command{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := exec.Command("sleep", "60")
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { other.Process.Kill(); other.Wait() })
+	owner := fmt.Sprintf("sup-%d-e%d", other.Process.Pid, e.sv.epoch)
+	if _, err := store.Claim(e.sv.S.DB, owner, e.clk.Now(), e.sv.cfg.Visibility); err != nil {
+		t.Fatal(err)
+	}
+	e.reopen()
+	e.tick()
+	if ev, _ := store.GetEvent(e.sv.S.DB, evID); ev.Status != "claimed" || ev.ClaimedBy != owner {
+		t.Fatalf("event %s by %q", ev.Status, ev.ClaimedBy)
+	}
+	other.Process.Kill()
+	other.Wait()
+	e.reopen()
+	e.tick()
+	e.want(id, "cancelled")
 }

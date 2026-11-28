@@ -17,6 +17,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/lock"
+	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
@@ -136,14 +137,9 @@ func Open(cfg Config) (*Supervisor, error) {
 	}
 	sv := &Supervisor{cfg: cfg, S: s, lock: lk, epoch: epoch, owner: fmt.Sprintf("sup-%d-e%d", o.PID, epoch)}
 	sv.logf("leader epoch %d (pid %d)", epoch, o.PID)
-	// Holding the lock means the last leader is gone, so its claims are void.
-	// Left to expire, they would let reconcile's run_exited overtake a
-	// worker's report or a captain's cancel the last leader was handling.
-	if n, err := store.ReleaseClaims(s.DB, sv.owner); err != nil {
+	if err := sv.releaseClaims(); err != nil {
 		sv.Close()
 		return nil, err
-	} else if n > 0 {
-		sv.logf("requeued %d event(s) the last supervisor was handling", n)
 	}
 	if err := sv.reconcile(); err != nil {
 		sv.Close()
@@ -166,6 +162,35 @@ func Open(cfg Config) (*Supervisor, error) {
 		sv.notify = startNotifier(cfg.NotifyCmd, cfg.NotifyTimeout, sv.logf)
 	}
 	return sv, nil
+}
+
+// releaseClaims voids the claims of supervisors that are gone. Left to
+// expire, they would let reconcile's run_exited overtake a worker's report or
+// a captain's cancel the last leader was handling. A claim whose process
+// still runs (its lock file was removed, say) is left to expire, so two
+// supervisors never handle one event at once.
+func (sv *Supervisor) releaseClaims() error {
+	owners, err := store.ClaimOwners(sv.S.DB)
+	if err != nil {
+		return err
+	}
+	for _, o := range owners {
+		var pid int
+		var epoch int64
+		if _, err := fmt.Sscanf(o, "sup-%d-e%d", &pid, &epoch); err == nil && epoch < sv.epoch &&
+			pid != os.Getpid() && proc.StartTime(pid) != "" {
+			sv.logf("events claimed by %s wait for their claim to expire: pid %d still runs", o, pid)
+			continue
+		}
+		n, dead, err := store.ReleaseClaims(sv.S.DB, o, sv.now(), sv.cfg.MaxAttempts)
+		if err != nil {
+			return err
+		}
+		if n+dead > 0 {
+			sv.logf("requeued %d event(s) %s was handling; %d more went dead", n, o, dead)
+		}
+	}
+	return nil
 }
 
 // Close releases the lock and leaves sessions running, as a crash would.
