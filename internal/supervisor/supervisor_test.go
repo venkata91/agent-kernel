@@ -1155,6 +1155,9 @@ func TestSteerDeliveredInNextPrompt(t *testing.T) {
 	if s := r2.Sent(); len(s) != 1 || s[0] != worker.Doorbell {
 		t.Fatalf("no doorbell for an unread prompt message: %q", s)
 	}
+	if m := messages(t, e, id)[0]; m.Via != "prompt" || m.Rings != 1 {
+		t.Fatalf("the doorbell relabelled a prompt message: %+v", m)
+	}
 
 	// The old run's token cannot acknowledge, and its stale ack event is refused.
 	if _, err := worker.ReadMessages(e.sv.S, e.clk.Now(), r1.Spec.Token); !errors.Is(err, worker.ErrStale) {

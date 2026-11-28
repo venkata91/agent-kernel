@@ -319,6 +319,9 @@ func TestSeedBeforeRelease(t *testing.T) {
 	if ev, _ := store.GetEvent(e.sv.S.DB, evID); ev.Status != "dead" {
 		t.Fatalf("event %s", ev.Status)
 	}
+	if seed, err := store.Meta(e.sv.S.DB, store.AttentionSeed); err != nil || seed {
+		t.Fatalf("seed still set (%v): the next start would record silently again", err)
+	}
 	e.tick()
 	waitFor(t, "the dead event's note", func() bool {
 		b, _ := os.ReadFile(out)
