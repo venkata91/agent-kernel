@@ -418,6 +418,11 @@ func TestNoSupervisor(t *testing.T) {
 	if err := store.InsertLane(s.DB, &store.Lane{ID: "l1", Title: "t", State: "running"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.InsertLane(s.DB, &store.Lane{ID: "l2", Title: "t", State: "cancelled", WorktreeState: "none",
+		Worktree: filepath.Join(home, "worktrees", "l2")}); err != nil {
+		t.Fatal(err)
+	}
+	c.ok("show_lane", map[string]any{"lane": "l2"}, "next: cancelled before it started")
 	if out := c.ok("cancel_lane", map[string]any{"lane": "l1"}, "NOT running", "queued as event",
 		"lane l1 is running until then."); strings.Contains(out, "next:") || strings.Contains(out, "is now") {
 		t.Fatalf("cancel: %s", out)

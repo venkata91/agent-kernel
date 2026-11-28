@@ -384,11 +384,11 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 	case lane.Verifying:
 		switch v.Delivery {
 		case devlane.DeliverPush:
-			return "the worker finished; the kernel is checking and pushing the branch."
+			return "the worker finished; the kernel is checking its work and, if it has commits, pushing the branch."
 		case devlane.DeliverLocal:
 			return "the worker finished; the kernel is checking the branch."
 		}
-		return "the worker finished; the kernel is pushing the branch and opening the PR."
+		return "the worker finished; the kernel is checking its work and, if it has commits, pushing the branch and opening the PR."
 	case lane.Done:
 		if v.Report != "" {
 			// The kernel checked a no-change lane's worktree; a report
@@ -416,6 +416,9 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 		}
 		return fmt.Sprintf("failed: %s. retry_lane runs it again; discard_lane throws the work away.", reason)
 	case lane.Cancelled:
+		if !supervisor.HasWorktree(&v.Lane) {
+			return "cancelled before it started. retry_lane runs it; cleanup_lane closes it."
+		}
 		return "cancelled; the worktree is kept. retry_lane runs it again; discard_lane throws the work away."
 	}
 	return ""

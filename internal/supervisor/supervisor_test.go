@@ -1518,3 +1518,36 @@ func TestFailedLaunchKeepsWorktreeState(t *testing.T) {
 		t.Fatalf("worktree left after cleanup: %v", err)
 	}
 }
+
+// A lane cancelled before it launched has no worktree to keep or remove.
+func TestCancelBeforeLaunch(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("x")
+	if res := e.send(CmdCancel, id, Command{}); res != "cancelled before it made a worktree" {
+		t.Fatalf("cancel: %q", res)
+	}
+	if res := e.send(CmdCleanup, id, Command{}); res != "lane closed; it had no worktree" {
+		t.Fatalf("cleanup: %q", res)
+	}
+}
+
+// git can make the worktree and still fail (here a post-checkout hook). The
+// lane fails without recording it, and cleanup must still check and remove it.
+func TestCleanupOfUnrecordedWorktree(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	if err := os.WriteFile(filepath.Join(e.repo, ".git", "hooks", "post-checkout"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := e.submit("x")
+	e.tick()
+	l := e.want(id, "failed")
+	if _, err := os.Stat(l.Worktree); err != nil || l.WorktreeState != "none" {
+		t.Fatalf("worktree %v, state %q", err, l.WorktreeState)
+	}
+	if res := e.send(CmdCleanup, id, Command{}); res != "worktree removed; lane closed" {
+		t.Fatalf("cleanup: %q", res)
+	}
+	if _, err := os.Stat(l.Worktree); !errors.Is(err, os.ErrNotExist) || git(t, e.repo, "branch", "--list", l.Branch) != "" {
+		t.Fatalf("worktree or branch left: %v", err)
+	}
+}

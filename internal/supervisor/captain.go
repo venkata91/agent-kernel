@@ -98,6 +98,17 @@ func Send(s *store.Store, now int64, kind, laneID string, c Command) (int64, err
 	return id, err
 }
 
+// HasWorktree reports whether l has a worktree. git can make one and still
+// fail (a post-checkout hook, say), and a launch can die before recording it,
+// so the directory counts too.
+func HasWorktree(l *store.Lane) bool {
+	if l.WorktreeState == "present" {
+		return true
+	}
+	_, err := os.Stat(l.Worktree)
+	return l.WorktreeState == "none" && l.Worktree != "" && err == nil
+}
+
 // KindDelivery checks a lane kind and its delivery mode. A report lane
 // delivers nothing, so it takes no delivery.
 func KindDelivery(kind, delivery string) (string, string, error) {
@@ -198,7 +209,10 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 			return outcome{}, err
 		}
 		result := "paused; worktree kept"
-		if kind == CmdCancel {
+		switch {
+		case kind == CmdCancel && !HasWorktree(l):
+			result = "cancelled before it made a worktree"
+		case kind == CmdCancel:
 			result = "cancelled; worktree kept at " + l.Worktree
 		}
 		return outcome{result, move("", func(tx *sql.Tx) error {
@@ -220,6 +234,9 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		})}, nil
 
 	case CmdCleanup:
+		if HasWorktree(l) {
+			l.WorktreeState = "present"
+		}
 		if _, err := os.Stat(l.Worktree); l.WorktreeState == "present" && errors.Is(err, fs.ErrNotExist) {
 			// A cleanup that died after removing the directory, or a removal by
 			// hand. Nothing can check a branch left behind, so keep it.
@@ -255,13 +272,18 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 				return outcome{}, reject("%v; fix that, or discard the lane to remove it anyway", err)
 			}
 			if !res.Landed {
-				return outcome{}, reject("not landed: %s; deliver it, or discard the lane", res.Reason)
+				return outcome{}, reject("not landed: %s; land it first (retry a cancelled or failed lane so it delivers), "+
+					"or discard the lane", res.Reason)
 			}
 			if err := devlane.RemoveWorktree(l.Repo, l.Worktree, l.Branch, false); err != nil {
 				return outcome{}, err
 			}
 		}
-		return outcome{"worktree removed; lane closed", move("", func(*sql.Tx) error {
+		result := "worktree removed; lane closed"
+		if l.WorktreeState != "present" {
+			result = "lane closed; it had no worktree"
+		}
+		return outcome{result, move("", func(*sql.Tx) error {
 			l.WorktreeState = "removed"
 			return nil
 		})}, nil

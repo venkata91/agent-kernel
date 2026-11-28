@@ -145,7 +145,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 	}
 	laneCmd(supervisor.CmdPause, "Pause a queued or running lane: stops its worker and keeps the worktree. resume_lane continues it.", change)
 	laneCmd(supervisor.CmdResume, "Resume a parked lane (paused, blocked or stale) so a worker picks it up again. An unanswered question is withdrawn; use answer_question to answer it instead.", change)
-	laneCmd(supervisor.CmdCancel, "Cancel a lane: stops its worker. The worktree and branch are kept, so retry_lane can run it again.", change)
+	laneCmd(supervisor.CmdCancel, "Cancel a lane: stops its worker. A worktree and branch it made are kept, so retry_lane can run it again.", change)
 	laneCmd(supervisor.CmdRetry, "Run a failed or cancelled lane again from its current worktree, with fresh relaunch and verify budgets.", change)
 	laneCmd(supervisor.CmdCleanup, "DESTRUCTIVE: removes the lane's worktree and local branch and closes the lane. Refused unless the work has landed: for pr and push lanes, pushed or already in the base branch; for local lanes, merged into the base branch. A report lane is refused only if its worktree has changes. If the worktree is already gone, the lane closes and the branch is kept. Use after the user says the work merged.", destroy)
 	laneCmd(supervisor.CmdDiscard, "DESTRUCTIVE: deletes the lane's worktree and local branch even if the work never landed, and closes the lane. Unpushed work is lost. Only when the user explicitly asks to throw the work away.", destroy)
