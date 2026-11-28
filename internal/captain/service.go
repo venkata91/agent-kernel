@@ -224,9 +224,36 @@ func (c *Service) Command(kind, laneID string, cmd supervisor.Command) (string, 
 	if laneID != "" {
 		if l, err := store.GetLane(c.S.DB, laneID); err == nil {
 			res += fmt.Sprintf("\nlane %s is now %s.", l.ID, stateOf(l))
+			if v, err := c.view(l); err == nil {
+				if g := c.guidance(v); g != "" {
+					res += "\nnext: " + g
+				}
+			}
 		}
 	}
 	return res, nil
+}
+
+// view is what guidance needs to know about one lane.
+func (c *Service) view(l *store.Lane) (supervisor.LaneView, error) {
+	v := supervisor.LaneView{Lane: *l}
+	runs, err := store.LaneRuns(c.S.DB, l.ID)
+	if err != nil {
+		return v, err
+	}
+	for i := range runs {
+		if runs[i].Phase != store.PhaseExited {
+			v.Run = &runs[i]
+			v.Activity = supervisor.Activity(v.Run, c.now(), supervisor.DefaultBusyStale)
+		}
+	}
+	ms, err := store.Messages(c.S.DB, l.ID, false)
+	if err != nil {
+		return v, err
+	}
+	v.Unread = supervisor.Unread(l, ms)
+	v.Dead, err = store.ListEvents(c.S.DB, "dead", l.ID, 5)
+	return v, err
 }
 
 func stateOf(l *store.Lane) string {
@@ -607,13 +634,9 @@ func (c *Service) Show(laneID string) (string, error) {
 				"  typing there goes to the worker; detach with %s.\n", cmd, detach)
 		}
 	}
-	v := supervisor.LaneView{Lane: *l, Run: live}
-	if v.Dead, err = store.ListEvents(c.S.DB, "dead", l.ID, 5); err != nil {
+	v, err := c.view(l)
+	if err != nil {
 		return "", err
-	}
-	v.Unread = supervisor.Unread(l, ms)
-	if live != nil {
-		v.Activity = supervisor.Activity(live, c.now(), supervisor.DefaultBusyStale)
 	}
 	if g := c.guidance(v); g != "" {
 		fmt.Fprintf(&b, "\nnext: %s\n", g)

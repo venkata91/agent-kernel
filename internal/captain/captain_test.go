@@ -277,7 +277,8 @@ func TestToolsDriveTheKernel(t *testing.T) {
 	c.until("show_lane", map[string]any{"lane": hang}, "attach ak-"+hang+"-1")
 	c.ok("list_lanes", nil, hang+"  running", "a worker is on it", "closed lanes hidden")
 	c.ok("list_lanes", map[string]any{"all": true}, ask+"  closed")
-	c.ok("cancel_lane", map[string]any{"lane": hang}, "cancelled; worktree kept", "now cancelled")
+	c.ok("cancel_lane", map[string]any{"lane": hang}, "cancelled; worktree kept", "now cancelled",
+		"\nnext: cancelled; the worktree is kept. retry_lane runs it again")
 	c.ok("discard_lane", map[string]any{"lane": hang}, "discarded", "now closed")
 	c.ok("recent_events", map[string]any{"lane": hang}, "captain.discard", "captain.cancel", "captain.submit")
 	c.ok("needs_attention", nil, "nothing needs you")
@@ -313,7 +314,7 @@ func TestSteerTool(t *testing.T) {
 	c.ok("needs_attention", nil, id+"  running", "unread message 2: stop now", "has not read your message")
 	c.ok("show_lane", map[string]any{"lane": id}, "message 2 (NOT read after 3 doorbells)", "has not read your message")
 
-	c.ok("pause_lane", map[string]any{"lane": id}, "now parked/paused")
+	c.ok("pause_lane", map[string]any{"lane": id}, "now parked/paused", "\nnext: ")
 	c.ok("steer_lane", map[string]any{"lane": id, "text": "plan B"}, "when the lane next runs")
 	c.ok("show_lane", map[string]any{"lane": id}, "message 3 (waiting for the next run): plan B")
 	c.ok("cancel_lane", map[string]any{"lane": id}, "now cancelled")
