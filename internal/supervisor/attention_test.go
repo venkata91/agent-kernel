@@ -370,7 +370,12 @@ func TestAttentionUnreadAgainAfterRelaunch(t *testing.T) {
 // killEvent stores an event for the lane that has gone dead.
 func (e *env) killEvent(laneID string, runID int64, key string) int64 {
 	e.t.Helper()
-	id, _, err := store.InsertEvent(e.sv.S.DB, e.clk.Now(), store.NewEvent{Source: "kernel", Type: "kernel.ring",
+	return e.killEventType(laneID, runID, "kernel.ring", key)
+}
+
+func (e *env) killEventType(laneID string, runID int64, typ, key string) int64 {
+	e.t.Helper()
+	id, _, err := store.InsertEvent(e.sv.S.DB, e.clk.Now(), store.NewEvent{Source: "kernel", Type: typ,
 		LaneID: laneID, RunID: runID, DedupKey: key})
 	if err == nil {
 		_, err = e.sv.S.DB.Exec(`UPDATE events SET status = 'dead', attempts = 5, last_error = 'boom', done_at = ?
@@ -528,6 +533,49 @@ func TestAttentionBusyCount(t *testing.T) {
 			t.Fatalf("busy %d", n)
 		}
 	})
+	t.Run("queued lane", func(t *testing.T) {
+		e := newEnv(t, hooked, func(c *Config) { c.MaxLive = 1 })
+		e.submit("one")
+		e.submit("two")
+		e.tick()
+		e.launches(1)
+		if n := busy(e); n != 2 {
+			t.Fatalf("busy %d", n)
+		}
+	})
+	// Only a dead delivery while verifying, or a dead exit of the current run
+	// while running, stalls a lane.
+	for _, c := range []struct {
+		name, typ string
+		verifying bool
+		oldRun    bool
+	}{
+		{"dead exit of an earlier run", "kernel.run_exited", false, true},
+		{"dead delivery while running", "kernel.deliver", false, false},
+		{"dead run exit while verifying", "kernel.run_exited", true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t, hooked, nil)
+			id := e.submit("task")
+			e.tick()
+			r := e.launches(1)
+			if c.verifying {
+				e.commit(r, "a.txt")
+				e.fg.fail = errors.New("forge blip")
+				e.declare(r, worker.Declaration{Kind: worker.Complete})
+				e.tick()
+				e.want(id, "verifying")
+			}
+			run := e.lane(id).CurrentRunID
+			if c.oldRun {
+				run--
+			}
+			e.killEventType(id, run, c.typ, "dead-"+c.typ)
+			if n := busy(e); n != 1 {
+				t.Fatalf("busy %d", n)
+			}
+		})
+	}
 	t.Run("running worker with an unread message", func(t *testing.T) {
 		e := newEnv(t, hooked, nil)
 		id := e.submit("task")
