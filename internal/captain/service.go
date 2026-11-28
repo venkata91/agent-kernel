@@ -212,7 +212,7 @@ func (c *Service) checks(pr, running bool) (refuse, warn []string) {
 	if c.Setup == nil {
 		return nil, nil
 	}
-	for _, ck := range c.Setup.Run(false) {
+	for _, ck := range c.Setup.run(false, pr) {
 		if ck.Scope == ScopeInfo || ck.Scope == ScopePR && !pr || ck.Status == Pass {
 			continue
 		}
@@ -226,6 +226,8 @@ func (c *Service) checks(pr, running bool) (refuse, warn []string) {
 			warn = append(warn, fmt.Sprintf("worker not logged in (%s); the lane will fail at launch. Call check_setup for the fix.", ck.Detail))
 		case ck.Status == Fail:
 			warn = append(warn, fmt.Sprintf("%s: %s; the lane will likely fail. Call check_setup for the fix.", ck.Name, ck.Detail))
+		case ck.Fix == "":
+			warn = append(warn, fmt.Sprintf("%s: %s", ck.Name, ck.Detail))
 		default:
 			warn = append(warn, fmt.Sprintf("%s: %s. fix: %s", ck.Name, ck.Detail, ck.Fix))
 		}

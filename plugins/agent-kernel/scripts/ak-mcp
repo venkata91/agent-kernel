@@ -57,7 +57,7 @@ find_src() {
 find_go() {
   go=
   if [ -n "${AK_GO:-}" ]; then
-    [ -x "$AK_GO" ] && go=$AK_GO
+    [ -f "$AK_GO" ] && [ -x "$AK_GO" ] && go=$AK_GO
     [ -n "$go" ]
     return
   fi
@@ -126,7 +126,7 @@ build_main() {
 # resolve sets ak_bin and launched when a binary is ready, else why. It may
 # start a build and waits up to wait_secs for it.
 resolve() {
-  ak_bin='' launched='' why=''
+  ak_bin='' launched='' why='' launch_warn=''
   if [ -n "${AK_BIN:-}" ]; then
     if [ -x "$AK_BIN" ] && [ ! -d "$AK_BIN" ]; then
       ak_bin=$AK_BIN launched="AK_BIN"
@@ -147,8 +147,13 @@ resolve() {
     if building; then
       launched="built by the plugin; a new build from $src for the next session is under way (log: $log)"
     elif [ "$(cat "$stampf" 2>/dev/null)" != "$(stamp "$src")" ] && find_go; then
+      local prev
+      prev=$(cat "$statusf" 2>/dev/null)
       start_build
       launched="built by the plugin; $src has changed, so a new build for the next session is under way (log: $log)"
+      case $prev in failed*)
+        launch_warn="the last rebuild from $src failed ($prev), so this session runs an older build of ak, and the retry under way may fail the same way|read $log. An old Go (go.mod needs 1.26) or no network are the usual causes. If a newer Go is installed elsewhere, set AK_GO to it in the environment that starts this assistant. Then restart the session"
+      esac
     else
       launched="built by the plugin from $src"
     fi
@@ -158,8 +163,12 @@ resolve() {
     why="agent-kernel is not set up: there is no ak binary, and the plugin could not find its own source to build one (looked in:${searched:- nothing}). Fix: clone https://$module and set AK_SRC to it, or put a built ak on PATH (or set AK_BIN), in the environment that starts this assistant; then restart the session."
     return 1
   fi
+  if [ -n "${AK_GO:-}" ] && ! find_go; then
+    why="agent-kernel is not set up: the plugin builds its ak binary from source with Go, and AK_GO is set to $AK_GO, where there is no go command. Fix: install Go 1.26 or newer there (https://go.dev/dl) and call check_setup again, or point AK_GO at another go binary, or unset it, in the environment that starts this assistant and restart the session."
+    return 1
+  fi
   if ! find_go; then
-    why="agent-kernel is not set up: the plugin builds its ak binary from source with Go, and no go command was found (looked on PATH and in the usual install directories). Fix: install Go 1.26 or newer from https://go.dev/dl or a package manager, then call check_setup again; the plugin builds ak by itself."
+    why="agent-kernel is not set up: the plugin builds its ak binary from source with Go, and no go command was found (looked on PATH and in the usual install directories). Fix: install Go 1.26 or newer from https://go.dev/dl or a package manager, then call check_setup again; the plugin builds ak by itself. If Go is installed somewhere else, set AK_GO to its go binary in the environment that starts this assistant and restart the session."
     return 1
   fi
   if ! start_build; then
@@ -181,7 +190,7 @@ resolve() {
   fi
   why="building ak from $src failed ($(cat "$statusf" 2>/dev/null)). The end of $log:
 $(tail -n 15 "$log" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013\014\016-\037')
-Fix the cause, then call check_setup again to retry the build."
+Fix the cause, then call check_setup again to retry the build. If an old Go is the cause and a newer one is installed elsewhere, set AK_GO to it in the environment that starts this assistant and restart the session."
   return 1
 }
 
@@ -206,7 +215,7 @@ proxy() {
   local pending=$1
   shift
   say "handing over to $ak_bin ($launched)"
-  AK_LAUNCHER=$launched "$ak_bin" mcp-captain "$@" < <(
+  AK_LAUNCHER=$launched AK_LAUNCH_WARN=$launch_warn "$ak_bin" mcp-captain "$@" < <(
     printf '%s\n' "$init_line" '{"jsonrpc":"2.0","method":"notifications/initialized"}'
     [ -z "$pending" ] || printf '%s\n' "$pending"
     exec cat
@@ -219,7 +228,7 @@ proxy() {
   exit
 }
 
-stub_instructions="agent-kernel runs coding tasks in the background. Its ak binary is not ready yet, so only check_setup is available: call it, tell the user what it reports (each problem comes with a fix), and call it again after a fix. The full tool set appears once ak is ready."
+stub_instructions="agent-kernel runs coding tasks in the background. Its ak binary is not ready yet, so only check_setup is available: call it, tell the user what it reports (each problem comes with a fix), and call it again after a fix. The full tool set appears once ak is ready. From then on follow the agent-kernel skill and the next: lines in each result: relay worker questions to the user rather than answering them, and never tell the user a PR merged on the kernel's word."
 
 serve_stub() {
   local line buf='' rc method id name pv inited=0 re_method re_id re_name re_pv timed=0 text
@@ -292,7 +301,7 @@ if [ "${1:-}" = --build ]; then
 fi
 
 if resolve; then
-  AK_LAUNCHER=$launched exec "$ak_bin" mcp-captain "$@"
+  AK_LAUNCHER=$launched AK_LAUNCH_WARN=$launch_warn exec "$ak_bin" mcp-captain "$@"
 fi
 say "$why"
 serve_stub "$@"

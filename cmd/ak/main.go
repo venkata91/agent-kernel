@@ -875,8 +875,7 @@ func newSetup(h, backend, self string) *captain.Setup {
 	}
 	gh := envOr("AK_GH", "gh")
 	return &captain.Setup{Home: h, Bin: self, Harness: ad, HarnessBin: os.Getenv("AK_CLAUDE"), Launcher: claude.Launcher,
-		AllowUnverified:  os.Getenv("AK_ALLOW_UNVERIFIED") == "1",
-		Launched:         os.Getenv("AK_LAUNCHER"),
+		Launched: os.Getenv("AK_LAUNCHER"), LaunchWarn: os.Getenv("AK_LAUNCH_WARN"), AllowUnverified: os.Getenv("AK_ALLOW_UNVERIFIED") == "1",
 		VerifiedVersions: claude.VerifiedVersions,
 		Probe:            func() adapter.Login { return ad.ProbeLogin(90 * time.Second) },
 		GHAuth:           func() error { return ghAuth(gh) },

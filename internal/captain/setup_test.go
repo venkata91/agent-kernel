@@ -87,6 +87,10 @@ func TestSetupChecks(t *testing.T) {
 		!Healthy(cs) {
 		t.Fatalf("%s", FormatChecks(cs))
 	}
+	svc := &Service{Setup: s}
+	if _, warn := svc.checks(false, false); len(warn) != 1 || strings.HasSuffix(warn[0], "fix: ") {
+		t.Fatalf("%q", warn)
+	}
 	s.AllowUnverified = false
 	h.ver, h.calls = "", 0
 	if cs := s.Run(true); status(cs, "claude-code").Status != Fail || status(cs, "worker login").Name != "" || h.calls != 0 {
@@ -278,6 +282,13 @@ func TestPreflight(t *testing.T) {
 	if _, err := c.preflight(false); err != nil {
 		t.Fatalf("a push lane needs no gh: %v", err)
 	}
+	s.Tools[1].Bin = "git"
+	asked := false
+	s.GHAuth = func() error { asked = true; return ghErr }
+	if _, err := c.preflight(false); err != nil || asked {
+		t.Fatalf("a push lane checked gh's login: %v %v", asked, err)
+	}
+	s.Tools[1].Bin = "ak-test-no-such-gh"
 	if _, err := c.preflight(true); err == nil || !strings.Contains(err.Error(), "- gh: ak-test-no-such-gh not found") {
 		t.Fatalf("pr lane without gh: %v", err)
 	}
@@ -289,6 +300,11 @@ func TestPreflight(t *testing.T) {
 	if status(cs, "gh login").Name != "" {
 		t.Fatal("checked the login of a missing gh")
 	}
+	s.LaunchWarn = "the last rebuild failed|read the log"
+	if c := status(s.Run(false), "ak"); c.Status != Warn || c.Detail != os.Args[0]+": the last rebuild failed" || c.Fix != "read the log" {
+		t.Fatalf("%+v", c)
+	}
+	s.LaunchWarn = ""
 	s.Launched = "built from /src at abc123"
 	if c := status(s.Run(false), "ak"); c.Status != Pass || c.Detail != os.Args[0]+" (built from /src at abc123)" {
 		t.Fatalf("%+v", c)

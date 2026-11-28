@@ -289,7 +289,7 @@ func TestLauncher(t *testing.T) {
 		e := newLaunchEnv(t, bin)
 		c := e.start(t, "AK_SRC="+e.src, "AK_GO="+filepath.Join(e.dir, "no-such-go"))
 		out, _ := c.call("check_setup")
-		must(t, out, "no go command was found", "https://go.dev/dl")
+		must(t, out, "AK_GO is set to "+filepath.Join(e.dir, "no-such-go")+", where there is no go command", "https://go.dev/dl")
 	})
 
 	t.Run("build fails", func(t *testing.T) {
@@ -329,6 +329,28 @@ func TestLauncher(t *testing.T) {
 		if b, _ := os.ReadFile(filepath.Join(e.dir, "go.log")); strings.Count(string(b), "build -o") != 2 {
 			t.Fatalf("go calls:\n%s", b)
 		}
+
+		// A rebuild that failed is a warning in the next session, which runs
+		// the older build.
+		os.WriteFile(filepath.Join(e.akHome, "bin", "ak.stamp"), []byte("old\n"), 0o644)
+		c4 := e.start(t, "AK_SRC="+e.src, "FAKE_GO_FAIL=1")
+		must(t, c4.init, realInstr)
+		e.waitBuild(t)
+		out, _ = c4.call("check_setup")
+		if strings.Contains(out, "rebuild") {
+			t.Fatalf("warned before any rebuild failed:\n%s", out)
+		}
+		c5 := e.start(t, "AK_SRC="+e.src)
+		out, _ = c5.call("check_setup")
+		must(t, out, "warn  ak", "the last rebuild from "+e.src+" failed (failed 1)", "fix: read "+filepath.Join(e.akHome, "bin"), "AK_GO")
+		e.waitBuild(t)
+	})
+
+	t.Run("AK_GO not executable", func(t *testing.T) {
+		e := newLaunchEnv(t, bin)
+		c := e.start(t, "AK_SRC="+e.src, "AK_GO="+e.src)
+		out, _ := c.call("check_setup")
+		must(t, out, "AK_GO is set to "+e.src+", where there is no go command")
 	})
 
 	// A server that dies after the hand-over closes the client's stream at
@@ -362,7 +384,7 @@ func TestLauncher(t *testing.T) {
 		goPath := filepath.Join(e.dir, "later", "go")
 		c := e.start(t, "AK_SRC="+e.src, "AK_GO="+goPath)
 		out, _ := c.call("check_setup")
-		must(t, out, "no go command was found")
+		must(t, out, "where there is no go command")
 		os.MkdirAll(filepath.Dir(goPath), 0o755)
 		b, _ := os.ReadFile(filepath.Join(e.dir, "gobin", "go"))
 		os.WriteFile(goPath, b, 0o755)

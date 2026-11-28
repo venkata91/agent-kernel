@@ -41,6 +41,8 @@ type Setup struct {
 	// Launched says how the plugin's launcher found or built this binary
 	// (its AK_LAUNCHER), empty when something else started it.
 	Launched string
+	// LaunchWarn is a launcher problem as "detail|fix" (its AK_LAUNCH_WARN).
+	LaunchWarn string
 	// GHAuth checks the GitHub CLI's login; nil skips the check.
 	GHAuth func() error
 	// VerifiedVersions names the verified harness versions in the fix.
@@ -79,7 +81,10 @@ const loginFix = "give the front end (or the shell that runs `ak supervise`) a C
 	"Variables outside the Claude set (a proxy port, say) need AK_PASS_ENV."
 
 // Run returns every check, in a fixed order. live also sends one test prompt.
-func (s *Setup) Run(live bool) []Check {
+func (s *Setup) Run(live bool) []Check { return s.run(live, true) }
+
+// run skips gh's login check, which can take seconds, unless pr.
+func (s *Setup) run(live, pr bool) []Check {
 	var cs []Check
 	add := func(name, status, detail, fix string) { cs = append(cs, Check{name, status, detail, fix, ScopeAll}) }
 	info := func(name, status, detail, fix string) { cs = append(cs, Check{name, status, detail, fix, ScopeInfo}) }
@@ -88,6 +93,9 @@ func (s *Setup) Run(live bool) []Check {
 	// PATH matters only to an MCP registration that names plain `ak`.
 	onPath, err := exec.LookPath("ak")
 	switch self, _ := filepath.EvalSymlinks(s.Bin); {
+	case s.LaunchWarn != "":
+		detail, fix, _ := strings.Cut(s.LaunchWarn, "|")
+		info("ak", Warn, s.Bin+": "+detail, fix)
 	case s.Launched != "":
 		info("ak", Pass, s.Bin+" ("+s.Launched+")", "")
 	case err != nil:
@@ -116,7 +124,7 @@ func (s *Setup) Run(live bool) []Check {
 			cs = append(cs, Check{t.Name, Fail, t.Bin + " not found", t.Fix, t.Scope})
 		} else {
 			cs = append(cs, Check{t.Name, Pass, p, "", t.Scope})
-			if t.Name == "gh" && s.GHAuth != nil {
+			if t.Name == "gh" && s.GHAuth != nil && pr {
 				// A warning: gh's own check can fail for reasons that
 				// leave pushing and PRs working (one bad host entry, no network).
 				if err := s.GHAuth(); err != nil {
