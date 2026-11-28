@@ -1,6 +1,6 @@
 {
   "name": "agent-kernel",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Run background coding tasks on agent-kernel from chat: submit work, answer worker questions, review PRs. Builds its ak binary from source with Go on first use.",
   "keywords": ["agents", "background-tasks", "worktrees", "mcp"]
 }
