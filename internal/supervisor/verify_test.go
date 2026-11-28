@@ -410,6 +410,32 @@ func TestChecksCrashKeepsHead(t *testing.T) {
 	}
 }
 
+// After a crash, detection reads the commit, not what the cut-off checks left.
+func TestChecksCrashDetectsOnCommit(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.repoChecks(devlane.RepoConfig{Checks: []string{"sleep 30"}})
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	mk := filepath.Join(r.Spec.Worktree, "Makefile")
+	os.WriteFile(mk, []byte("test:\n\ttrue\n"), 0o644)
+	e.commit(r, "a.txt")
+	head := git(t, r.Spec.Worktree, "rev-parse", "HEAD")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.want(id, "verifying")
+	e.sv.Close()
+	os.WriteFile(mk, []byte("test:\n\ttrue\nlint:\n\tfalse\n"), 0o644)
+	e.repoChecks(devlane.RepoConfig{})
+	e.open()
+	e.tick()
+	e.waitChecks()
+	e.tick()
+	if l := e.want(id, "done"); l.CheckedHead != checkKey(head, []string{"make test"}) {
+		t.Fatalf("lane %+v", l)
+	}
+}
+
 // A pass counts only for the commands that ran: checks changed for the repo
 // run again on a retry, though the commit is the same.
 func TestChecksPassKeyedToCommands(t *testing.T) {

@@ -350,12 +350,20 @@ func (sv *Supervisor) startChecks() error {
 
 // runChecks starts l's checks; sv.checksMu is held.
 func (sv *Supervisor) runChecks(l *store.Lane, logPath string) {
-	p, perr := sv.plan(l)
 	// The head advance saw: a check that committed before a crash must not
 	// move it.
-	head, herr := l.VerifyHead, error(nil)
+	head, perr := l.VerifyHead, error(nil)
 	if head == "" {
-		head, herr = devlane.Head(l.Worktree)
+		head, perr = devlane.Head(l.Worktree)
+	}
+	// Detection reads the worktree, which checks cut off by a crash may have
+	// changed.
+	var p devlane.Plan
+	if perr == nil {
+		_, perr = devlane.ResetTo(l.Worktree, head)
+	}
+	if perr == nil {
+		p, perr = sv.plan(l)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &checkJob{round: l.VerifyRound, cancel: cancel, done: make(chan struct{})}
@@ -369,8 +377,6 @@ func (sv *Supervisor) runChecks(l *store.Lane, logPath string) {
 		switch {
 		case perr != nil:
 			err = perr
-		case herr != nil:
-			err = herr
 		default:
 			out.Result, err = devlane.RunLaneChecks(ctx, l.Worktree, head, p.Checks, logPath, p.Timeout)
 		}

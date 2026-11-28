@@ -297,6 +297,7 @@ func TestRunLaneChecksRestores(t *testing.T) {
 	res, err := RunLaneChecks(context.Background(), wt, head, []string{
 		"mkdir -p cache && touch cache/x out.txt && echo changed > a.txt",
 		"git -c user.name=x -c user.email=x@x add -A && git -c user.name=x -c user.email=x@x commit -qm sneaky",
+		"git init -q nested",
 	}, log, time.Minute)
 	if err != nil || !res.Passed {
 		t.Fatalf("%+v %v", res, err)
@@ -306,6 +307,9 @@ func TestRunLaneChecksRestores(t *testing.T) {
 	}
 	if d, _ := Dirty(wt); d != "" {
 		t.Fatalf("dirty: %s", d)
+	}
+	if exists(filepath.Join(wt, "nested")) {
+		t.Fatal("kept a repo the checks made")
 	}
 	if !exists(filepath.Join(wt, "cache", "x")) {
 		t.Fatal("removed an ignored file")
