@@ -1359,3 +1359,24 @@ func TestSubmitRejectsBadBase(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A worker that has sent no hook yet may be at a startup dialog, so the
+// doorbell waits for its first hook.
+func TestSteerWaitsForFirstHook(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.send(CmdSteer, id, Command{Text: "use v2"})
+	e.tick()
+	e.tick()
+	if s := r.Sent(); len(s) != 0 {
+		t.Fatalf("rang before any hook: %q", s)
+	}
+	e.hook(r, adapter.HookBusy)
+	e.tick()
+	e.tick()
+	if s := r.Sent(); len(s) != 1 || s[0] != worker.Doorbell {
+		t.Fatalf("sent %q", s)
+	}
+}

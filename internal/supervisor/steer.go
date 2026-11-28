@@ -29,8 +29,12 @@ func (sv *Supervisor) dueMessages(laneID string, now int64) ([]store.Message, er
 
 // pollRing turns due messages of a live run into a kernel.ring event. The key
 // names the first due message and its ring count, so a retried ring is not
-// queued twice.
+// queued twice. A run that has sent no hook may sit at a startup dialog, where
+// the doorbell's Enter would pick an option, so it is not rung yet.
 func (sv *Supervisor) pollRing(r *store.Run, now int64) error {
+	if r.Busy == "" && sv.cfg.Adapter.Caps().HookLiveness {
+		return nil
+	}
 	due, err := sv.dueMessages(r.LaneID, now)
 	if err != nil || len(due) == 0 {
 		return err
