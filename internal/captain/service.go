@@ -456,6 +456,16 @@ func (c *Service) next(it supervisor.AttentionItem) string {
 	return c.guidance(*it.Lane)
 }
 
+var cliNames = strings.NewReplacer("answer_question", "ak answer", "check_setup", "ak doctor",
+	"list_lanes", "ak status", "needs_attention", "ak attention", "wait_attention", "ak attention -wait",
+	"recent_events", "ak events", "redrive_event", "ak redrive", "submit_task", "ak submit",
+	"cancel_lane", "ak cancel", "cleanup_lane", "ak cleanup", "discard_lane", "ak discard",
+	"pause_lane", "ak pause", "resume_lane", "ak resume", "retry_lane", "ak retry",
+	"show_lane", "ak show", "steer_lane", "ak steer")
+
+// ForCLI names the ak command for each captain tool text mentions.
+func ForCLI(s string) string { return cliNames.Replace(s) }
+
 // Note is an item as JSON readers see it, with its next step.
 func (c *Service) Note(it supervisor.AttentionItem) supervisor.Note {
 	n := it.Note()

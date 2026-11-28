@@ -626,7 +626,9 @@ func attention(args []string) error {
 			Items  []supervisor.Note `json:"items"`
 		}{cursor, []supervisor.Note{}}
 		for _, it := range items {
-			out.Items = append(out.Items, svc.Note(it))
+			n := svc.Note(it)
+			n.Next = captain.ForCLI(n.Next)
+			out.Items = append(out.Items, n)
 		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
@@ -641,7 +643,12 @@ func attention(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s\ncursor %d: `ak attention -wait -since %d` waits for anything newer.\n", text, cursor, cursor)
+	fmt.Print(captain.ForCLI(text))
+	if !*wait && captain.Leader(home()) == nil {
+		fmt.Println("\nno supervisor is running, so nothing new will be recorded; `ak supervise` starts one.")
+		return nil
+	}
+	fmt.Printf("\ncursor %d: `ak attention -wait -since %d` waits for anything newer.\n", cursor, cursor)
 	return nil
 }
 

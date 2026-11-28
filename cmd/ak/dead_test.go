@@ -110,7 +110,10 @@ func TestDeadDelivery(t *testing.T) {
 	out, _, _ = ak(t, env, "", "show", id)
 	has("show", out, "dead      "+head, "then ak redrive"+evs, "event_dead", "went dead after 1 attempts")
 	out, _, _ = ak(t, env, "", "attention")
-	has("attention", out, head, "lane "+id+"  verifying  \"add hello.txt\"", "redrive_event"+evs)
+	has("attention", out, head, "lane "+id+"  verifying  \"add hello.txt\"", "then ak redrive"+evs, "-wait -since")
+	if strings.Contains(out, "redrive_event") {
+		t.Fatalf("attention names an MCP tool:\n%s", out)
+	}
 	if strings.Contains(out, "need nothing from you") || strings.Contains(out, "opening the PR") {
 		t.Fatalf("attention counts the dead lane as busy:\n%s", out)
 	}

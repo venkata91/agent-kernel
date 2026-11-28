@@ -214,6 +214,9 @@ func TestToolList(t *testing.T) {
 	var names []string
 	for _, tl := range res.Tools {
 		names = append(names, tl.Name)
+		if cli := ForCLI("x " + tl.Name + " y"); !strings.HasPrefix(cli, "x ak ") {
+			t.Errorf("%s has no ak command: %q", tl.Name, cli)
+		}
 		destructive := tl.Annotations != nil && !tl.Annotations.ReadOnlyHint &&
 			(tl.Annotations.DestructiveHint == nil || *tl.Annotations.DestructiveHint)
 		wantDestructive := tl.Name == "cleanup_lane" || tl.Name == "discard_lane"
