@@ -63,7 +63,8 @@ func TestMemoryTools(t *testing.T) {
 		"- github.com/o/r: 1 note (30 of 6000 bytes), 1 unreviewed (#4)", "next: revise_memory corrects")
 	out := c.ok("list_memory", map[string]any{"repo": repo},
 		"memory for github.com/o/r (30 of 6000 bytes):\n- #2 (aging, last confirmed 40 days ago: check it still holds)",
-		"unreviewed notes from workers on github.com/o/r", "- #4 (unreviewed, from lane l1, 1 day ago; says #2 is wrong) Tests need Docker.")
+		"unreviewed notes from workers on github.com/o/r", "- #4 (unreviewed, from lane l1, 1 day ago; says #2 is wrong) Tests need Docker.",
+		"every worker on github.com/o/r gets these notes in its brief, so a task there needn't repeat them.")
 	if strings.Contains(out, "CI is red") {
 		t.Fatalf("an expired perishable note was listed:\n%s", out)
 	}
@@ -87,6 +88,7 @@ func TestMemoryTools(t *testing.T) {
 	// The server's instructions carry the user's notes as it started.
 	if ins := connect(t, svc).cs.InitializeResult().Instructions; !strings.Contains(ins, "Memory: the kernel keeps notes") ||
 		!strings.Contains(ins, "Before your first submit_task on a repo in a conversation, call list_memory with that repo") ||
+		!strings.Contains(ins, "so leave them out of the tasks you write") ||
 		!strings.Contains(ins, "- #1 Use local delivery for agent-kernel.") {
 		t.Fatalf("instructions:\n%s", ins)
 	}
