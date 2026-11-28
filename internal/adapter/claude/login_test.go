@@ -235,6 +235,18 @@ func TestLoginScreen(t *testing.T) {
 	if r, ok := a.LoginScreen("  ⎿  Invalid API key · Fix external API key\n"); !ok || r != "worker not logged in: Invalid API key · Fix external API key" {
 		t.Fatalf("%v %q", ok, r)
 	}
+	if r, ok := a.LoginScreen("  ⎿  OAuth token has expired. Please run /login\n"); !ok || r != "worker not logged in: OAuth token has expired. Please run /login" {
+		t.Fatalf("%v %q", ok, r)
+	}
+	// A tool's own login error, as the worker's tool output shows it.
+	for _, tool := range []string{
+		"⏺ Bash(npm publish)\n  ⎿  Not logged in to registry.npmjs.org, run npm adduser",
+		"⏺ The Stripe call failed:\n  Invalid API key provided: sk_test_****abcd",
+	} {
+		if r, ok := a.LoginScreen(tool + "\n❯ \n"); ok {
+			t.Fatalf("matched a tool's output: %q", r)
+		}
+	}
 }
 
 // A launcher that prints its version and exits, leaving a child that holds

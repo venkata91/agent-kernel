@@ -44,10 +44,14 @@ func loginText(s string) bool {
 }
 
 // loginLine is loginText for a screen line, which may be the worker's own
-// words: the harness's error starts its line or ends in "· run /login".
+// words or a tool's output ("Not logged in to registry..."): the harness's
+// error ends in "run /login", or starts its line and has its " · " hint.
 func loginLine(line string) bool {
 	t := strings.Trim(line, " \t⎿❯>│")
-	return strings.HasSuffix(t, "· Please run /login") || strings.HasSuffix(t, "· run /login") ||
+	if strings.HasSuffix(t, "· Please run /login") || strings.HasSuffix(t, "· run /login") {
+		return true
+	}
+	return (strings.Contains(t, " · ") || strings.HasSuffix(t, "run /login")) &&
 		slices.ContainsFunc(loginMarks, func(m string) bool { return strings.HasPrefix(t, m) })
 }
 
