@@ -182,17 +182,18 @@ func (a *Adapter) LoginScreen(screen string) (string, bool) {
 }
 
 // authEnv is what a worker would see: the supervisor's environment minus
-// variables the launch script drops, plus the login set.
+// variables the launch script drops, plus the login set and the updater off.
 func (a *Adapter) authEnv() []string {
 	pats := a.patterns()
 	var env []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if !matches(k, pats) && !matches(k, parentSessionVars) && !matches(k, multiplexerVars) {
+		if !matches(k, pats) && !matches(k, parentSessionVars) && !matches(k, multiplexerVars) &&
+			!matches(k, gitRepoVars) {
 			env = append(env, kv)
 		}
 	}
-	return append(env, a.loginEnv()...)
+	return append(append(env, "DISABLE_AUTOUPDATER=1"), a.loginEnv()...)
 }
 
 // ParseAuthStatus reads `claude auth status --json`, keeping only fields that

@@ -59,17 +59,20 @@ func TestParseAuthStatus(t *testing.T) {
 }
 
 // CheckLogin runs claude with what a worker would get: the login set from the
-// supervisor, no parent-session variables.
+// supervisor, no parent-session or git variables, and the updater off.
 func TestCheckLogin(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "claude")
 	os.WriteFile(bin, []byte(`#!/bin/sh
 [ "$1 $2 $3" = "auth status --json" ] || exit 9
+[ "$DISABLE_AUTOUPDATER" = 1 ] && [ -z "${GIT_DIR+x}" ] || exit 9
 if [ -n "$CLAUDECODE" ]; then echo '{}'; exit 1; fi
 if [ -n "$ANTHROPIC_API_KEY" ]; then echo '{"loggedIn": true, "authMethod": "api_key"}'; exit 0; fi
 echo '{"loggedIn": false, "authMethod": "none"}'; exit 1
 `), 0o755)
 	a := &Adapter{Bin: bin}
 	t.Setenv("CLAUDECODE", "1")
+	t.Setenv("GIT_DIR", "/elsewhere/.git")
+	t.Setenv("DISABLE_AUTOUPDATER", "0")
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	os.Unsetenv("ANTHROPIC_API_KEY")
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
