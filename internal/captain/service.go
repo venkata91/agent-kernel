@@ -291,6 +291,10 @@ func writeQuestion(b *strings.Builder, q store.Decision) {
 
 // guidance says what the captain can do about a lane now.
 func (c *Service) guidance(v supervisor.LaneView) string {
+	if len(v.Dead) > 0 {
+		e := &v.Dead[0]
+		return fmt.Sprintf("%s. Fix the cause, then redrive_event %d.", supervisor.DeadText(e), e.ID)
+	}
 	if len(v.Unread) > 0 && lane.State(v.State) == lane.Running {
 		return "the worker has not read your message after several doorbells. show_lane gives a command to watch it; " +
 			"pause_lane then resume_lane restarts it with the message in its prompt."
@@ -374,8 +378,11 @@ func (c *Service) attention(note string) (string, error) {
 
 func (c *Service) writeItem(b *strings.Builder, it supervisor.AttentionItem) {
 	if e := it.Event; e != nil {
-		fmt.Fprintf(b, "\nevent %d %s (lane %s) failed for good: %s\n  next: %s\n",
-			e.ID, e.Type, firstOf(e.LaneID, "-"), e.LastError, c.next(it))
+		fmt.Fprintf(b, "\n%s", supervisor.DeadText(e))
+		if v := it.Lane; v != nil {
+			fmt.Fprintf(b, "\n  lane %s  %s  %q  (%s)", v.ID, stateOf(&v.Lane), v.Title, filepath.Base(v.Repo))
+		}
+		fmt.Fprintf(b, "\n  next: %s\n", c.next(it))
 		return
 	}
 	c.writeLane(b, *it.Lane)
@@ -560,6 +567,9 @@ func (c *Service) Show(laneID string) (string, error) {
 		}
 	}
 	v := supervisor.LaneView{Lane: *l, Run: live}
+	if v.Dead, err = store.ListEvents(c.S.DB, "dead", l.ID, 5); err != nil {
+		return "", err
+	}
 	for _, m := range ms {
 		if m.State() == "unacked" {
 			v.Unread = append(v.Unread, m)

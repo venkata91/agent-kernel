@@ -428,6 +428,9 @@ func status(args []string) error {
 			note = "question: " + v.Questions[0].Question
 		} else if len(v.Unread) > 0 {
 			note = "unread message: " + v.Unread[0].Text
+		} else if len(v.Dead) > 0 {
+			e := v.Dead[0]
+			note = fmt.Sprintf("event %d dead, ak redrive %d: %s", e.ID, e.ID, e.LastError)
 		} else if note == "" {
 			note = v.OutcomeReason
 		}
@@ -473,6 +476,13 @@ func show(args []string) error {
 		if kv[1] != "" {
 			fmt.Printf("%-9s %s\n", kv[0], kv[1])
 		}
+	}
+	dead, err := store.ListEvents(s.DB, "dead", l.ID, 5)
+	if err != nil {
+		return err
+	}
+	for _, e := range dead {
+		fmt.Printf("dead      %s; fix the cause, then ak redrive %d\n", supervisor.DeadText(&e), e.ID)
 	}
 	runs, err := store.LaneRuns(s.DB, l.ID)
 	if err != nil {
