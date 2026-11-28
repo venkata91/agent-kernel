@@ -332,3 +332,25 @@ func TestSuperviseNeedsClaude(t *testing.T) {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
 }
+
+// A worker's report cannot send escape sequences to the captain's terminal.
+func TestShowDropsControlCharacters(t *testing.T) {
+	home := t.TempDir()
+	env := []string{"AK_HOME=" + home}
+	s, err := store.Open(supervisor.DBPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	evil := "found\x1b]52;c;cm0gLXJmIH4=\x07 it\r\n\tok\u009b2J"
+	if err := store.InsertLane(s.DB, &store.Lane{ID: "l1", Title: "t\x1b[2J", State: "done", Pack: "report", WorktreeState: "present",
+		Report: evil}); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"show", "l1"}, {"status"}, {"attention"}} {
+		out, stderr, code := ak(t, env, "", args...)
+		if code != 0 || strings.ContainsAny(out, "\x1b\x07\r\u009b") || !strings.Contains(out, "found]52;c;cm0gLXJmIH4= it") {
+			t.Fatalf("%v: code %d %q\nout %q", args, code, stderr, out)
+		}
+	}
+}

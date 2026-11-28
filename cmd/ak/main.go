@@ -80,6 +80,11 @@ func main() {
 		os.Exit(2)
 	}
 	cmd, args := os.Args[1], os.Args[2:]
+	flush := func() {}
+	switch cmd {
+	case "status", "show", "attention", "events":
+		flush = cleanStdout()
+	}
 	var err error
 	switch cmd {
 	case "supervise":
@@ -115,6 +120,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "ak: unknown command %q\n\n%s", cmd, usage)
 		os.Exit(2)
 	}
+	flush()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ak:", err)
 		if errors.Is(err, worker.ErrStale) {
