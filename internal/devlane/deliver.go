@@ -7,19 +7,47 @@ import (
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
+// Delivery modes, chosen per lane at submit. The kernel never merges in any
+// of them.
+const (
+	DeliverPR    = "pr"    // push the branch and open a PR
+	DeliverPush  = "push"  // push the branch, open no PR
+	DeliverLocal = "local" // push nothing; the branch waits in the repo
+)
+
+// ParseDelivery checks a delivery mode. Empty means DeliverPR.
+func ParseDelivery(s string) (string, error) {
+	switch s {
+	case "":
+		return DeliverPR, nil
+	case DeliverPR, DeliverPush, DeliverLocal:
+		return s, nil
+	}
+	return "", fmt.Errorf("unknown delivery %q; use pr, push or local", s)
+}
+
+func modeOf(l *store.Lane) string {
+	if l.Delivery == "" {
+		return DeliverPR
+	}
+	return l.Delivery
+}
+
 // Delivery is the outcome of Deliver. A non-empty Reject means the work
 // itself is not ready, and the worker must fix it. Infrastructure failures
 // come back as errors instead, so the event store retries them with backoff.
 type Delivery struct {
 	PRURL  string
 	Head   string
+	Where  string // where the delivered work is: the PR, the pushed branch, or the local branch
 	Reject string
 }
 
-// Deliver verifies the lane's worktree, pushes the branch and finds or creates
-// its PR. Each external step is an effect row: intent first, then an external
+// Deliver verifies the lane's worktree and delivers it by the lane's mode:
+// for pr and push it pushes the branch, and for pr it finds or creates the
+// PR. Each external step is an effect row: intent first, then an external
 // lookup, then create only if absent, so a crash or retry never duplicates a
-// push or a PR.
+// push or a PR. A local lane has no external step.
 func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge) (Delivery, error) {
 	wt := l.Worktree
 	dirty, err := Dirty(wt)
@@ -29,8 +57,13 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge) (Delivery, e
 	if dirty != "" {
 		return Delivery{Reject: "the worktree has uncommitted changes; commit or remove them:\n" + dirty}, nil
 	}
-	if _, err := git(wt, "fetch", "origin", l.BaseBranch); err != nil {
-		return Delivery{}, err
+	mode := modeOf(l)
+	// A local lane counts commits against origin/<base> as last fetched, so it
+	// needs no network.
+	if mode != DeliverLocal {
+		if _, err := git(wt, "fetch", "origin", l.BaseBranch); err != nil {
+			return Delivery{}, err
+		}
 	}
 	ahead, err := Ahead(wt, l.BaseBranch)
 	if err != nil {
@@ -42,6 +75,9 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge) (Delivery, e
 	head, err := Head(wt)
 	if err != nil {
 		return Delivery{}, err
+	}
+	if mode == DeliverLocal {
+		return Delivery{Head: head, Where: fmt.Sprintf("branch %s in %s", l.Branch, l.Repo)}, nil
 	}
 
 	push, err := store.EnsureEffect(s.DB, now, l.ID, "push", fmt.Sprintf("push:%s:%s", l.ID, head))
@@ -68,6 +104,9 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge) (Delivery, e
 			return Delivery{}, err
 		}
 	}
+	if mode == DeliverPush {
+		return Delivery{Head: head, Where: "origin/" + l.Branch}, nil
+	}
 
 	prEff, err := store.EnsureEffect(s.DB, now, l.ID, "pr", "pr:"+l.ID)
 	if err != nil {
@@ -88,7 +127,7 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge) (Delivery, e
 	if pr.HeadRefOid != "" && pr.HeadRefOid != head {
 		return Delivery{}, fmt.Errorf("PR %s head is %s, worktree HEAD is %s", pr.URL, pr.HeadRefOid, head)
 	}
-	return Delivery{PRURL: pr.URL, Head: head}, nil
+	return Delivery{PRURL: pr.URL, Head: head, Where: pr.URL}, nil
 }
 
 func prBody(l *store.Lane) string {

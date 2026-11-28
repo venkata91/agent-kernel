@@ -173,7 +173,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 
 	case CmdCleanup:
 		if l.WorktreeState == "present" {
-			res, err := devlane.CheckLanded(l.Worktree, l.BaseBranch, l.Branch, sv.cfg.Forge)
+			res, err := devlane.CheckLanded(l.Worktree, l.BaseBranch, l.Branch, l.Delivery, sv.cfg.Forge)
 			if err != nil {
 				return outcome{}, reject("%v; fix that, or discard the lane to remove it anyway", err)
 			}

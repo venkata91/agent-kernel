@@ -7,6 +7,14 @@ import (
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
+// afterComplete tells the worker what the kernel does with its branch, so it
+// is never promised a PR the lane will not open.
+var afterComplete = map[string]string{
+	DeliverPR:    "After you report complete, the kernel checks the branch, pushes it and opens the PR.",
+	DeliverPush:  "After you report complete, the kernel checks the branch and pushes it. No PR is opened.",
+	DeliverLocal: "After you report complete, the kernel checks the branch and leaves it here for the captain to merge. Nothing is pushed and no PR is opened.",
+}
+
 // Brief is the prompt a dev-lane worker starts with. answered carries the
 // captain's answers to earlier questions, messages the captain's messages no
 // worker has acknowledged, and the lane's Feedback the reason the kernel
@@ -20,9 +28,9 @@ func Brief(l *store.Lane, incarnation int, answered []store.Decision, messages [
 - You are in a git worktree of %s at %s, on branch %s, started from origin/%s.
 - Work only inside this worktree.
 - Commit your finished change on %s and leave the worktree clean (no uncommitted or untracked files).
-- Do not push, open a PR, or merge. After you report complete, the kernel checks the branch, pushes it and opens the PR.
+- Do not push, open a PR, or merge. %s
 
-`, l.Repo, l.Worktree, l.Branch, l.BaseBranch, l.Branch)
+`, l.Repo, l.Worktree, l.Branch, l.BaseBranch, l.Branch, afterComplete[modeOf(l)])
 
 	if l.Feedback != "" {
 		fmt.Fprintf(&b, "## Returned by the kernel\n\nYour last attempt was not accepted:\n\n%s\n\nFix this, then report complete again.\n\n", quote(l.Feedback))

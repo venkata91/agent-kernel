@@ -153,20 +153,35 @@ type Landed struct {
 // must treat it as not landed.
 var ErrInconclusive = errors.New("landed check inconclusive")
 
-// CheckLanded decides whether the work in worktree wt is safe to delete. The
-// order follows firstmate's teardown check:
+// CheckLanded decides whether the work in worktree wt is safe to delete. For
+// the pr and push modes the order follows firstmate's teardown check:
 //  1. uncommitted or untracked changes are never landed;
 //  2. HEAD reachable from an origin remote-tracking branch (pushed) is landed;
 //  3. a merged PR for the branch whose head contains HEAD is landed;
 //  4. HEAD's content already in origin/<base> (squash merge) is landed;
 //  5. anything else, or any error, is not landed.
-func CheckLanded(wt, base, branch string, forge Forge) (Landed, error) {
+//
+// A local lane was never pushed, so after step 1 it is landed only when the
+// local <base> or origin/<base> holds HEAD's work, by ancestry or content.
+func CheckLanded(wt, base, branch, mode string, forge Forge) (Landed, error) {
 	dirty, err := Dirty(wt)
 	if err != nil {
 		return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
 	}
 	if dirty != "" {
 		return Landed{false, "uncommitted changes in the worktree"}, nil
+	}
+	if mode == DeliverLocal {
+		if contains(wt, "refs/heads/"+base) {
+			return Landed{true, "HEAD's work is on " + base}, nil
+		}
+		if _, err := git(wt, "fetch", "origin", base); err != nil {
+			return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
+		}
+		if contains(wt, "origin/"+base) {
+			return Landed{true, "HEAD's work is on origin/" + base}, nil
+		}
+		return Landed{false, fmt.Sprintf("branch %s is not in %s yet; merge it into %s", branch, base, base)}, nil
 	}
 	if _, err := git(wt, "fetch", "--prune", "origin"); err != nil {
 		return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
@@ -189,13 +204,23 @@ func CheckLanded(wt, base, branch string, forge Forge) (Landed, error) {
 			}
 		}
 	}
-	// merge-tree exits 1 on conflicts, which correctly reads as not landed.
-	if out, err := git(wt, "merge-tree", "--write-tree", "origin/"+base, "HEAD"); err == nil {
-		merged := strings.SplitN(out, "\n", 2)[0]
-		baseTree, err := git(wt, "rev-parse", "origin/"+base+"^{tree}")
-		if err == nil && merged == baseTree {
-			return Landed{true, "HEAD's changes are already on origin/" + base}, nil
-		}
+	if contains(wt, "origin/"+base) {
+		return Landed{true, "HEAD's changes are already on origin/" + base}, nil
 	}
 	return Landed{false, fmt.Sprintf("%d commit(s) not on origin and not merged", len(strings.Fields(unpushed)))}, nil
+}
+
+// contains reports whether ref already has HEAD's work: HEAD is its ancestor,
+// or merging HEAD into it changes nothing (a squash or rebase merge).
+func contains(wt, ref string) bool {
+	if gitOK(wt, "merge-base", "--is-ancestor", "HEAD", ref) {
+		return true
+	}
+	// merge-tree exits 1 on conflicts, which correctly reads as not landed.
+	out, err := git(wt, "merge-tree", "--write-tree", ref, "HEAD")
+	if err != nil {
+		return false
+	}
+	tree, err := git(wt, "rev-parse", ref+"^{tree}")
+	return err == nil && strings.SplitN(out, "\n", 2)[0] == tree
 }

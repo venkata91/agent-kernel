@@ -189,7 +189,7 @@ func TestCheckLanded(t *testing.T) {
 	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
 	check := func(wt, branch string) Landed {
 		t.Helper()
-		l, err := CheckLanded(wt, "main", branch, forge)
+		l, err := CheckLanded(wt, "main", branch, DeliverPR, forge)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -258,7 +258,67 @@ func TestCheckLanded(t *testing.T) {
 	}
 
 	// A broken worktree is inconclusive, never landed.
-	if _, err := CheckLanded(filepath.Join(f.tmp, "missing"), "main", "x", forge); !errors.Is(err, ErrInconclusive) {
+	if _, err := CheckLanded(filepath.Join(f.tmp, "missing"), "main", "x", DeliverPR, forge); !errors.Is(err, ErrInconclusive) {
+		t.Fatalf("missing worktree: %v", err)
+	}
+}
+
+// A local lane is never pushed: it is landed only once its work is in the
+// base branch, locally or on origin, by ancestry or by content.
+func TestCheckLandedLocal(t *testing.T) {
+	f := newFixture(t)
+	check := func(wt, branch string) Landed {
+		t.Helper()
+		l, err := CheckLanded(wt, "main", branch, DeliverLocal, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+
+	wt := f.worktree(t, "a")
+	if l := check(wt, "ak/a"); !l.Landed {
+		t.Fatalf("untouched worktree: %+v", l)
+	}
+	commit(t, wt, "a.txt", "a\n")
+	// Pushing the branch is not landing it for a local lane.
+	must(t, wt, "push", "-q", "origin", "HEAD:refs/heads/ak/a")
+	if l := check(wt, "ak/a"); l.Landed || !strings.Contains(l.Reason, "not in main") {
+		t.Fatalf("pushed but not merged: %+v", l)
+	}
+	write(t, filepath.Join(wt, "b.txt"), "b")
+	if l := check(wt, "ak/a"); l.Landed || !strings.Contains(l.Reason, "uncommitted") {
+		t.Fatalf("dirty: %+v", l)
+	}
+	os.Remove(filepath.Join(wt, "b.txt"))
+
+	// Merged into the local main by fast-forward.
+	must(t, f.repo, "merge", "-q", "--ff-only", "ak/a")
+	if l := check(wt, "ak/a"); !l.Landed || l.Reason != "HEAD's work is on main" {
+		t.Fatalf("merged locally: %+v", l)
+	}
+
+	// Squashed into the local main.
+	wts := f.worktree(t, "s")
+	commit(t, wts, "s.txt", "s\n")
+	if l := check(wts, "ak/s"); l.Landed {
+		t.Fatalf("before squash: %+v", l)
+	}
+	must(t, f.repo, "merge", "-q", "--squash", "ak/s")
+	must(t, f.repo, "commit", "-qm", "squashed s")
+	if l := check(wts, "ak/s"); !l.Landed {
+		t.Fatalf("squashed locally: %+v", l)
+	}
+
+	// Landed on origin by someone else, with the local main behind.
+	wto := f.worktree(t, "o")
+	commit(t, wto, "o.txt", "o\n")
+	must(t, wto, "push", "-q", "origin", "HEAD:main")
+	if l := check(wto, "ak/o"); !l.Landed || !strings.Contains(l.Reason, "origin/main") {
+		t.Fatalf("landed on origin: %+v", l)
+	}
+
+	if _, err := CheckLanded(filepath.Join(f.tmp, "missing"), "main", "x", DeliverLocal, nil); !errors.Is(err, ErrInconclusive) {
 		t.Fatalf("missing worktree: %v", err)
 	}
 }
@@ -341,6 +401,75 @@ func TestDeliver(t *testing.T) {
 	}
 }
 
+func TestDeliverModes(t *testing.T) {
+	f := newFixture(t)
+	s := openStore(t)
+	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
+	kinds := func(id string) string {
+		t.Helper()
+		effs, err := store.LaneEffects(s.DB, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var k []string
+		for _, e := range effs {
+			k = append(k, e.Kind+":"+e.Status)
+		}
+		return strings.Join(k, ",")
+	}
+
+	// push: the branch reaches origin once, and no PR is looked up or opened.
+	wtp := f.worktree(t, "p")
+	lp := lane(t, s, "p", wtp)
+	lp.Delivery = DeliverPush
+	head := commit(t, wtp, "p.txt", "p")
+	for i := 0; i < 2; i++ {
+		d, err := Deliver(s, int64(i), lp, forge)
+		if err != nil || d.Reject != "" || d.PRURL != "" || d.Head != head || d.Where != "origin/ak/p" {
+			t.Fatalf("push %d: %+v %v", i, d, err)
+		}
+	}
+	if must(t, f.origin, "rev-parse", "refs/heads/ak/p") != head || forge.creates != 0 || kinds("p") != "push:done" {
+		t.Fatalf("push: creates=%d effects=%s", forge.creates, kinds("p"))
+	}
+
+	// local: the same checks as the other modes, then nothing leaves the repo.
+	wtl := f.worktree(t, "l")
+	ll := lane(t, s, "l", wtl)
+	ll.Delivery, ll.Repo = DeliverLocal, f.repo
+	if d, err := Deliver(s, 1, ll, forge); err != nil || !strings.Contains(d.Reject, "no commits") {
+		t.Fatalf("local, no commits: %+v %v", d, err)
+	}
+	write(t, filepath.Join(wtl, "l.txt"), "l")
+	if d, err := Deliver(s, 1, ll, forge); err != nil || !strings.Contains(d.Reject, "uncommitted") {
+		t.Fatalf("local, dirty: %+v %v", d, err)
+	}
+	must(t, wtl, "add", ".")
+	must(t, wtl, "commit", "-qm", "l")
+	head = must(t, wtl, "rev-parse", "HEAD")
+	// No fetch either: a local lane delivers with origin out of reach.
+	must(t, wtl, "remote", "set-url", "origin", filepath.Join(f.tmp, "gone.git"))
+	d, err := Deliver(s, 2, ll, forge)
+	if err != nil || d.Reject != "" || d.PRURL != "" || d.Head != head || d.Where != "branch ak/l in "+f.repo {
+		t.Fatalf("local: %+v %v", d, err)
+	}
+	must(t, wtl, "remote", "set-url", "origin", f.origin)
+	if out := must(t, f.origin, "branch", "--list", "ak/l"); out != "" || kinds("l") != "" || forge.creates != 0 {
+		t.Fatalf("local delivery left a trace: branch %q, effects %q, creates %d", out, kinds("l"), forge.creates)
+	}
+}
+
+func TestParseDelivery(t *testing.T) {
+	for in, want := range map[string]string{"": "pr", "pr": "pr", "push": "push", "local": "local"} {
+		if got, err := ParseDelivery(in); err != nil || got != want {
+			t.Errorf("ParseDelivery(%q) = %q, %v", in, got, err)
+		}
+	}
+	if _, err := ParseDelivery("merge"); err == nil || !strings.Contains(err.Error(), "use pr, push or local") {
+		t.Errorf("unknown mode: %v", err)
+	}
+}
+
 func TestGHForgeWithFakeGH(t *testing.T) {
 	f := newFixture(t)
 	bin, err := filepath.Abs("../../demo/fake-gh")
@@ -368,6 +497,21 @@ func TestGHForgeWithFakeGH(t *testing.T) {
 	}
 	if d, err = Deliver(s, 2, l, gh); err != nil || d.PRURL != "https://example.invalid/pull/1" {
 		t.Fatalf("redeliver: %+v %v", d, err)
+	}
+
+	// push and local lanes leave gh without a PR for their branch.
+	for _, mode := range []string{DeliverPush, DeliverLocal} {
+		id := "g" + mode
+		wt := f.worktree(t, id)
+		l := lane(t, s, id, wt)
+		l.Delivery = mode
+		commit(t, wt, id+".txt", id)
+		if d, err := Deliver(s, 3, l, gh); err != nil || d.Reject != "" || d.PRURL != "" {
+			t.Fatalf("%s: %+v %v", mode, d, err)
+		}
+		if pr, err := gh.FindPR(wt, "ak/"+id); err != nil || pr != nil {
+			t.Fatalf("%s opened a PR: %+v %v", mode, pr, err)
+		}
 	}
 }
 
@@ -398,5 +542,12 @@ func TestBrief(t *testing.T) {
 	}
 	if strings.Contains(b, "\u2014") {
 		t.Error("brief has an em dash")
+	}
+	for mode, want := range map[string]string{"": "opens the PR", DeliverPR: "opens the PR",
+		DeliverPush: "pushes it. No PR is opened", DeliverLocal: "Nothing is pushed and no PR is opened"} {
+		l.Delivery = mode
+		if b := Brief(l, 1, nil, nil); !strings.Contains(b, want) {
+			t.Errorf("%q brief lacks %q", mode, want)
+		}
 	}
 }
