@@ -91,9 +91,9 @@ The plugin's skill maps what people usually say to a tool:
 
 ### Catching up, away mode and quiet mode
 
-`catch_up` tells you what happened since your last catch-up. It lists the work that landed (PRs, pushed and local branches, reports, lanes cleaned up), the lanes that failed, were cancelled, blocked, went stale or were paused, and every open worker question with its options and the worker's recommendation. It also lists anything else that needs you, dead events included, what is running now and for how long, and the questions answered in that time. Each item that needs you ends with its next step. The assistant gives you a short brief and then takes the open questions one at a time.
+`catch_up` tells you what happened since your last catch-up. It lists the work that landed (PRs, pushed and local branches, reports, delivered lanes cleaned up), the lanes that failed, were cancelled or discarded, blocked, went stale or were paused, and every open worker question with its options and the worker's recommendation. It also lists anything else that needs you, dead events included, what is running now and for how long, and the questions answered in that time. Each item that needs you ends with its next step. The assistant gives you a short brief and then takes the open questions one at a time.
 
-The kernel keeps a last-seen mark for each user (the OS user name) in `ak.db`, and each catch-up moves it to now. Your first one looks back 24 hours. Name a time to look further back ("what happened since 9?"), and the assistant passes it as `since`: `3h`, `2d`, `09:00`, `2026-11-27 18:00` or RFC 3339.
+The kernel keeps a last-seen mark for each user (the OS user name) in `ak.db`, and each catch-up moves it to now. Your first one looks back 24 hours. Name a time to look back to ("what happened since 9?"), and the assistant passes it as `since`: `3h`, `2d`, `09:00`, `2026-11-27 18:00` or RFC 3339. If that time is later than your last catch-up, the mark stays where it was, so the next plain catch-up still covers what came in between. While you're away, a catch-up covers the whole time away, and starts at your last catch-up instead if that came before you left.
 
 Away and quiet are modes stored in `ak.db`, so they survive a supervisor restart. Neither changes what a worker or the assistant may do.
 

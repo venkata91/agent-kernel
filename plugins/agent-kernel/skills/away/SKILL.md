@@ -32,4 +32,4 @@ Call `set_mode` with `mode: quiet`. The user stays at the keyboard. From now on 
 
 Call `set_mode` with `mode: present`. Leaving away mode returns the catch-up for the time away. Follow the agent-kernel-catch-up skill from step 2: a short brief, then the open questions one at a time. Mention any question you answered from their instructions and what you answered. Leaving quiet mode returns no brief.
 
-If one of those results has a `mode: away` line while the user is writing to you, they are back: call `set_mode` with `present` before anything else. If they only meant to look in, they can go away again.
+If the user sends a new message after the one that set away mode, they are back: call `set_mode` with `present` before anything else. If they only meant to look in, they can go away again.
