@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -73,8 +74,8 @@ func (a *Adapter) CheckLogin() adapter.Login {
 	if l.State == adapter.LoginUnknown && err != nil {
 		l.Detail = fmt.Sprintf("claude auth status: %v", err)
 	}
-	if l.State == adapter.LoginOK && keyUnanswered(cmd.Env) {
-		l = adapter.Login{State: adapter.LoginMissing, Detail: keyPromptDetail}
+	if l.State == adapter.LoginOK && a.keyUnanswered(cmd.Env) {
+		l = adapter.Login{State: adapter.LoginMissing, Detail: a.keyPromptDetail()}
 	}
 	if l.State == adapter.LoginMissing {
 		if names := a.LoginEnvNames(); len(names) > 0 {
@@ -91,17 +92,56 @@ func (a *Adapter) CheckLogin() adapter.Login {
 // customApiKeyResponses under the key's last 20 characters.
 const keyPrompt = "Detected a custom API key in your environment"
 
-const keyPromptDetail = "Claude Code has no answer on record for this ANTHROPIC_API_KEY, so a worker would stop at " +
-	`"Do you want to use this API key?". Run claude once in a shell with this key and answer it`
+func (a *Adapter) keyPromptDetail() string {
+	return "Claude Code has no answer on record for the ANTHROPIC_API_KEY workers get, so a worker would stop at " +
+		`"Do you want to use this API key?". Run ` + filepath.Base(a.bin()) + " once in a shell with the same environment and answer it"
+}
 
-func keyUnanswered(env []string) bool {
-	var key string
-	for _, kv := range env {
-		if v, ok := strings.CutPrefix(kv, "ANTHROPIC_API_KEY="); ok {
-			key = v
+// Launcher is the maigent launcher: it sets ANTHROPIC_API_KEY to its proxy key,
+// MAIGENT_API_KEY or else the one in its key file, which it mints if missing.
+const Launcher = "maigent-claude"
+
+// minted stands for a key a launcher will create, which has no answer yet.
+const minted = "\x00minted"
+
+// workerKey returns the ANTHROPIC_API_KEY a worker's Claude Code will see in
+// env, and false if a launcher sets it out of view.
+func (a *Adapter) workerKey(env []string) (string, bool) {
+	get := func(k string) string {
+		var v string
+		for _, kv := range env {
+			if x, ok := strings.CutPrefix(kv, k+"="); ok {
+				v = x
+			}
 		}
+		return v
 	}
-	if key == "" {
+	switch filepath.Base(a.bin()) {
+	case "claude":
+		return get("ANTHROPIC_API_KEY"), true
+	case Launcher:
+		if k := get("MAIGENT_API_KEY"); k != "" {
+			return k, true
+		}
+		dir := filepath.Join(get("HOME"), ".config")
+		if x := get("XDG_CONFIG_HOME"); filepath.IsAbs(x) {
+			dir = x
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "maigent", "api-key"))
+		if err != nil && !os.IsNotExist(err) {
+			return "", false
+		}
+		if len(b) == 0 {
+			return minted, true
+		}
+		return strings.TrimRight(string(b), "\n"), true // the launcher reads it with $(cat)
+	}
+	return "", false
+}
+
+func (a *Adapter) keyUnanswered(env []string) bool {
+	key, ok := a.workerKey(env)
+	if !ok || key == "" {
 		return false
 	}
 	path, err := StorePath()
@@ -123,7 +163,7 @@ func keyUnanswered(env []string) bool {
 // LoginScreen recognizes a worker stuck at a login prompt before any hook.
 func (a *Adapter) LoginScreen(screen string) (string, bool) {
 	if strings.Contains(screen, keyPrompt) {
-		return "worker not logged in: " + keyPromptDetail, true
+		return "worker not logged in: " + a.keyPromptDetail(), true
 	}
 	for _, line := range strings.Split(screen, "\n") {
 		if loginText(line) {
@@ -155,7 +195,7 @@ func ParseAuthStatus(b []byte) adapter.Login {
 		AuthMethod  string `json:"authMethod"`
 		APIProvider string `json:"apiProvider"`
 	}
-	if json.Unmarshal(b, &s) != nil || s.LoggedIn == nil {
+	if json.Unmarshal(jsonPart(b), &s) != nil || s.LoggedIn == nil {
 		return adapter.Login{State: adapter.LoginUnknown, Detail: "claude auth status gave no answer"}
 	}
 	if !*s.LoggedIn {
@@ -197,7 +237,7 @@ func ParseProbe(b []byte) adapter.Login {
 		IsError *bool  `json:"is_error"`
 		Result  string `json:"result"`
 	}
-	if json.Unmarshal(b, &r) != nil || r.IsError == nil {
+	if json.Unmarshal(jsonPart(b), &r) != nil || r.IsError == nil {
 		return adapter.Login{State: adapter.LoginUnknown, Detail: "test prompt: " + clip(strings.TrimSpace(string(b)), 200)}
 	}
 	msg := clip(strings.TrimSpace(firstLine(r.Result)), 200)
@@ -208,4 +248,19 @@ func ParseProbe(b []byte) adapter.Login {
 		return adapter.Login{State: adapter.LoginMissing, Detail: msg}
 	}
 	return adapter.Login{State: adapter.LoginUnknown, Detail: "test prompt failed: " + msg}
+}
+
+// jsonPart skips lines a launcher prints before Claude Code's JSON.
+func jsonPart(b []byte) []byte {
+	for i := 0; i < len(b); {
+		if b[i] == '{' {
+			return b[i:]
+		}
+		j := bytes.IndexByte(b[i:], '\n')
+		if j < 0 {
+			break
+		}
+		i += j + 1
+	}
+	return b
 }

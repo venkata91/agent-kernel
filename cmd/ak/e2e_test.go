@@ -28,6 +28,46 @@ func TestEndToEndTmux(t *testing.T) {
 	}, func(home string) { exec.Command("tmux", "-L", homeTag(home), "kill-server").Run() })
 }
 
+// TestEndToEndLauncher runs the same lane through a stand-in for
+// maigent-claude: it prints its own lines, sets ANTHROPIC_API_KEY to its proxy
+// key and execs Claude Code, so version and login checks see extra output and
+// the session's pid becomes the harness's.
+func TestEndToEndLauncher(t *testing.T) {
+	needTmux(t)
+	env, calls := launcherEnv(t)
+	endToEnd(t, env, func(home string) string { return "(tmux -L " + homeTag(home) + ")" }, func(home string) string {
+		out, _ := exec.Command("tmux", "-L", homeTag(home), "list-sessions").CombinedOutput()
+		if strings.Contains(string(out), "no server") {
+			return ""
+		}
+		return string(out)
+	}, func(home string) { exec.Command("tmux", "-L", homeTag(home), "kill-server").Run() })
+	// The answered lane came back with --resume through the launcher too.
+	b, _ := os.ReadFile(calls)
+	if !regexp.MustCompile(`(?s)--session-id .*--resume `).Match(b) {
+		t.Fatalf("launcher calls:\n%s", b)
+	}
+}
+
+// launcherEnv writes a fake maigent-claude in front of demo/fake-claude and
+// records an answer for its key, as a user who ran it once would have.
+func launcherEnv(t *testing.T) (env []string, calls string) {
+	dir, cfg := t.TempDir(), t.TempDir()
+	fake, _ := filepath.Abs("../../demo/fake-claude")
+	launcher := filepath.Join(dir, "maigent-claude")
+	os.WriteFile(launcher, []byte(`#!/usr/bin/env bash
+echo "✓ Claude Code v2.1.332 is at or above the floor v2.1.281; leaving as-is."
+echo "Copilot token ready."
+echo "$*" >> `+dir+`/calls
+export ANTHROPIC_BASE_URL=http://127.0.0.1:1 ANTHROPIC_AUTH_TOKEN="$MAIGENT_API_KEY" ANTHROPIC_API_KEY="$MAIGENT_API_KEY"
+exec `+fake+` "$@"
+`), 0o755)
+	key := "sk-maigent-test-launcher-key-0123456789"
+	os.WriteFile(filepath.Join(cfg, ".claude.json"),
+		[]byte(`{"customApiKeyResponses":{"rejected":["`+key[len(key)-20:]+`"]}}`), 0o600)
+	return []string{"AK_CLAUDE=" + launcher, "MAIGENT_API_KEY=" + key, "CLAUDE_CONFIG_DIR=" + cfg}, filepath.Join(dir, "calls")
+}
+
 // TestEndToEndHc runs on a scratch hc core named by AK_HC_LIVE_SESSION and
 // AK_HC_LIVE_SOCKET; see TestHcLive in internal/session.
 func TestEndToEndHc(t *testing.T) {
@@ -228,17 +268,27 @@ func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(
 func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
 
 // TestLoginFailureTmux runs the real binary with a harness the API rejects,
-// then with one that has no login: the first run fails at its StopFailure hook
-// and the second never launches. Both say why in status and show.
+// then with one that has no login, then through a launcher whose key Claude
+// Code would ask about: the first run fails at its StopFailure hook and the
+// others never launch. Each says why in status and show.
 func TestLoginFailureTmux(t *testing.T) {
 	needTmux(t)
-	for _, c := range []struct{ mode, reason string }{
-		{"rejected", "worker not logged in: Invalid API key · Fix external API key"},
-		{"none", "worker not logged in: claude reports no login (login variables set: "},
+	for _, c := range []struct {
+		name, mode, reason string
+		launcher           bool
+	}{
+		{"rejected", "rejected", "worker not logged in: Invalid API key · Fix external API key", false},
+		{"none", "none", "worker not logged in: claude reports no login (login variables set: ", false},
+		{"launcher-key", "ok", "worker not logged in: Claude Code has no answer on record for the ANTHROPIC_API_KEY workers get", true},
 	} {
-		t.Run(c.mode, func(t *testing.T) {
+		t.Run(c.name, func(t *testing.T) {
 			// FAKE_CLAUDE_LOGIN reaches the worker only through AK_PASS_ENV.
-			d := newDemo(t, "FAKE_CLAUDE_LOGIN="+c.mode, "AK_PASS_ENV=FAKE_CLAUDE_LOGIN")
+			env := []string{"FAKE_CLAUDE_LOGIN=" + c.mode, "AK_PASS_ENV=FAKE_CLAUDE_LOGIN"}
+			if c.launcher {
+				l, _ := launcherEnv(t)
+				env = append(append(env, l...), "MAIGENT_API_KEY=sk-maigent-never-answered-0123456789")
+			}
+			d := newDemo(t, env...)
 			var svLog syncBuf
 			sv := exec.Command(d.bin, "supervise", "-interval", "200ms")
 			sv.Env, sv.Stdout, sv.Stderr = noLoginEnv(d.env), &svLog, &svLog

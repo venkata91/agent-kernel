@@ -77,12 +77,28 @@ func (a *Adapter) Version() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s --version: %w", a.bin(), err)
 	}
-	// "2.1.332 (Claude Code)"
-	f := strings.Fields(string(out))
-	if len(f) == 0 {
+	v := ParseVersion(out)
+	if v == "" {
 		return "", fmt.Errorf("%s --version printed nothing", a.bin())
 	}
-	return f[0], nil
+	return v, nil
+}
+
+// ParseVersion reads "2.1.332 (Claude Code)". A launcher such as
+// maigent-claude may print its own lines first.
+func ParseVersion(out []byte) string {
+	var last string
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		if strings.Contains(line, "(Claude Code)") {
+			return f[0]
+		}
+		last = f[0]
+	}
+	return last
 }
 
 func (a *Adapter) Verified(v string) bool {

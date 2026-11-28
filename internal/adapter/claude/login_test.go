@@ -44,6 +44,9 @@ func TestParseAuthStatus(t *testing.T) {
 		{`{"loggedIn": false, "authMethod": "none", "apiProvider": "firstParty"}`, adapter.LoginMissing, "claude reports no login"},
 		{`error: unknown command auth`, adapter.LoginUnknown, "claude auth status gave no answer"},
 		{`{}`, adapter.LoginUnknown, "claude auth status gave no answer"},
+		// maigent-claude 2.1.332 prints its own lines first.
+		{"✓ Claude Code v2.1.332 is at or above the floor v2.1.281; leaving as-is.\nCopilot token ready.\n{\n  \"loggedIn\": true,\n  \"authMethod\": \"oauth_token\"\n}\n",
+			adapter.LoginOK, "logged in via oauth_token"},
 	} {
 		if l := ParseAuthStatus([]byte(c.in)); l.State != c.state || l.Detail != c.detail {
 			t.Errorf("%s: %+v", c.in, l)
@@ -98,6 +101,56 @@ echo '{"loggedIn": false, "authMethod": "none"}'; exit 1
 	}
 }
 
+// Through maigent-claude the worker's key is the launcher's proxy key, not the
+// supervisor's ANTHROPIC_API_KEY. Another launcher's key can't be seen, so it
+// isn't checked.
+func TestCheckLoginLauncher(t *testing.T) {
+	dir := t.TempDir()
+	script := []byte(`#!/bin/sh
+echo "Copilot token ready."
+echo '{"loggedIn": true, "authMethod": "oauth_token"}'
+`)
+	bin := filepath.Join(dir, Launcher)
+	os.WriteFile(bin, script, 0o755)
+	home, cfg := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-env-key-0123456789abcdefghij")
+	t.Setenv("MAIGENT_API_KEY", "")
+	os.Unsetenv("MAIGENT_API_KEY")
+	a := &Adapter{Bin: bin}
+	answer := func(key string) {
+		os.WriteFile(filepath.Join(cfg, ".claude.json"),
+			[]byte(`{"customApiKeyResponses":{"rejected":["`+key[len(key)-20:]+`"]}}`), 0o600)
+	}
+	answer("sk-env-key-0123456789abcdefghij")
+	// No key file: the launcher would mint a key nobody has answered for.
+	if l := a.CheckLogin(); l.State != adapter.LoginMissing || !strings.Contains(l.Detail, "Run maigent-claude once") {
+		t.Fatalf("%+v", l)
+	}
+	fileKey := "sk-maigent-file-key-aaaaaaaaaaaaaaaaaaaa"
+	os.MkdirAll(filepath.Join(home, ".config", "maigent"), 0o700)
+	os.WriteFile(filepath.Join(home, ".config", "maigent", "api-key"), []byte(fileKey), 0o600)
+	if l := a.CheckLogin(); l.State != adapter.LoginMissing {
+		t.Fatalf("file key unanswered: %+v", l)
+	}
+	answer(fileKey)
+	if l := a.CheckLogin(); l.State != adapter.LoginOK || l.Detail != "logged in via oauth_token" {
+		t.Fatalf("%+v", l)
+	}
+	t.Setenv("MAIGENT_API_KEY", "sk-maigent-env-key-bbbbbbbbbbbbbbbbbbbb")
+	if l := a.CheckLogin(); l.State != adapter.LoginMissing {
+		t.Fatalf("MAIGENT_API_KEY wins over the file: %+v", l)
+	}
+
+	other := filepath.Join(dir, "my-wrapper")
+	os.WriteFile(other, script, 0o755)
+	if l := (&Adapter{Bin: other}).CheckLogin(); l.State != adapter.LoginOK {
+		t.Fatalf("%+v", l)
+	}
+}
+
 func TestParseProbe(t *testing.T) {
 	for in, want := range map[string]adapter.Login{
 		`{"is_error":false,"result":"OK"}`: {State: adapter.LoginOK, Detail: "a test prompt got an answer"},
@@ -107,6 +160,7 @@ func TestParseProbe(t *testing.T) {
 			Detail: "Invalid API key · Fix external API key"},
 		`{"is_error":true,"result":"Overloaded"}`: {State: adapter.LoginUnknown, Detail: "test prompt failed: Overloaded"},
 		"crash\n": {State: adapter.LoginUnknown, Detail: "test prompt: crash"},
+		"Copilot token ready.\n{\"is_error\":false,\"result\":\"OK\"}\n": {State: adapter.LoginOK, Detail: "a test prompt got an answer"},
 	} {
 		if got := ParseProbe([]byte(in)); got != want {
 			t.Errorf("%s: got %+v", in, got)
