@@ -400,7 +400,7 @@ func (c *Service) attention(note string) (string, error) {
 		b.WriteString("nothing needs you right now.\n")
 	}
 	if busy > 0 {
-		fmt.Fprintf(&b, "\n%d lane(s) queued, running or delivering; they need nothing from you yet.\n", busy)
+		fmt.Fprintf(&b, "\n%d lane(s) still queued, running or delivering.\n", busy)
 	}
 	return b.String(), nil
 }

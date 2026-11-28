@@ -115,7 +115,7 @@ func firstNonEmpty(a, b string) string {
 }
 
 // Attention lists what needs the captain now, lanes in submit order then dead
-// events newest first, and counts lanes that are busy and need nothing.
+// events newest first, and counts lanes that will move without the captain.
 func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, busy int, err error) {
 	views, err := Status(s, now, busyStale)
 	if err != nil {
@@ -144,21 +144,15 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 				kind = AttnSilent
 			}
 		}
+		if s := lane.State(v.State); (s == lane.Queued || s == lane.Running || s == lane.Verifying) && !stalled(v) {
+			busy++
+		}
 		// A done lane's unread message gets its own item beside the review.
 		unread := len(v.Unread) > 0
 		if kind == "" && unread {
 			kind, unread = AttnUnread, false
 		}
 		if kind == "" {
-			// A lane that cannot move until its dead event is redriven is
-			// covered by the dead item and is not busy. A live worker is busy
-			// whatever an old event did.
-			s := lane.State(v.State)
-			stalled := len(v.Dead) > 0 &&
-				(s == lane.Verifying || s == lane.Running && (v.Run == nil || v.Run.Phase == store.PhaseExited))
-			if !stalled && (s == lane.Queued || s == lane.Running || s == lane.Verifying) {
-				busy++
-			}
 			continue
 		}
 		var key string
@@ -208,6 +202,23 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 			Lane: byID[e.LaneID]})
 	}
 	return items, busy, nil
+}
+
+// stalled reports whether a lane cannot move until a dead event it waits on
+// is redriven: its delivery, or the exit of its current run. The dead item
+// covers it. Any other dead event leaves the lane working.
+func stalled(v *LaneView) bool {
+	for _, e := range v.Dead {
+		if e.RunID != v.CurrentRunID {
+			continue
+		}
+		switch {
+		case e.Type == "kernel.deliver" && lane.State(v.State) == lane.Verifying,
+			e.Type == "kernel.run_exited" && lane.State(v.State) == lane.Running:
+			return true
+		}
+	}
+	return false
 }
 
 // unreadKey names the newest unread message and when the doorbell gave up on

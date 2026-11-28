@@ -432,3 +432,68 @@ func TestNotifyFirstItemAfterCrash(t *testing.T) {
 	e.tick()
 	waitFor(t, "the note", func() bool { b, _ := os.ReadFile(out); return strings.Contains(string(b), "no creds") })
 }
+
+// Busy counts lanes that will move without the captain, whatever items they
+// also have, and leaves out only a lane stuck on the dead event it waits on.
+func TestAttentionBusyCount(t *testing.T) {
+	busy := func(e *env) int {
+		e.t.Helper()
+		_, n, err := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		return n
+	}
+	t.Run("old dead event while delivery retries", func(t *testing.T) {
+		e := newEnv(t, hooked, nil)
+		id := e.submit("task")
+		e.tick()
+		r := e.launches(1)
+		e.killEvent(id, e.lane(id).CurrentRunID, "old-ring")
+		e.commit(r, "a.txt")
+		e.fg.fail = errors.New("forge blip")
+		e.declare(r, worker.Declaration{Kind: worker.Complete})
+		e.tick()
+		e.want(id, "verifying")
+		if n := busy(e); n != 1 {
+			t.Fatalf("busy %d", n)
+		}
+	})
+	t.Run("dead run exit", func(t *testing.T) {
+		e := newEnv(t, hooked, nil)
+		id := e.submit("task")
+		e.tick()
+		e.launches(1)
+		run := e.lane(id).CurrentRunID
+		evID, _, err := store.InsertEvent(e.sv.S.DB, e.clk.Now(), store.NewEvent{Source: "kernel",
+			Type: "kernel.run_exited", LaneID: id, RunID: run, DedupKey: fmt.Sprintf("exited:%d", run)})
+		if err == nil {
+			_, err = e.sv.S.DB.Exec(`UPDATE events SET status = 'dead', done_at = 1 WHERE id = ?`, evID)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := busy(e); n != 0 {
+			t.Fatalf("busy %d", n)
+		}
+	})
+	t.Run("running worker with an unread message", func(t *testing.T) {
+		e := newEnv(t, hooked, nil)
+		id := e.submit("task")
+		e.tick()
+		r := e.launches(1)
+		e.hook(r, adapter.HookBusy)
+		e.send(CmdSteer, id, Command{Text: "rebase"})
+		for i := 0; i <= e.sv.cfg.MaxRings; i++ {
+			e.tick()
+			e.clk.Add(e.sv.cfg.RingEvery)
+			e.tick()
+		}
+		e.hook(r, adapter.HookBusy)
+		e.want(id, "running")
+		items, n, _ := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale)
+		if kinds(items) == "" || items[0].Kind != AttnUnread || n != 1 {
+			t.Fatalf("busy %d, items %s", n, kinds(items))
+		}
+	})
+}
