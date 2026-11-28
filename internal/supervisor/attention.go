@@ -1,0 +1,191 @@
+package supervisor
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/venkata91/agent-kernel/internal/lane"
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+// Attention kinds.
+const (
+	AttnQuestion = "question"
+	AttnBlocked  = "blocked"
+	AttnStale    = "stale"
+	AttnPaused   = "paused"
+	AttnFailed   = "failed"
+	AttnReview   = "review"
+	AttnSilent   = "silent"
+	AttnDead     = "dead"
+)
+
+// AttentionItem is one thing that needs the captain. Key names this
+// occurrence of it: a lane that fails, is retried and fails again gives two
+// keys.
+type AttentionItem struct {
+	ID    int64 // attention row id once the supervisor records it
+	Key   string
+	Kind  string
+	Lane  *LaneView    // nil for a dead event
+	Event *store.Event // the dead event
+}
+
+// Pushed reports whether the kernel records the item and tells the captain
+// about it. A lane the captain paused is listed but is no news.
+func (it AttentionItem) Pushed() bool { return it.Kind != AttnPaused }
+
+// Note is the item as the notify command and `ak attention -json` see it.
+type Note struct {
+	ID    int64  `json:"id,omitempty"`
+	Kind  string `json:"kind"`
+	Lane  string `json:"lane,omitempty"`
+	Title string `json:"title,omitempty"`
+	Repo  string `json:"repo,omitempty"`
+	Text  string `json:"text"`
+	PRURL string `json:"pr_url,omitempty"`
+	Event int64  `json:"event,omitempty"`
+	Next  string `json:"next,omitempty"`
+}
+
+func (it AttentionItem) Note() Note {
+	n := Note{ID: it.ID, Kind: it.Kind}
+	if e := it.Event; e != nil {
+		n.Lane, n.Event = e.LaneID, e.ID
+		n.Text = fmt.Sprintf("event %d %s failed for good: %s", e.ID, e.Type, e.LastError)
+		return n
+	}
+	v := it.Lane
+	n.Lane, n.Title, n.Repo, n.PRURL = v.ID, v.Title, v.Repo, v.PRURL
+	switch it.Kind {
+	case AttnQuestion:
+		if len(v.Questions) > 0 {
+			n.Text = v.Questions[0].Question
+		}
+	case AttnReview:
+		n.Text = "ready for review: " + v.PRURL
+	case AttnSilent:
+		n.Text = v.Activity
+	case AttnStale:
+		n.Text = "the worker went quiet, so the kernel stopped it"
+	case AttnPaused:
+		n.Text = "paused by the captain"
+	default:
+		n.Text = v.OutcomeReason
+	}
+	return n
+}
+
+// Attention lists what needs the captain now, lanes in submit order then dead
+// events newest first, and counts lanes that are busy and need nothing.
+func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, busy int, err error) {
+	views, err := Status(s, now, busyStale)
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range views {
+		v := &views[i]
+		kind := ""
+		switch lane.State(v.State) {
+		case lane.Parked:
+			kind = v.ParkedReason
+			if kind == lane.ReasonDecision {
+				kind = AttnQuestion
+			}
+		case lane.Failed:
+			kind = AttnFailed
+		case lane.Done:
+			if v.WorktreeState == "present" {
+				kind = AttnReview
+			}
+		case lane.Running:
+			if strings.HasPrefix(v.Activity, "busy-stale") {
+				kind = AttnSilent
+			}
+		}
+		if kind == "" {
+			if s := lane.State(v.State); s == lane.Queued || s == lane.Running || s == lane.Verifying {
+				busy++
+			}
+			continue
+		}
+		var key string
+		switch {
+		case kind == AttnQuestion && len(v.Questions) > 0:
+			key = fmt.Sprintf("question:%d", v.Questions[0].ID)
+		case kind == AttnSilent:
+			key = fmt.Sprintf("silent:%d:%d", v.Run.ID, v.Run.LastActivityAt)
+		default:
+			move, err := store.LastMove(s.DB, v.ID)
+			if err != nil {
+				return nil, 0, err
+			}
+			key = fmt.Sprintf("%s:%s:%d", kind, v.ID, move)
+		}
+		items = append(items, AttentionItem{Key: key, Kind: kind, Lane: v})
+	}
+	dead, err := store.ListEvents(s.DB, "dead", "", 20)
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range dead {
+		e := &dead[i]
+		items = append(items, AttentionItem{Key: fmt.Sprintf("dead:%d:%d", e.ID, e.DoneAt), Kind: AttnDead, Event: e})
+	}
+	return items, busy, nil
+}
+
+// NewAttention returns the open items recorded after cursor, oldest first,
+// and the cursor to pass next time. Items recorded after cursor that are no
+// longer open are skipped for good.
+func NewAttention(s *store.Store, now, busyStale, cursor int64) ([]AttentionItem, int64, error) {
+	max, err := store.MaxAttention(s.DB)
+	if err != nil || max <= cursor {
+		return nil, cursor, err
+	}
+	ids, err := store.AttentionBetween(s.DB, cursor, max)
+	if err != nil {
+		return nil, cursor, err
+	}
+	items, _, err := Attention(s, now, busyStale)
+	if err != nil {
+		return nil, cursor, err
+	}
+	var out []AttentionItem
+	for _, it := range items {
+		if id, ok := ids[it.Key]; ok {
+			it.ID = id
+			out = append(out, it)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, max, nil
+}
+
+// noteAttention records items that are new since the last tick and hands
+// each one to the notify command once.
+func (sv *Supervisor) noteAttention() error {
+	items, _, err := Attention(sv.S, sv.now(), sv.cfg.BusyStale)
+	if err != nil {
+		return err
+	}
+	for _, it := range items {
+		if !it.Pushed() {
+			continue
+		}
+		laneID := ""
+		if it.Lane != nil {
+			laneID = it.Lane.ID
+		}
+		id, added, err := store.RecordAttention(sv.S.DB, sv.now(), it.Key, laneID, it.Kind)
+		if err != nil {
+			return err
+		}
+		if added && sv.notify != nil {
+			it.ID = id
+			sv.notify.send(it.Note())
+		}
+	}
+	return nil
+}

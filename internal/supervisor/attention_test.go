@@ -1,0 +1,178 @@
+package supervisor
+
+import (
+	"bytes"
+	"encoding/json"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/worker"
+)
+
+func (e *env) fresh(cursor int64) ([]AttentionItem, int64) {
+	e.t.Helper()
+	items, next, err := NewAttention(e.sv.S, e.clk.Now(), DefaultBusyStale, cursor)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return items, next
+}
+
+func kinds(items []AttentionItem) string {
+	var k []string
+	for _, it := range items {
+		k = append(k, it.Kind+":"+it.Note().Text)
+	}
+	return strings.Join(k, ",")
+}
+
+func TestAttentionCursor(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	e.hook(r1, adapter.HookBusy)
+	if items, _ := e.fresh(0); len(items) != 0 {
+		t.Fatalf("a running lane needs attention: %s", kinds(items))
+	}
+	e.declare(r1, worker.Declaration{Kind: worker.NeedsDecision, Question: "Which API?"})
+	e.tick()
+	e.tick()
+	items, cur := e.fresh(0)
+	if kinds(items) != "question:Which API?" || items[0].Lane.ID != id || items[0].ID != cur {
+		t.Fatalf("first call: %s (cursor %d)", kinds(items), cur)
+	}
+	if items, again := e.fresh(cur); len(items) != 0 || again != cur {
+		t.Fatalf("the same question came back: %s", kinds(items))
+	}
+
+	// Answered, relaunched and failed: the fail is new, the answered question
+	// is gone.
+	e.send(CmdAnswer, id, Command{Answer: "v2"})
+	r2 := e.launches(2)
+	e.declare(r2, worker.Declaration{Kind: worker.Fail, Note: "tests broke"})
+	e.tick()
+	items, cur = e.fresh(cur)
+	if kinds(items) != "failed:tests broke" {
+		t.Fatalf("after the fail: %s", kinds(items))
+	}
+
+	// A retry that fails again is a new occurrence, not the same item.
+	e.send(CmdRetry, id, Command{})
+	e.declare(e.launches(3), worker.Declaration{Kind: worker.Fail, Note: "tests broke"})
+	e.tick()
+	if items, _ = e.fresh(cur); kinds(items) != "failed:tests broke" {
+		t.Fatalf("second fail: %s", kinds(items))
+	}
+
+	// A paused lane is listed but never recorded.
+	other := e.submit("other")
+	e.tick()
+	e.send(CmdPause, other, Command{})
+	all, _, _ := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale)
+	var n int
+	e.sv.S.DB.QueryRow(`SELECT COUNT(*) FROM attention WHERE lane_id = ?`, other).Scan(&n)
+	if k := kinds(all); len(all) != 2 || !strings.Contains(k, "paused:") || n != 0 {
+		t.Fatalf("paused: %s, %d recorded", kinds(all), n)
+	}
+}
+
+// syncBuf is a log sink the notifier goroutine can write while the test reads.
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
+func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !cond(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+func TestNotifyCommand(t *testing.T) {
+	dir := t.TempDir()
+	out, slow := filepath.Join(dir, "notes"), filepath.Join(dir, "slow")
+	os.WriteFile(slow, nil, 0o644)
+	logs := &syncBuf{}
+	// The first item hangs past the timeout; the rest append to out and fail.
+	cmd := `if [ -e ` + slow + ` ]; then rm ` + slow + `; sleep 30; fi; cat >> ` + out + `; exit 3`
+	e := newEnv(t, hooked, func(c *Config) {
+		c.NotifyCmd, c.NotifyTimeout, c.Log = cmd, 300*time.Millisecond, log.New(logs, "", 0)
+	})
+	e.submit("a")
+	e.submit("b")
+	e.tick()
+	// Lanes submitted in the same second launch in either order.
+	ra, rb := e.launches(2), e.ad.Launches()[0]
+	a, b := ra.Spec.LaneID, rb.Spec.LaneID
+	e.declare(rb, worker.Declaration{Kind: worker.Blocked, Note: "no creds"})
+	start := time.Now()
+	e.tick()
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("tick waited %s on the notify command", d)
+	}
+	e.declare(ra, worker.Declaration{Kind: worker.NeedsDecision, Question: "Which API?"})
+	e.tick()
+	e.tick()
+
+	waitFor(t, "the second note", func() bool { b, _ := os.ReadFile(out); return len(b) > 0 })
+	waitFor(t, "the failure logs", func() bool { return strings.Count(logs.String(), "notify: attention item") == 2 })
+	raw, _ := os.ReadFile(out)
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("want one note after the timed-out one, got %q", raw)
+	}
+	var n Note
+	if err := json.Unmarshal([]byte(lines[0]), &n); err != nil || n.Kind != AttnQuestion || n.Lane != a ||
+		n.Text != "Which API?" || n.ID == 0 {
+		t.Fatalf("note %+v (%v)", n, err)
+	}
+	if !strings.Contains(logs.String(), "signal: killed") || !strings.Contains(logs.String(), "exit status 3") {
+		t.Fatalf("logs:\n%s", logs)
+	}
+	var recorded []string
+	rows, _ := e.sv.S.DB.Query(`SELECT lane_id || ' ' || kind FROM attention ORDER BY id`)
+	for rows.Next() {
+		var s string
+		rows.Scan(&s)
+		recorded = append(recorded, s)
+	}
+	rows.Close()
+	if got := strings.Join(recorded, ","); got != b+" blocked,"+a+" question" {
+		t.Fatalf("recorded %s", got)
+	}
+}
+
+func TestAttentionSilentWorker(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.hook(r, adapter.HookBusy)
+	e.clk.Add(DefaultBusyStale + 60)
+	e.tick()
+	items, cur := e.fresh(0)
+	if len(items) != 1 || items[0].Kind != AttnSilent {
+		t.Fatalf("silent worker: %s", kinds(items))
+	}
+	// Activity and then a second silence is a new item.
+	e.hook(r, adapter.HookBusy)
+	e.tick()
+	e.clk.Add(DefaultBusyStale + 60)
+	e.tick()
+	if items, _ = e.fresh(cur); len(items) != 1 || items[0].Kind != AttnSilent {
+		t.Fatalf("second silence: %s", kinds(items))
+	}
+}

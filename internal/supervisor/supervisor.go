@@ -43,6 +43,11 @@ type Config struct {
 	Visibility       int64 // event claim visibility timeout, seconds
 	ExitTimeout      time.Duration
 	AllowUnverified  bool // launch harness versions outside the verified range
+
+	// NotifyCmd, when set, runs through /bin/sh once per new attention item
+	// with the item as JSON on stdin, for at most NotifyTimeout.
+	NotifyCmd     string
+	NotifyTimeout time.Duration
 }
 
 func (c *Config) defaults() {
@@ -71,6 +76,9 @@ func (c *Config) defaults() {
 	if c.ExitTimeout == 0 {
 		c.ExitTimeout = 10 * time.Second
 	}
+	if c.NotifyTimeout == 0 {
+		c.NotifyTimeout = 10 * time.Second
+	}
 	if c.Clock == nil {
 		c.Clock = func() int64 { return time.Now().Unix() }
 	}
@@ -86,11 +94,12 @@ func DBPath(home string) string   { return filepath.Join(home, "ak.db") }
 func LockPath(home string) string { return filepath.Join(home, "leader.lock") }
 
 type Supervisor struct {
-	cfg   Config
-	S     *store.Store
-	lock  *lock.Lock
-	epoch int64
-	owner string
+	cfg    Config
+	S      *store.Store
+	lock   *lock.Lock
+	epoch  int64
+	owner  string
+	notify *notifier
 }
 
 // ErrNotLeader means this process lost the leader lock or a newer supervisor
@@ -134,12 +143,18 @@ func Open(cfg Config) (*Supervisor, error) {
 	if l, ok := sv.checkLogin(); ok && l.State != adapter.LoginOK {
 		sv.logf("worker login %s: %s", l.State, l.Detail)
 	}
+	if cfg.NotifyCmd != "" {
+		sv.notify = startNotifier(cfg.NotifyCmd, cfg.NotifyTimeout, sv.logf)
+	}
 	return sv, nil
 }
 
 // Close releases the lock and leaves sessions running, as a crash would.
 // The next supervisor adopts them.
 func (sv *Supervisor) Close() {
+	if sv.notify != nil {
+		sv.notify.stop()
+	}
 	sv.S.Close()
 	sv.lock.Release()
 }
@@ -182,7 +197,8 @@ func (sv *Supervisor) Run(ctx context.Context, interval time.Duration) error {
 }
 
 // Tick does one pass: fire due timers, handle pending events in order, check
-// live runs, then launch queued lanes into free slots.
+// live runs, launch queued lanes into free slots, then record what now needs
+// the captain.
 func (sv *Supervisor) Tick() error {
 	if err := sv.checkLeader(); err != nil {
 		return err
@@ -196,7 +212,10 @@ func (sv *Supervisor) Tick() error {
 	if err := sv.poll(); err != nil {
 		return err
 	}
-	return sv.launchQueued()
+	if err := sv.launchQueued(); err != nil {
+		return err
+	}
+	return sv.noteAttention()
 }
 
 // rejectErr marks an event that is invalid now (bad transition, stale
