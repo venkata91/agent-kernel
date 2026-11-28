@@ -56,7 +56,8 @@ Worker side (run by the kernel inside a session):
   mcp                       worker MCP server on stdio
   hook claude EVENT         Claude Code hook entry point
 
-Environment: AK_HOME (default ~/.agent-kernel), AK_CLAUDE, AK_GH, AK_ALLOW_UNVERIFIED=1,
+Environment: AK_HOME (default ~/.agent-kernel),
+AK_CLAUDE (claude, or a launcher that execs it, such as maigent-claude), AK_GH, AK_ALLOW_UNVERIFIED=1,
 AK_SESSION_BACKEND (tmux or hc), AK_HC, AK_HC_SESSION, AK_HC_SOCKET,
 AK_PASS_ENV (extra variables workers get from the supervisor, e.g. "MAIGENT_*").
 `
@@ -615,7 +616,7 @@ func newSetup(h, backend, self string) *captain.Setup {
 	if backend == "hc" {
 		sb = captain.Tool{Name: "hc", Bin: envOr("AK_HC", "hc"), Fix: "install Herdr Core, or use the tmux backend"}
 	}
-	return &captain.Setup{Home: h, Bin: self, Harness: ad,
+	return &captain.Setup{Home: h, Bin: self, Harness: ad, HarnessBin: os.Getenv("AK_CLAUDE"), Launcher: claude.Launcher,
 		Probe: func() adapter.Login { return ad.ProbeLogin(90 * time.Second) },
 		Tools: []captain.Tool{{Name: "git", Bin: "git", Fix: "install git"},
 			{Name: "gh", Bin: envOr("AK_GH", "gh"), Fix: "install the GitHub CLI and run gh auth login; the kernel opens PRs with it"},

@@ -28,6 +28,8 @@ copilot mcp add agent-kernel -- ak mcp-captain
 
 The kernel keeps its state in `~/.agent-kernel`. Only if the user wants another place, add `-e AK_HOME=<dir>` (Claude Code) or `--env AK_HOME=<dir>` (Copilot CLI) before `--`.
 
+If `command -v maigent-claude` finds it, workers should start through it: it brings up the local maigent proxy and logs Claude Code in to it. Register the server with `-e AK_CLAUDE=maigent-claude` (Claude Code) or `--env AK_CLAUDE=maigent-claude` (Copilot CLI) before `--`. With the plugin's own registration, ask the user to add `export AK_CLAUDE=maigent-claude` to the shell profile that starts the front end instead. `check_setup` shows a `launcher` warning until one of these is done.
+
 ## 3. Check
 
 Call the `check_setup` tool. It runs in the MCP server's environment, which is the one a supervisor it starts would get, so it's the check that matters. Before the server is up, `ak doctor` runs the same checks from your shell. Every FAIL line comes with a fix.
@@ -39,7 +41,8 @@ Call the `check_setup` tool. It runs in the MCP server's environment, which is t
 Workers get their login from the supervisor's environment: the `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, cloud provider and proxy variables, or Claude's stored login. A supervisor that `ak mcp-captain` starts has the front end's environment.
 
 - No login anywhere: ask the user to run `claude /login`, or to export their key or proxy variables in the shell that starts the front end, then restart the front end.
-- The login needs a variable outside that set (a proxy port such as `MAIGENT_PORT`): register the server with `AK_PASS_ENV=<names>` in its env, comma separated, `PREFIX_*` allowed.
+- Workers start through maigent-claude and the check says Claude Code has no answer on record for the key: the launcher's proxy key is new to Claude Code. Ask the user to run `maigent-claude` once in a terminal and answer the API key question, then check again.
+- The login needs a variable outside that set (a proxy port, say): register the server with `AK_PASS_ENV=<names>` in its env, comma separated, `PREFIX_*` allowed.
 - A supervisor is already running without the login: `check_setup` names its pid. It keeps its environment until it restarts, and stopping it stops nothing else (workers keep running and the next supervisor adopts them). Still, ask the user before you `kill <pid>`. The next tool call starts a new one.
 
 Never print or write the values of these variables. Names are fine.

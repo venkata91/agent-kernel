@@ -26,6 +26,10 @@ type Setup struct {
 	Home    string
 	Bin     string // this ak binary
 	Harness Harness
+	// HarnessBin is what AK_CLAUDE names, empty for the default. Launcher is
+	// a launcher that may log workers in, suggested when it is on PATH and
+	// HarnessBin is empty.
+	HarnessBin, Launcher string
 	// Probe sends the harness one test prompt; nil skips the live check.
 	Probe func() adapter.Login
 	// Tools are other binaries lanes need, by what they are for.
@@ -97,7 +101,18 @@ func (s *Setup) Run(live bool) []Check {
 			"set AK_ALLOW_UNVERIFIED=1 for the supervisor to run it anyway")
 	default:
 		harnessOK = true
+		if s.HarnessBin != "" {
+			v += " via " + s.HarnessBin
+		}
 		add(s.Harness.Name(), Pass, v, "")
+	}
+	if s.HarnessBin == "" && s.Launcher != "" {
+		if p, err := exec.LookPath(s.Launcher); err == nil {
+			add("launcher", Warn, fmt.Sprintf("%s is on PATH, but workers start claude directly", p),
+				fmt.Sprintf("if workers should log in through it, start the supervisor with AK_CLAUDE=%[1]s: "+
+					"`claude mcp add -s user -e AK_CLAUDE=%[1]s agent-kernel -- ak mcp-captain`, "+
+					"or export AK_CLAUDE in the shell that starts the front end", s.Launcher))
+		}
 	}
 
 	leader := Leader(s.Home)

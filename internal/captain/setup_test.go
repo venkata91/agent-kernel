@@ -85,6 +85,26 @@ func TestSetupChecks(t *testing.T) {
 	}
 }
 
+// A launcher on PATH is suggested until AK_CLAUDE picks a harness.
+func TestSetupLauncher(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "my-launcher"), []byte("#!/bin/sh\n"), 0o755)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	s := &Setup{Home: t.TempDir(), Bin: os.Args[0], Harness: &harness{ver: "2.1.332", login: loggedIn}, Launcher: "my-launcher"}
+	if c := status(s.Run(false), "launcher"); c.Status != Warn || !strings.Contains(c.Fix, "-e AK_CLAUDE=my-launcher agent-kernel") {
+		t.Fatalf("%+v", c)
+	}
+	s.HarnessBin = "my-launcher"
+	cs := s.Run(false)
+	if status(cs, "launcher").Name != "" || status(cs, "claude-code").Detail != "2.1.332 via my-launcher" {
+		t.Fatalf("%s", FormatChecks(cs))
+	}
+	s.HarnessBin, s.Launcher = "", "ak-test-no-such-launcher"
+	if status(s.Run(false), "launcher").Name != "" {
+		t.Fatal("suggested a launcher that is not installed")
+	}
+}
+
 // With no supervisor, a submit that would start one without a login is
 // refused before anything is queued.
 func TestSubmitRefusedWithoutLogin(t *testing.T) {
