@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -407,12 +408,24 @@ func TestNoSupervisor(t *testing.T) {
 	}
 	defer s.Close()
 	c := connect(t, &Service{S: s, Home: home})
-	c.ok("submit_task", map[string]any{"repo": home, "task": "x"}, "supervisor: NOT running", "queued as event")
+	out := c.ok("submit_task", map[string]any{"repo": home, "task": "x"}, "supervisor: NOT running", "queued as event",
+		"created when the supervisor handles event 1")
+	if strings.Count(out, "NOT running") != 1 || !regexp.MustCompile(`lane l[0-9a-f]+: created`).MatchString(out) {
+		t.Fatalf("submit: %s", out)
+	}
 	c.ok("recent_events", map[string]any{"status": "pending"}, "captain.submit")
+	// A queued command has not changed the lane, so no next: step is given.
+	if err := store.InsertLane(s.DB, &store.Lane{ID: "l1", Title: "t", State: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if out := c.ok("cancel_lane", map[string]any{"lane": "l1"}, "NOT running", "queued as event",
+		"lane l1 is running until then."); strings.Contains(out, "next:") || strings.Contains(out, "is now") {
+		t.Fatalf("cancel: %s", out)
+	}
 
 	// A supervisor that dies at start is reported, not waited on forever.
 	broken := &Service{S: s, Home: home, Ensure: Starter{Home: home, Bin: "/bin/false"}.Ensure}
-	out, _ := connect(t, broken).call("needs_attention", nil)
+	out, _ = connect(t, broken).call("needs_attention", nil)
 	if !strings.Contains(out, "could not start one") || !strings.Contains(out, "supervisor exited at start") {
 		t.Fatalf("broken start: %s", out)
 	}

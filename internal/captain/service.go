@@ -102,28 +102,28 @@ func (c *Service) wait() time.Duration {
 }
 
 // verdict turns an event's outcome into tool text, or an error the model
-// sees as a failed call.
-func (c *Service) verdict(id int64, note string) (string, error) {
+// sees as a failed call. done is false while the event has not run.
+func (c *Service) verdict(id int64) (res string, done bool, err error) {
 	if Leader(c.Home) == nil {
-		return fmt.Sprintf("%s\nqueued as event %d; it runs when a supervisor starts.", note, id), nil
+		return fmt.Sprintf("queued as event %d; it runs when a supervisor starts.", id), false, nil
 	}
 	v, err := Await(c.S, id, c.wait())
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	switch v.Status {
 	case "done":
-		return v.Result, nil
+		return v.Result, true, nil
 	case "rejected":
-		return "", errors.New("refused by the kernel: " + v.Result)
+		return "", false, errors.New("refused by the kernel: " + v.Result)
 	case "dead":
-		return "", fmt.Errorf("event %d failed for good: %s (redrive_event %d retries it)", id, v.LastError, id)
+		return "", false, fmt.Errorf("event %d failed for good: %s (redrive_event %d retries it)", id, v.LastError, id)
 	}
 	msg := fmt.Sprintf("event %d is still %s after %s", id, v.Status, c.wait())
 	if v.LastError != "" {
 		msg += "; last error: " + v.LastError
 	}
-	return msg + ". Check recent_events later.", nil
+	return msg + ". Check recent_events later.", false, nil
 }
 
 func (c *Service) Submit(repo, task, title, base, kind, delivery string) (string, error) {
@@ -143,11 +143,15 @@ func (c *Service) Submit(repo, task, title, base, kind, delivery string) (string
 	if err != nil {
 		return "", err
 	}
-	res, err := c.verdict(ev, note)
+	res, done, err := c.verdict(ev)
 	if err != nil {
 		return "", err
 	}
 	out := note + "\n" + res
+	if !done {
+		return out + fmt.Sprintf("\nlane %s: created when the supervisor handles event %d; until then show_lane and "+
+			"the lane commands do not know it.", id, ev), nil
+	}
 	if l, err := store.GetLane(c.S.DB, id); err == nil && l.Pack == lane.KindReport {
 		out += fmt.Sprintf("\nlane %s: a report on %s at %s.\nnext: a worker investigates in the background and "+
 			"reports its findings; nothing is pushed. Call wait_attention to hear when the findings are ready, "+
@@ -214,14 +218,18 @@ func (c *Service) Command(kind, laneID string, cmd supervisor.Command) (string, 
 	if err != nil {
 		return "", err
 	}
-	res, err := c.verdict(ev, note)
+	res, done, err := c.verdict(ev)
 	if err != nil {
 		return "", err
 	}
-	if strings.HasPrefix(note, "supervisor: started") {
+	if !done || strings.HasPrefix(note, "supervisor: started") {
 		res = note + "\n" + res
 	}
-	if laneID != "" {
+	if laneID != "" && !done {
+		if l, err := store.GetLane(c.S.DB, laneID); err == nil {
+			res += fmt.Sprintf("\nlane %s is %s until then.", l.ID, stateOf(l))
+		}
+	} else if laneID != "" {
 		if l, err := store.GetLane(c.S.DB, laneID); err == nil {
 			res += fmt.Sprintf("\nlane %s is now %s.", l.ID, stateOf(l))
 			if v, err := c.view(l); err == nil {
