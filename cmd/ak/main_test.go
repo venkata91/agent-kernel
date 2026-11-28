@@ -381,14 +381,14 @@ func TestShowDropsControlCharacters(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	evil := "found\x1b]52;c;cm0gLXJmIH4=\x07 it\r\n\tok\u009b2J"
+	evil := "found\x1b]52;c;cm0gLXJmIH4=\x07 it\r\n\tok\u009b2J \u202eexe.txt\u2066\u200f"
 	if err := store.InsertLane(s.DB, &store.Lane{ID: "l1", Title: "t\x1b[2J", State: "done", Pack: "report", WorktreeState: "present",
 		Report: evil}); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{{"show", "l1"}, {"status"}, {"attention"}} {
 		out, stderr, code := ak(t, env, "", args...)
-		if code != 0 || strings.ContainsAny(out, "\x1b\x07\r\u009b") || !strings.Contains(out, "found]52;c;cm0gLXJmIH4= it") {
+		if code != 0 || strings.ContainsAny(out, "\x1b\x07\r\u009b\u202e\u2066\u200f") || !strings.Contains(out, "found]52;c;cm0gLXJmIH4= it") {
 			t.Fatalf("%v: code %d %q\nout %q", args, code, stderr, out)
 		}
 	}

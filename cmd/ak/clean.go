@@ -8,7 +8,8 @@ import (
 )
 
 // dropControls copies src to dst without control characters other than
-// newline and tab, flushing whenever src has nothing more buffered.
+// newline and tab, or bidi controls (which can make text read in another
+// order than it runs), flushing whenever src has nothing more buffered.
 func dropControls(dst io.Writer, src io.Reader) error {
 	br, bw := bufio.NewReader(src), bufio.NewWriter(dst)
 	for {
@@ -19,7 +20,7 @@ func dropControls(dst io.Writer, src io.Reader) error {
 			}
 			return err
 		}
-		if c == '\n' || c == '\t' || !unicode.IsControl(c) {
+		if c == '\n' || c == '\t' || !unicode.IsControl(c) && !unicode.Is(unicode.Bidi_Control, c) {
 			bw.WriteRune(c)
 		}
 		if br.Buffered() == 0 {
