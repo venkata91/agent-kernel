@@ -72,7 +72,7 @@ func TestMemoryAcrossLanes(t *testing.T) {
 	r2 := e.launches(2)
 	p := r2.Spec.Prompt
 	if !strings.Contains(p, "### Unreviewed notes from earlier workers") || strings.Contains(p, "About this repo") ||
-		!strings.Contains(p, "- #2 (lane "+id+", 3 days ago) Run ./gen.sh before ./test.sh.\n") {
+		!strings.Contains(p, "- #2 (lane "+id+", 3 days ago)\n  | Run ./gen.sh before ./test.sh.\n") {
 		t.Fatalf("second brief:\n%s", p)
 	}
 	audit, _ = store.AuditLog(e.sv.S.DB, id2, 100)
