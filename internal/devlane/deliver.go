@@ -140,6 +140,10 @@ func DeliverHead(ctx context.Context, s *store.Store, now int64, l *store.Lane, 
 		if pr, err = forge.CreatePR(ctx, wt, l.BaseBranch, l.Branch, l.Title, prBody(l, summary)); err != nil {
 			// A gh pr create that a killed supervisor left running may have
 			// opened the PR since FindPR looked, and this one failed on it.
+			// A cancelled or timed-out delivery stops here instead.
+			if ctx.Err() != nil {
+				return Delivery{}, err
+			}
 			found, ferr := forge.FindPR(ctx, wt, l.Branch)
 			if ferr != nil || found == nil || found.State != "OPEN" {
 				return Delivery{}, err
