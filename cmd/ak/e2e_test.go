@@ -380,6 +380,21 @@ func needTmux(t *testing.T) {
 	}
 }
 
+// buildAK builds the ak binary at bin, with the race detector when the tests
+// run under it.
+func buildAK(t *testing.T, bin string) {
+	t.Helper()
+	args, cgo := []string{"build", "-o", bin, "."}, "CGO_ENABLED=0"
+	if raceEnabled {
+		args, cgo = []string{"build", "-race", "-o", bin, "."}, "CGO_ENABLED=1"
+	}
+	build := exec.Command("go", args...)
+	build.Env = append(os.Environ(), cgo)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+}
+
 func newDemo(t *testing.T, extraEnv ...string) *demo {
 	t.Helper()
 	if testing.Short() {
@@ -388,11 +403,7 @@ func newDemo(t *testing.T, extraEnv ...string) *demo {
 	tmp := t.TempDir()
 	d := &demo{tmp: tmp, bin: filepath.Join(tmp, "ak"), home: filepath.Join(tmp, "home"),
 		repo: filepath.Join(tmp, "repo"), origin: filepath.Join(tmp, "origin.git")}
-	build := exec.Command("go", "build", "-o", d.bin, ".")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
+	buildAK(t, d.bin)
 	fakes, _ := filepath.Abs("../../demo")
 	d.env = append(noLoginEnv(os.Environ()), "AK_HOME="+d.home, "AK_CLAUDE="+fakes+"/fake-claude", "AK_GH="+fakes+"/fake-gh",
 		"FAKE_GH_DIR="+filepath.Join(tmp, "gh"), "CLAUDE_CONFIG_DIR="+tmp,

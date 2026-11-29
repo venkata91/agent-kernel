@@ -24,7 +24,32 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
-	os.Exit(privateTmux(m))
+	os.Exit(raceChildren(m))
+}
+
+// raceChildren, under -race, sends the race reports of the ak processes the
+// tests start to files and fails the run if there are any. Their stderr goes
+// to tmux panes and logs that no test reads, and a supervisor killed at
+// cleanup never exits with the race status.
+func raceChildren(m *testing.M) int {
+	if !raceEnabled {
+		return privateTmux(m)
+	}
+	dir, err := os.MkdirTemp("", "akrace")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer os.RemoveAll(dir)
+	os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" log_path='"+filepath.Join(dir, "race")+"'"))
+	code := privateTmux(m)
+	reports, _ := filepath.Glob(filepath.Join(dir, "race*"))
+	for _, f := range reports {
+		b, _ := os.ReadFile(f)
+		fmt.Fprintf(os.Stderr, "race in an ak process started by the tests (%s):\n%s\n", filepath.Base(f), b)
+		code = 1
+	}
+	return code
 }
 
 // privateTmux gives this package's tmux servers their own socket directory:
