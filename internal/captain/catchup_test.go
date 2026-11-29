@@ -2,6 +2,7 @@ package captain
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -127,6 +128,36 @@ func TestCatchUpRunningAndStopped(t *testing.T) {
 	c.ok("catch_up", nil, "stopped since then:\n  "+hang, "discarded: the worktree and local branch were deleted")
 }
 
+// A live run's start time survives the store, so catch_up counts from it, not from 1970 (#34).
+func TestCatchUpRunningForIsSaved(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"})
+	before := time.Now().Unix()
+	id := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG"}))
+	c.until("list_lanes", nil, id+"  running")
+	var runs []store.Run
+	// The lane shows running before the run goes live and saves its start.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		var err error
+		if runs, err = store.LaneRuns(s.DB, id); err != nil {
+			t.Fatal(err)
+		}
+		if len(runs) > 0 && runs[len(runs)-1].PIDStart != "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run never went live: %+v", runs)
+		}
+	}
+	if got := runs[len(runs)-1].StartedAt; got < before || got > time.Now().Unix() {
+		t.Fatalf("saved StartedAt %d, want between %d and now", got, before)
+	}
+	if out := c.ok("catch_up", nil, "running for "); regexp.MustCompile(`running for \d+d`).MatchString(out) {
+		t.Fatalf("running for days:\n%s", out)
+	}
+	c.ok("cancel_lane", map[string]any{"lane": id}, "cancelled")
+}
+
 // A retried lane's time running counts from its current run.
 func TestRunningText(t *testing.T) {
 	now := int64(1_000_000)
@@ -134,6 +165,11 @@ func TestRunningText(t *testing.T) {
 	runs := []store.Run{{Incarnation: 1, StartedAt: now - 2*86400}, {Incarnation: 2, StartedAt: now - 90}}
 	if got := runningText(v, runs, now); got != "running for 1m, run #2" {
 		t.Fatalf("got %q", got)
+	}
+	// A run still launching has no start time yet.
+	v.Run = &store.Run{Incarnation: 1}
+	if got := runningText(v, []store.Run{{Incarnation: 1}}, now); got != "running" {
+		t.Fatalf("launching: got %q", got)
 	}
 }
 

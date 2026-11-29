@@ -389,7 +389,7 @@ func runningText(v *supervisor.LaneView, runs []store.Run, now int64) string {
 		return "the worker finished; the kernel is verifying and delivering it: " + v.Activity
 	}
 	s := "running"
-	if len(runs) > 0 {
+	if len(runs) > 0 && runs[len(runs)-1].StartedAt > 0 { // 0 while still launching
 		s += " for " + ago(now-runs[len(runs)-1].StartedAt)
 	}
 	if v.Run != nil && v.Run.Incarnation > 1 {

@@ -225,7 +225,7 @@ func (sv *Supervisor) launchInterrupted(q store.Q, l *store.Lane, r *store.Run) 
 		}
 		if wasCutShort(x) {
 			n++
-		} else if x.PIDStart != "" { // went live; StartedAt is never saved
+		} else if x.PIDStart != "" { // went live
 			break
 		}
 	}
