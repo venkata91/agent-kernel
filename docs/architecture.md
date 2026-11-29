@@ -1,77 +1,105 @@
 # Architecture
 
-One picture of agent-kernel as it is built today, laid out like the FirstMate v2 design (RFC-001). Solid boxes exist in this repo. Dashed boxes and dashed arrows are RFC parts that don't exist yet. The table under the diagram says where each box lives in the code.
+Diagrams of agent-kernel as it is built today, using the parts of the FirstMate v2 design (RFC-001). Solid boxes and arrows exist in this repo. Dashed boxes and dashed arrows are RFC parts that don't exist yet. The first diagram is the whole system in a few boxes, the next two zoom in, and the table at the end says where each box lives in the code.
+
+## Overview
+
+Only your chat and the workers run an LLM. Everything in the kernel is plain Go, and all state is in one SQLite file, `ak.db`.
 
 ```mermaid
+---
+config:
+  look: classic
+---
 flowchart TB
-  captain(["You, the captain"])
+  you(["You"])
+  chat["Your assistant chat<br/>+ agent-kernel skills"]
+  mcp["ak mcp-captain<br/>or ak commands"]
+  db[("ak.db")]
+  sup["ak supervise<br/>2s tick"]
+  workers["Worker lanes"]
+  out["PR, branch<br/>or findings"]
 
-  subgraph ephemeral["EPHEMERAL SESSIONS: the only place an LLM runs"]
-    direction TB
-    chat["Your assistant session<br/>Claude Code or Copilot CLI<br/>+ the agent-kernel plugin skills<br/>(it is the manager today)"]
-    workers["Worker lanes x N<br/>Claude Code in a tmux or hc session<br/>own worktree and branch ak/LANE"]
-    reviewer["Review lane LANE-rN<br/>fresh Claude Code, optional"]
-    moreHarness["Codex, OpenCode, Copilot workers<br/>abstract model profiles"]:::planned
-    manager["Separate manager session"]:::planned
-  end
+  you <--> chat
+  chat --> mcp
+  you -- "ak CLI" --> mcp
+  mcp <-- "commands, state" --> db
+  sup <-- "events, state" --> db
+  workers -- "MCP calls, hooks" --> db
+  sup -- "launch, nudge, stop" --> workers
+  sup -- "deliver" --> out
+  sup -- "AK_NOTIFY_CMD" --> you
+```
 
-  subgraph kernel["KERNEL: always on, no LLM inside, restart-safe"]
-    direction TB
-    captainMcp["ak mcp-captain<br/>MCP server, one per chat"]
-    supervisor["ak supervise, one per AK_HOME<br/>2s tick: timers, events, checks,<br/>poll runs, launch up to 2, attention"]
-    workerMcp["ak mcp / ak worker<br/>worker MCP, per-run token"]
-    hooks["ak hook<br/>Claude Code hooks"]
-    devlane["devlane: worktree, checks,<br/>push, gh pr create"]
-    notifier["AK_NOTIFY_CMD notifier"]
-    scheduler["Scheduler: source pollers,<br/>digest windows, nightly refiner"]:::planned
-    outbox["Outbox dispatcher, dashboard"]:::planned
-    proxy["Credential proxy,<br/>permissions server"]:::planned
-  end
+- You talk to your own Claude Code or Copilot CLI chat. The plugin's skills tell it how to drive the kernel, so there's no separate manager session.
+- `ak mcp-captain` (one per chat) writes your commands into `ak.db` as events and reads lanes and attention back. It also writes memory notes, presence and catch-up marks directly. Every tool is also an `ak` command, which does the same without a chat.
+- `ak supervise` (one per `AK_HOME`) claims those events every 2 seconds and is the only writer of lane state.
+- Workers report through their own MCP server and through Claude Code hooks. Both insert events that the supervisor acts on.
 
-  subgraph state["DURABLE STATE"]
-    direction TB
-    db[("ak.db, SQLite, source of truth<br/>events: the deduplicated inbox<br/>timers, lanes, runs, effects,<br/>decisions, messages, attention,<br/>audit, memory notes, presence")]
-    files[("AK_HOME files<br/>repos.json, run logs, worktrees")]
-    lance[("Markdown memory<br/>+ LanceDB index")]:::planned
-  end
+## A lane's run
 
-  sources["Event source packs<br/>GitHub, Slack, Outlook,<br/>HN, RSS, X, Reddit"]:::planned
+```mermaid
+---
+config:
+  look: classic
+---
+flowchart TB
+  sup["ak supervise"]
+  worker["Worker<br/>Claude Code in tmux or hc<br/>worktree, branch ak/LANE"]
+  reviewer["Review lane LANE-rN<br/>optional"]
+  wmcp["ak mcp<br/>per-run token"]
+  hook["ak hook"]
+  db[("ak.db<br/>events, timers,<br/>lanes, runs, effects")]
+  devlane["devlane: worktrees,<br/>checks, push, PR"]
+  out["PR, branch or<br/>no-mistakes gate"]
 
-  subgraph outputs["OUTPUTS"]
-    direction TB
-    delivered["PR, pushed branch, local branch<br/>or no-mistakes gate<br/>the kernel never merges"]
-    findings["Report lane findings"]
-    feed["Triaged feed items"]:::planned
-  end
+  sup -- "launch,<br/>nudge, stop" --> worker
+  sup -- "launch" --> reviewer
+  worker -- "progress,<br/>complete" --> wmcp
+  reviewer -- "verdict" --> wmcp
+  worker -- "busy, idle" --> hook
+  wmcp --> db
+  hook --> db
+  db -- "events" --> sup
+  sup -- "deliver" --> devlane
+  devlane --> out
+```
 
-  captain -- "requests, answers, approvals" --> chat
-  chat -- "digests (catch_up), questions,<br/>finished work" --> captain
-  chat -- "MCP tool calls" --> captainMcp
-  captainMcp -- "commands as events" --> db
-  captainMcp -- "reads attention and lanes,<br/>writes notes and presence" --> db
-  captainMcp -- "starts it if none runs" --> supervisor
-  supervisor -- "claims events, writes state<br/>and the audit log" --> db
-  supervisor -- "launch, nudge, steer, stop" --> workers
-  supervisor -- "launch a review" --> reviewer
-  workers -- "progress, needs_decision,<br/>complete, remember (MCP)" --> workerMcp
-  reviewer -- "approve, request_changes" --> workerMcp
-  workers -- "busy, idle, activity" --> hooks
-  workerMcp -- "worker events" --> db
-  hooks -- "hook events" --> db
-  supervisor -- "verify and deliver" --> devlane
-  devlane -- "worktrees, check logs" --> files
-  devlane -- "branches and PRs" --> delivered
-  supervisor -- "a report lane's findings" --> findings
-  supervisor -- "each new attention item" --> notifier
-  notifier -- "your command, e.g. a phone push" --> captain
+- Status comes from worker MCP calls and hooks, plus a pid check on each tick. The supervisor arms two kinds of timer per run: launch grace and idle checks.
+- A worker whose process dies, or that sends no hook within the launch grace, is relaunched at most twice. One that goes idle without reporting is nudged twice, then parked as stale for you. See [internals](internals.md#liveness).
+- When the worker completes, the supervisor runs the repo's checks, an optional review lane, then delivery. The kernel never merges. A report lane ends with its findings and delivers nothing.
 
-  sources -. "polled events" .-> db
-  scheduler -. "timers, digests" .-> db
-  outbox -. "paced, batched messages" .-> captain
-  proxy -. "scoped credentials" .-> workers
-  manager -. "decomposes, verifies" .-> workers
-  db -. "derived index" .-> lance
-  supervisor -. "triage" .-> feed
+## What isn't built yet
+
+Every dashed box below is in the RFC and missing here. The solid boxes are the ones from the diagrams above that they would connect to. Source packs and the scheduler would add events, dashboard taps would come in as events, and the outbox would pace messages to you. The credential proxy would give workers scoped credentials instead of yours, a manager session would split and check their work, and more harnesses would run as the same kind of lane. Notes would get a LanceDB index, and triage would produce a feed.
+
+```mermaid
+---
+config:
+  look: classic
+---
+flowchart LR
+  sources["Source packs:<br/>GitHub, Slack..."]:::planned
+  sched["Scheduler: pollers,<br/>digests, refiner"]:::planned
+  dash["Outbox, dashboard"]:::planned
+  db[("ak.db")]
+  lance[("LanceDB<br/>memory")]:::planned
+  you(["You"])
+  proxy["Credential proxy"]:::planned
+  manager["Manager session"]:::planned
+  more["Codex, OpenCode<br/>workers"]:::planned
+  workers["Worker lanes"]
+  feed["Triaged feed"]:::planned
+
+  sources -.-> db
+  sched -.-> db
+  dash -.-> db
+  db -.-> lance
+  dash -.-> you
+  proxy -.-> workers
+  manager -.-> workers
+  more -.-> workers
+  db -.-> feed
 
   classDef planned stroke-dasharray: 6 4, stroke:#8c959f, color:#8c959f
 ```
@@ -80,26 +108,27 @@ flowchart TB
 
 | Box | Status | Where |
 |---|---|---|
-| Your assistant session | built | The plugin's skills under `plugins/agent-kernel/skills/` tell your own Claude Code or Copilot CLI chat how to drive the kernel. There's no separate manager session, so your chat decomposes work and relays results. |
-| Worker lanes | built | `internal/adapter/claude` launches Claude Code. `internal/session` runs it in tmux (default) or [hc](hc-backend.md). Each lane gets `$AK_HOME/worktrees/<lane>` on branch `ak/<lane>` (`internal/devlane/git.go`). |
+| Your assistant chat | built | The plugin's skills under `plugins/agent-kernel/skills/` tell your own Claude Code or Copilot CLI chat how to drive the kernel. There's no separate manager session, so your chat decomposes work and relays results. |
+| Worker lanes | built | `internal/adapter/claude` launches Claude Code. `internal/session` runs it in tmux (default) or [hc](hc-backend.md). Each lane gets `$AK_HOME/worktrees/<lane>` on branch `ak/<lane>` (`internal/supervisor/captain.go`). |
 | Review lane | built, opt-in | `internal/supervisor/review.go` starts a fresh worker that sees only the task and the change. See [checks and review](checks-and-review.md). |
 | Codex, OpenCode, Copilot workers and model profiles | planned | Claude Code is the only worker adapter (`internal/adapter/claude`). The adapter interface in `internal/adapter/adapter.go` has no model or profile field. Copilot CLI works only as the captain's chat. |
-| `ak mcp-captain` | built | `internal/captain/mcp.go`. One stdio process per chat. It has no socket to the supervisor. It writes commands into `events` and reads the rest from `ak.db`. |
-| `ak supervise` | built | `internal/supervisor`. One per `AK_HOME`, held by a file lock and a leader epoch (`internal/lock`, the `leader` table). It's the only writer of lane state. The tick is `Supervisor.Tick` in `supervisor.go`. The first command that needs a supervisor starts one (`internal/captain/leader.go`). It never calls a model. |
+| `ak mcp-captain`, `ak` commands | built | `internal/captain`, served over stdio by `mcp.go`, one process per chat. It has no socket to the supervisor. It writes commands into `events`, writes memory notes, presence and catch-up marks directly, and reads the rest from `ak.db`. The same service answers `ak` commands ([cli](cli.md)). |
+| `ak supervise` | built | `internal/supervisor`. One per `AK_HOME`, held by a file lock and a leader epoch (`internal/lock`, the `leader` table). It's the only writer of lane state. The tick is `Supervisor.Tick` in `supervisor.go`: timers, events, checks, polling runs, launching up to 2, attention. The first command that needs a supervisor starts one (`internal/captain/leader.go`). It never calls a model. |
 | Worker MCP | built | `internal/worker`. Each run has its own token. A worker gets `progress`, `needs_decision`, `blocked`, `complete`, `fail`, `remember` and `read_messages`. A reviewer gets `progress`, `approve`, `request_changes` and `blocked`. |
-| Hooks | built | `ak hook`, run by Claude Code hooks, inserts busy, idle and activity events (`internal/adapter/claude/claude.go`). Liveness comes from hooks and pid checks, never from asking the model. |
+| Hooks | built | `ak hook`, run by Claude Code hooks, inserts busy, idle, activity, exiting and fatal events (`hook` in `cmd/ak/main.go`, mapped from Claude Code's hook names in `internal/adapter/claude/claude.go`). |
 | devlane | built | `internal/devlane`. It's compiled into the kernel rather than being a separate app. It makes worktrees, runs the checks, pushes and opens PRs with `gh` (`forge.go`). Side effects are recorded in `effects` so a restart doesn't repeat them. |
 | Notifier | built | `internal/supervisor/notify.go` runs `AK_NOTIFY_CMD` once per new attention item. See [notifications](attention.md#notifications). |
 | Scheduler | partly built | `timers` holds per-run liveness timers only (launch grace and idle checks in `internal/supervisor/runs.go`). Source pollers, digest windows and a nightly refiner don't exist. |
 | Outbox dispatcher, dashboard | planned | `effects` is an outbox for git and `gh` side effects only. There's no message outbox, pacing, attention budget or dashboard ([known gaps](known-gaps.md)). `ak status` is the closest thing to a status page. |
 | Credential proxy, permissions server | planned | Workers run as you, with your credentials and `--dangerously-skip-permissions`. See Safety in the [README](../README.md#safety). |
-| `ak.db` | built | `internal/store/schema.sql`. `events` is the inbox, deduplicated by `dedup_key`. Memory notes live in the `memory` table, not in Markdown. |
-| AK_HOME files | built | `repos.json` (saved repo checks), per-run logs, `supervise.log` and the lane worktrees. |
+| `ak.db` | built | `internal/store/schema.sql`: events, timers, lanes, runs, effects, decisions, messages, attention, audit, memory notes and presence. `events` is the inbox, deduplicated by `dedup_key`. Memory notes live in the `memory` table, not in Markdown. |
+| AK_HOME files | built | `repos.json` (saved repo checks), run dirs with logs and screen captures, `supervise.log` and the lane worktrees. devlane, the supervisor and the captain service all write here. |
 | Markdown memory, LanceDB index | planned | Notes are rows in SQLite. There's no vector index. |
 | Event source packs | planned | Events come only from your commands, workers, hooks, timers and the kernel itself (the `source` column in `schema.sql`). Nothing polls GitHub, not even for CI or review comments on a lane's PR. |
-| Triaged feed items | planned | The feed apps in the README's roadmap aren't built. |
+| Triaged feed | planned | The feed apps in the README's roadmap aren't built. |
 
-Two things the RFC has that work differently here:
+Three things work differently from the RFC:
 
-- Leases. A dead worker is caught by a pid check or a hook going quiet, turned into an event and relaunched at most twice (`internal/supervisor/reconcile.go`, [internals](internals.md)). There are no run leases or heartbeats.
-- Scraping. Status comes from worker MCP calls and hooks. The kernel still captures the terminal pane at launch grace and on exit for the run's logs, and to spot a logged-out Claude Code.
+- Leases. There are no run leases or heartbeats. A worker whose process dies (a pid check on each tick), or that sends no hook within the launch grace, is relaunched at most twice. One that goes idle without reporting is nudged twice, then parked as stale. See `internal/supervisor/runs.go` and [internals](internals.md#liveness).
+- Scraping. Status comes from worker MCP calls and hooks. The kernel still captures the terminal pane at launch grace, at each idle check and on exit, for the run's logs and to spot a logged-out Claude Code. A nudge types a reminder into the session asking the worker to report.
+- Single writer. The supervisor is the only writer of lane state, but the captain service writes memory notes, presence and catch-up marks itself.
