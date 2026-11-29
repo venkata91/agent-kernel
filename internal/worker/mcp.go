@@ -34,7 +34,7 @@ type SummaryIn struct {
 type RememberIn struct {
 	Note     string `json:"note" jsonschema:"one fact a later task on this repo should know, in a sentence or two"`
 	Until    string `json:"until,omitempty" jsonschema:"when the fact stops holding, if at a known point (a PR landing, say). A label: the kernel does not check it, and archives the note 7 days after it was saved, confirmed or used, whichever is latest"`
-	Corrects int64  `json:"corrects,omitempty" jsonschema:"the id of a note about this repo that this one shows is wrong"`
+	Corrects int64  `json:"corrects,omitempty" jsonschema:"the id of a note about this repo, written by a worker and not pinned, that this one shows is wrong"`
 }
 
 type ApproveIn struct {
