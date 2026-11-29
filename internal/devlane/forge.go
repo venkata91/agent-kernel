@@ -13,12 +13,16 @@ type PR struct {
 	URL        string `json:"url"`
 	State      string `json:"state"` // OPEN | MERGED | CLOSED
 	HeadRefOid string `json:"headRefOid"`
+	// CrossRepo is set for a PR from a fork. GitHub computes it, so it
+	// survives an origin URL that still names a renamed or transferred owner.
+	CrossRepo bool `json:"isCrossRepository"`
 }
 
 // Forge is the code host. The kernel only looks up and creates PRs; it never
 // merges.
 type Forge interface {
-	// FindPR returns the open (or else merged) PR whose head is branch, or nil.
+	// FindPR returns the open (or else merged) PR whose head is branch in the
+	// repository itself (not a fork), or nil.
 	FindPR(dir, branch string) (*PR, error)
 	CreatePR(dir, base, branch, title, body string) (*PR, error)
 }
@@ -45,9 +49,11 @@ func (g GH) run(dir string, args ...string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
+// FindPR skips fork PRs: --head takes no owner, so a fork's PR from a branch
+// of the same name matches too.
 func (g GH) FindPR(dir, branch string) (*PR, error) {
 	out, err := g.run(dir, "pr", "list", "--head", branch, "--state", "all",
-		"--json", "number,url,state,headRefOid", "--limit", "20")
+		"--json", "number,url,state,headRefOid,isCrossRepository", "--limit", "20")
 	if err != nil {
 		return nil, err
 	}
@@ -58,10 +64,11 @@ func (g GH) FindPR(dir, branch string) (*PR, error) {
 	return pickPR(prs), nil
 }
 
+// pickPR returns the open, or else merged, PR that is not from a fork.
 func pickPR(prs []PR) *PR {
 	for _, want := range []string{"OPEN", "MERGED"} {
 		for i := range prs {
-			if prs[i].State == want {
+			if prs[i].State == want && !prs[i].CrossRepo {
 				return &prs[i]
 			}
 		}
@@ -74,7 +81,8 @@ func (g GH) CreatePR(dir, base, branch, title, body string) (*PR, error) {
 		return nil, err
 	}
 	pr, err := g.FindPR(dir, branch)
-	if err == nil && pr == nil {
+	// Until gh lists the new PR, FindPR can return an older merged one.
+	if err == nil && (pr == nil || pr.State != "OPEN") {
 		err = fmt.Errorf("created a PR for %s but cannot find it", branch)
 	}
 	return pr, err
