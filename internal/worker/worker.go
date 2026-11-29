@@ -48,7 +48,8 @@ type Declaration struct {
 	Options        []string `json:"options,omitempty"`
 	Recommendation string   `json:"recommendation,omitempty"`
 	// MemoryUsed (complete): ids of memory notes the worker relied on that
-	// held. Each counts as reinforced, so it does not age out.
+	// held. Each confirmed note its brief showed counts as reinforced, so it
+	// does not age out.
 	MemoryUsed []int64 `json:"memory_used,omitempty"`
 }
 

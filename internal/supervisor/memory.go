@@ -112,9 +112,20 @@ func (sv *Supervisor) reinforce(tx *sql.Tx, l *store.Lane, r *store.Run, eventID
 	if err != nil {
 		return err
 	}
+	var skipped []int64
+	for _, id := range shown {
+		if !slices.Contains(done, id) && !slices.Contains(skipped, id) {
+			skipped = append(skipped, id)
+		}
+	}
 	var detail []string
 	if len(done) > 0 {
 		detail = append(detail, noteIDs(done))
+	}
+	// Kept visible: a later worker relying on an unreviewed note is worth
+	// knowing when the user reviews it.
+	if len(skipped) > 0 {
+		detail = append(detail, "not counted "+noteIDs(skipped)+": unreviewed or no longer live")
 	}
 	if len(ignored) > 0 {
 		detail = append(detail, "ignored "+noteIDs(ignored)+": not in its brief")

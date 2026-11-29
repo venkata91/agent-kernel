@@ -417,7 +417,7 @@ func TestWorkerCannotKeepNotesAlive(t *testing.T) {
 	if m := get(t, s, u.ID); m.ReinforcedAt != 100 || m.Reinforced != 0 {
 		t.Fatalf("user note after worker restating: %+v", m)
 	}
-	if _, err := Curate(s.DB, 100+UnreviewedDays*day); err != nil {
+	if _, err := Curate(s.DB, 100+80*day); err != nil {
 		t.Fatal(err)
 	}
 	if m := get(t, s, w.ID); m.Status != Archived {
