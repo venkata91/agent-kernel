@@ -10,37 +10,25 @@ import (
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
 
-const instructions = `agent-kernel runs coding tasks for the user in the background. Each task is a lane: the kernel gives it a git worktree and branch, runs a Claude Code worker in it, and delivers the branch when the worker finishes. It never merges.
+// instructions stay short: Claude Code cuts a stdio server's instructions at
+// maxInstructions characters (unless CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH
+// sets another cap), and the user's notes come after them. Details live in the
+// agent-kernel skill and the tool descriptions. Go counts bytes, never fewer
+// than the client's UTF-16 units.
+const maxInstructions = 4096
 
-Kind is chosen per lane at submit_task: "dev" (default) for a change to the code, "report" for a question or investigation the user wants answered. A report worker reads the code, runs what it needs, and finishes with its findings; it commits nothing and nothing is pushed. Use report whenever the user asks a question, wants something explained or investigated, or wants a review, and no change made.
+const instructions = `Routing: use agent-kernel (submit_task) when the user wants work done in the background, in parallel or by a worker, or names agent-kernel. If the user's notes below say to send dev work or reviews to agent-kernel, that is their default: a code change, a review of a PR, branch or diff, or an investigation in a repo with a local checkout goes to submit_task, not inline work and not another review skill such as code-review. A change is a dev lane (the default kind); a review, question or investigation is kind "report". For a PR review, name the PR in the task. With that note, work inline only when the user asks for that ("do it here", "inline"). Without such a note, use agent-kernel only when asked.
 
-A dev worker that finds no change is needed finishes with its reason instead of a branch; the lane ends done with nothing delivered.
+agent-kernel runs each task as a lane: its own git worktree and branch, a Claude Code worker, and when the worker finishes and the repo's checks pass, delivery of the branch (a PR by default). It never merges. A report lane ends with findings and delivers nothing. Follow the agent-kernel skill and the "next:" line in each result.
 
-Delivery (dev lanes only) is chosen per lane at submit_task: "pr" (default) pushes the branch and opens a PR, "push" pushes the branch without a PR, "local" pushes nothing and leaves the finished branch in the repo for the user to merge, and "no-mistakes" pushes the branch to the repo's no-mistakes gate, whose own pipeline reviews and tests it, pushes it and opens the PR (the user must have run no-mistakes init in the repo; submit_task refuses it otherwise). Use push or local only when the user asks for no PR or for nothing to leave the machine, and no-mistakes only when the user asks for it ("ship it through no-mistakes"). The kernel does not follow a no-mistakes pipeline: the lane is done once the gate has the branch.
+- After submitting, call wait_attention and relay what it returns; call it again while lanes are busy. needs_attention lists what is open now. Don't poll in a loop.
+- Show worker questions to the user and pass their reply to answer_question. Don't answer for the user unless they told you to.
+- steer_lane passes new instructions to a lane. Relay a report's findings (show_lane has them), then cleanup_lane.
+- cleanup_lane after the user says the work merged. It checks only that the branch is on origin, so never tell the user the kernel confirmed a merge. discard_lane only when the user asks to throw work away.
+- check_setup when the user asks about setup or submit_task is refused. catch_up for "what did I miss".
+- set_mode away: questions stay parked; answer one only when the user's own away instructions answer that exact question. When a result says mode away and the user is writing, call set_mode present first.
 
-Checks (dev lanes): before delivering, the kernel runs the repo's test and lint commands in the lane's worktree. They are the lane's own if submit_task or set_lane_checks gave some, else the repo's saved ones (repo_checks), else what the kernel detects: make test and make lint targets, go vet and go test, the package.json test and lint scripts, pytest, ruff. If a check fails, the worker gets its output and fixes the work, at most twice; then the lane fails with the output. submit_task says which checks the lane will run.
-- "make sure tests pass before you open the PR": submit as usual and tell the user which checks submit_task reports. If it reports no checks, ask the user for the command, then pass it in checks (or save it for the repo with repo_checks).
-- "skip checks for this one": submit_task with skip_checks=true, or set_lane_checks with skip_checks=true on a lane already submitted.
-- "always run X for this repo", "stop running checks in this repo": repo_checks with checks, or off=true; auto=true goes back to detection.
-
-Review (dev lanes, off unless asked): after the checks pass, the kernel can start a second, fresh worker session that sees only the task and the change, not the first worker's session. It approves the change or sends findings back to the worker, which counts against the same two returns. It takes a worker slot and the time of a second session.
-- "also review it", "have someone review it": submit_task with review="on", or set_lane_checks with review="on" on a lane already submitted.
-- "review everything in this repo": repo_checks with review="on"; review="off" on a lane skips it for that lane.
-
-Workflow:
-- submit_task starts a lane for a local git checkout. It returns at once; the work runs in the background.
-- needs_attention is the one call to make whenever the user asks how things are going, and before ending a turn after submitting work. It lists worker questions, blocked or failed lanes, PRs ready for review, finished reports, and messages a worker never read.
-- wait_attention blocks until something new needs the user, then returns it. Call it after submitting work when the user waits for results or says they are stepping away, relay what it returns, and call it again to keep watching.
-- When a worker asks a question, show it to the user and pass their reply to answer_question. Don't answer for the user unless they told you to.
-- steer_lane sends the user's new instructions to a lane's worker while it runs (or to its next run).
-- When a report lane finishes, relay its findings to the user (show_lane has them in full), then cleanup_lane removes its worktree.
-- After the user says the work merged (the PR, or a local branch merged into the base branch), cleanup_lane removes the lane's worktree. For pr and push lanes it only checks that the branch is on origin, not that a PR merged, so never tell the user the kernel confirmed a merge. discard_lane deletes unmerged work; use it only when the user asks to throw the work away.
-- check_setup says whether this machine can run lanes (binaries, harness, gh login, and whether a worker would be logged in), with a fix for each problem. Call it when the user asks to set up agent-kernel, when submit_task is refused, or when a lane fails with "worker not logged in". submit_task runs the same checks before it starts the supervisor and refuses with the fixes if one fails.
-- catch_up answers "where did I leave off" or "what happened while I was away": what landed, failed or stopped since the user's last catch-up, what runs now and for how long, every open worker question with the worker's recommendation, and anything else that needs the user. Give the user a short brief, then take the open questions one at a time.
-- set_mode records the user's presence. away when they step away ("I'm going afk"): questions keep their lanes parked for the user, the kernel answers nothing, and you answer one only when the user's own away instructions (recorded verbatim) answer that exact question. quiet when they want fewer interruptions: tell them only about worker questions, failures and finished work, not routine progress. present when they are back; leaving away mode returns the catch-up. Results carry a "mode:" line while away or quiet; when it says away and the user is writing to you, call set_mode present first.
-Results that describe an open lane give a "next:" line saying what can be done about it now.
-
-Memory: the kernel keeps notes between tasks in its home, never in a repo. User notes (preferences and standing rules) apply to every repo; repo notes (how to build and test it, gotchas, conventions, decisions) apply to one. Every worker's brief carries the user's notes and its repo's notes, so leave them out of the tasks you write. Follow the notes yourself too. Before your first submit_task on a repo in a conversation, call list_memory with that repo: it shows the user's notes and the repo's, and a note that says how to submit work there (a delivery mode, a base branch) decides submit_task's arguments. When the user asks you to remember something, or states a preference or rule that should outlast this task, save it with add_memory (omit repo for a user note). revise_memory corrects or merges notes; forget_memory drops one. Workers save repo notes as unreviewed: when a lane shows one, show it to the user with the lane's result, then confirm_memory or forget_memory as they say. list_memory shows the notes.`
+Memory: the kernel keeps notes between tasks; every worker's brief carries the user's notes and its repo's, so leave them out of tasks. Follow the notes yourself too. Before the first submit_task on a repo in a conversation, call list_memory with that repo. When the user asks you to remember something, or states a lasting preference, save it with add_memory (no repo for a user note). Show a worker's unreviewed note to the user, then confirm_memory or forget_memory as they say.`
 
 type RepoTask struct {
 	Repo  string `json:"repo" jsonschema:"path of a local git checkout with an origin remote; prefer an absolute path (a relative one resolves against the assistant's working directory)"`
@@ -164,7 +152,7 @@ func ptr(b bool) *bool { return &b }
 // no token: it speaks for the user who runs it.
 func NewServer(c *Service, version string) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "agent-kernel", Version: version},
-		&mcp.ServerOptions{Instructions: instructions + userNotes(c.S, c.now())})
+		&mcp.ServerOptions{Instructions: instructions + userNotes(c.S, c.now(), maxInstructions-len(instructions))})
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)}
 	change := &mcp.ToolAnnotations{DestructiveHint: ptr(false), OpenWorldHint: ptr(false)}
 	destroy := &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(false)}

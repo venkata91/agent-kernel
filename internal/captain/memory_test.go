@@ -1,7 +1,11 @@
 package captain
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -109,8 +113,8 @@ func TestMemoryTools(t *testing.T) {
 	// The server's instructions carry the user's notes as it started.
 	c.ok("add_memory", map[string]any{"text": "Don't touch release/*.", "until": "the release ships"}, "saved #10")
 	if ins := connect(t, svc).cs.InitializeResult().Instructions; !strings.Contains(ins, "Memory: the kernel keeps notes") ||
-		!strings.Contains(ins, "Before your first submit_task on a repo in a conversation, call list_memory with that repo") ||
-		!strings.Contains(ins, "so leave them out of the tasks you write") ||
+		!strings.Contains(ins, "Before the first submit_task on a repo in a conversation, call list_memory with that repo") ||
+		!strings.Contains(ins, "so leave them out of tasks") ||
 		!strings.Contains(ins, "- #1 Use local delivery for agent-kernel.") ||
 		!strings.Contains(ins, "- #10 (holds until: the release ships) Don't touch release/*.") {
 		t.Fatalf("instructions:\n%s", ins)
@@ -240,5 +244,107 @@ func TestMemoryOnLanes(t *testing.T) {
 	}
 	if sh := c.ok("show_lane", map[string]any{"lane": id}, "#2 (active) Run ./gen.sh"); strings.Contains(sh, "marked as such") {
 		t.Fatalf("show_lane still asks for review:\n%s", sh)
+	}
+}
+
+// Claude Code cuts a stdio server's instructions at 4096 characters, so the
+// routing rule comes first and the user's notes must fit after the rest.
+func TestInstructionsFit(t *testing.T) {
+	if len(instructions) > maxInstructions-1000 {
+		t.Fatalf("instructions are %d bytes, leaving under 1000 of %d for the user's notes", len(instructions), maxInstructions)
+	}
+	if !strings.HasPrefix(instructions, "Routing: ") || !strings.Contains(instructions, `kind "report"`) ||
+		!strings.Contains(instructions, "not inline work and not another review skill such as code-review") {
+		t.Fatalf("instructions don't lead with the routing rule:\n%s", instructions)
+	}
+
+	home := t.TempDir()
+	s, err := store.Open(filepath.Join(home, "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := int64(1_000_000)
+	svc := &Service{S: s, Home: home, Clock: func() int64 { return now }}
+	route := "Send dev work and reviews on local repos to agent-kernel unless I ask for it inline."
+	if _, err := memory.Add(s.DB, now, memory.Note{Scope: memory.User, Text: route, Source: memory.FromUser}); err != nil {
+		t.Fatal(err)
+	}
+	if ins := connect(t, svc).cs.InitializeResult().Instructions; !strings.Contains(ins, "- #1 "+route) || len(ins) > maxInstructions {
+		t.Fatalf("instructions (%d bytes):\n%s", len(ins), ins)
+	}
+
+	// Newer notes sort ahead of the routing note, which must still be listed.
+	for i := 0; i < 20; i++ {
+		text := fmt.Sprintf("Note %d: %s", i, strings.Repeat("keep this preference in mind. ", 3))
+		if _, err := memory.Add(s.DB, now+1, memory.Note{Scope: memory.User, Text: text, Source: memory.FromUser}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ins := connect(t, svc).cs.InitializeResult().Instructions
+	if len(ins) > maxInstructions || !strings.Contains(ins, "- #1 "+route) || !regexp.MustCompile(`- \d+ notes more: call list_memory\.\n$`).MatchString(ins) {
+		t.Fatalf("instructions (%d bytes):\n%s", len(ins), ins)
+	}
+}
+
+// fitNotes must stay within its budget at every cut and count exactly the
+// notes it leaves out.
+func TestFitNotes(t *testing.T) {
+	var notes []store.Memory
+	for i := 1; i <= 6; i++ {
+		notes = append(notes, store.Memory{ID: int64(i), Tier: memory.Pinned, Text: strings.Repeat("x", 10*i)})
+	}
+	notes = append(notes, store.Memory{ID: 7, Tier: memory.Pinned, Text: "Send reviews to agent-kernel."})
+	more := regexp.MustCompile(`- (\d+) notes? more: call list_memory\.\n$`)
+	full := len(fitNotes(notes, 1<<20))
+	for budget := 0; budget <= full+5; budget++ {
+		out := fitNotes(notes, budget)
+		if len(out) > budget {
+			t.Fatalf("budget %d: %d bytes:\n%s", budget, len(out), out)
+		}
+		if out == "" {
+			continue
+		}
+		listed := strings.Count(out, "\n- #")
+		hidden := 0
+		if m := more.FindStringSubmatch(out); m != nil {
+			hidden, _ = strconv.Atoi(m[1])
+		}
+		if listed+hidden != len(notes) || (budget >= full) != (hidden == 0) {
+			t.Fatalf("budget %d: %d listed, %d more, of %d:\n%s", budget, listed, hidden, len(notes), out)
+		}
+		if listed > 0 && !strings.Contains(out, ":\n- #7 ") {
+			t.Fatalf("budget %d: the routing note isn't first:\n%s", budget, out)
+		}
+	}
+}
+
+// The assistant picks a skill by its description alone, so reviews and dev
+// work on a local repo must match it, not only background phrasing.
+func TestSkillDescriptionRoutes(t *testing.T) {
+	b, err := os.ReadFile("../../plugins/agent-kernel/skills/agent-kernel/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var desc string
+	for _, l := range strings.Split(string(b), "\n") {
+		if d, ok := strings.CutPrefix(l, "description: "); ok {
+			desc = d
+			break
+		}
+	}
+	// A plain YAML scalar ends at " #" (a comment) and can't hold ": ", so
+	// the client would see a cut description, or none.
+	if strings.Contains(desc, " #") || strings.Contains(desc, ": ") || strings.ContainsAny(desc[:1], `"'>|`) {
+		t.Fatalf("description must stay a plain YAML scalar without \" #\" or \": \": %s", desc)
+	}
+	// The Agent Skills spec caps a description at 1024 characters.
+	if len(desc) > 1024 {
+		t.Fatalf("description is %d bytes", len(desc))
+	}
+	for _, want := range []string{"reviews", `"review PR 12"`, `"fix X in ~/src/app"`, "notes say to send dev work or reviews to agent-kernel", "inline"} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("description lacks %q: %s", want, desc)
+		}
 	}
 }

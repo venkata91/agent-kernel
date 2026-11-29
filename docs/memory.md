@@ -9,6 +9,8 @@ Every worker's brief has a Memory section with your notes and its repo's, each w
 
 The assistant follows your notes too. `ak mcp-captain` lists yours in its MCP instructions when it starts, and before the first submit on a repo in a conversation the assistant reads that repo's notes with `list_memory`. So a note like "use local delivery for ~/src/app" decides how it submits there. That part is up to the model, since the kernel doesn't read notes.
 
+A user note can also make agent-kernel the default route: "Send dev work and reviews on local repos to agent-kernel unless I ask for it inline." The routing rule at the top of the MCP instructions tells the assistant to send code changes, reviews and investigations on a repo with a local checkout to a lane when your notes say so, and to work inline otherwise. Claude Code cuts a stdio server's instructions at 4096 characters, so the server lists only the notes that fit after its own text and says how many more `list_memory` has. Notes that mention agent-kernel go first, so the routing note isn't the one left out.
+
 ## Where notes come from
 
 You add them in chat or with `ak memory add`, and they count at once.
