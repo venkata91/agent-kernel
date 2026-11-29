@@ -19,8 +19,6 @@ import (
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
-const leaseTTL = 300
-
 // NudgeText is typed into an idle dev worker that has not reported;
 // ReportNudgeText into a report worker, who must not commit.
 const (
@@ -377,10 +375,9 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		return refuse("prepare: " + err.Error())
 	}
 
-	now := sv.now()
 	r := &store.Run{LaneID: l.ID, Incarnation: inc, Token: spec.Token, Adapter: a.Name(), AdapterVersion: ver,
 		Backend: sv.cfg.Backend, SessionName: spec.SessionName, HarnessSessionID: spec.HarnessSessionID,
-		Phase: store.PhaseLaunching, LeaseOwner: sv.epoch, LeaseExpiresAt: now + leaseTTL}
+		Phase: store.PhaseLaunching}
 	if err := sv.S.Tx(func(tx *sql.Tx) error {
 		if err := store.InsertRun(tx, r); err != nil {
 			return err
@@ -438,7 +435,7 @@ func newUUID() string {
 }
 
 // poll checks live runs: a dead process becomes a run_exited event, handled
-// after anything the worker reported before it died. Leases are renewed.
+// after anything the worker reported before it died.
 func (sv *Supervisor) poll() error {
 	runs, err := store.UnendedRuns(sv.S.DB)
 	if err != nil {
@@ -459,12 +456,6 @@ func (sv *Supervisor) poll() error {
 		}
 		if err := sv.pollRing(r, now); err != nil {
 			return err
-		}
-		if r.LeaseOwner != sv.epoch || r.LeaseExpiresAt-now < leaseTTL/2 {
-			r.LeaseOwner, r.LeaseExpiresAt = sv.epoch, now+leaseTTL
-			if err := store.SaveRun(sv.S.DB, r); err != nil {
-				return err
-			}
 		}
 	}
 	return nil

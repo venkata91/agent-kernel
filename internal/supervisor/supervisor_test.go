@@ -185,6 +185,16 @@ func (e *env) run(id int64) *store.Run {
 	return r
 }
 
+// noLease checks the unused lease columns stay unwritten.
+func (e *env) noLease(runID int64) {
+	e.t.Helper()
+	var owner, expires int64
+	if err := e.sv.S.DB.QueryRow(`SELECT lease_owner, lease_expires_at FROM runs WHERE id = ?`, runID).
+		Scan(&owner, &expires); err != nil || owner != 0 || expires != 0 {
+		e.t.Fatalf("run %d lease %d/%d: %v", runID, owner, expires, err)
+	}
+}
+
 func (e *env) want(id, state string) *store.Lane {
 	e.t.Helper()
 	l := e.lane(id)
@@ -261,9 +271,10 @@ func TestHappyPath(t *testing.T) {
 		t.Fatal("worktree not on the lane branch")
 	}
 	run := e.run(l.CurrentRunID)
-	if run.Phase != store.PhaseLive || run.PID != r.Handle.PID || run.LeaseOwner != e.sv.epoch || run.Adapter != "stub" {
+	if run.Phase != store.PhaseLive || run.PID != r.Handle.PID || run.Adapter != "stub" {
 		t.Fatalf("run %+v", run)
 	}
+	e.noLease(run.ID)
 	if ts, _ := store.PendingTimers(e.sv.S.DB, id); len(ts) != 1 || ts[0].Type != "launch_grace" {
 		t.Fatalf("timers %+v", ts)
 	}
@@ -909,9 +920,11 @@ func TestReconcile(t *testing.T) {
 	if !alive(ra) || proc.Alive(stray.PID, stray.PIDStart) {
 		t.Fatal("reconcile must adopt a's live run and kill the stray session")
 	}
-	if r := e.run(e.lane(a).CurrentRunID); r.LeaseOwner != e.sv.epoch {
-		t.Fatalf("a not adopted: %+v", r)
+	audit, _ := store.AuditLog(e.sv.S.DB, a, 100)
+	if !strings.HasPrefix(auditDetail(audit, "adopt"), fmt.Sprintf("pid %d,", ra.Handle.PID)) {
+		t.Fatalf("a not adopted: %+v", audit)
 	}
+	e.noLease(e.lane(a).CurrentRunID)
 	e.tick()
 	e.want(a, "running")
 	if l := e.want(b, "queued"); l.Relaunches != 1 {

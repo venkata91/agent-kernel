@@ -159,8 +159,6 @@ type Run struct {
 	WaitUntil        int64
 	WaitReason       string
 	Nudges           int
-	LeaseOwner       int64
-	LeaseExpiresAt   int64
 	StartedAt        int64
 	EndedAt          int64
 	EndCause         string
@@ -175,14 +173,14 @@ const (
 
 const runCols = `id, lane_id, incarnation, token, adapter, adapter_version, backend, session_name, harness_session_id,
 	pid, pid_start, phase, busy, last_hook, last_hook_at, last_hook_event, last_activity_at, wait_until, wait_reason,
-	nudges, lease_owner, lease_expires_at, started_at, ended_at, end_cause, exit_confirmed`
+	nudges, started_at, ended_at, end_cause, exit_confirmed`
 
 func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
 	err := sc.Scan(&r.ID, &r.LaneID, &r.Incarnation, &r.Token, &r.Adapter, &r.AdapterVersion, &r.Backend,
 		&r.SessionName, &r.HarnessSessionID, &r.PID, &r.PIDStart, &r.Phase, &r.Busy, &r.LastHook, &r.LastHookAt,
-		&r.LastHookEvent, &r.LastActivityAt, &r.WaitUntil, &r.WaitReason, &r.Nudges, &r.LeaseOwner,
-		&r.LeaseExpiresAt, &r.StartedAt, &r.EndedAt, &r.EndCause, &r.ExitConfirmed)
+		&r.LastHookEvent, &r.LastActivityAt, &r.WaitUntil, &r.WaitReason, &r.Nudges, &r.StartedAt, &r.EndedAt,
+		&r.EndCause, &r.ExitConfirmed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -206,11 +204,10 @@ func InsertRun(q Q, r *Run) error {
 func SaveRun(q Q, r *Run) error {
 	_, err := q.Exec(`UPDATE runs SET session_name = ?, harness_session_id = ?, pid = ?, pid_start = ?, phase = ?,
 		busy = ?, last_hook = ?, last_hook_at = ?, last_hook_event = ?, last_activity_at = ?, wait_until = ?,
-		wait_reason = ?, nudges = ?, lease_owner = ?, lease_expires_at = ?, ended_at = ?, end_cause = ?,
-		exit_confirmed = ? WHERE id = ?`,
+		wait_reason = ?, nudges = ?, ended_at = ?, end_cause = ?, exit_confirmed = ? WHERE id = ?`,
 		r.SessionName, r.HarnessSessionID, r.PID, r.PIDStart, r.Phase, r.Busy, r.LastHook, r.LastHookAt,
-		r.LastHookEvent, r.LastActivityAt, r.WaitUntil, r.WaitReason, r.Nudges, r.LeaseOwner, r.LeaseExpiresAt,
-		r.EndedAt, r.EndCause, r.ExitConfirmed, r.ID)
+		r.LastHookEvent, r.LastActivityAt, r.WaitUntil, r.WaitReason, r.Nudges, r.EndedAt, r.EndCause,
+		r.ExitConfirmed, r.ID)
 	return err
 }
 
