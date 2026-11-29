@@ -32,18 +32,18 @@ type forge struct {
 	prs map[string]*devlane.PR
 }
 
-func (f *forge) FindPR(dir, branch string) (*devlane.PR, error) {
+func (f *forge) FindPR(_ context.Context, dir, branch string) (*devlane.PR, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.prs[branch], nil
 }
 
-func (f *forge) CreatePR(dir, base, branch, title, body string) (*devlane.PR, error) {
+func (f *forge) CreatePR(ctx context.Context, dir, base, branch, title, body string) (*devlane.PR, error) {
 	f.mu.Lock()
 	n := len(f.prs) + 1
 	f.prs[branch] = &devlane.PR{Number: n, URL: fmt.Sprintf("https://example.invalid/pull/%d", n), State: "OPEN"}
 	f.mu.Unlock()
-	return f.FindPR(dir, branch)
+	return f.FindPR(ctx, dir, branch)
 }
 
 func git(t *testing.T, dir string, args ...string) {

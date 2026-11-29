@@ -45,7 +45,10 @@ type Config struct {
 	MaxAttempts      int   // event attempts before it goes dead
 	Visibility       int64 // event claim visibility timeout, seconds
 	ExitTimeout      time.Duration
-	AllowUnverified  bool // launch harness versions outside the verified range
+	// DeliverTimeout bounds one delivery's git and gh calls, and a cleanup's
+	// landed check. Keep it under Visibility, so a claim outlives its handler.
+	DeliverTimeout  time.Duration
+	AllowUnverified bool // launch harness versions outside the verified range
 
 	// NotifyCmd, when set, runs through /bin/sh at most once per new
 	// attention item with the item as JSON on stdin, for at most
@@ -79,6 +82,9 @@ func (c *Config) defaults() {
 	defInt(&c.MaxAttempts, 5)
 	if c.ExitTimeout == 0 {
 		c.ExitTimeout = 10 * time.Second
+	}
+	if c.DeliverTimeout == 0 {
+		c.DeliverTimeout = 5 * time.Minute
 	}
 	if c.NotifyTimeout == 0 {
 		c.NotifyTimeout = 10 * time.Second

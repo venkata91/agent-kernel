@@ -4,6 +4,7 @@ package devlane
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // gitRepoVars (git rev-parse --local-env-vars) override -C. A git hook or
@@ -34,16 +37,39 @@ func env(extra ...string) []string {
 
 // git runs git in dir and returns trimmed stdout.
 func git(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	return gitCtx(context.Background(), dir, args...)
+}
+
+// gitCtx is git, stopped when ctx ends. Delivery runs inside the
+// supervisor's tick, so a stalled fetch, push or ls-remote must not hold it.
+func gitCtx(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := command(ctx, "git", append([]string{"-C", dir}, args...)...)
 	// Never let git block on a credential prompt or an editor.
 	cmd.Env = env("GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true")
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		return strings.TrimSpace(out.String()), fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err,
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return strings.TrimSpace(out.String()), fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err,
 			strings.TrimSpace(errb.String()))
 	}
 	return strings.TrimSpace(out.String()), nil
+}
+
+// command is exec.Command, except that when ctx ends it kills the command's
+// whole process group: an ssh or credential helper left holding the output
+// pipe would otherwise keep Wait blocked.
+func command(ctx context.Context, name string, args ...string) *exec.Cmd {
+	if ctx.Done() == nil {
+		return exec.Command(name, args...)
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
+	return cmd
 }
 
 // gitOK runs git and reports only whether it exited 0.
@@ -197,8 +223,8 @@ func Ahead(wt, base string) (int, error) {
 }
 
 // remoteSHA returns the commit remote has for branch, or "" if none.
-func remoteSHA(wt, remote, branch string) (string, error) {
-	out, err := git(wt, "ls-remote", remote, "refs/heads/"+branch)
+func remoteSHA(ctx context.Context, wt, remote, branch string) (string, error) {
+	out, err := gitCtx(ctx, wt, "ls-remote", remote, "refs/heads/"+branch)
 	if err != nil {
 		return "", err
 	}
@@ -210,12 +236,12 @@ func remoteSHA(wt, remote, branch string) (string, error) {
 
 // push pushes HEAD to branch on remote. With lease set it force-pushes, but
 // only while remote still has branch at lease.
-func push(wt, remote, branch, lease string) error {
+func push(ctx context.Context, wt, remote, branch, lease string) error {
 	args := []string{"push"}
 	if lease != "" {
 		args = append(args, "--force-with-lease=refs/heads/"+branch+":"+lease)
 	}
-	_, err := git(wt, append(args, remote, "HEAD:refs/heads/"+branch)...)
+	_, err := gitCtx(ctx, wt, append(args, remote, "HEAD:refs/heads/"+branch)...)
 	return err
 }
 
@@ -239,7 +265,7 @@ var ErrInconclusive = errors.New("landed check inconclusive")
 //
 // A local lane was never pushed, so after step 1 it is landed only when the
 // local <base> or origin/<base> holds HEAD's work, by ancestry or content.
-func CheckLanded(wt, base, branch, mode string, forge Forge) (Landed, error) {
+func CheckLanded(ctx context.Context, wt, base, branch, mode string, forge Forge) (Landed, error) {
 	dirty, err := Dirty(wt)
 	if err != nil {
 		return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
@@ -251,7 +277,7 @@ func CheckLanded(wt, base, branch, mode string, forge Forge) (Landed, error) {
 		if contains(wt, "refs/heads/"+base) {
 			return Landed{true, "HEAD's work is on " + base}, nil
 		}
-		if _, err := git(wt, "fetch", "origin", base); err != nil {
+		if _, err := gitCtx(ctx, wt, "fetch", "origin", base); err != nil {
 			return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
 		}
 		if contains(wt, "origin/"+base) {
@@ -259,7 +285,7 @@ func CheckLanded(wt, base, branch, mode string, forge Forge) (Landed, error) {
 		}
 		return Landed{false, fmt.Sprintf("branch %s is not in %s yet; merge it into %s", branch, base, base)}, nil
 	}
-	if _, err := git(wt, "fetch", "--prune", "origin"); err != nil {
+	if _, err := gitCtx(ctx, wt, "fetch", "--prune", "origin"); err != nil {
 		return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
 	}
 	head, err := Head(wt)
@@ -274,7 +300,7 @@ func CheckLanded(wt, base, branch, mode string, forge Forge) (Landed, error) {
 		return Landed{true, "HEAD is reachable from origin"}, nil
 	}
 	if forge != nil {
-		if pr, err := forge.FindPR(wt, branch); err == nil && pr != nil && pr.State == "MERGED" && pr.HeadRefOid != "" {
+		if pr, err := forge.FindPR(ctx, wt, branch); err == nil && pr != nil && pr.State == "MERGED" && pr.HeadRefOid != "" {
 			if pr.HeadRefOid == head || gitOK(wt, "merge-base", "--is-ancestor", head, pr.HeadRefOid) {
 				return Landed{true, "merged PR " + pr.URL + " contains HEAD"}, nil
 			}

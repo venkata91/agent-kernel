@@ -473,3 +473,30 @@ func TestChecksPassKeyedToCommands(t *testing.T) {
 		t.Fatalf("lane %+v", l)
 	}
 }
+
+// A delivery stalled on the network gives up at DeliverTimeout, so the tick
+// goes on, and its event is retried like any failed delivery.
+func TestDeliverTimeout(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.DeliverTimeout = time.Second })
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	hang := filepath.Join(e.tmp, "hang-ssh")
+	if err := os.WriteFile(hang, []byte("#!/bin/sh\nexec sleep 20\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_SSH_COMMAND", hang)
+	git(t, e.repo, "remote", "set-url", "origin", "ssh://hang.invalid/x.git")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	start := time.Now()
+	e.tick()
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("tick blocked %v on a hung fetch", d.Round(time.Second))
+	}
+	e.want(id, "verifying")
+	evs, _ := store.ListEvents(e.sv.S.DB, "pending", id, 10)
+	if len(evs) != 1 || evs[0].Type != "kernel.deliver" || !strings.Contains(evs[0].LastError, "deadline exceeded") {
+		t.Fatalf("pending %+v", evs)
+	}
+}

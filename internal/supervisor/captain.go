@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -404,7 +405,9 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 				return outcome{}, err
 			}
 		} else if l.WorktreeState == "present" {
-			res, err := devlane.CheckLanded(l.Worktree, l.BaseBranch, l.Branch, l.Delivery, sv.cfg.Forge)
+			ctx, cancel := context.WithTimeout(context.Background(), sv.cfg.DeliverTimeout)
+			res, err := devlane.CheckLanded(ctx, l.Worktree, l.BaseBranch, l.Branch, l.Delivery, sv.cfg.Forge)
+			cancel()
 			if err != nil {
 				return outcome{}, reject("%v; fix that, or discard the lane to remove it anyway", err)
 			}
