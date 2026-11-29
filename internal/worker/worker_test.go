@@ -370,6 +370,12 @@ func TestPropose(t *testing.T) {
 			t.Errorf("accepted %+v", bad)
 		}
 	}
+	// A note too big for the budget of unreviewed notes is refused here, not
+	// only when the supervisor saves it.
+	if _, err := Propose(s, 3, r.Token, Learning{Note: "a" + strings.Repeat("\n", 900) + "b"}); err == nil ||
+		!strings.Contains(err.Error(), "over the 2000-byte budget of memory for this repo. Shorten it.") {
+		t.Fatalf("oversized note: %v", err)
+	}
 	newRun(t, s, l, 2)
 	if _, err := Propose(s, 4, r.Token, Learning{Note: "late"}); !errors.Is(err, ErrStale) {
 		t.Fatalf("stale run: %v", err)
