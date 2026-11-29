@@ -41,9 +41,24 @@ type forge struct {
 	prs     map[string]*devlane.PR
 	creates int
 	fail    error
+	// hold, by branch, stalls FindPR until the channel closes or the call's
+	// ctx ends, as a hung network call would.
+	hold map[string]chan struct{}
+	// stallCreate stalls CreatePR after it opens the PR, until its ctx ends.
+	stallCreate bool
 }
 
-func (f *forge) FindPR(_ context.Context, dir, branch string) (*devlane.PR, error) {
+func (f *forge) FindPR(ctx context.Context, dir, branch string) (*devlane.PR, error) {
+	f.mu.Lock()
+	held := f.hold[branch]
+	f.mu.Unlock()
+	if held != nil {
+		select {
+		case <-held:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fail != nil {
@@ -59,12 +74,19 @@ func (f *forge) FindPR(_ context.Context, dir, branch string) (*devlane.PR, erro
 	return &c, nil
 }
 
+func (f *forge) opened() int { f.mu.Lock(); defer f.mu.Unlock(); return f.creates }
+
 func (f *forge) CreatePR(ctx context.Context, dir, base, branch, title, body string) (*devlane.PR, error) {
 	f.mu.Lock()
 	f.creates++
 	n := len(f.prs) + 1
 	f.prs[branch] = &devlane.PR{Number: n, URL: fmt.Sprintf("https://example.invalid/pull/%d", n), State: "OPEN"}
+	stall := f.stallCreate
 	f.mu.Unlock()
+	if stall {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	return f.FindPR(ctx, dir, branch)
 }
 
@@ -137,10 +159,33 @@ func (e *env) reopen() {
 	e.open()
 }
 
+// tick ticks, and while a delivery it started runs, waits for it and ticks
+// again to take its result, as the next ticks would.
 func (e *env) tick() {
+	e.t.Helper()
+	e.tickOnce()
+	for len(e.sv.deliveries) > 0 {
+		e.waitDeliveries()
+		e.tickOnce()
+	}
+}
+
+func (e *env) tickOnce() {
 	e.t.Helper()
 	if err := e.sv.Tick(); err != nil {
 		e.t.Fatal(err)
+	}
+}
+
+// waitDeliveries waits for every running delivery to end.
+func (e *env) waitDeliveries() {
+	e.t.Helper()
+	for _, j := range e.sv.deliveries {
+		select {
+		case <-j.done:
+		case <-time.After(30 * time.Second):
+			e.t.Fatal("delivery still running")
+		}
 	}
 }
 

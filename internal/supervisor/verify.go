@@ -6,9 +6,12 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
@@ -121,17 +124,23 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 		return outcome{}, err
 	}
 	verifying := l.State == string(lane.Verifying)
-	restart := verifying && ((checks && l.VerifyStep == StepChecks) || (!p.Review && l.VerifyStep == StepReview))
+	step := l.VerifyStep
+	// A delivery decided under the old settings starts over with the new ones.
+	if step == "" && verifying && sv.delivering(l.ID) {
+		step = "delivery"
+	}
+	restart := verifying && ((checks && step == StepChecks) || (!p.Review && step == StepReview) || step == "delivery")
 	var drop func(tx *sql.Tx) error
 	if restart {
 		sv.stopChecks(l.ID)
+		sv.stopDeliveries(l.ID)
 		if drop, err = sv.dropCurrentReview(ev.ID, l, "the lane's settings changed"); err != nil {
 			return outcome{}, err
 		}
 	}
 	result := "checks: " + ChecksText(sv.cfg.Home, l)
 	if restart {
-		result += fmt.Sprintf("; the running %s stopped, and verification goes on with these settings", l.VerifyStep)
+		result += fmt.Sprintf("; the running %s stopped, and verification goes on with these settings", step)
 	}
 	return outcome{result, then(drop, func(tx *sql.Tx) error {
 		if restart {
@@ -154,24 +163,38 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 // advance takes a verifying lane whose worker reported complete one step on:
 // the worktree's own checks, then the repo's checks, then delivery. A step
 // that starts saves the lane and returns; its result comes back as an event
-// that queues the next kernel.deliver.
+// that queues the next kernel.deliver. The fetch, push and PR calls run off
+// the tick in a deliverJob, and the event comes back here when it ends.
 func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (outcome, error) {
-	// One deadline for the fetches, pushes and PR calls: they run inside the
-	// tick, and a timed-out delivery fails its event to be retried.
-	ctx, cancel := context.WithTimeout(sv.runCtx(), sv.cfg.DeliverTimeout)
-	defer cancel()
-	head, rej, err := devlane.Precheck(ctx, l)
-	if err != nil {
-		return outcome{}, err
+	job := sv.deliveries[ev.ID]
+	if job == nil {
+		for _, j := range sv.deliveries {
+			if j.lane == l.ID && !j.ended() {
+				return outcome{}, fmt.Errorf("lane %s is delivering already", l.ID)
+			}
+		}
+		sv.startDelivery(ev.ID, *l, summary)
+		return outcome{}, errDelivering
 	}
-	if rej != "" {
-		return sv.verifyReject(ev, l, rej, rej)
+	if !job.ended() {
+		return outcome{}, errDelivering
 	}
-	p, err := sv.plan(l)
-	if err != nil {
-		return outcome{}, err
+	// A result counts once: if this event fails, its retry delivers again.
+	delete(sv.deliveries, ev.ID)
+	if job.round != l.VerifyRound {
+		return outcome{}, reject("stale: the lane's checks changed during its delivery")
 	}
-	if len(p.Checks) > 0 && l.CheckedHead != checkKey(head, p.Checks) {
+	res := job.res
+	if res.err != nil {
+		// Infrastructure errors (a timeout, say) fail the event to be retried.
+		return outcome{}, res.err
+	}
+	if res.reject != "" {
+		return sv.verifyReject(ev, l, res.reject, res.reject)
+	}
+	head, p := res.head, res.plan
+	switch res.step {
+	case StepChecks:
 		return outcome{"running checks: " + p.Describe(), func(tx *sql.Tx) error {
 			l.VerifyStep, l.VerifyHead = StepChecks, head
 			l.VerifyRound++
@@ -180,14 +203,10 @@ func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (o
 			}
 			return sv.audit(tx, l, ev.RunID, ev.ID, "checks_started", p.Describe())
 		}}, nil
-	}
-	if p.Review && l.ReviewedHead != head {
+	case StepReview:
 		return sv.startReview(ev, l, head)
 	}
-	d, err := devlane.Deliver(ctx, sv.S, sv.now(), l, sv.cfg.Forge, summary)
-	if err != nil {
-		return outcome{}, err
-	}
+	d := res.delivery
 	if d.Reject != "" {
 		return sv.verifyReject(ev, l, d.Reject, d.Reject)
 	}
@@ -200,6 +219,117 @@ func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (o
 		l.PRURL, l.Feedback, l.VerifyStep = d.PRURL, "", ""
 		return sv.move(tx, l, lane.VerifyPass, lane.Kernel, ev.ID, ev.RunID, d.Where+" at "+d.Head)
 	}}, nil
+}
+
+// deliverJob is one kernel.deliver's network work running off the tick, so a
+// stalled fetch, push or gh call holds up only its own lane. Its event stays
+// claimed meanwhile. So a failed delivery retries and goes dead as any event
+// does, and one cut off by a restart runs again once the next supervisor
+// releases the claim; effect rows keep it from pushing or opening a PR twice.
+type deliverJob struct {
+	lane   string
+	round  int // the lane's VerifyRound when it started
+	cancel context.CancelFunc
+	done   chan struct{}
+	res    deliverResult // set before done closes
+}
+
+func (j *deliverJob) ended() bool {
+	select {
+	case <-j.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// deliverResult is what a deliverJob found: a reject for the worker, the next
+// verification step, or the delivery.
+type deliverResult struct {
+	head, reject string
+	plan         devlane.Plan
+	step         string // StepChecks or StepReview when one comes first
+	delivery     devlane.Delivery
+	err          error
+}
+
+// startDelivery runs event evID's delivery of l in the background, under one
+// deadline for all its git and gh calls.
+func (sv *Supervisor) startDelivery(evID int64, l store.Lane, summary string) {
+	ctx, cancel := context.WithTimeout(sv.runCtx(), sv.cfg.DeliverTimeout)
+	job := &deliverJob{lane: l.ID, round: l.VerifyRound, cancel: cancel, done: make(chan struct{})}
+	sv.deliveries[evID] = job
+	go func() {
+		defer close(job.done)
+		defer cancel()
+		job.res = sv.deliver(ctx, &l, summary)
+	}()
+}
+
+func (sv *Supervisor) deliver(ctx context.Context, l *store.Lane, summary string) (r deliverResult) {
+	if r.head, r.reject, r.err = devlane.Precheck(ctx, l); r.err != nil || r.reject != "" {
+		return r
+	}
+	if r.plan, r.err = sv.plan(l); r.err != nil {
+		return r
+	}
+	switch {
+	case len(r.plan.Checks) > 0 && l.CheckedHead != checkKey(r.head, r.plan.Checks):
+		r.step = StepChecks
+	case r.plan.Review && l.ReviewedHead != r.head:
+		r.step = StepReview
+	default:
+		r.delivery, r.err = devlane.Deliver(ctx, sv.S, sv.now(), l, sv.cfg.Forge, summary)
+	}
+	return r
+}
+
+// finishDeliveries hands each ended delivery's result to its event.
+func (sv *Supervisor) finishDeliveries() error {
+	// Stopping: a delivery cut short stays claimed for the next supervisor.
+	if sv.runCtx().Err() != nil {
+		return nil
+	}
+	for _, id := range slices.Sorted(maps.Keys(sv.deliveries)) {
+		if job := sv.deliveries[id]; job == nil || !job.ended() {
+			continue
+		}
+		ev, err := store.GetEvent(sv.S.DB, id)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		// Not claimed: handled already, after its claim expired.
+		if err == nil && ev.Status == "claimed" && ev.ClaimedBy == sv.owner {
+			if err := sv.process(ev); err != nil {
+				return err
+			}
+		}
+		delete(sv.deliveries, id)
+	}
+	return nil
+}
+
+// delivering reports whether lane id has a delivery whose result the tick has
+// not taken yet.
+func (sv *Supervisor) delivering(id string) bool {
+	for _, job := range sv.deliveries {
+		if job.lane == id {
+			return true
+		}
+	}
+	return false
+}
+
+// stopDeliveries stops lane id's deliveries, or with "" all of them, and
+// waits for them to end. Their events stay claimed: the tick rejects one
+// whose lane moved on, and a closing supervisor leaves it to the next.
+func (sv *Supervisor) stopDeliveries(id string) {
+	for _, job := range sv.deliveries {
+		if id == "" || job.lane == id {
+			job.cancel()
+			<-job.done
+		}
+	}
 }
 
 // verifyReject returns a verifying lane to its worker with feedback, or past

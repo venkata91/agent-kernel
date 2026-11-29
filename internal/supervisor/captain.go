@@ -331,6 +331,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 
 	case CmdPause, CmdCancel:
 		sv.stopChecks(l.ID)
+		sv.stopDeliveries(l.ID)
 		drop, err := sv.dropCurrentReview(ev.ID, l, "the lane it reviews: "+kind+" by captain")
 		if err != nil {
 			return outcome{}, err
