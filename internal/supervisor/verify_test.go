@@ -682,7 +682,7 @@ func TestDeliverCancelled(t *testing.T) {
 	e.commit(r, "a.txt")
 	e.declare(r, worker.Declaration{Kind: worker.Complete})
 	e.tickOnce()
-	if res := e.send(CmdCancel, id, Command{}); !strings.HasPrefix(res, "cancelled") || strings.Contains(res, "pushing") {
+	if res := e.send(CmdCancel, id, Command{}); res != "cancelled; worktree kept at "+e.lane(id).Worktree {
 		t.Fatalf("cancel: %q", res)
 	}
 	e.want(id, "cancelled")

@@ -331,7 +331,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 
 	case CmdPause, CmdCancel:
 		sv.stopChecks(l.ID)
-		pushed := sv.stopDeliveries(l.ID)
+		sv.stopDeliveries(l.ID)
 		drop, err := sv.dropCurrentReview(ev.ID, l, "the lane it reviews: "+kind+" by captain")
 		if err != nil {
 			return outcome{}, err
@@ -348,18 +348,15 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 			result = "cancelled; worktree kept at " + l.Worktree
 		}
 		detail := ""
-		switch {
-		case kind == CmdCancel:
+		if kind == CmdCancel {
 			// From the effect rows, not the job: a delivery that failed after
 			// it pushed or opened a PR may be backing off, or dead, with no job.
+			// A paused lane was never verifying, so it had no delivery.
 			effs, err := store.LaneEffects(sv.S.DB, l.ID)
 			if err != nil {
 				return outcome{}, err
 			}
 			detail = leftBehind(effs, l.Branch)
-		case pushed && l.Delivery != devlane.DeliverLocal:
-			detail = fmt.Sprintf("its delivery stopped after it began pushing %s; "+
-				"a pushed branch or open PR is left for the user to close", l.Branch)
 		}
 		if detail != "" {
 			result += "; " + detail

@@ -355,17 +355,14 @@ func (sv *Supervisor) delivering(id string) bool {
 
 // stopDeliveries stops lane id's deliveries, or with "" all of them, and
 // waits for them to end. Their events stay claimed: the tick rejects one
-// whose lane moved on, and a closing supervisor leaves it to the next. It
-// reports whether one had begun pushing.
-func (sv *Supervisor) stopDeliveries(id string) (pushed bool) {
+// whose lane moved on, and a closing supervisor leaves it to the next.
+func (sv *Supervisor) stopDeliveries(id string) {
 	for _, job := range sv.deliveries {
 		if id == "" || job.lane == id {
 			job.cancel()
 			<-job.done
-			pushed = pushed || job.phase.Load() == jobPushing
 		}
 	}
-	return pushed
 }
 
 // takeBackDelivery stops lane id's delivery unless it has begun pushing, and
