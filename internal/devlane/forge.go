@@ -13,15 +13,16 @@ type PR struct {
 	URL        string `json:"url"`
 	State      string `json:"state"` // OPEN | MERGED | CLOSED
 	HeadRefOid string `json:"headRefOid"`
-	HeadOwner  struct {
-		Login string `json:"login"`
-	} `json:"headRepositoryOwner"`
+	// CrossRepo is set for a PR from a fork. GitHub computes it, so it
+	// survives an origin URL that still names a renamed or transferred owner.
+	CrossRepo bool `json:"isCrossRepository"`
 }
 
 // Forge is the code host. The kernel only looks up and creates PRs; it never
 // merges.
 type Forge interface {
-	// FindPR returns the open (or else merged) PR whose head is branch, or nil.
+	// FindPR returns the open (or else merged) PR whose head is branch in the
+	// repository itself (not a fork), or nil.
 	FindPR(dir, branch string) (*PR, error)
 	CreatePR(dir, base, branch, title, body string) (*PR, error)
 }
@@ -48,15 +49,11 @@ func (g GH) run(dir string, args ...string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
-// FindPR looks only at PRs from origin's owner: --head takes no owner, so a
-// fork's PR from a branch of the same name matches too.
+// FindPR skips fork PRs: --head takes no owner, so a fork's PR from a branch
+// of the same name matches too.
 func (g GH) FindPR(dir, branch string) (*PR, error) {
-	url, err := git(dir, "remote", "get-url", "origin")
-	if err != nil {
-		return nil, err
-	}
 	out, err := g.run(dir, "pr", "list", "--head", branch, "--state", "all",
-		"--json", "number,url,state,headRefOid,headRepositoryOwner", "--limit", "20")
+		"--json", "number,url,state,headRefOid,isCrossRepository", "--limit", "20")
 	if err != nil {
 		return nil, err
 	}
@@ -64,16 +61,14 @@ func (g GH) FindPR(dir, branch string) (*PR, error) {
 	if err := json.Unmarshal([]byte(out), &prs); err != nil {
 		return nil, fmt.Errorf("parse gh pr list: %w", err)
 	}
-	return pickPR(prs, urlOwner(url)), nil
+	return pickPR(prs), nil
 }
 
-// pickPR returns the open, or else merged, PR from owner. An empty owner, on
-// either side, matches any.
-func pickPR(prs []PR, owner string) *PR {
+// pickPR returns the open, or else merged, PR that is not from a fork.
+func pickPR(prs []PR) *PR {
 	for _, want := range []string{"OPEN", "MERGED"} {
 		for i := range prs {
-			o := prs[i].HeadOwner.Login
-			if prs[i].State == want && (owner == "" || o == "" || strings.EqualFold(o, owner)) {
+			if prs[i].State == want && !prs[i].CrossRepo {
 				return &prs[i]
 			}
 		}
@@ -81,38 +76,13 @@ func pickPR(prs []PR, owner string) *PR {
 	return nil
 }
 
-// urlOwner returns the owner in a remote URL such as
-// https://host/owner/repo.git or git@host:owner/repo, or "" for a local one.
-func urlOwner(url string) string {
-	if strings.HasPrefix(url, "file:") {
-		return ""
-	}
-	var path string
-	if i := strings.Index(url, "://"); i >= 0 {
-		rest := url[i+3:]
-		j := strings.Index(rest, "/")
-		if j < 0 {
-			return ""
-		}
-		path = rest[j+1:]
-	} else if i := strings.Index(url, ":"); i > 0 && !strings.Contains(url[:i], "/") {
-		path = url[i+1:]
-	} else {
-		return ""
-	}
-	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) < 2 {
-		return ""
-	}
-	return parts[len(parts)-2]
-}
-
 func (g GH) CreatePR(dir, base, branch, title, body string) (*PR, error) {
 	if _, err := g.run(dir, "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body); err != nil {
 		return nil, err
 	}
 	pr, err := g.FindPR(dir, branch)
-	if err == nil && pr == nil {
+	// Until gh lists the new PR, FindPR can return an older merged one.
+	if err == nil && (pr == nil || pr.State != "OPEN") {
 		err = fmt.Errorf("created a PR for %s but cannot find it", branch)
 	}
 	return pr, err

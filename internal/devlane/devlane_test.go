@@ -86,6 +86,7 @@ type fakeForge struct {
 	merged     map[string]*PR // found only when the branch has no PR in prs
 	creates    int
 	failCreate int
+	crashAfter int    // creates the PR, then fails as a crash before the effect is finished would
 	body       string // the last PR body created
 }
 
@@ -115,6 +116,10 @@ func (f *fakeForge) CreatePR(dir, base, branch, title, body string) (*PR, error)
 	f.creates++
 	f.body = body
 	f.prs[branch] = &PR{Number: f.creates, URL: "pr/" + branch, State: "OPEN"}
+	if f.crashAfter > 0 {
+		f.crashAfter--
+		return nil, errors.New("crashed after create")
+	}
 	return f.FindPR(dir, branch)
 }
 
@@ -604,39 +609,23 @@ func TestGHForgeWithFakeGH(t *testing.T) {
 
 func TestPickPR(t *testing.T) {
 	prs := []PR{{Number: 1, State: "CLOSED"}, {Number: 2, State: "MERGED"}, {Number: 3, State: "OPEN"}}
-	if p := pickPR(prs, ""); p.Number != 3 {
+	if p := pickPR(prs); p.Number != 3 {
 		t.Fatalf("picked %d", p.Number)
 	}
-	if p := pickPR(prs[:2], ""); p.Number != 2 {
+	if p := pickPR(prs[:2]); p.Number != 2 {
 		t.Fatalf("picked %d", p.Number)
 	}
-	if p := pickPR(prs[:1], ""); p != nil {
+	if p := pickPR(prs[:1]); p != nil {
 		t.Fatal("a closed PR must not count")
 	}
 
 	// A fork's PR from a branch of the same name is not the lane's.
-	prs[2].HeadOwner.Login = "fork"
-	if p := pickPR(prs, "Me"); p.Number != 2 {
+	prs[2].CrossRepo = true
+	if p := pickPR(prs); p.Number != 2 {
 		t.Fatalf("picked %d", p.Number)
 	}
-	prs[1].HeadOwner.Login = "me"
-	if p := pickPR(prs, "Me"); p.Number != 2 {
-		t.Fatalf("picked %d", p.Number)
-	}
-	if p := pickPR(prs[2:], "me"); p != nil {
+	if p := pickPR(prs[2:]); p != nil {
 		t.Fatalf("picked the fork's %d", p.Number)
-	}
-	for url, want := range map[string]string{
-		"https://github.com/me/repo.git":        "me",
-		"git@github.com:me/repo":                "me",
-		"ssh://git@github.com:22/me/repo/":      "me",
-		"/tmp/x/origin.git":                     "",
-		"file:///tmp/x/origin.git":              "",
-		"https://github.com/repo-without-owner": "",
-	} {
-		if got := urlOwner(url); got != want {
-			t.Errorf("urlOwner(%q) = %q, want %q", url, got, want)
-		}
 	}
 }
 
@@ -900,5 +889,78 @@ func TestDeliverAfterMergedPR(t *testing.T) {
 	d, err := Deliver(s, 2, l, forge, "")
 	if err != nil || d.PRURL != "pr/ak/m" || d.Head != head || forge.creates != 1 {
 		t.Fatalf("merged PR behind HEAD: %+v %v creates=%d", d, err, forge.creates)
+	}
+}
+
+// GH.FindPR drops fork PRs by isCrossRepository, not by origin's URL, which
+// can still name an owner the repo was renamed or transferred from.
+func TestGHFindPRSkipsForks(t *testing.T) {
+	f := newFixture(t)
+	wt := f.worktree(t, "o")
+	must(t, wt, "remote", "set-url", "origin", "https://github.com/OldOwner/repo.git")
+	bin := filepath.Join(t.TempDir(), "gh")
+	write(t, bin, `#!/bin/sh
+echo '[{"number":1,"url":"fork","state":"OPEN","headRefOid":"a","isCrossRepository":true},
+ {"number":2,"url":"own","state":"OPEN","headRefOid":"b","isCrossRepository":false}]'
+`)
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pr, err := GH{Bin: bin}.FindPR(wt, "ak/o")
+	if err != nil || pr == nil || pr.URL != "own" {
+		t.Fatalf("FindPR: %+v %v", pr, err)
+	}
+	// Right after create gh may list only an older merged PR; that is not the new one.
+	write(t, bin, `#!/bin/sh
+[ "$2" = list ] && echo '[{"number":1,"url":"old","state":"MERGED","headRefOid":"a"}]'
+exit 0
+`)
+	if pr, err := (GH{Bin: bin}).CreatePR(wt, "main", "ak/o", "t", "b"); err == nil {
+		t.Fatalf("took the merged PR as the one just created: %+v", pr)
+	}
+}
+
+// A reviewer commits on the lane's PR and it is squash-merged; a retried lane
+// with no new commits must not open a second PR from the reviewer's head.
+func TestDeliverMergedPRContainsHead(t *testing.T) {
+	f := newFixture(t)
+	s := openStore(t)
+	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
+	wt := f.worktree(t, "c")
+	l := newLane(t, s, "c", wt)
+	commit(t, wt, "c.txt", "c0")
+	if _, err := Deliver(s, 1, l, forge, ""); err != nil {
+		t.Fatal(err)
+	}
+	must(t, f.seed, "fetch", "-q", "origin", "ak/c")
+	must(t, f.seed, "checkout", "-q", "-b", "rev", "FETCH_HEAD")
+	write(t, filepath.Join(f.seed, "c.txt"), "c1")
+	must(t, f.seed, "commit", "-qam", "suggestion")
+	must(t, f.seed, "push", "-q", "origin", "HEAD:refs/heads/ak/c")
+	forge.merged = map[string]*PR{"ak/c": {Number: 1, URL: "pr/ak/c", State: "MERGED",
+		HeadRefOid: must(t, f.seed, "rev-parse", "HEAD")}}
+	delete(forge.prs, "ak/c")
+	if _, err := Deliver(s, 2, l, forge, ""); err == nil || forge.creates != 1 {
+		t.Fatalf("redeliver: err=%v creates=%d", err, forge.creates)
+	}
+}
+
+// A crash between CreatePR and finishing the effect: the retry finds the open
+// PR instead of creating another, even with an older merged PR on the branch.
+func TestDeliverCrashAfterCreatePR(t *testing.T) {
+	f := newFixture(t)
+	s := openStore(t)
+	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}, crashAfter: 1}
+	wt := f.worktree(t, "k")
+	l := newLane(t, s, "k", wt)
+	old := commit(t, wt, "k.txt", "k1")
+	forge.merged = map[string]*PR{"ak/k": {Number: 9, URL: "pr/old", State: "MERGED", HeadRefOid: old}}
+	head := commit(t, wt, "k2.txt", "k2")
+	if _, err := Deliver(s, 1, l, forge, ""); err == nil {
+		t.Fatal("crash not reported")
+	}
+	d, err := Deliver(s, 2, l, forge, "")
+	if err != nil || d.PRURL != "pr/ak/k" || d.Head != head || forge.creates != 1 {
+		t.Fatalf("retry: %+v %v creates=%d", d, err, forge.creates)
 	}
 }

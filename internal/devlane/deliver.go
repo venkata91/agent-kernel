@@ -109,6 +109,16 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge, summary stri
 		pr = nil
 	}
 	if pr == nil {
+		// A PR opens at origin's branch head, so that must be HEAD. A done
+		// push effect skips the push, and the branch may have moved since
+		// (a reviewer's commit on a since-merged PR, say).
+		got, err := remoteSHA(wt, "origin", l.Branch)
+		if err != nil {
+			return Delivery{}, err
+		}
+		if got != head {
+			return Delivery{}, fmt.Errorf("origin has %s at %q, not HEAD %s; not opening a PR for it", l.Branch, got, head)
+		}
 		if pr, err = forge.CreatePR(wt, l.BaseBranch, l.Branch, l.Title, prBody(l, summary)); err != nil {
 			return Delivery{}, err
 		}
