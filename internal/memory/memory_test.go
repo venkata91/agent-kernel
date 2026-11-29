@@ -63,7 +63,14 @@ func TestNormalizeAndCheckText(t *testing.T) {
 	_, err = CheckText(strings.Repeat("x", MaxText+1))
 	refused(t, err, "under 1000 bytes")
 	for _, s := range []string{"token ghp_" + strings.Repeat("a", 36), "AKIAABCDEFGHIJKLMNOP", "key sk-ant-api03-" + strings.Repeat("b7", 20),
-		"-----BEGIN OPENSSH PRIVATE KEY-----", "github_pat_" + strings.Repeat("c", 30)} {
+		"-----BEGIN OPENSSH PRIVATE KEY-----", "github_pat_" + strings.Repeat("c", 30),
+		"jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+		"alerts go to https://hooks.slack.com/services/T00000000/B00000000/" + strings.Repeat("X", 24),
+		"https://discord.com/api/webhooks/123456789012345678/" + strings.Repeat("d", 40),
+		"publish with npm_" + strings.Repeat("e", 36), "pypi-AgEIcHlwaS5vcmc" + strings.Repeat("f", 40),
+		"clone https://deploy:hunter2pass@git.example.com/o/r.git", "Authorization: Bearer abc123" + strings.Repeat("g", 20),
+		"glpat-" + strings.Repeat("h", 20), "AIza" + strings.Repeat("i", 35), "sk_live_" + strings.Repeat("j", 24),
+		"aws_secret_access_key = " + strings.Repeat("k", 40)} {
 		_, err = CheckText(s)
 		refused(t, err, "secret")
 	}
@@ -76,7 +83,10 @@ func TestNormalizeAndCheckText(t *testing.T) {
 	refused(t, err, "secret")
 	for _, s := range []string{"export GH_TOKEN from the keychain; the sk-learn version is pinned",
 		"Run make disk-image-for-integration-tests before go test.", "Use the risk-assessment-integration-suite.",
-		"Flask-sqlalchemy-migrations live in db/."} {
+		"Flask-sqlalchemy-migrations live in db/.", "The bad merge was 3f9c2a1e8b7d6c5f4e3d2c1b0a9f8e7d6c5b4a39.",
+		"Push with https://x-access-token:$GH_TOKEN@github.com/o/r.git; the token is in the keychain.",
+		"Send Authorization: Bearer $TOKEN, or Bearer <token> in curl examples.", "See https://github.com/o/r/pull/12 for why.",
+		"Bearer authentication-is-required-everywhere here."} {
 		if _, err := CheckText(s); err != nil {
 			t.Fatalf("%q refused: %v", s, err)
 		}

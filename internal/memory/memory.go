@@ -115,18 +115,29 @@ func Normalize(s string) string {
 	return strings.TrimRight(s, ".!;: ")
 }
 
+// The secret check is best-effort: it knows common token formats, not every
+// secret. There is no entropy check, since commit SHAs and hashes are normal
+// in repo notes.
 var (
 	secret = regexp.MustCompile(`\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|` +
-		`xox[abprs]-[A-Za-z0-9-]{10,})|-----BEGIN [A-Z ]*PRIVATE KEY-----`)
-	// An sk- key has digits; a kebab-case name after "sk-" usually has none.
-	skKey = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`)
+		`xox[abprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50,}|` +
+		`AIza[0-9A-Za-z_-]{35}|[rs]k_(?:live|test)_[A-Za-z0-9]{20,}|` +
+		`eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})|-----BEGIN [A-Z ]*PRIVATE KEY-----|` +
+		`hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/-]{20,}|` +
+		`discord(?:app)?\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]{20,}|` +
+		// A password in a URL; one that starts with $, < or { names a variable or placeholder.
+		`[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]+:[^\s/@$<{][^\s/@]*@|` +
+		`(?i:aws_secret_access_key)["']?\s*[:=]\s*["']?[A-Za-z0-9/+]{40}`)
+	// An sk- key or a bearer token has digits; a kebab-case name or prose
+	// after "sk-" or "Bearer" usually has none.
+	withDigits = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}|(?i:\bbearer)\s+[A-Za-z0-9._~+/-]{20,}`)
 )
 
 func hasSecret(s string) bool {
 	if secret.MatchString(s) {
 		return true
 	}
-	for _, k := range skKey.FindAllString(s, -1) {
+	for _, k := range withDigits.FindAllString(s, -1) {
 		if strings.ContainsAny(k, "0123456789") {
 			return true
 		}
