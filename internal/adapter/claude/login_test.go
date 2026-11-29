@@ -29,6 +29,14 @@ func TestLoginFailure(t *testing.T) {
 			`worker not logged in: the harness reported "Not logged in"`},
 		{"StopFailure", `{"error":"authentication_failed","last_assistant_message":"Not logged in\nsecond line"}`,
 			"worker not logged in: Not logged in"},
+		// Texts from Claude Code 2.1.332's binary.
+		{"StopFailure", `{"error":"oauth_org_not_allowed","last_assistant_message":"Your organization has disabled Claude subscription access for Claude Code · Use an Anthropic API key instead, or ask your admin to enable access"}`,
+			"worker's sign-in is not allowed for this organization: Your organization has disabled Claude subscription access for Claude Code · Use an Anthropic API key instead, or ask your admin to enable access"},
+		{"StopFailure", `{"error":"account_on_hold","last_assistant_message":"Your account is on hold and can't use Claude Code. View details or appeal: https://claude.ai/restricted"}`,
+			"worker's account is on hold: Your account is on hold and can't use Claude Code. View details or appeal: https://claude.ai/restricted"},
+		{"StopFailure", `{"error":"account_on_hold"}`, "worker's account is on hold: account_on_hold"},
+		// Claude Code retries this one itself, so the kernel's nudges do too.
+		{"StopFailure", `{"error":"cloud_credential_error","last_assistant_message":"API Error: Could not load AWS credentials · token expired. Check or refresh your AWS credentials and try again."}`, ""},
 		{"StopFailure", `{"error":"rate_limit","last_assistant_message":"API Error: 429"}`, ""},
 		{"StopFailure", `not json`, ""},
 		// A finished turn that talks about keys is not a failure.

@@ -20,7 +20,7 @@ import (
 // LoginFailure reports whether a hook payload says the harness cannot
 // authenticate, with a reason for the captain. Claude Code 2.1 sends
 // StopFailure with error "authentication_failed" and the line it showed, for
-// example "Not logged in · Please run /login".
+// example "Not logged in · Please run /login", or one of signInErrors.
 func LoginFailure(event string, payload []byte) (string, bool) {
 	if event != "StopFailure" {
 		return "", false
@@ -30,7 +30,8 @@ func LoginFailure(event string, payload []byte) (string, bool) {
 		Message string `json:"last_assistant_message"`
 	}
 	json.Unmarshal(payload, &p)
-	if p.Error != "authentication_failed" {
+	lead, signIn := signInErrors[p.Error]
+	if !signIn && p.Error != "authentication_failed" {
 		if !loginText(p.Message) {
 			return "", false
 		}
@@ -42,7 +43,18 @@ func LoginFailure(event string, payload []byte) (string, bool) {
 	if detail == "" {
 		detail = p.Error
 	}
-	return "worker not logged in: " + clip(detail, 200), true
+	if !signIn {
+		lead = "worker not logged in"
+	}
+	return lead + ": " + clip(detail, 200), true
+}
+
+// signInErrors are the other StopFailure errors Claude Code 2.1.332 itself
+// stops on as auth failures, so a nudge would meet them again. It retries
+// cloud_credential_error, so that one is left to the nudges.
+var signInErrors = map[string]string{
+	"oauth_org_not_allowed": "worker's sign-in is not allowed for this organization",
+	"account_on_hold":       "worker's account is on hold",
 }
 
 var loginMarks = []string{"Not logged in", "Invalid API key", "Please run /login", "OAuth token has expired"}

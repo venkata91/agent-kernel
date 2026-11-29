@@ -22,7 +22,7 @@ The lane fails at once with `worker not logged in: <why>`, which `ak status`, `a
 
 - Before launching it runs `claude auth status` with the environment a worker would get, once per launch pass (every lane launched in one tick shares the result). No login, no launch.
 - Claude Code asks once whether to use an `ANTHROPIC_API_KEY` it hasn't seen, and a worker can't answer. So before launch the kernel looks for an answer in `customApiKeyResponses` in `~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json` (undocumented by Claude Code, matched against 2.1.332). Through maigent-claude it checks the launcher's key instead. With no answer on record the launch is refused, and the fix is to run `claude` (or the launcher) once in a terminal and answer. For other launchers the kernel can't see the key, so a stuck worker is caught only by the launch grace check.
-- A key the API rejects makes Claude Code send `StopFailure` with `authentication_failed`, which fails the lane.
+- A key the API rejects makes Claude Code send `StopFailure` with `authentication_failed`, which fails the lane. So do `oauth_org_not_allowed` and `account_on_hold`, which Claude Code also stops on, with `worker's sign-in is not allowed for this organization` or `worker's account is on hold` in place of `worker not logged in`. Claude Code retries `cloud_credential_error` itself, so a Bedrock or Vertex worker whose credentials don't load is nudged like any idle worker.
 - A worker still at a login prompt when the 120-second launch grace check fires fails with what the screen said.
 - Claude Code fires its hooks even when it only shows `Not logged in`, so a worker can look idle. The idle check reads the last 8 lines of the screen before it nudges, and a login error there fails the lane.
 
