@@ -2,30 +2,32 @@
 
 This is a design, not a feature. Nothing here is built yet, and the README's [Safety](../README.md#safety) section still holds: workers run as you with every credential you have. Part of #10.
 
+Experiment IDs like N1, L6 and R3 refer to [sandbox experiments](sandbox-experiments.md), which has the commands and results.
+
 The recommendation, in short:
 
 - **Linux:** bubblewrap (`bwrap`) as the main backend. Where `bwrap` can't mount, as on the host this was written on, fall back to Landlock plus user and PID namespaces plus a seccomp filter that blocks new Unix sockets. If neither works, a requested mode refuses to launch.
 - **macOS:** Seatbelt through `/usr/bin/sandbox-exec`. Unverified, since there was no Mac to test on.
 - **Windows:** `ak` doesn't build for Windows today, so the answer is WSL2, which takes the Linux path. Native AppContainer or restricted-token designs are sketched below and unverified.
 - The whole agent process goes in the box, Claude Code included. That's the big difference from evener, which keeps its model client outside the box.
-- Two changes come first, with or without a sandbox: worker-side `ak` must stop opening `ak.db`, and the kernel's own `git` calls must stop trusting git metadata a worker could have rewritten.
+- Two changes come first, with or without a sandbox: worker-side `ak` must stop opening `ak.db`, and the kernel's own `git` calls must stop trusting git metadata a worker could have rewritten or planted.
 
 ## What runs where today
 
-Every lane runs the same way, so a sandbox has four places to wrap.
+Every lane runs the same way. These are the places a sandbox has to wrap or guard.
 
 | Process | Launched from | Environment | Touches |
 |---|---|---|---|
-| Worker (Claude Code) | `launch` in `internal/supervisor/runs.go:330` calls `Prepare` (`internal/adapter/claude/claude.go:234`) and `Launch` (`claude.go:272`), which starts `bash <run>/launch.sh` in a tmux or hc session (`internal/session/session.go:65`) | The session server's environment, minus what `launch.sh` unsets, plus the login read from the `env.pipe` FIFO (`claude.go:203`) | Its worktree, `~/.claude`, `~/.claude.json`, the network, and anything else you can reach |
+| Worker (Claude Code) | `launch` in `internal/supervisor/runs.go:472` calls `Prepare` (`internal/adapter/claude/claude.go:234`) and `Launch` (`claude.go:272`), which starts `bash <run>/launch.sh` in a tmux or hc session (`internal/session/session.go:65`) | The session server's environment, minus what `launch.sh` unsets, plus the login read from the `env.pipe` FIFO (`claude.go:203`) | Its worktree, `~/.claude`, `~/.claude.json`, the network, and anything else you can reach |
 | `ak mcp` | Claude Code starts it from `mcp.json` (`claude.go:179`) | `AK_HOME`, `AK_LANE`, `AK_TOKEN` | Opens `ak.db` directly (`cmd/ak/main.go:1147`) |
 | `ak hook` | Claude Code runs it from `settings.json` (`claude.go:160`) | The worker's | Opens `ak.db` (`main.go:1221`) and appends `hook-errors.log` in the run dir (`main.go:1228`) |
 | Reviewer | `startReview` (`internal/supervisor/review.go:21`) makes lane `<lane>-r<round>` with its own worktree (`review.go:25`) and launches it the same way | Same as a worker | Same as a worker, plus `approve` and `request_changes` (`internal/worker/mcp.go:97`) |
-| Checks | `runChecks` (`internal/supervisor/verify.go:534`) calls `RunLaneChecks` (`internal/devlane/checks.go:471`), which resets and cleans the worktree and runs each command with `/bin/sh -c` (`checks.go:379`) | The supervisor's own environment plus `CI=true NO_COLOR=1 GIT_TERMINAL_PROMPT=0` (`checks.go:383`) | Everything the supervisor can, and the commands come from the repo the worker just edited |
-| Kernel `git` and `gh` | `gitCtx` (`internal/devlane/git.go:36`), `push` (`git.go:321`), `CreatePR` (`internal/devlane/deliver.go:128`) | The supervisor's | The worktree's `.git`, the remote, the `gh` login |
+| Checks | `runChecks` (`internal/supervisor/verify.go:531`) calls `RunLaneChecks` (`internal/devlane/checks.go:471`), which resets and cleans the worktree and runs each command with `/bin/sh -c` (`checks.go:379`) | The supervisor's own environment plus `CI=true NO_COLOR=1 GIT_TERMINAL_PROMPT=0` (`checks.go:383`) | Everything the supervisor can, and the commands come from the repo the worker just edited |
+| Kernel `git` and `gh` | `gitCtx` (`internal/devlane/git.go:36`), `push` (`git.go:327`), `CreatePR` (`internal/devlane/forge.go:82`, called from `deliver.go:140`) | The supervisor's | The worktree's `.git`, the remote, the `gh` login |
 
 Where state lives:
 
-- `$AK_HOME` defaults to `~/.agent-kernel` (`main.go:184`). It holds `ak.db`, `repos.json` (`checks.go:44`), every lane's worktree at `worktrees/<lane>` (`internal/supervisor/captain.go:536`) and every run dir at `runs/<lane>/<inc>` (`runs.go:58`).
+- `$AK_HOME` defaults to `~/.agent-kernel` (`main.go:184`). It holds `ak.db`, `repos.json` (`checks.go:44`), every lane's worktree at `worktrees/<lane>` (`internal/supervisor/captain.go:544`) and every run dir at `runs/<lane>/<inc>` (`RunDir`, `runs.go:60`).
 - The run dir holds `launch.sh`, `prompt.md`, `mcp.json`, `settings.json`, `env.pipe` while launching, and `checks.pid` while checks run (`checks.go:331`).
 - `Trust` writes a workspace trust entry for each worktree into `~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json` (`internal/adapter/claude/trust.go:30`, `trust.go:48`).
 
@@ -35,7 +37,8 @@ We want to stop a worker, its checks or the reviewer from doing damage outside t
 
 - reading credentials (SSH keys, the `gh` login, cloud and registry tokens, other lanes' logins)
 - writing outside the lane's worktree, including other lanes' worktrees, `ak.db`, `repos.json` and run dirs
-- getting the kernel to run code outside the box, through git config, hooks, `checks.pid` or the session server
+- getting the kernel to run code outside the box, through git config, hooks, a planted submodule, `checks.pid` or the session server
+- reaching credentials and services outside `$HOME`: workload identity tokens under `/var/run/secrets`, `$XDG_RUNTIME_DIR`, services on host loopback and cloud metadata endpoints
 - the reviewer reading the first worker's session, which [known gaps](known-gaps.md) lists today
 
 We don't try to stop:
@@ -47,7 +50,7 @@ We don't try to stop:
 
 ## What has to stay reachable
 
-The issue lists worktree, git push, gh, model API and the MCP socket. The code narrows that. The kernel pushes and opens the PR itself (`deliver.go:128`, `git.go:321`) and the brief tells workers not to (`internal/devlane/brief.go:61`). So a sandboxed worker needs no push access, no `gh` login, no SSH keys and no SSH agent.
+The issue lists worktree, git push, gh, model API and the MCP socket. The code narrows that. The kernel pushes and opens the PR itself (`deliver.go:140`, `git.go:327`) and the brief tells workers not to (`internal/devlane/brief.go:61`). So a sandboxed worker needs no push access, no `gh` login, no SSH keys and no SSH agent.
 
 What a worker does need:
 
@@ -62,7 +65,8 @@ What a worker does need:
 ## What has to be hidden
 
 - **Credentials in `$HOME`.** On this host that's `~/.ssh`, `~/.config/gh`, `~/.config/gh-oss`, `~/.git-credentials`, `~/.npmrc`, `~/.kube`, `~/.azure`, `~/.claude` and `~/.claude.json`. Evener's list adds `~/.aws`, `~/.config/gcloud`, `~/.netrc`, `~/.gnupg` and `~/.docker/config.json`. Note `gh-oss`: it's on nobody's list, and that's why I'd hide all of `$HOME` and grant back what's needed rather than keep a denylist.
-- **Sockets.** The tmux server socket in `/tmp/tmux-<uid>/` takes commands, so a worker that reaches it can run anything outside the box (experiment L6). The same goes for the hc socket, `SSH_AUTH_SOCK` (here it's under `/tmp`), `/run/user/<uid>` and the docker, podman, containerd and dbus sockets.
+- **Credentials outside `$HOME`.** On this host `AZURE_FEDERATED_TOKEN_FILE` points at `/var/run/secrets/azure/tokens/azure-identity-token`, which you can read (I only checked that). That variable and the other `AZURE_*` ones reach the worker too when the session server has them, since `launch.sh` unsets fixed lists and passes the rest through (`claude.go:213`). The bwrap profile below starts from `--ro-bind / /`, so every such path has to be masked by name: `/var/run/secrets` and `/run/secrets`, `$XDG_RUNTIME_DIR`, and whatever else the host keeps outside `$HOME`.
+- **Sockets.** The tmux server socket takes commands, so a worker that reaches it can run anything outside the box (experiment L6). It lives in `$TMUX_TMPDIR`, or `/tmp/tmux-<uid>/` when that's unset. The same goes for the hc socket (`AK_HC_SOCKET`, else `$XDG_RUNTIME_DIR/herdr-core/`, else `~/.local/state/herdr-core/`, `internal/session/hc.go:156`), `SSH_AUTH_SOCK` (here it's under `/tmp`), `/run/user/<uid>` and the docker, podman, containerd and dbus sockets. The profile masks the sockets actually configured, not a fixed list. Abstract sockets have no path to mask (see [network](#network)).
 - **All of `$AK_HOME`** except the lane's worktree and run dir. That covers `ak.db`, `repos.json`, the supervisor's logs, and other lanes' worktrees and run dirs. A writable `checks.pid` would let a worker pick a process group for the supervisor to kill (`checks.go:335`, called at startup from `internal/supervisor/supervisor.go:212`).
 - **Other processes.** The supervisor and the session server hold your login in their environment ([worker login](worker-login.md)). Without a PID namespace, `/proc/<pid>/environ` and `/proc/<pid>/root` read straight past any mount mask, and `kill` reaches the supervisor (experiments L4 and L5).
 - **Other lanes' transcripts** in `~/.claude/projects/`.
@@ -94,13 +98,15 @@ A non-off mode either runs fully or the lane doesn't launch. No silent downgrade
 
 Evener can turn the network off for tools because its model client runs outside the box. Ours runs inside, so "off" can't mean off. The options:
 
-1. **On** (default, like evener). Filesystem limits are the guarantee. The worker can send anything it can read to anyone, but it can only read the worktree and its own login.
+1. **On** (default, like evener). Filesystem limits are the only guarantee, and the worker can send anything it can read to anyone. With `$HOME` and `$AK_HOME` masked, that's the worktree, its own login and whatever outside `$HOME` isn't masked. It also shares the host's network namespace, so it reaches every service on host loopback (this host has seven listeners on 127.0.0.1 and one on 0.0.0.0), cloud metadata endpoints such as 169.254.169.254 (not probed), and, under bwrap, the host's abstract Unix sockets (below).
 2. **Proxy only.** Run the box in its own network namespace and hand it one way out: a socket to an egress proxy the supervisor runs outside the box, which allows only the model API's host (or the local maigent proxy). We already pass the proxy variables Claude Code reads (`internal/adapter/claude/env.go:27`). This is roughly what Claude Code's own sandbox runtime does for its Bash tool (unverified). A network namespace also cuts off host loopback (experiment L7), so a loopback model proxy needs the same bridge.
 3. **Landlock TCP rules** (ABI 4, Linux 6.7, unverified here since this host has ABI 3) filter by port, not host. That's too coarse to help.
 
 Checks are the awkward part. Go, npm and pip fetch dependencies during tests. I'd give checks the lane's network setting and let the open question below decide the default.
 
-Unix sockets ignore network namespaces. In experiment L6, `tmux ls` through the tmux socket still worked inside `unshare -n`. So hiding sockets is a filesystem job (private `/tmp`) or a seccomp job, never a network one.
+Unix sockets with a path ignore network namespaces. In experiment L6, `tmux ls` through the tmux socket still worked inside `unshare -n`. So hiding those is a filesystem job (private `/tmp`) or a seccomp job, never a network one.
+
+Abstract Unix sockets are the opposite. Their names start with a NUL byte, they have no path to mask, and they belong to the network namespace (network_namespaces(7)). A bwrap box with the network on reached a host abstract listener, and a new network namespace got `Connection refused` (R4). X11 and some D-Bus buses listen there on a desktop. This host has none. seccomp can't help, because it can't read the address behind `connect()`'s pointer. The Landlock fallback is covered, since its filter blocks every new Unix socket. Under bwrap, the launch can add Landlock's `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` (ABI 6, Linux 6.12) where the kernel has it (unverified, since this host has ABI 3). On older kernels it's a residual of network on.
 
 ## Agent login and config dirs
 
@@ -109,7 +115,7 @@ Claude Code keeps its state in `~/.claude.json` and `~/.claude/`, both relocated
 - **The trust entry and the API key answer.** `Trust` writes into the lane's own `.claude.json` instead of yours. The `customApiKeyResponses` answer the login check needs ([worker login](worker-login.md#when-a-worker-cant-log-in)) is copied in as that one key, not the whole file.
 - **Login.** The login has to arrive by environment through the FIFO, which already works: `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, or the Bedrock and Vertex variables. A login that lives only in Claude Code's stored credentials under `~/.claude` (or the macOS Keychain) doesn't carry over to a fresh config dir. That's an [open question](#open-questions).
 - **`CLAUDE_CONFIG_DIR` is on the pass list** (`env.go:25`), so a user's own value would arrive through the FIFO. A sandboxed `launch.sh` sets the lane's value after it sources the pipe.
-- **The login check runs in the box.** `claude auth status` runs before launch with a worker's environment (`ProbeLogin`, `internal/adapter/claude/login.go:224`). Run outside the box with your config dir, it would pass for a lane that can't log in inside.
+- **The login checks run in the box.** The supervisor runs `claude auth status` with a worker's environment (`checkLogin` in `internal/supervisor/login.go:35` calls `CheckLogin`, `internal/adapter/claude/login.go:73`), and `check_setup` and `ak doctor` can send a one-line prompt (`ProbeLogin`, `login.go:224`). Run outside the box with your config dir, either would pass for a lane that can't log in inside.
 - **Cloud file logins.** Bedrock and Vertex can log in from `~/.aws` or gcloud's files, which the box hides. Same open question.
 - **Resume.** `--resume` needs the transcript in the same config dir, and a per-lane dir keeps it there across incarnations.
 - **Reviewer independence.** The reviewer's config dir has no copy of the worker's transcript, which closes the gap in [known gaps](known-gaps.md).
