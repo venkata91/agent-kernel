@@ -165,6 +165,9 @@ func hasSecret(s string) bool {
 var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f", "\n", "\u0085", "\n",
 	"\u2028", "\n", "\u2029", "\n")
 
+// Newlines turns every line break in s into "\n".
+func Newlines(s string) string { return lineBreaks.Replace(s) }
+
 // CheckText trims a note, makes every line break a newline, drops other
 // control characters but tab (notes reach terminals), and refuses an
 // empty, oversized or secret-bearing one. Notes go into every later brief,
