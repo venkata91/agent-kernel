@@ -221,6 +221,9 @@ func Propose(s *store.Store, now int64, token string, n Learning) (int64, error)
 		if m, err := store.GetMemory(s.DB, n.Corrects); err == nil && m.Scope == memory.User {
 			return 0, fmt.Errorf("#%d is a note from the user, and corrects takes only a note about this repo. Say in "+
 				"your note that #%d doesn't hold here, and leave corrects out", m.ID, m.ID)
+		} else if err == nil && memory.Protected(m) {
+			return 0, fmt.Errorf("#%d is a note the user wrote or pinned, and corrects can't name one. Say in your "+
+				"note that #%d doesn't hold and why, and leave corrects out; the user decides", m.ID, m.ID)
 		}
 	}
 	r, err := CurrentRun(s.DB, token)

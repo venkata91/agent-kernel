@@ -305,7 +305,7 @@ func Add(q store.Q, now int64, n Note) (Result, error) {
 		// A worker may name a note archived since its brief was written; the
 		// correction still stands as a note of its own.
 		if old, err := store.GetMemory(q, n.Corrects); err != nil || old.Status == Archived ||
-			old.Scope != n.Scope || old.Repo != n.Repo {
+			old.Scope != n.Scope || old.Repo != n.Repo || Protected(old) {
 			n.Corrects = 0
 		}
 	}
@@ -601,13 +601,22 @@ func activate(q store.Q, now int64, m *store.Memory) ([]store.Memory, error) {
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
 	}
-	if err != nil || old.Status == Archived {
+	// The user may have pinned the note since the worker named it, and a
+	// correction saved before Add refused protected targets may name one.
+	if err != nil || old.Status == Archived || Protected(old) {
 		return nil, err
 	}
 	if err := archive(q, now, old, fmt.Sprintf("replaced by #%d", m.ID), m.ID); err != nil {
 		return nil, err
 	}
 	return []store.Memory{*old}, nil
+}
+
+// Protected says whether a worker's corrects may not name m: a note the user
+// pinned or wrote. Confirming a correction archives its target, and a
+// plausible one-line replacement of the user's own rule is easy to approve.
+func Protected(m *store.Memory) bool {
+	return m.Tier == Pinned || m.Source == FromUser
 }
 
 func uniq(ids []int64) []int64 {

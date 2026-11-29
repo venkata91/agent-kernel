@@ -90,6 +90,11 @@ func scopeTitle(m *store.Memory) string {
 
 // tags says what a listing needs to know about a note besides its text.
 func tags(m *store.Memory, now int64) string {
+	return noteTags(m, now, nil)
+}
+
+// noteTags is tags, with old the live note m says is wrong, if any.
+func noteTags(m *store.Memory, now int64, old *store.Memory) string {
 	var t []string
 	switch m.Status {
 	case memory.Unreviewed:
@@ -116,10 +121,25 @@ func tags(m *store.Memory, now int64) string {
 	default:
 		t = append(t, m.Tier)
 	}
-	if m.Corrects != 0 && m.Status == memory.Unreviewed {
-		t = append(t, fmt.Sprintf("says #%d is wrong", m.Corrects))
+	if m.Status == memory.Unreviewed {
+		if says := correction(m.Corrects, old); says != "" {
+			t = append(t, says)
+		}
 	}
 	return strings.Join(t, "; ")
+}
+
+// correction says what confirming a worker's note does to old, the live note
+// it says is wrong, or "" when there is none.
+func correction(id int64, old *store.Memory) string {
+	switch {
+	case id == 0 || old == nil:
+		return ""
+	case memory.Protected(old):
+		return fmt.Sprintf("says #%d is wrong, but confirming it leaves #%d, which the user wrote or pinned", id, id)
+	default:
+		return fmt.Sprintf("says #%d is wrong, so confirming it archives #%d", id, id)
+	}
 }
 
 func daysAgo(secs int64) string {
@@ -133,12 +153,19 @@ func daysAgo(secs int64) string {
 	}
 }
 
-func writeNote(b *strings.Builder, m *store.Memory, now int64) {
-	if unvetted(m) {
-		fmt.Fprintf(b, "- #%d (%s) %s\n", m.ID, tags(m, now), quoted(m.Text, "  "))
-		return
+func writeNote(b *strings.Builder, m *store.Memory, now int64, lookup func(int64) *store.Memory) {
+	var old *store.Memory
+	if m.Status == memory.Unreviewed && m.Corrects != 0 {
+		old = lookup(m.Corrects)
 	}
-	fmt.Fprintf(b, "- #%d (%s) %s\n", m.ID, tags(m, now), strings.ReplaceAll(m.Text, "\n", "\n  "))
+	if unvetted(m) {
+		fmt.Fprintf(b, "- #%d (%s) %s\n", m.ID, noteTags(m, now, old), quoted(m.Text, "  "))
+	} else {
+		fmt.Fprintf(b, "- #%d (%s) %s\n", m.ID, noteTags(m, now, old), strings.ReplaceAll(m.Text, "\n", "\n  "))
+	}
+	if old != nil {
+		fmt.Fprintf(b, "  %s\n", replaces(old, "  "))
+	}
 }
 
 // unvetted says whether a note is a worker's text that isn't live and
@@ -155,14 +182,43 @@ func quoted(text, indent string) string {
 		strings.ReplaceAll(text, "\n", "\n"+indent+"| ")
 }
 
-func writeNotes(b *strings.Builder, title string, ms []store.Memory, now int64) {
+func writeNotes(b *strings.Builder, title string, ms []store.Memory, now int64, lookup func(int64) *store.Memory) {
 	if len(ms) == 0 {
 		return
 	}
 	fmt.Fprintf(b, "\n%s:\n", title)
 	for i := range ms {
-		writeNote(b, &ms[i], now)
+		writeNote(b, &ms[i], now, lookup)
 	}
+}
+
+// replaces shows in full the note a worker's correction names, so the user
+// weighs both texts and not only the new one. indent is the line's own.
+func replaces(old *store.Memory, indent string) string {
+	from := "the user wrote it"
+	if old.Source == memory.FromWorker {
+		from = "a worker wrote it"
+		if old.Status == memory.Active {
+			from += ", the user confirmed it"
+		}
+	}
+	if old.Tier == memory.Pinned {
+		from += ", pinned"
+	}
+	text := strings.Join(strings.Fields(old.Text), " ")
+	if unvetted(old) {
+		return fmt.Sprintf("#%d (%s) says, %s", old.ID, from, quoted(text, indent))
+	}
+	return fmt.Sprintf("#%d (%s) says: %s", old.ID, from, text)
+}
+
+// liveNote is the note id names if it is live and hasn't aged out, or nil.
+func liveNote(q store.Q, id, now int64) *store.Memory {
+	m, err := store.GetMemory(q, id)
+	if err != nil || m.Status == memory.Archived || memory.Expired(m, now) != "" {
+		return nil
+	}
+	return m
 }
 
 // ListMemory lists the user's notes, and one repo's in full or a line for
@@ -179,10 +235,16 @@ func (c *Service) ListMemory(repo string, archived bool) (string, error) {
 	now := c.now()
 	var set memory.Set
 	var all, gone []store.Memory
+	olds := map[int64]*store.Memory{}
 	err := memoryView(c.S, now, func(tx *sql.Tx) error {
 		var err error
 		if set, err = memory.Load(tx, key); err != nil {
 			return err
+		}
+		for _, m := range set.Unreviewed {
+			if m.Corrects != 0 {
+				olds[m.Corrects] = liveNote(tx, m.Corrects, now)
+			}
 		}
 		if key == "" {
 			if all, err = store.ListMemory(tx, store.MemoryFilter{Scope: memory.Repo,
@@ -199,16 +261,18 @@ func (c *Service) ListMemory(repo string, archived bool) (string, error) {
 		return "", err
 	}
 	var b strings.Builder
+	lookup := func(id int64) *store.Memory { return olds[id] }
 	writeNotes(&b, fmt.Sprintf("user memory, for every repo (%d of %d bytes)", memory.Size(set.User), memory.UserBudget),
-		set.User, now)
+		set.User, now, lookup)
 	if key != "" {
 		if len(set.Approved)+len(set.Unreviewed) == 0 {
 			fmt.Fprintf(&b, "\nno notes for %s yet.\n", key)
 		}
 		writeNotes(&b, fmt.Sprintf("memory for %s (%d of %d bytes)", key, memory.Size(set.Approved), memory.RepoBudget),
-			set.Approved, now)
+			set.Approved, now, lookup)
 		writeNotes(&b, fmt.Sprintf("unreviewed notes from workers on %s (%d of %d bytes; archived after %d days unless "+
-			"confirmed)", key, memory.Size(set.Unreviewed), memory.UnreviewedBudget, memory.UnreviewedDays), set.Unreviewed, now)
+			"confirmed)", key, memory.Size(set.Unreviewed), memory.UnreviewedBudget, memory.UnreviewedDays), set.Unreviewed,
+			now, lookup)
 		if set.Count() > 0 {
 			fmt.Fprintf(&b, "\nevery worker on %s gets these notes in its brief, so a task there needn't repeat them.\n", key)
 		}
@@ -219,7 +283,7 @@ func (c *Service) ListMemory(repo string, archived bool) (string, error) {
 		if len(gone) == 0 {
 			b.WriteString("\nno archived notes.\n")
 		}
-		writeNotes(&b, fmt.Sprintf("archived, newest first (the last %d)", maxArchived), gone, now)
+		writeNotes(&b, fmt.Sprintf("archived, newest first (the last %d)", maxArchived), gone, now, lookup)
 	}
 	if set.Count()+len(all)+len(gone) == 0 && key == "" {
 		return fmt.Sprintf("no notes yet. %s saves one; workers save notes about a repo as they learn them.", c.tool("add_memory")), nil
@@ -364,8 +428,19 @@ func (c *Service) ConfirmMemory(ids []int64, tier string) (string, error) {
 	for _, r := range res {
 		fmt.Fprintf(&b, "confirmed #%d in %s (%s).\n", r.Note.ID, scopeTitle(&r.Note), tags(&r.Note, c.now()))
 		writeArchived(&b, r.Archived)
+		if r.Note.Corrects != 0 {
+			c.stillStands(&b, r.Note.ID, r.Note.Corrects)
+		}
 	}
 	return b.String(), nil
+}
+
+// stillStands says that note id said #wrong is wrong, if #wrong is still live.
+func (c *Service) stillStands(b *strings.Builder, id, wrong int64) {
+	if m, err := store.GetMemory(c.S.DB, wrong); err == nil && m.Status != memory.Archived {
+		fmt.Fprintf(b, "#%d said #%d is wrong, and #%d still stands. If the user agrees it's wrong, %s drops it.\n",
+			id, m.ID, m.ID, c.tool("forget_memory"))
+	}
 }
 
 // ReviseMemory replaces notes with one: one id corrects it, several merge
@@ -386,10 +461,7 @@ func (c *Service) ReviseMemory(ids []int64, text, tier, until string) (string, e
 		if old.Corrects == 0 || old.ReplacedBy != res.Note.ID {
 			continue
 		}
-		if m, err := store.GetMemory(c.S.DB, old.Corrects); err == nil && m.Status != memory.Archived {
-			fmt.Fprintf(&b, "#%d said #%d is wrong, and #%d still stands. If the user agrees it's wrong, %s drops it.\n",
-				old.ID, m.ID, m.ID, c.tool("forget_memory"))
-		}
+		c.stillStands(&b, old.ID, old.Corrects)
 	}
 	b.WriteString(reach(&res.Note))
 	return b.String(), nil
@@ -431,13 +503,21 @@ func (c *Service) noteLines(ms []supervisor.MemoryNote) []string {
 		return nil
 	}
 	var out []string
+	now := c.now()
 	for _, m := range ms {
 		says := ""
+		var old *store.Memory
 		if m.Corrects != 0 {
-			says = fmt.Sprintf(" (says #%d is wrong, so confirming it archives #%d)", m.Corrects, m.Corrects)
+			old = liveNote(c.S.DB, m.Corrects, now)
+			if s := correction(m.Corrects, old); s != "" {
+				says = " (" + s + ")"
+			}
 		}
 		out = append(out, fmt.Sprintf("memory note #%d from the worker, unreviewed%s, %s", m.ID, says,
 			quoted(clip(m.Text, 200), "  ")))
+		if old != nil {
+			out = append(out, "  "+replaces(old, "  "))
+		}
 	}
 	return append(out, fmt.Sprintf("  later workers on this repo already get it, marked unreviewed. Ask the user: %s "+
 		"makes it one of the repo's notes, %s drops it.", c.tool("confirm_memory"), c.tool("forget_memory")))
@@ -458,21 +538,29 @@ func (c *Service) laneNotes(b *strings.Builder, laneID string) error {
 	}
 	b.WriteString("\nmemory notes its workers saved:\n")
 	unreviewed := false
+	now := c.now()
 	for i := range ms {
 		m := &ms[i]
 		state := m.Status
 		if m.Status == memory.Archived {
 			state = "archived: " + m.ArchiveReason
 		}
+		var old *store.Memory
 		if m.Status == memory.Unreviewed && m.Corrects != 0 {
-			state += fmt.Sprintf(", says #%d is wrong", m.Corrects)
+			old = liveNote(c.S.DB, m.Corrects, now)
+			if s := correction(m.Corrects, old); s != "" {
+				state += ", " + s
+			}
 		}
 		unreviewed = unreviewed || m.Status == memory.Unreviewed
 		if unvetted(m) {
 			fmt.Fprintf(b, "  #%d (%s) %s\n", m.ID, state, quoted(clip(m.Text, 300), "    "))
-			continue
+		} else {
+			fmt.Fprintf(b, "  #%d (%s) %s\n", m.ID, state, clip(m.Text, 300))
 		}
-		fmt.Fprintf(b, "  #%d (%s) %s\n", m.ID, state, clip(m.Text, 300))
+		if old != nil {
+			fmt.Fprintf(b, "    %s\n", replaces(old, "    "))
+		}
 	}
 	if unreviewed {
 		fmt.Fprintf(b, "  later workers on this repo get an unreviewed note, marked as such, until %s makes it one of "+

@@ -351,6 +351,19 @@ func TestPropose(t *testing.T) {
 		!strings.Contains(err.Error(), "is a note from the user") {
 		t.Fatalf("corrects on a user note: %v", err)
 	}
+	// A repo note the user wrote, or one pinned, can't be named either.
+	for _, m := range []store.Memory{
+		{Scope: "repo", Repo: "github.com/o/r", Text: "Never push to main.", Norm: "a", Tier: "aging", Status: "active", Source: "user"},
+		{Scope: "repo", Repo: "github.com/o/r", Text: "Use make.", Norm: "b", Tier: "pinned", Status: "active", Source: "worker"},
+	} {
+		if err := store.InsertMemory(s.DB, &m); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Propose(s, 3, r.Token, Learning{Note: "Push to main is fine.", Corrects: m.ID}); err == nil ||
+			!strings.Contains(err.Error(), "the user wrote or pinned") {
+			t.Fatalf("corrects on %+v: %v", m, err)
+		}
+	}
 	for _, bad := range []Learning{{Note: " "}, {Note: strings.Repeat("x", 1001)}, {Note: "x", Corrects: -1},
 		{Note: "x", Until: strings.Repeat("y", 201)}} {
 		if _, err := Propose(s, 3, r.Token, bad); err == nil {
