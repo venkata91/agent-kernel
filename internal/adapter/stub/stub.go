@@ -42,6 +42,7 @@ type Adapter struct {
 	VerFails   int // how many Version calls fail before one succeeds
 	PrepareErr error
 	LaunchErr  error
+	ExitErr    error          // Exit records the handle and returns this
 	Login      *adapter.Login // nil reports logged in
 	Screen     string         // what Capture returns; "" means "stub screen"
 
@@ -173,6 +174,10 @@ func (a *Adapter) Interrupt(h adapter.Handle) error { return a.Send(h, "<interru
 func (a *Adapter) Exit(h adapter.Handle, timeout time.Duration) error {
 	a.mu.Lock()
 	a.exits = append(a.exits, h)
+	if a.ExitErr != nil {
+		a.mu.Unlock()
+		return a.ExitErr
+	}
 	r := a.runs[h.SessionName]
 	delete(a.runs, h.SessionName)
 	a.mu.Unlock()

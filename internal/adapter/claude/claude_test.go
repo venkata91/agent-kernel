@@ -2,6 +2,7 @@ package claude
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -408,5 +409,29 @@ func TestPrepareLongBrief(t *testing.T) {
 			t.Fatalf("short brief: prompt %q", out)
 		}
 		os.RemoveAll(runDir)
+	}
+}
+
+// stuckBackend has a session that Kill cannot remove.
+type stuckBackend struct {
+	recBackend
+	killErr error
+}
+
+func (b stuckBackend) Has(string) bool     { return true }
+func (b stuckBackend) Kill(n string) error { b.rec("kill", n); return b.killErr }
+
+// With no pid to watch, Exit succeeds only once the session is gone.
+func TestExitNoPIDChecksSession(t *testing.T) {
+	var calls []string
+	for _, killErr := range []error{errors.New("kill-session failed"), nil} {
+		a := &Adapter{Backend: stuckBackend{recBackend{"tmux", &calls}, killErr}}
+		if err := a.Exit(adapter.Handle{SessionName: "ak-l1-1"}, 30*time.Millisecond); err == nil {
+			t.Fatalf("kill error %v: Exit reported success with the session still there", killErr)
+		}
+	}
+	a := &Adapter{Backend: recBackend{"tmux", &calls}}
+	if err := a.Exit(adapter.Handle{SessionName: "ak-l1-1"}, 30*time.Millisecond); err != nil {
+		t.Fatalf("session gone: %v", err)
 	}
 }

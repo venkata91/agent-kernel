@@ -891,6 +891,24 @@ func TestLaunchRefused(t *testing.T) {
 	}
 }
 
+// A failed launch whose session cannot be killed keeps its run unended, so
+// the lane does not relaunch beside a session that may still be running.
+func TestLaunchFailedExitFails(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.ad.LaunchErr = errors.New("no tmux")
+	e.ad.ExitErr = errors.New("session survives")
+	id := e.submit("task")
+	e.tick()
+	e.tick()
+	l := e.want(id, "running")
+	if r := e.run(l.CurrentRunID); r.Phase == store.PhaseExited || l.Relaunches != 0 {
+		t.Fatalf("run %+v, relaunches %d", r, l.Relaunches)
+	}
+	if n := len(e.ad.Exits()); n != 1 {
+		t.Fatalf("%d exits, want 1", n)
+	}
+}
+
 func TestLeadership(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	var held *lock.HeldError

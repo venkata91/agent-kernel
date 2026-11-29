@@ -432,7 +432,14 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 
 	h, lerr := a.Launch(spec)
 	if lerr != nil {
-		a.Exit(adapter.Handle{SessionName: spec.SessionName}, sv.cfg.ExitTimeout) // a half-started session
+		// A half-started session may remain. If it cannot be killed the run
+		// stays unended, so the lane does not relaunch beside it; reconcile
+		// retries the kill on the next supervisor start.
+		if err := a.Exit(adapter.Handle{SessionName: spec.SessionName}, sv.cfg.ExitTimeout); err != nil {
+			sv.logf("lane %s: launch failed (%v) and its session survives: %v", l.ID, lerr, err)
+			return false, sv.audit(sv.S.DB, l, r.ID, 0, "launch_exit_failed",
+				fmt.Sprintf("launch failed: %v; exit: %v", lerr, err))
+		}
 		return false, sv.S.Tx(func(tx *sql.Tx) error {
 			return sv.runLost(tx, l, r, 0, "launch failed: "+lerr.Error())
 		})
