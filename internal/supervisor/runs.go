@@ -440,6 +440,7 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		if err := a.Exit(adapter.Handle{SessionName: spec.SessionName}, sv.cfg.ExitTimeout); err != nil {
 			sv.logf("lane %s: launch failed (%v) and its session survives: %v", l.ID, lerr, err)
 			r.EndCause = cause
+			sv.triedStuck(r.ID)
 			return true, sv.S.Tx(func(tx *sql.Tx) error {
 				if err := store.SaveRun(tx, r); err != nil {
 					return err
@@ -522,18 +523,34 @@ func stuckLaunch(r *store.Run) bool {
 	return r.Phase == store.PhaseLaunching && r.EndCause != ""
 }
 
+// stuckRetryEvery spaces retryStuck's kills: each Exit can wait out
+// ExitTimeout, and poll runs every tick.
+const stuckRetryEvery = 60
+
 // retryStuck kills a stuck launch's session again and, once it is gone, ends
 // the run as the launch failure it was.
 func (sv *Supervisor) retryStuck(r *store.Run) error {
+	if last, ok := sv.stuckTried[r.ID]; ok && sv.now()-last < stuckRetryEvery {
+		return nil
+	}
+	sv.triedStuck(r.ID)
 	if sv.cfg.Adapter.Exit(adapter.Handle{Backend: r.Backend, SessionName: r.SessionName}, sv.cfg.ExitTimeout) != nil {
-		return nil // still there; the next tick tries again
+		return nil // still there; poll tries again in a minute
 	}
 	l, err := store.GetLane(sv.S.DB, r.LaneID)
 	if err != nil {
 		return err
 	}
+	delete(sv.stuckTried, r.ID)
 	sv.logf("lane %s: killed the session left by run %d's failed launch", l.ID, r.ID)
 	return sv.S.Tx(func(tx *sql.Tx) error { return sv.runLost(tx, l, r, 0, r.EndCause) })
+}
+
+func (sv *Supervisor) triedStuck(id int64) {
+	if sv.stuckTried == nil {
+		sv.stuckTried = map[int64]int64{}
+	}
+	sv.stuckTried[id] = sv.now()
 }
 
 func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {

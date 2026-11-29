@@ -495,6 +495,14 @@ func TestGuidanceUnreadOnDoneLane(t *testing.T) {
 	}
 }
 
+// A lane stuck after a failed launch is not "nothing to do".
+func TestGuidanceStuckLaunch(t *testing.T) {
+	v := supervisor.LaneView{Lane: store.Lane{State: "running"}, Activity: supervisor.ActivityStuckLaunch}
+	if g := (&Service{}).guidance(v); !strings.HasPrefix(g, "the launch failed and the kernel can't kill its session") {
+		t.Fatalf("guidance: %q", g)
+	}
+}
+
 // A limit over the cap gives the cap, not the default.
 func TestEventsLimit(t *testing.T) {
 	home := t.TempDir()

@@ -75,6 +75,10 @@ func Unread(l *store.Lane, ms []store.Message) []store.Message {
 	return out
 }
 
+// ActivityStuckLaunch is Activity for a failed launch whose session the
+// kernel can't kill.
+const ActivityStuckLaunch = "session survives a failed launch"
+
 // Activity describes what a run is doing. A worker busy for longer than
 // busyStale with no hook and no declared wait shows as busy-stale; v0 only
 // reports it.
@@ -83,7 +87,7 @@ func Activity(r *store.Run, now, busyStale int64) string {
 	case r == nil || r.Phase == store.PhaseExited:
 		return ""
 	case stuckLaunch(r):
-		return "session survives a failed launch"
+		return ActivityStuckLaunch
 	case r.Phase == store.PhaseLaunching:
 		return "launching"
 	case r.Busy == "":

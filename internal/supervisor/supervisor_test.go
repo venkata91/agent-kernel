@@ -906,6 +906,12 @@ func TestLaunchFailedExitFails(t *testing.T) {
 	if e.lane(other).State != "queued" {
 		t.Fatalf("other lane %s: the stuck run must hold its slot", e.lane(other).State)
 	}
+	n := len(e.ad.Exits())
+	e.tick()
+	if got := len(e.ad.Exits()); got != n {
+		t.Fatalf("%d exits, then %d within a minute: the retry is not capped", n, got)
+	}
+	e.clk.Add(stuckRetryEvery)
 	e.tick()
 	l := e.want(id, "running")
 	if r := e.run(l.CurrentRunID); r.Phase == store.PhaseExited || l.Relaunches != 0 {
@@ -915,8 +921,11 @@ func TestLaunchFailedExitFails(t *testing.T) {
 		t.Fatal("no launch_exit_failed audit")
 	}
 	e.want(other, "queued")
-	if n := len(e.ad.Exits()); n < 2 {
-		t.Fatalf("%d exits: poll did not retry the kill", n)
+	if got := len(e.ad.Exits()); got != n+1 {
+		t.Fatalf("%d exits, then %d a minute later: poll did not retry the kill", n, got)
+	}
+	if res := e.send(CmdSteer, id, Command{Text: "x"}); !strings.Contains(res, "the next run gets it") {
+		t.Fatalf("steer on a stuck lane: %q", res)
 	}
 	items, _, err := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale)
 	if err != nil {
@@ -928,6 +937,7 @@ func TestLaunchFailedExitFails(t *testing.T) {
 	}
 
 	e.ad.ExitErr = nil
+	e.clk.Add(stuckRetryEvery)
 	e.tick()
 	l = e.want(id, "queued")
 	if r := e.run(l.CurrentRunID); r.Phase != store.PhaseExited || r.EndCause != "launch failed: no tmux" || l.Relaunches != 1 {

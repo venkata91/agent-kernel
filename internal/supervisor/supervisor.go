@@ -116,6 +116,9 @@ type Supervisor struct {
 	// Those run in their own process group, so the terminal's signal misses them.
 	ctx context.Context
 
+	// stuckTried is when retryStuck last tried each stuck launch's kill.
+	stuckTried map[int64]int64
+
 	checksMu sync.Mutex
 	checks   map[string]*checkJob // by lane id
 }
