@@ -23,7 +23,7 @@ Wherever the lane is listed, the note shows under it until you decide, and the a
 |---|---|---|
 | pinned | user notes | never |
 | aging | repo notes | 90 days without being confirmed or used, and flagged "check it still holds" from day 30 |
-| perishable | notes given an `until`, like "until PR 42 lands". The kernel doesn't check the `until`, it's a label | 7 days without being confirmed or used, whether or not the `until` has come |
+| perishable | notes given an `until`, like "until PR 42 lands" | 7 days without being confirmed or used, whether or not the `until` has come. The kernel doesn't check the `until`: it's a label |
 
 Confirming a note, saving its text again or a worker reporting it as used all reset its clock.
 

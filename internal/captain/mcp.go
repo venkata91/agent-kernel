@@ -121,13 +121,13 @@ type MemoryListArg struct {
 	Archived bool   `json:"archived,omitempty" jsonschema:"also list archived notes, newest first, with why each was archived"`
 }
 
-const tierDoc = "pinned never ages (the default for user notes); aging is archived after 90 days no worker or user confirms it (the default for repo notes); perishable holds until a known point, set in until, and is archived after 7 days unconfirmed"
+const tierDoc = "pinned never ages (the default for user notes); aging is archived after 90 days no worker or user confirms it (the default for repo notes); perishable is for a fact that stops holding at a known point, named in until, and is archived 7 days after it was saved, confirmed or used, whichever is latest; the kernel doesn't check until"
 
 type MemoryAddArg struct {
 	Text  string `json:"text" jsonschema:"the note: one fact or rule, in a sentence or two, worded for a reader who knows nothing of this conversation"`
 	Repo  string `json:"repo,omitempty" jsonschema:"for a note about one repo: its local checkout's path or its key from list_memory. Omit for a note about the user, which applies to every repo"`
 	Tier  string `json:"tier,omitempty" jsonschema:"pinned, aging or perishable; see add_memory"`
-	Until string `json:"until,omitempty" jsonschema:"for a perishable note: when it stops holding, such as 'PR 42 merges'"`
+	Until string `json:"until,omitempty" jsonschema:"for a perishable note: when it stops holding, such as 'PR 42 merges'. A label: the kernel doesn't check it, and archives the note 7 days after it was saved, confirmed or used"`
 }
 
 type MemoryForgetArg struct {
@@ -144,7 +144,7 @@ type MemoryReviseArg struct {
 	IDs   []int64 `json:"ids" jsonschema:"the notes to replace, all in one scope: one id to correct a note, several to merge them"`
 	Text  string  `json:"text" jsonschema:"the replacement note"`
 	Tier  string  `json:"tier,omitempty" jsonschema:"pinned, aging or perishable; default is the strongest of the replaced notes' tiers"`
-	Until string  `json:"until,omitempty" jsonschema:"for a perishable note: when it stops holding"`
+	Until string  `json:"until,omitempty" jsonschema:"for a perishable note: when it stops holding. A label: the kernel doesn't check it, and archives the note 7 days after it was saved, confirmed or used"`
 }
 
 type SetupArg struct {

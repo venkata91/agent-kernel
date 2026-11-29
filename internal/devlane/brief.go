@@ -91,7 +91,7 @@ Report through the ak MCP tools. If they are unavailable, "$AK_BIN" worker -h li
 ` + complete + `
 - fail: the task cannot be done. Say why, then end your turn.
 - read_messages: read and acknowledge the captain's messages. When agent-kernel types that the captain sent you a message, call it at once and follow what it says.
-- remember: a fact a later task on this repo should know and would otherwise have to work out again: how to build or test it, a gotcha, a convention, a decision the captain made. One fact per call, in a sentence or two. Pass until when it stops holding at a known point (a PR landing, say). until is a label: the kernel does not check it, and archives the note 7 days after it was last confirmed or used. Pass corrects with a memory note's id when you found that note wrong. Never a secret, and not a summary of your task. Call it when you learn the fact, before you complete.
+- remember: a fact a later task on this repo should know and would otherwise have to work out again: how to build or test it, a gotcha, a convention, a decision the captain made. One fact per call, in a sentence or two. Pass until when it stops holding at a known point (a PR landing, say). until is a label: the kernel does not check it, and archives the note 7 days after it was saved, confirmed or used, whichever is latest. Pass corrects with a memory note's id when you found that note wrong. Never a secret, and not a summary of your task. Call it when you learn the fact, before you complete.
 
 Every call carries this run's token. If a call says the token is stale, another run has replaced you: stop at once and change nothing.
 `)

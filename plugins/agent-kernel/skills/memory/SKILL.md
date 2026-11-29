@@ -35,7 +35,7 @@ Every worker's brief carries the user's notes and its repo's notes, so a task ne
 - One fact per note, in a sentence or two, under 1000 bytes.
 - Write what a worker can act on: "Run ./tools/gen-version.sh before ./test.sh, or the build fails on a missing version.go." Not "the build is tricky".
 - Never a secret. The kernel refuses text that looks like a token or private key. Name where the secret lives instead.
-- Something that stops holding at a known point (CI is red until PR 42 lands, a release freeze) gets `until`, one line under 200 bytes. That makes it perishable. The kernel doesn't check the `until`: it's a label, and the note is archived 7 days after it was last confirmed or used.
+- Something that stops holding at a known point (CI is red until PR 42 lands, a release freeze) gets `until`, one line under 200 bytes. That makes it perishable. The kernel doesn't check the `until`: it's a label.
 - Saving a note whose text matches a live one confirms that one instead of adding a copy. Matching ignores case, spacing, quotes and trailing punctuation, nothing more. Near-duplicates are yours to merge.
 
 Tiers decide how long a note lasts:
