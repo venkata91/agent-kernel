@@ -447,7 +447,7 @@ func (c *Service) FormatBrief(b *Brief) string {
 			}
 			fmt.Fprintf(&w, "  %s\n", head)
 			for _, line := range append(what(it), c.noteLines(it.UnreviewedMemory)...) {
-				fmt.Fprintf(&w, "    %s\n", line)
+				fmt.Fprintf(&w, "    %s\n", strings.ReplaceAll(line, "\n", "\n    "))
 			}
 			if it.Next != "" {
 				fmt.Fprintf(&w, "    next: %s\n", it.Next)
