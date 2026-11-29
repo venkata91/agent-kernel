@@ -227,6 +227,9 @@ func TestWorktreeLifecycle(t *testing.T) {
 }
 
 func TestCheckLanded(t *testing.T) {
+	if !gitenv.MergeTreeWriteTree() {
+		t.Skip("squash-merge detection needs git 2.38 or later")
+	}
 	f := newFixture(t)
 	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
 	check := func(wt, branch string) Landed {
@@ -308,6 +311,9 @@ func TestCheckLanded(t *testing.T) {
 // A local lane is never pushed: it is landed only once its work is in the
 // base branch, locally or on origin, by ancestry or by content.
 func TestCheckLandedLocal(t *testing.T) {
+	if !gitenv.MergeTreeWriteTree() {
+		t.Skip("squash-merge detection needs git 2.38 or later")
+	}
 	f := newFixture(t)
 	check := func(wt, branch string) Landed {
 		t.Helper()
@@ -375,6 +381,8 @@ func TestCheckLandedOldGit(t *testing.T) {
 	commit(t, wt, "s.txt", "s\n")
 	must(t, f.repo, "merge", "-q", "--squash", "ak/s")
 	must(t, f.repo, "commit", "-qm", "squashed s")
+	wto := f.worktree(t, "o")
+	commit(t, wto, "o.txt", "o\n")
 	real, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -391,6 +399,14 @@ func TestCheckLandedOldGit(t *testing.T) {
 		if !errors.Is(err, ErrInconclusive) || !strings.Contains(err.Error(), "2.38") {
 			t.Fatalf("%s: %+v, %v", mode, l, err)
 		}
+	}
+
+	// Landed on origin/main by ancestry while the local main is behind: no
+	// merge-tree needed, so an old git still says landed.
+	must(t, wto, "push", "-q", "origin", "HEAD:refs/heads/main")
+	if l, err := CheckLanded(t.Context(), wto, "main", "ak/o", DeliverLocal, nil); err != nil || !l.Landed ||
+		!strings.Contains(l.Reason, "origin/main") {
+		t.Fatalf("landed on origin with the local main behind: %+v, %v", l, err)
 	}
 }
 

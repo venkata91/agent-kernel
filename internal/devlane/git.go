@@ -275,9 +275,10 @@ func CheckLanded(ctx context.Context, wt, base, branch, mode string, forge Forge
 		return Landed{false, "uncommitted changes in the worktree"}, nil
 	}
 	if mode == DeliverLocal {
-		if ok, err := contains(wt, "refs/heads/"+base); err != nil {
-			return Landed{}, err
-		} else if ok {
+		// origin/<base> may hold HEAD by plain ancestry even when the
+		// local <base> needs a merge-tree this git can't run.
+		ok, localErr := contains(wt, "refs/heads/"+base)
+		if ok {
 			return Landed{true, "HEAD's work is on " + base}, nil
 		}
 		if _, err := gitCtx(ctx, wt, "fetch", "origin", base); err != nil {
@@ -287,6 +288,9 @@ func CheckLanded(ctx context.Context, wt, base, branch, mode string, forge Forge
 			return Landed{}, err
 		} else if ok {
 			return Landed{true, "HEAD's work is on origin/" + base}, nil
+		}
+		if localErr != nil {
+			return Landed{}, localErr
 		}
 		return Landed{false, fmt.Sprintf("branch %s is not in %s yet; merge it into %s", branch, base, base)}, nil
 	}
