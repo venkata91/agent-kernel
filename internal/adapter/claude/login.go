@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
 )
@@ -28,8 +29,13 @@ func LoginFailure(event string, payload []byte) (string, bool) {
 		Message string `json:"last_assistant_message"`
 	}
 	json.Unmarshal(payload, &p)
-	if p.Error != "authentication_failed" && !loginText(p.Message) {
-		return "", false
+	if p.Error != "authentication_failed" {
+		if !loginText(p.Message) {
+			return "", false
+		}
+		// Without the harness's own error code, the message may not be its
+		// text, so only the error it names reaches the reason.
+		return "worker not logged in: the harness reported " + strconv.Quote(loginError(p.Message)), true
 	}
 	detail := strings.TrimSpace(firstLine(p.Message))
 	if detail == "" {
@@ -61,9 +67,15 @@ func firstLine(s string) string {
 	return l
 }
 
+// clip cuts s to at most n bytes on a rune boundary, so a reason stays valid
+// UTF-8.
 func clip(s string, n int) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
 	if len(s) <= n {
 		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
 	}
 	return s[:n] + "..."
 }
