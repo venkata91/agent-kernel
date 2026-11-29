@@ -327,7 +327,7 @@ func writeRepos(b *strings.Builder, ms []store.Memory) {
 			continue
 		}
 		t.notes++
-		t.bytes += len(m.Text)
+		t.bytes += memory.Size([]store.Memory{m})
 	}
 	if len(keys) == 0 {
 		return

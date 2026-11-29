@@ -48,8 +48,9 @@ const (
 	FromWorker = "worker"
 )
 
-// Sizes are bytes of note text. Budgets are per scope; a repo's unreviewed
-// notes have their own, so workers cannot crowd out what the user approved.
+// MaxText and MaxUntil are bytes of a note's text and until. Budgets are bytes
+// of the notes' lines in a brief (Size), per scope; a repo's unreviewed notes
+// have their own, so workers cannot crowd out what the user approved.
 const (
 	MaxText          = 1000
 	MaxUntil         = 200
@@ -94,13 +95,25 @@ func Budget(scope, status string) int {
 	return RepoBudget
 }
 
-// Size is the bytes of text ms hold.
+// Size is the most bytes ms can take in a brief, the measure budgets use. It
+// counts each note's longest tags, so it doesn't grow as notes age.
 func Size(ms []store.Memory) int {
 	n := 0
-	for _, m := range ms {
-		n += len(m.Text)
+	for i := range ms {
+		n += len(widest(&ms[i]))
 	}
 	return n
+}
+
+// checkSize refuses a note that would fill its budget alone, which blank
+// lines can do: each one is indented in a brief.
+func checkSize(m *store.Memory) error {
+	n, budget := Size([]store.Memory{*m}), Budget(m.Scope, m.Status)
+	if n > budget {
+		return refuse("this note takes %d bytes in a brief, over the %d-byte budget of %s. Shorten it.",
+			n, budget, scopeName(m.Scope, m.Repo))
+	}
+	return nil
 }
 
 // Normalize is the form two notes must share to count as the same note.
@@ -357,6 +370,9 @@ func Add(q store.Q, now int64, n Note) (Result, error) {
 	if err := store.InsertMemory(q, &m); err != nil {
 		return res, err
 	}
+	if err := checkSize(&m); err != nil {
+		return res, err
+	}
 	res.Note = m
 	res.Archived, err = fit(q, now, n.Scope, n.Repo, []int64{m.ID})
 	return res, err
@@ -435,10 +451,11 @@ func trim(q store.Q, now int64, scope, repo, status string, keep []int64) ([]sto
 		if m.Tier == Pinned || has(keep, m.ID) {
 			continue
 		}
+		size := Size(ms[i : i+1]) // before archiving changes its tag
 		if err := archive(q, now, m, "over budget: least recently reinforced", 0); err != nil {
 			return nil, 0, err
 		}
-		over -= len(m.Text)
+		over -= size
 		out = append(out, *m)
 	}
 	return out, max(over, 0), nil
@@ -740,6 +757,9 @@ func Revise(q store.Q, now int64, ids []int64, text, tier, until string) (Result
 	m := store.Memory{Scope: scope, Repo: repo, Text: text, Norm: norm, Tier: tier, Until: until, Status: Active,
 		Source: FromUser, CreatedAt: now, ReinforcedAt: now, Reinforced: reinforced}
 	if err := store.InsertMemory(q, &m); err != nil {
+		return res, err
+	}
+	if err := checkSize(&m); err != nil {
 		return res, err
 	}
 	for _, old := range olds {

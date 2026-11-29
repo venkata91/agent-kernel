@@ -400,9 +400,9 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	}
 	// A reviewer's brief has no memory section, so its run loads none.
 	var mem string
-	var memIDs []int64
+	var memIDs, memDropped []int64
 	if l.Pack != lane.KindReview {
-		if mem, memIDs, err = sv.memoryFor(l); err != nil {
+		if mem, memIDs, memDropped, err = sv.memoryFor(l); err != nil {
 			return false, err
 		}
 	}
@@ -425,6 +425,9 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		}
 		if len(memIDs) > 0 {
 			detail += ", memory " + noteIDs(memIDs)
+		}
+		if len(memDropped) > 0 {
+			detail += fmt.Sprintf(", %d notes did not fit in the brief: %s", len(memDropped), noteIDs(memDropped))
 		}
 		return sv.move(tx, l, lane.Launch, lane.Kernel, 0, r.ID, detail)
 	}); err != nil {

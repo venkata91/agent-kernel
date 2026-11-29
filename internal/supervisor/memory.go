@@ -21,9 +21,9 @@ func (sv *Supervisor) repoKey(l *store.Lane) string {
 	return key
 }
 
-// memoryFor curates memory, then returns the brief's memory section for l
-// and the ids of the notes it carries.
-func (sv *Supervisor) memoryFor(l *store.Lane) (string, []int64, error) {
+// memoryFor curates memory, then returns the brief's memory section for l,
+// the ids of the notes it shows and of those that did not fit.
+func (sv *Supervisor) memoryFor(l *store.Lane) (string, []int64, []int64, error) {
 	key := sv.repoKey(l)
 	var set memory.Set
 	err := sv.S.Tx(func(tx *sql.Tx) error {
@@ -35,15 +35,10 @@ func (sv *Supervisor) memoryFor(l *store.Lane) (string, []int64, error) {
 		return err
 	})
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
-	var ids []int64
-	for _, ms := range [][]store.Memory{set.User, set.Approved, set.Unreviewed} {
-		for _, m := range ms {
-			ids = append(ids, m.ID)
-		}
-	}
-	return set.Section(sv.now()), ids, nil
+	text, shown, dropped := set.Section(sv.now())
+	return text, shown, dropped, nil
 }
 
 func noteIDs(ids []int64) string {
