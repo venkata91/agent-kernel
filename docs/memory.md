@@ -35,7 +35,7 @@ Nothing is deleted. Forgotten, replaced and aged-out notes are archived with the
 
 Saving text that matches a live note in the same scope confirms that note instead of adding a copy. Matching ignores case, spacing, quotes and trailing punctuation, nothing more. Merging notes that say the same thing in other words is the assistant's job, with `revise_memory` once you agree.
 
-The kernel refuses a note that looks like it holds a token or private key, since every later brief would carry it. The check is best-effort: it knows common formats (GitHub, GitLab, AWS, Slack, npm, PyPI, Stripe and Google keys, JWTs, Slack and Discord webhook URLs, bearer tokens, passwords in URLs, private keys), not every secret. It also drops control characters other than newline and tab.
+The kernel refuses a note that looks like it holds a token or private key, since every later brief would carry it. The check is best-effort: it knows common formats (GitHub, GitLab, AWS, Slack, npm, PyPI, Stripe and Google keys, API keys starting with sk-, JWTs, Slack and Discord webhook URLs, bearer tokens, passwords in URLs, private keys), not every secret. It also drops control characters other than newline and tab.
 
 Aging and budgets are applied whenever a worker launches and whenever you change notes. None of it needs a supervisor.
 

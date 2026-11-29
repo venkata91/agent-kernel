@@ -124,10 +124,11 @@ var (
 		`AIza[0-9A-Za-z_-]{35}|[rs]k_(?:live|test)_[A-Za-z0-9]{20,}|` +
 		`eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})|-----BEGIN [A-Z ]*PRIVATE KEY-----|` +
 		`hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/-]{20,}|` +
-		`discord(?:app)?\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]{20,}|` +
-		// A password in a URL; one that starts with $, < or { names a variable or placeholder.
-		`[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]+:[^\s/@$<{][^\s/@]*@|` +
-		`(?i:aws_secret_access_key)["']?\s*[:=]\s*["']?[A-Za-z0-9/+]{40}`)
+		`discord(?:app)?\.com/api/(?:v[0-9]+/)?webhooks/[0-9]+/[A-Za-z0-9_-]{20,}|` +
+		// A password in a URL. One that starts with $, <, {, %, [ or * is a
+		// variable, placeholder or redaction. Userinfo ends at ? or #.
+		`[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#:@]*:[^\s/?#@$<{*%\[][^\s/?#@]*@|` +
+		`(?i:aws_secret_access_key|SecretAccessKey)["']?\s*[:=]\s*["']?[A-Za-z0-9/+]{40}`)
 	// An sk- key or a bearer token has digits; a kebab-case name or prose
 	// after "sk-" or "Bearer" usually has none.
 	withDigits = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}|(?i:\bbearer)\s+[A-Za-z0-9._~+/-]{20,}`)
