@@ -1,0 +1,16 @@
+# Configuration
+
+State lives in `AK_HOME` (default `~/.agent-kernel`). With the plugin, the supervisor gets your assistant's environment, so set these where you start Claude Code or Copilot CLI.
+
+| Variable | What it does |
+|---|---|
+| `AK_HOME` | state directory |
+| `AK_ALLOW_UNVERIFIED` | `1` launches Claude Code versions other than 2.1.332 |
+| `AK_CLAUDE` | the `claude` binary, or a launcher like `maigent-claude` ([worker login](worker-login.md)) |
+| `AK_GH` | the `gh` binary |
+| `AK_PASS_ENV` | extra variable names to pass to workers, comma separated, names ending in `*` match a prefix |
+| `AK_NOTIFY_CMD` | a command to run for each new attention item ([notifications](attention.md#notifications)) |
+| `AK_SESSION_BACKEND` | `tmux` (default) or `hc` ([Herdr Core](hc-backend.md)) |
+| `AK_BIN`, `AK_SRC`, `AK_GO`, `AK_LAUNCH_WAIT` | the plugin's launcher ([setup](setup.md)) |
+
+Workers log in the way you do. The supervisor passes them its own login variables (`ANTHROPIC_*`, cloud provider and proxy ones) through a FIFO, so the values never touch disk. See [worker login](worker-login.md).

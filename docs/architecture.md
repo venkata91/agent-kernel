@@ -129,7 +129,7 @@ flowchart LR
 | AK_HOME files | built | `repos.json` (saved repo checks), run dirs with logs and screen captures, `supervise.log` and the lane worktrees. devlane, the supervisor and the captain service all write here. |
 | Markdown memory, LanceDB index | planned | Notes are rows in SQLite. There's no vector index. |
 | Event source packs | planned | Events come only from your commands, workers, hooks, timers and the kernel itself (the `source` column in `schema.sql`). Nothing polls GitHub, not even for CI or review comments on a lane's PR. |
-| Triaged feed | planned | The feed apps in the README's roadmap aren't built. |
+| Triaged feed | planned | The feed apps in the README's status table aren't built. |
 
 Three things work differently from the RFC:
 
