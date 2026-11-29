@@ -39,9 +39,7 @@ func (sv *Supervisor) reconcile() error {
 			if err := a.Exit(adapter.Handle{Backend: r.Backend, SessionName: r.SessionName}, sv.cfg.ExitTimeout); err != nil {
 				return err
 			}
-			if err := sv.S.Tx(func(tx *sql.Tx) error {
-				return sv.runLost(tx, l, r, 0, "launch interrupted by a supervisor restart")
-			}); err != nil {
+			if err := sv.S.Tx(func(tx *sql.Tx) error { return sv.launchInterrupted(tx, l, r) }); err != nil {
 				return err
 			}
 		case !proc.Alive(r.PID, r.PIDStart):

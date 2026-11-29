@@ -201,6 +201,36 @@ func (sv *Supervisor) runLost(q store.Q, l *store.Lane, r *store.Run, eventID in
 	return sv.move(q, l, lane.RunLostFinal, lane.Kernel, eventID, r.ID, l.OutcomeReason)
 }
 
+// A run ends with cutShort when its supervisor died between recording it and
+// seeing it start. No worker ran, so up to maxCutShort of them per lane
+// requeue without spending the relaunch budget; past that they spend it, so
+// a launch that always takes the supervisor down still ends.
+const (
+	cutShort    = "launch interrupted by a supervisor restart"
+	maxCutShort = 3
+)
+
+func (sv *Supervisor) launchInterrupted(q store.Q, l *store.Lane, r *store.Run) error {
+	runs, err := store.LaneRuns(q, l.ID)
+	if err != nil {
+		return err
+	}
+	n := 0
+	for _, x := range runs {
+		if x.EndCause == cutShort {
+			n++
+		}
+	}
+	if n >= maxCutShort || l.State != string(lane.Running) || l.CurrentRunID != r.ID {
+		return sv.runLost(q, l, r, 0, cutShort)
+	}
+	if err := sv.endRun(q, r, cutShort); err != nil {
+		return err
+	}
+	return sv.move(q, l, lane.RunLost, lane.Kernel, 0, r.ID,
+		fmt.Sprintf("%s; not a relaunch (%d of %d free)", cutShort, n+1, maxCutShort))
+}
+
 // launchQueued starts queued lanes, oldest first, into free slots.
 func (sv *Supervisor) launchQueued() error {
 	runs, err := store.UnendedRuns(sv.S.DB)

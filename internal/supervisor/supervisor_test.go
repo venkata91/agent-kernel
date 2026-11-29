@@ -936,7 +936,8 @@ func TestReconcile(t *testing.T) {
 	if r := e.run(la.CurrentRunID); r.Phase != store.PhaseExited || !strings.HasPrefix(r.EndCause, "orphan") {
 		t.Fatalf("orphan run %+v", r)
 	}
-	if l := e.want(b, "queued"); l.Relaunches != 2 {
+	// The cut-short launch is not a relaunch.
+	if l := e.want(b, "queued"); l.Relaunches != 1 {
 		t.Fatalf("b %+v", l)
 	}
 }

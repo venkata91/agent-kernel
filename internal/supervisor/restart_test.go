@@ -344,6 +344,10 @@ func TestSeedBeforeReconcile(t *testing.T) {
 	for _, q := range []string{
 		`UPDATE lanes SET relaunches = 2`,
 		`UPDATE runs SET pid_start = ''`, // died before seeing its run start
+		// and had already done so as often as it requeues for free
+		`INSERT INTO runs (lane_id, incarnation, token, adapter, phase, started_at, end_cause)
+			SELECT lane_id, incarnation - k, token || k, adapter, 'exited', started_at, '` + cutShort + `'
+			FROM runs, (SELECT 1 AS k UNION SELECT 2 UNION SELECT 3)`,
 		`DROP TABLE attention`,
 		`INSERT INTO meta (key, value) VALUES ('attention_seed', '1')`,
 	} {
@@ -358,4 +362,38 @@ func TestSeedBeforeReconcile(t *testing.T) {
 		b, _ := os.ReadFile(out)
 		return strings.Contains(string(b), `"kind":"failed"`)
 	})
+}
+
+// A supervisor that dies between recording a run and seeing it start costs
+// the lane no relaunch, up to a bound, so a launch that always takes the
+// supervisor down still ends.
+func TestInterruptedLaunchKeepsRelaunchBudget(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	interrupt := func(n int) *store.Lane {
+		t.Helper()
+		e.tick()
+		e.launches(n)
+		r := e.run(e.lane(id).CurrentRunID)
+		r.PID, r.PIDStart, r.Phase, r.StartedAt = 0, "", store.PhaseLaunching, 0
+		if err := store.SaveRun(e.sv.S.DB, r); err != nil {
+			t.Fatal(err)
+		}
+		e.reopen()
+		return e.lane(id)
+	}
+	for i := 1; i <= 3; i++ {
+		if l := interrupt(i); l.State != "queued" || l.Relaunches != 0 || l.NotBefore > e.clk.Now() {
+			t.Fatalf("interrupt %d: %+v", i, l)
+		}
+	}
+	if l := interrupt(4); l.State != "queued" || l.Relaunches != 1 {
+		t.Fatalf("past the bound: %+v", l)
+	}
+	e.clk.Add(30)
+	interrupt(5)
+	e.clk.Add(60)
+	if l := interrupt(6); l.State != "failed" || !strings.Contains(l.OutcomeReason, "relaunch budget spent") {
+		t.Fatalf("a launch that always interrupts never ends: %+v", l)
+	}
 }
