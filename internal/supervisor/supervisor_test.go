@@ -17,6 +17,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/adapter/stub"
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/gitenv"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/lock"
 	"github.com/venkata91/agent-kernel/internal/proc"
@@ -416,6 +417,9 @@ func TestDeliverPush(t *testing.T) {
 // A local lane pushes nothing. Cleanup waits until the branch is merged into
 // the base branch; discard still throws unmerged work away.
 func TestDeliverLocal(t *testing.T) {
+	if !gitenv.MergeTreeWriteTree() {
+		t.Skip("squash-merge detection needs git 2.38 or later")
+	}
 	e := newEnv(t, hooked, nil)
 	id := e.submitDelivery("task", devlane.DeliverLocal)
 	e.tick()
@@ -814,6 +818,9 @@ func TestDiscardParkedAndRunning(t *testing.T) {
 }
 
 func TestPauseCancelCleanupDiscard(t *testing.T) {
+	if !gitenv.MergeTreeWriteTree() {
+		t.Skip("squash-merge detection needs git 2.38 or later")
+	}
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()

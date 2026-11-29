@@ -21,6 +21,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/adapter/stub"
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/gitenv"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 	"github.com/venkata91/agent-kernel/internal/worker"
@@ -343,6 +344,9 @@ func TestSteerTool(t *testing.T) {
 // submit_task takes a delivery mode, and the tools say where each finished
 // lane's branch is and how it lands.
 func TestToolsDeliveryModes(t *testing.T) {
+	if !gitenv.MergeTreeWriteTree() {
+		t.Skip("squash-merge detection needs git 2.38 or later")
+	}
 	home, repo, s := kernel(t)
 	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second})
 

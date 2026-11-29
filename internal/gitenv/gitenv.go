@@ -4,6 +4,7 @@
 package gitenv
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
@@ -48,3 +49,17 @@ func Without(environ, vars []string) []string {
 	}
 	return out
 }
+
+// MergeTreeWriteTree reports whether the installed git has
+// `merge-tree --write-tree` (git 2.38), which squash-merge detection needs.
+var MergeTreeWriteTree = sync.OnceValue(func() bool {
+	out, err := exec.Command("git", "version").Output()
+	if err != nil {
+		return false
+	}
+	var major, minor int
+	if _, err := fmt.Sscanf(string(out), "git version %d.%d", &major, &minor); err != nil {
+		return false
+	}
+	return major > 2 || major == 2 && minor >= 38
+})
