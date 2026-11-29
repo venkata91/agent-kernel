@@ -424,7 +424,7 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 	case lane.Queued:
 		if v.RelaunchWait != "" {
 			return v.RelaunchWait + ". A process working in the worktree may be a shell of the user's or a server a " +
-				"check started; one from an earlier run survived SIGKILL. The kernel relaunches once they end. " +
+				"check started; any from an earlier run survived SIGKILL. The kernel relaunches once they end. " +
 				"Ask the user to end them or leave the worktree; or cancel_lane."
 		}
 		if v.NotBefore > c.now() {

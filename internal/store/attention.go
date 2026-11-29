@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"strings"
 )
 
 // RecordAttention stores an attention item unless its key is already
@@ -54,12 +55,18 @@ func LastMove(q Q, laneID string) (int64, error) {
 	return id, err
 }
 
-// SinceMove returns the lane's audit rows with action written after its
-// latest state change, oldest first.
-func SinceMove(q Q, laneID, action string) ([]AuditRow, error) {
+// SinceMove returns the lane's audit rows with one of actions written after
+// its latest state change, oldest first.
+func SinceMove(q Q, laneID string, actions ...string) ([]AuditRow, error) {
+	args := []any{laneID}
+	for _, a := range actions {
+		args = append(args, a)
+	}
+	args = append(args, laneID)
 	rows, err := q.Query(`SELECT id, at, actor, lane_id, run_id, event_id, action, before, after, detail FROM audit
-		WHERE lane_id = ? AND action = ? AND id > (SELECT COALESCE(MAX(id), 0) FROM audit WHERE lane_id = ? AND before != after)
-		ORDER BY id`, laneID, action, laneID)
+		WHERE lane_id = ? AND action IN (?`+strings.Repeat(", ?", len(actions)-1)+`)
+		AND id > (SELECT COALESCE(MAX(id), 0) FROM audit WHERE lane_id = ? AND before != after)
+		ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
 	}

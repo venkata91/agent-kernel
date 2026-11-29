@@ -519,3 +519,33 @@ func TestExitNoPIDChecksSession(t *testing.T) {
 		}
 	}
 }
+
+// A handle with no pid, from a launch that never started or a supervisor that
+// died first, still gets the token sweep, whether or not its session ends.
+func TestExitNoPIDSweepsToken(t *testing.T) {
+	if _, err := os.Stat("/proc/self/environ"); err != nil {
+		t.Skip("needs procfs")
+	}
+	for _, stuck := range []bool{false, true} {
+		tok := fmt.Sprintf("tok-%d-nopid-%v", os.Getpid(), stuck)
+		cmd := exec.Command("sleep", "600")
+		cmd.Env = append(os.Environ(), adapter.TokenEnv+"="+tok)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		go cmd.Wait()
+		t.Cleanup(func() { cmd.Process.Kill() })
+		pid := cmd.Process.Pid
+		start := proc.StartTime(pid)
+		var calls []string
+		a := &Adapter{Backend: killBackend{recBackend{"tmux", &calls}, nil, stuck}}
+		err := a.Exit(adapter.Handle{Backend: "tmux", SessionName: "gone", Token: tok}, 600*time.Millisecond)
+		if (err != nil) != stuck {
+			t.Fatalf("session stuck %v: Exit returned %v", stuck, err)
+		}
+		if proc.Alive(pid, start) {
+			t.Fatalf("session stuck %v: the run's process survived", stuck)
+		}
+	}
+}

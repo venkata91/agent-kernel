@@ -117,3 +117,82 @@ func TestRelaunchWaitsForLeftovers(t *testing.T) {
 	e.tick()
 	e.launches(2)
 }
+
+// A wait is re-checked on every tick, even while every slot is busy and the
+// lane can't launch, so the captain sees what holds it now.
+func TestRelaunchWaitRecheckedWhileSlotsBusy(t *testing.T) {
+	if _, err := os.Stat("/proc/self/environ"); err != nil {
+		t.Skip("needs procfs")
+	}
+	e := newEnv(t, hooked, func(c *Config) { c.MaxLive = 1 })
+	a := e.submit("a")
+	e.tick()
+	ra := e.launches(1)
+	e.hook(ra, adapter.HookBusy)
+	view := func() LaneView {
+		t.Helper()
+		views, err := Status(e.sv.S, e.clk.Now(), DefaultBusyStale)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range views {
+			if v.ID == a {
+				return v
+			}
+		}
+		t.Fatal("lane a missing")
+		return LaneView{}
+	}
+	first := detach(t, ra.Spec.Worktree)
+	crash(t, ra)
+	e.tick()
+	e.tick()
+	e.clk.Add(30)
+	e.tick()
+	e.launches(1)
+	since := e.clk.Now()
+	if v := view(); !strings.Contains(v.RelaunchWait, fmt.Sprintf("pid %d ", first.PID)) {
+		t.Fatalf("wait %q", v.RelaunchWait)
+	}
+	b := e.submit("b")
+	e.tick()
+	rb := e.launches(2)
+	e.hook(rb, adapter.HookBusy)
+	e.want(b, "running")
+
+	second := detach(t, ra.Spec.Worktree)
+	e.clk.Add(30)
+	e.tick()
+	if v := view(); !strings.Contains(v.RelaunchWait, fmt.Sprintf("pid %d ", second.PID)) || v.WaitSince != since {
+		t.Fatalf("wait %q since %d, want both pids since %d", v.RelaunchWait, v.WaitSince, since)
+	}
+	for _, p := range []proc.P{first, second} {
+		syscall.Kill(p.PID, syscall.SIGKILL)
+		if !proc.WaitGone(p.PID, p.Start, 3*time.Second) {
+			t.Fatal("process survived SIGKILL")
+		}
+	}
+	for range 5 {
+		e.clk.Add(30)
+		e.tick()
+	}
+	e.launches(2)
+	if v := view(); v.RelaunchWait != "" || strings.Contains(v.Activity, "pid") {
+		t.Fatalf("stale wait %q, activity %q", v.RelaunchWait, v.Activity)
+	}
+	items, _, err := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if it.Lane != nil && it.Lane.ID == a {
+			t.Fatalf("attention %+v", it)
+		}
+	}
+
+	crash(t, rb)
+	e.tick()
+	e.tick()
+	e.launches(3)
+	e.want(a, "running")
+}
