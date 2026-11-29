@@ -1,6 +1,6 @@
 # Architecture
 
-Diagrams of agent-kernel as it is built today, using the parts of the FirstMate v2 design (RFC-001). Solid boxes and arrows exist in this repo. Dashed boxes and dashed arrows are RFC parts that don't exist yet. The first diagram is the whole system in a few boxes, the next two zoom in, and the table at the end says where each box lives in the code.
+Diagrams of agent-kernel as it is built today, using the parts of the FirstMate v2 design (RFC-001). Solid boxes and arrows exist in this repo. Dashed boxes and dashed arrows are RFC parts that don't exist yet. The first diagram is the whole system in a few boxes, the next two zoom in, and the table at the end says where each part lives in the code.
 
 ## Overview
 
@@ -13,15 +13,19 @@ config:
 ---
 flowchart TB
   you(["You"])
-  chat["Your assistant chat<br/>+ agent-kernel skills"]
-  mcp["ak mcp-captain<br/>or ak commands"]
-  db[("ak.db")]
-  sup["ak supervise<br/>2s tick"]
-  workers["Worker lanes"]
-  out["PR, branch<br/>or findings"]
+  subgraph eph["Ephemeral: the only LLMs"]
+    chat["Your chat<br/>+ ak skills"]
+    workers["Worker lanes"]
+  end
+  subgraph kernel["Kernel: always on, no LLM"]
+    mcp["ak mcp-captain<br/>or ak commands"]
+    sup["ak supervise<br/>2s tick"]
+    db[("ak.db")]
+  end
+  out["PR or branch"]
 
-  you <--> chat
-  chat --> mcp
+  you <-- "asks, answers" --> chat
+  chat -- "MCP calls" --> mcp
   you -- "ak CLI" --> mcp
   mcp <-- "commands, state" --> db
   sup <-- "events, state" --> db
@@ -58,20 +62,20 @@ flowchart TB
   worker -- "progress,<br/>complete" --> wmcp
   reviewer -- "verdict" --> wmcp
   worker -- "busy, idle" --> hook
-  wmcp --> db
-  hook --> db
+  wmcp -- "events" --> db
+  hook -- "events" --> db
   db -- "events" --> sup
   sup -- "deliver" --> devlane
-  devlane --> out
+  devlane -- "push" --> out
 ```
 
 - Status comes from worker MCP calls and hooks, plus a pid check on each tick. The supervisor arms two kinds of timer per run: launch grace and idle checks.
-- A worker whose process dies, or that sends no hook within the launch grace, is relaunched at most twice. One that goes idle without reporting is nudged twice, then parked as stale for you. See [internals](internals.md#liveness).
+- A worker that dies or goes silent is relaunched or parked as stale, as the Leases note below explains.
 - When the worker completes, the supervisor runs the repo's checks, an optional review lane, then delivery. The kernel never merges. A report lane ends with its findings and delivers nothing.
 
 ## What isn't built yet
 
-Every dashed box below is in the RFC and missing here. The solid boxes are the ones from the diagrams above that they would connect to. Source packs and the scheduler would add events, dashboard taps would come in as events, and the outbox would pace messages to you. The credential proxy would give workers scoped credentials instead of yours, a manager session would split and check their work, and more harnesses would run as the same kind of lane. Notes would get a LanceDB index, and triage would produce a feed.
+Every dashed box below is in the RFC and missing here. The solid boxes are the ones from the diagrams above that they would connect to.
 
 ```mermaid
 ---
@@ -91,20 +95,20 @@ flowchart LR
   workers["Worker lanes"]
   feed["Triaged feed"]:::planned
 
-  sources -.-> db
-  sched -.-> db
-  dash -.-> db
-  db -.-> lance
-  dash -.-> you
-  proxy -.-> workers
-  manager -.-> workers
-  more -.-> workers
-  db -.-> feed
+  sources -. "events" .-> db
+  sched -. "events" .-> db
+  dash -. "taps" .-> db
+  db -. "index" .-> lance
+  dash -. "paced<br/>messages" .-> you
+  proxy -. "scoped<br/>credentials" .-> workers
+  manager -. "split, verify" .-> workers
+  more -. "same<br/>lane kind" .-> workers
+  db -. "triage" .-> feed
 
   classDef planned stroke-dasharray: 6 4, stroke:#8c959f, color:#8c959f
 ```
 
-## What each box is
+## Where each part lives
 
 | Box | Status | Where |
 |---|---|---|
@@ -113,7 +117,7 @@ flowchart LR
 | Review lane | built, opt-in | `internal/supervisor/review.go` starts a fresh worker that sees only the task and the change. See [checks and review](checks-and-review.md). |
 | Codex, OpenCode, Copilot workers and model profiles | planned | Claude Code is the only worker adapter (`internal/adapter/claude`). The adapter interface in `internal/adapter/adapter.go` has no model or profile field. Copilot CLI works only as the captain's chat. |
 | `ak mcp-captain`, `ak` commands | built | `internal/captain`, served over stdio by `mcp.go`, one process per chat. It has no socket to the supervisor. It writes commands into `events`, writes memory notes, presence and catch-up marks directly, and reads the rest from `ak.db`. The same service answers `ak` commands ([cli](cli.md)). |
-| `ak supervise` | built | `internal/supervisor`. One per `AK_HOME`, held by a file lock and a leader epoch (`internal/lock`, the `leader` table). It's the only writer of lane state. The tick is `Supervisor.Tick` in `supervisor.go`: timers, events, checks, polling runs, launching up to 2, attention. The first command that needs a supervisor starts one (`internal/captain/leader.go`). It never calls a model. |
+| `ak supervise` | built | `internal/supervisor`. One per `AK_HOME`, held by a file lock and a leader epoch (`internal/lock`, the `leader` table). It's the only writer of lane state. The tick is `Supervisor.Tick` in `supervisor.go`: timers, finished deliveries, events, checks, polling runs, launching up to 2, attention. A push or PR runs in the background, and a later tick picks up its result (`verify.go`). The first command that needs a supervisor starts one (`internal/captain/leader.go`). It never calls a model. |
 | Worker MCP | built | `internal/worker`. Each run has its own token. A worker gets `progress`, `needs_decision`, `blocked`, `complete`, `fail`, `remember` and `read_messages`. A reviewer gets `progress`, `approve`, `request_changes` and `blocked`. |
 | Hooks | built | `ak hook`, run by Claude Code hooks, inserts busy, idle, activity, exiting and fatal events (`hook` in `cmd/ak/main.go`, mapped from Claude Code's hook names in `internal/adapter/claude/claude.go`). |
 | devlane | built | `internal/devlane`. It's compiled into the kernel rather than being a separate app. It makes worktrees, runs the checks, pushes and opens PRs with `gh` (`forge.go`). Side effects are recorded in `effects` so a restart doesn't repeat them. |
@@ -121,7 +125,7 @@ flowchart LR
 | Scheduler | partly built | `timers` holds per-run liveness timers only (launch grace and idle checks in `internal/supervisor/runs.go`). Source pollers, digest windows and a nightly refiner don't exist. |
 | Outbox dispatcher, dashboard | planned | `effects` is an outbox for git and `gh` side effects only. There's no message outbox, pacing, attention budget or dashboard ([known gaps](known-gaps.md)). `ak status` is the closest thing to a status page. |
 | Credential proxy, permissions server | planned | Workers run as you, with your credentials and `--dangerously-skip-permissions`. See Safety in the [README](../README.md#safety). |
-| `ak.db` | built | `internal/store/schema.sql`: events, timers, lanes, runs, effects, decisions, messages, attention, audit, memory notes and presence. `events` is the inbox, deduplicated by `dedup_key`. Memory notes live in the `memory` table, not in Markdown. |
+| `ak.db` | built | `internal/store/schema.sql`: events, timers, lanes, runs, effects, decisions, messages, attention, audit, memory notes, presence, seen (catch-up marks), leader and meta. `events` is the inbox, deduplicated by `dedup_key`. Memory notes live in the `memory` table, not in Markdown. |
 | AK_HOME files | built | `repos.json` (saved repo checks), run dirs with logs and screen captures, `supervise.log` and the lane worktrees. devlane, the supervisor and the captain service all write here. |
 | Markdown memory, LanceDB index | planned | Notes are rows in SQLite. There's no vector index. |
 | Event source packs | planned | Events come only from your commands, workers, hooks, timers and the kernel itself (the `source` column in `schema.sql`). Nothing polls GitHub, not even for CI or review comments on a lane's PR. |
