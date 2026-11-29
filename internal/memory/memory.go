@@ -160,17 +160,22 @@ func hasSecret(s string) bool {
 	return false
 }
 
-// CheckText trims a note, drops control characters other than newline and
-// tab (notes reach terminals), and refuses an empty, oversized or
-// secret-bearing one. Notes go into every later brief, so a secret in one
-// would spread.
+// lineBreaks are the other ways to break a line. Quoting marks each line
+// after a "\n", so they become one.
+var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f", "\n", "\u0085", "\n",
+	"\u2028", "\n", "\u2029", "\n")
+
+// CheckText trims a note, makes every line break a newline, drops other
+// control characters but tab (notes reach terminals), and refuses an
+// empty, oversized or secret-bearing one. Notes go into every later brief,
+// so a secret in one would spread.
 func CheckText(s string) (string, error) {
 	s = strings.TrimSpace(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) && r != '\n' && r != '\t' {
 			return -1
 		}
 		return r
-	}, s))
+	}, lineBreaks.Replace(s)))
 	switch {
 	case s == "":
 		return "", refuse("the note is empty")
