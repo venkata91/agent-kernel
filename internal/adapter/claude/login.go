@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -175,10 +176,24 @@ func (a *Adapter) LoginScreen(screen string) (string, bool) {
 	}
 	for _, line := range strings.Split(screen, "\n") {
 		if loginLine(line) {
-			return "worker not logged in: " + clip(strings.Trim(line, " \t⎿❯>│"), 200), true
+			return "worker not logged in: the screen says " + strconv.Quote(loginError(line)), true
 		}
 	}
 	return "", false
+}
+
+// loginErrors are what LoginScreen names, most specific first.
+var loginErrors = []string{"Invalid API key", "OAuth token has expired", "Token expired", "Not logged in", "run /login"}
+
+// loginError names the error a login line shows with the kernel's own words:
+// the rest of the line may be text the worker printed or read.
+func loginError(line string) string {
+	for _, e := range loginErrors {
+		if strings.Contains(line, e) {
+			return e
+		}
+	}
+	return "run /login"
 }
 
 // authEnv is what a worker would see: the supervisor's environment minus
