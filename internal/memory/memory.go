@@ -107,6 +107,7 @@ func Size(ms []store.Memory) int {
 
 // CheckSize refuses a note Add would refuse for its size, before it has an
 // id. It assumes a 10-digit one, so a note it passes never fails for size.
+// n.Text is as CheckText returns it.
 func CheckSize(n Note) error {
 	tier, err := tierOf(n.Scope, n.Tier, n.Until, n.Source)
 	if err != nil {
@@ -116,7 +117,7 @@ func CheckSize(n Note) error {
 	if n.Source == FromWorker {
 		status = Unreviewed
 	}
-	return checkSize(&store.Memory{ID: 1 << 32, Scope: n.Scope, Repo: n.Repo, Text: n.Text, Tier: tier, Until: n.Until,
+	return checkSize(&store.Memory{ID: 9_999_999_999, Scope: n.Scope, Repo: n.Repo, Text: n.Text, Tier: tier, Until: n.Until,
 		Status: status, LaneID: n.LaneID, Corrects: n.Corrects})
 }
 

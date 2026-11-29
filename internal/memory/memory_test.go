@@ -713,22 +713,32 @@ func TestFullBudgetsFitSection(t *testing.T) {
 	}
 }
 
-// CheckSize never passes a note Add then refuses for its size.
+// CheckSize never passes a note Add then refuses for its size, with every
+// tag Add keeps and a 10-digit id.
 func TestCheckSizeBeforeAdd(t *testing.T) {
-	s := open(t)
-	refusedOnce := false
-	for nl := 350; nl < 450; nl++ {
+	largest := 0
+	for nl := 360; nl < 400; nl++ {
+		s := open(t)
+		old := add(t, s, 0, Note{Scope: Repo, Repo: repo, Text: "CI is slow.", Source: FromWorker, LaneID: "l0"}).Note
+		const big = 9_999_999_000
+		if _, err := s.DB.Exec("UPDATE memory SET id = ? WHERE id = ?", big, old.ID); err != nil {
+			t.Fatal(err)
+		}
 		n := Note{Scope: Repo, Repo: repo, Text: "a" + strings.Repeat("\n", nl) + "b", Until: "PR 9 lands",
-			Source: FromWorker, LaneID: "l1", Corrects: 1}
+			Source: FromWorker, LaneID: "l1", Corrects: big}
 		if err := CheckSize(n); err != nil {
-			refusedOnce = true
 			continue
 		}
-		if _, err := Add(s.DB, 0, n); err != nil {
+		r, err := Add(s.DB, 0, n)
+		if err != nil {
 			t.Fatalf("%d newlines: CheckSize passed, Add refused: %v", nl, err)
 		}
+		if r.Existing || r.Note.Corrects != big || r.Note.ID <= big {
+			t.Fatalf("%d newlines: not the note meant: %+v", nl, r)
+		}
+		largest = nl
 	}
-	if !refusedOnce {
-		t.Fatal("CheckSize refused nothing")
+	if largest == 0 || largest == 399 {
+		t.Fatalf("CheckSize's limit is outside the range tried: largest passed %d", largest)
 	}
 }
