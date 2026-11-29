@@ -271,6 +271,7 @@ func supervise(args []string) error {
 	notifyCmd := fs.String("notify-cmd", os.Getenv("AK_NOTIFY_CMD"),
 		"shell command run at most once per new attention item, with the item as JSON on stdin")
 	notifyTimeout := fs.Duration("notify-timeout", 10*time.Second, "how long -notify-cmd may run")
+	deliverTimeout := fs.Duration("deliver-timeout", 5*time.Minute, "how long one delivery's git and gh calls may take, under the 10m event claim")
 	fs.Parse(args)
 	pass, bad := claude.PassPatterns(*passEnv)
 	if len(bad) > 0 {
@@ -305,7 +306,7 @@ func supervise(args []string) error {
 	}
 	sv, err := supervisor.Open(supervisor.Config{Home: h, AKBin: self, Backend: *backend, Adapter: ad,
 		Forge: devlane.GH{Bin: *gh}, MaxLive: *maxLive, AllowUnverified: *allow,
-		NotifyCmd: *notifyCmd, NotifyTimeout: *notifyTimeout})
+		NotifyCmd: *notifyCmd, NotifyTimeout: *notifyTimeout, DeliverTimeout: *deliverTimeout})
 	var held *lock.HeldError
 	if errors.As(err, &held) && held.Owner != nil {
 		return fmt.Errorf("another supervisor holds %s (pid %d on %s)", supervisor.LockPath(h), held.Owner.PID,

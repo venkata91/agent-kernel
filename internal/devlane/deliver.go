@@ -1,6 +1,7 @@
 package devlane
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strings"
@@ -69,9 +70,9 @@ type Delivery struct {
 // push or a PR. A local lane has no external step, and a no-mistakes lane's
 // only one is the push to its gate. summary is the worker's complete summary,
 // which goes into the PR body.
-func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge, summary string) (Delivery, error) {
+func Deliver(ctx context.Context, s *store.Store, now int64, l *store.Lane, forge Forge, summary string) (Delivery, error) {
 	wt := l.Worktree
-	head, reject, err := Precheck(l)
+	head, reject, err := Precheck(ctx, l)
 	if err != nil || reject != "" {
 		return Delivery{Reject: reject}, err
 	}
@@ -83,12 +84,12 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge, summary stri
 		if why := NoMistakesReady(l.Repo); why != "" {
 			return Delivery{}, fmt.Errorf("cannot hand off to no-mistakes: %s", why)
 		}
-		if err := pushOnce(s, now, l, "handoff", NoMistakesRemote, head); err != nil {
+		if err := pushOnce(ctx, s, now, l, "handoff", NoMistakesRemote, head); err != nil {
 			return Delivery{}, err
 		}
 		return Delivery{Head: head, Where: Ready(l)}, nil
 	}
-	if err := pushOnce(s, now, l, "push", "origin", head); err != nil {
+	if err := pushOnce(ctx, s, now, l, "push", "origin", head); err != nil {
 		return Delivery{}, err
 	}
 	if mode == DeliverPush {
@@ -99,7 +100,7 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge, summary stri
 	if err != nil {
 		return Delivery{}, err
 	}
-	pr, err := forge.FindPR(wt, l.Branch)
+	pr, err := forge.FindPR(ctx, wt, l.Branch)
 	if err != nil {
 		return Delivery{}, err
 	}
@@ -112,14 +113,14 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge, summary stri
 		// A PR opens at origin's branch head, so that must be HEAD. A done
 		// push effect skips the push, and the branch may have moved since
 		// (a reviewer's commit on a since-merged PR, say).
-		got, err := remoteSHA(wt, "origin", l.Branch)
+		got, err := remoteSHA(ctx, wt, "origin", l.Branch)
 		if err != nil {
 			return Delivery{}, err
 		}
 		if got != head {
 			return Delivery{}, fmt.Errorf("origin has %s at %q, not HEAD %s; not opening a PR for it", l.Branch, got, head)
 		}
-		if pr, err = forge.CreatePR(wt, l.BaseBranch, l.Branch, l.Title, prBody(l, summary)); err != nil {
+		if pr, err = forge.CreatePR(ctx, wt, l.BaseBranch, l.Branch, l.Title, prBody(l, summary)); err != nil {
 			return Delivery{}, err
 		}
 	}
@@ -134,12 +135,12 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge, summary stri
 
 // pushOnce pushes head to the lane's branch on remote, recorded as an effect
 // so a retry pushes only what is not there yet.
-func pushOnce(s *store.Store, now int64, l *store.Lane, kind, remote, head string) error {
+func pushOnce(ctx context.Context, s *store.Store, now int64, l *store.Lane, kind, remote, head string) error {
 	eff, err := store.EnsureEffect(s.DB, now, l.ID, kind, fmt.Sprintf("%s:%s:%s", kind, l.ID, head))
 	if err != nil || eff.Status == "done" {
 		return err
 	}
-	got, err := remoteSHA(l.Worktree, remote, l.Branch)
+	got, err := remoteSHA(ctx, l.Worktree, remote, l.Branch)
 	if err != nil {
 		return err
 	}
@@ -158,10 +159,10 @@ func pushOnce(s *store.Store, now int64, l *store.Lane, kind, remote, head strin
 			}
 			lease = got
 		}
-		if err := push(l.Worktree, remote, l.Branch, lease); err != nil {
+		if err := push(ctx, l.Worktree, remote, l.Branch, lease); err != nil {
 			return err
 		}
-		if got, err = remoteSHA(l.Worktree, remote, l.Branch); err != nil {
+		if got, err = remoteSHA(ctx, l.Worktree, remote, l.Branch); err != nil {
 			return err
 		}
 	}
@@ -190,7 +191,7 @@ func lastPush(s *store.Store, laneID, kind string) (string, error) {
 // Precheck checks that a lane's worktree is ready to verify and deliver:
 // nothing uncommitted, and commits beyond origin/<base>. It returns the HEAD
 // commit, or in reject what the worker must fix.
-func Precheck(l *store.Lane) (head, reject string, err error) {
+func Precheck(ctx context.Context, l *store.Lane) (head, reject string, err error) {
 	wt := l.Worktree
 	dirty, err := Dirty(wt)
 	if err != nil {
@@ -202,7 +203,7 @@ func Precheck(l *store.Lane) (head, reject string, err error) {
 	// A local lane counts commits against origin/<base> as last fetched, so it
 	// needs no network.
 	if modeOf(l) != DeliverLocal {
-		if _, err := git(wt, "fetch", "origin", l.BaseBranch); err != nil {
+		if _, err := gitCtx(ctx, wt, "fetch", "origin", l.BaseBranch); err != nil {
 			return "", "", err
 		}
 	}

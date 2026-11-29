@@ -2,9 +2,9 @@ package devlane
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
 )
 
@@ -23,8 +23,8 @@ type PR struct {
 type Forge interface {
 	// FindPR returns the open (or else merged) PR whose head is branch in the
 	// repository itself (not a fork), or nil.
-	FindPR(dir, branch string) (*PR, error)
-	CreatePR(dir, base, branch, title, body string) (*PR, error)
+	FindPR(ctx context.Context, dir, branch string) (*PR, error)
+	CreatePR(ctx context.Context, dir, base, branch, title, body string) (*PR, error)
 }
 
 // GH is a Forge backed by the gh CLI, run inside the worktree so gh resolves
@@ -33,26 +33,29 @@ type GH struct {
 	Bin string // defaults to "gh"
 }
 
-func (g GH) run(dir string, args ...string) (string, error) {
+func (g GH) run(ctx context.Context, dir string, args ...string) (string, error) {
 	bin := g.Bin
 	if bin == "" {
 		bin = "gh"
 	}
-	cmd := exec.Command(bin, args...)
+	cmd := command(ctx, bin, args...)
 	cmd.Dir = dir
 	cmd.Env = env("GH_PROMPT_DISABLED=1", "NO_COLOR=1")
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("gh %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
+	if err := runCmd(ctx, cmd); err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return "", fmt.Errorf("gh %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
 	}
 	return strings.TrimSpace(out.String()), nil
 }
 
 // FindPR skips fork PRs: --head takes no owner, so a fork's PR from a branch
 // of the same name matches too.
-func (g GH) FindPR(dir, branch string) (*PR, error) {
-	out, err := g.run(dir, "pr", "list", "--head", branch, "--state", "all",
+func (g GH) FindPR(ctx context.Context, dir, branch string) (*PR, error) {
+	out, err := g.run(ctx, dir, "pr", "list", "--head", branch, "--state", "all",
 		"--json", "number,url,state,headRefOid,isCrossRepository", "--limit", "20")
 	if err != nil {
 		return nil, err
@@ -76,11 +79,11 @@ func pickPR(prs []PR) *PR {
 	return nil
 }
 
-func (g GH) CreatePR(dir, base, branch, title, body string) (*PR, error) {
-	if _, err := g.run(dir, "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body); err != nil {
+func (g GH) CreatePR(ctx context.Context, dir, base, branch, title, body string) (*PR, error) {
+	if _, err := g.run(ctx, dir, "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body); err != nil {
 		return nil, err
 	}
-	pr, err := g.FindPR(dir, branch)
+	pr, err := g.FindPR(ctx, dir, branch)
 	// Until gh lists the new PR, FindPR can return an older merged one.
 	if err == nil && (pr == nil || pr.State != "OPEN") {
 		err = fmt.Errorf("created a PR for %s but cannot find it", branch)

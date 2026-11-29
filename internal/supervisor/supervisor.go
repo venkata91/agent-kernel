@@ -45,7 +45,11 @@ type Config struct {
 	MaxAttempts      int   // event attempts before it goes dead
 	Visibility       int64 // event claim visibility timeout, seconds
 	ExitTimeout      time.Duration
-	AllowUnverified  bool // launch harness versions outside the verified range
+	// DeliverTimeout bounds one delivery's git and gh calls, and a cleanup's
+	// landed check. Open refuses one at or above Visibility, so a claim outlives
+	// its handler.
+	DeliverTimeout  time.Duration
+	AllowUnverified bool // launch harness versions outside the verified range
 
 	// NotifyCmd, when set, runs through /bin/sh at most once per new
 	// attention item with the item as JSON on stdin, for at most
@@ -80,6 +84,9 @@ func (c *Config) defaults() {
 	if c.ExitTimeout == 0 {
 		c.ExitTimeout = 10 * time.Second
 	}
+	if c.DeliverTimeout == 0 {
+		c.DeliverTimeout = 5 * time.Minute
+	}
 	if c.NotifyTimeout == 0 {
 		c.NotifyTimeout = 10 * time.Second
 	}
@@ -104,9 +111,20 @@ type Supervisor struct {
 	epoch  int64
 	owner  string
 	notify *notifier
+	// ctx is Run's: when it ends (Ctrl-C on a foreground supervisor), a
+	// delivery's git and gh calls stop rather than wait out their deadline.
+	// Those run in their own process group, so the terminal's signal misses them.
+	ctx context.Context
 
 	checksMu sync.Mutex
 	checks   map[string]*checkJob // by lane id
+}
+
+func (sv *Supervisor) runCtx() context.Context {
+	if sv.ctx == nil {
+		return context.Background()
+	}
+	return sv.ctx
 }
 
 // ErrNotLeader means this process lost the leader lock or a newer supervisor
@@ -117,6 +135,9 @@ var ErrNotLeader = errors.New("no longer the leader")
 // live sessions. Without the lock it refuses to start.
 func Open(cfg Config) (*Supervisor, error) {
 	cfg.defaults()
+	if cfg.DeliverTimeout >= time.Duration(cfg.Visibility)*time.Second {
+		return nil, fmt.Errorf("deliver timeout %v must be under the %ds claim visibility", cfg.DeliverTimeout, cfg.Visibility)
+	}
 	if cfg.Adapter == nil {
 		return nil, errors.New("no adapter")
 	}
@@ -291,6 +312,7 @@ func (sv *Supervisor) checkLeader() error {
 
 // Run ticks until ctx ends or leadership is lost.
 func (sv *Supervisor) Run(ctx context.Context, interval time.Duration) error {
+	sv.ctx = ctx
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -351,6 +373,10 @@ type outcome struct {
 
 func (sv *Supervisor) drain(max int) error {
 	for i := 0; i < max; i++ {
+		// Stopping: leave the rest unclaimed rather than fail each one.
+		if sv.runCtx().Err() != nil {
+			return nil
+		}
 		ev, err := store.Claim(sv.S.DB, sv.owner, sv.now(), sv.cfg.Visibility)
 		if err != nil || ev == nil {
 			return err

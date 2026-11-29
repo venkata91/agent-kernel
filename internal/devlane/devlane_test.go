@@ -1,14 +1,18 @@
 package devlane
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/venkata91/agent-kernel/internal/store"
 )
@@ -90,7 +94,7 @@ type fakeForge struct {
 	body       string // the last PR body created
 }
 
-func (f *fakeForge) FindPR(dir, branch string) (*PR, error) {
+func (f *fakeForge) FindPR(_ context.Context, dir, branch string) (*PR, error) {
 	pr := f.prs[branch]
 	if pr == nil {
 		pr = f.merged[branch]
@@ -105,7 +109,7 @@ func (f *fakeForge) FindPR(dir, branch string) (*PR, error) {
 	return &c, nil
 }
 
-func (f *fakeForge) CreatePR(dir, base, branch, title, body string) (*PR, error) {
+func (f *fakeForge) CreatePR(ctx context.Context, dir, base, branch, title, body string) (*PR, error) {
 	if f.failCreate > 0 {
 		f.failCreate--
 		return nil, errors.New("forge unavailable")
@@ -120,7 +124,7 @@ func (f *fakeForge) CreatePR(dir, base, branch, title, body string) (*PR, error)
 		f.crashAfter--
 		return nil, errors.New("crashed after create")
 	}
-	return f.FindPR(dir, branch)
+	return f.FindPR(ctx, dir, branch)
 }
 
 func TestWorktreeLifecycle(t *testing.T) {
@@ -226,7 +230,7 @@ func TestCheckLanded(t *testing.T) {
 	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
 	check := func(wt, branch string) Landed {
 		t.Helper()
-		l, err := CheckLanded(wt, "main", branch, DeliverPR, forge)
+		l, err := CheckLanded(t.Context(), wt, "main", branch, DeliverPR, forge)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -295,7 +299,7 @@ func TestCheckLanded(t *testing.T) {
 	}
 
 	// A broken worktree is inconclusive, never landed.
-	if _, err := CheckLanded(filepath.Join(f.tmp, "missing"), "main", "x", DeliverPR, forge); !errors.Is(err, ErrInconclusive) {
+	if _, err := CheckLanded(t.Context(), filepath.Join(f.tmp, "missing"), "main", "x", DeliverPR, forge); !errors.Is(err, ErrInconclusive) {
 		t.Fatalf("missing worktree: %v", err)
 	}
 }
@@ -306,7 +310,7 @@ func TestCheckLandedLocal(t *testing.T) {
 	f := newFixture(t)
 	check := func(wt, branch string) Landed {
 		t.Helper()
-		l, err := CheckLanded(wt, "main", branch, DeliverLocal, nil)
+		l, err := CheckLanded(t.Context(), wt, "main", branch, DeliverLocal, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -357,7 +361,7 @@ func TestCheckLandedLocal(t *testing.T) {
 		t.Fatalf("landed on origin: %+v", l)
 	}
 
-	if _, err := CheckLanded(filepath.Join(f.tmp, "missing"), "main", "x", DeliverLocal, nil); !errors.Is(err, ErrInconclusive) {
+	if _, err := CheckLanded(t.Context(), filepath.Join(f.tmp, "missing"), "main", "x", DeliverLocal, nil); !errors.Is(err, ErrInconclusive) {
 		t.Fatalf("missing worktree: %v", err)
 	}
 }
@@ -387,12 +391,12 @@ func TestDeliver(t *testing.T) {
 	wt := f.worktree(t, "d")
 	l := newLane(t, s, "d", wt)
 
-	d, err := Deliver(s, 1, l, forge, "")
+	d, err := Deliver(t.Context(), s, 1, l, forge, "")
 	if err != nil || !strings.Contains(d.Reject, "no commits") {
 		t.Fatalf("no commits: %+v %v", d, err)
 	}
 	write(t, filepath.Join(wt, "d.txt"), "d")
-	d, err = Deliver(s, 1, l, forge, "")
+	d, err = Deliver(t.Context(), s, 1, l, forge, "")
 	if err != nil || !strings.Contains(d.Reject, "uncommitted") {
 		t.Fatalf("dirty: %+v %v", d, err)
 	}
@@ -402,14 +406,14 @@ func TestDeliver(t *testing.T) {
 
 	// The forge fails after the push; the retry must not push or open twice.
 	forge.failCreate = 1
-	if _, err := Deliver(s, 2, l, forge, ""); err == nil {
+	if _, err := Deliver(t.Context(), s, 2, l, forge, ""); err == nil {
 		t.Fatal("expected forge error")
 	}
 	if must(t, f.origin, "rev-parse", "refs/heads/ak/d") != head {
 		t.Fatal("branch not pushed")
 	}
 	for i := 0; i < 2; i++ {
-		d, err = Deliver(s, 3, l, forge, "Added d.txt.\nTests pass.")
+		d, err = Deliver(t.Context(), s, 3, l, forge, "Added d.txt.\nTests pass.")
 		if err != nil || d.PRURL != "pr/ak/d" || d.Head != head || d.Reject != "" {
 			t.Fatalf("deliver %d: %+v %v", i, d, err)
 		}
@@ -423,7 +427,7 @@ func TestDeliver(t *testing.T) {
 
 	// A follow-up commit (after a verify reject) pushes again and reuses the PR.
 	head2 := commit(t, wt, "d2.txt", "d2")
-	d, err = Deliver(s, 4, l, forge, "")
+	d, err = Deliver(t.Context(), s, 4, l, forge, "")
 	if err != nil || d.Head != head2 || forge.creates != 1 {
 		t.Fatalf("second round: %+v %v creates=%d", d, err, forge.creates)
 	}
@@ -466,7 +470,7 @@ func TestDeliverModes(t *testing.T) {
 	lp.Delivery = DeliverPush
 	head := commit(t, wtp, "p.txt", "p")
 	for i := 0; i < 2; i++ {
-		d, err := Deliver(s, int64(i), lp, forge, "")
+		d, err := Deliver(t.Context(), s, int64(i), lp, forge, "")
 		if err != nil || d.Reject != "" || d.PRURL != "" || d.Head != head || d.Where != "origin/ak/p" {
 			t.Fatalf("push %d: %+v %v", i, d, err)
 		}
@@ -479,11 +483,11 @@ func TestDeliverModes(t *testing.T) {
 	wtl := f.worktree(t, "l")
 	ll := newLane(t, s, "l", wtl)
 	ll.Delivery, ll.Repo = DeliverLocal, f.repo
-	if d, err := Deliver(s, 1, ll, forge, ""); err != nil || !strings.Contains(d.Reject, "no commits") {
+	if d, err := Deliver(t.Context(), s, 1, ll, forge, ""); err != nil || !strings.Contains(d.Reject, "no commits") {
 		t.Fatalf("local, no commits: %+v %v", d, err)
 	}
 	write(t, filepath.Join(wtl, "l.txt"), "l")
-	if d, err := Deliver(s, 1, ll, forge, ""); err != nil || !strings.Contains(d.Reject, "uncommitted") {
+	if d, err := Deliver(t.Context(), s, 1, ll, forge, ""); err != nil || !strings.Contains(d.Reject, "uncommitted") {
 		t.Fatalf("local, dirty: %+v %v", d, err)
 	}
 	must(t, wtl, "add", ".")
@@ -491,7 +495,7 @@ func TestDeliverModes(t *testing.T) {
 	head = must(t, wtl, "rev-parse", "HEAD")
 	// No fetch either: a local lane delivers with origin out of reach.
 	must(t, wtl, "remote", "set-url", "origin", filepath.Join(f.tmp, "gone.git"))
-	d, err := Deliver(s, 2, ll, forge, "")
+	d, err := Deliver(t.Context(), s, 2, ll, forge, "")
 	if err != nil || d.Reject != "" || d.PRURL != "" || d.Head != head || d.Where != "branch ak/l in "+f.repo {
 		t.Fatalf("local: %+v %v", d, err)
 	}
@@ -522,7 +526,7 @@ func TestDeliverNoMistakes(t *testing.T) {
 	if why := NoMistakesReady(f.repo); !strings.Contains(why, "no-mistakes init") {
 		t.Fatalf("no remote: %q", why)
 	}
-	if _, err := Deliver(s, 1, l, forge, ""); err == nil || !strings.Contains(err.Error(), "cannot hand off to no-mistakes") {
+	if _, err := Deliver(t.Context(), s, 1, l, forge, ""); err == nil || !strings.Contains(err.Error(), "cannot hand off to no-mistakes") {
 		t.Fatalf("deliver with no gate: %v", err)
 	}
 	gate := filepath.Join(f.tmp, "gate.git")
@@ -532,7 +536,7 @@ func TestDeliverNoMistakes(t *testing.T) {
 		t.Fatalf("ready: %q", why)
 	}
 	for i := 0; i < 2; i++ {
-		d, err := Deliver(s, int64(i), l, forge, "")
+		d, err := Deliver(t.Context(), s, int64(i), l, forge, "")
 		if err != nil || d.Reject != "" || d.PRURL != "" || d.Head != head || d.Where != "branch ak/n, handed to no-mistakes" {
 			t.Fatalf("deliver %d: %+v %v", i, d, err)
 		}
@@ -574,20 +578,20 @@ func TestGHForgeWithFakeGH(t *testing.T) {
 	t.Setenv("FAKE_GH_DIR", filepath.Join(f.tmp, "gh"))
 	gh := GH{Bin: bin}
 	wt := f.worktree(t, "g")
-	if pr, err := gh.FindPR(wt, "ak/g"); err != nil || pr != nil {
+	if pr, err := gh.FindPR(t.Context(), wt, "ak/g"); err != nil || pr != nil {
 		t.Fatalf("find before create: %+v %v", pr, err)
 	}
 	s := openStore(t)
 	l := newLane(t, s, "g", wt)
 	head := commit(t, wt, "g.txt", "g")
-	d, err := Deliver(s, 1, l, gh, "")
+	d, err := Deliver(t.Context(), s, 1, l, gh, "")
 	if err != nil || d.PRURL != "https://example.invalid/pull/1" || d.Head != head {
 		t.Fatalf("deliver: %+v %v", d, err)
 	}
-	if _, err := gh.CreatePR(wt, "main", "ak/g", "dup", ""); err == nil {
+	if _, err := gh.CreatePR(t.Context(), wt, "main", "ak/g", "dup", ""); err == nil {
 		t.Fatal("fake gh allowed a duplicate PR")
 	}
-	if d, err = Deliver(s, 2, l, gh, ""); err != nil || d.PRURL != "https://example.invalid/pull/1" {
+	if d, err = Deliver(t.Context(), s, 2, l, gh, ""); err != nil || d.PRURL != "https://example.invalid/pull/1" {
 		t.Fatalf("redeliver: %+v %v", d, err)
 	}
 
@@ -598,10 +602,10 @@ func TestGHForgeWithFakeGH(t *testing.T) {
 		l := newLane(t, s, id, wt)
 		l.Delivery = mode
 		commit(t, wt, id+".txt", id)
-		if d, err := Deliver(s, 3, l, gh, ""); err != nil || d.Reject != "" || d.PRURL != "" {
+		if d, err := Deliver(t.Context(), s, 3, l, gh, ""); err != nil || d.Reject != "" || d.PRURL != "" {
 			t.Fatalf("%s: %+v %v", mode, d, err)
 		}
-		if pr, err := gh.FindPR(wt, "ak/"+id); err != nil || pr != nil {
+		if pr, err := gh.FindPR(t.Context(), wt, "ak/"+id); err != nil || pr != nil {
 			t.Fatalf("%s opened a PR: %+v %v", mode, pr, err)
 		}
 	}
@@ -781,7 +785,7 @@ func TestRepoVarsCoverGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_DIR", "/elsewhere/.git")
-	if got, err := (GH{Bin: bin}).run(t.TempDir()); err != nil || got != "unset" {
+	if got, err := (GH{Bin: bin}).run(t.Context(), t.TempDir()); err != nil || got != "unset" {
 		t.Fatalf("gh saw GIT_DIR %q %v", got, err)
 	}
 }
@@ -824,7 +828,7 @@ func TestDeliverRewrittenBranch(t *testing.T) {
 	l := newLane(t, s, "w", wt)
 	l.Delivery = DeliverPush
 	commit(t, wt, "w.txt", "w1")
-	if d, err := Deliver(s, 1, l, forge, ""); err != nil || d.Reject != "" {
+	if d, err := Deliver(t.Context(), s, 1, l, forge, ""); err != nil || d.Reject != "" {
 		t.Fatalf("first delivery: %+v %v", d, err)
 	}
 
@@ -832,7 +836,7 @@ func TestDeliverRewrittenBranch(t *testing.T) {
 	write(t, filepath.Join(wt, "w.txt"), "w2")
 	must(t, wt, "commit", "-qa", "--amend", "-m", "w amended")
 	head := must(t, wt, "rev-parse", "HEAD")
-	if d, err := Deliver(s, 2, l, forge, ""); err != nil || d.Head != head {
+	if d, err := Deliver(t.Context(), s, 2, l, forge, ""); err != nil || d.Head != head {
 		t.Fatalf("rewritten delivery: %+v %v", d, err)
 	}
 	if must(t, f.origin, "rev-parse", "refs/heads/ak/w") != head {
@@ -848,7 +852,7 @@ func TestDeliverRewrittenBranch(t *testing.T) {
 	theirs := must(t, f.seed, "rev-parse", "HEAD")
 	must(t, f.seed, "push", "-q", "-f", "origin", "HEAD:refs/heads/ak/w")
 	commit(t, wt, "w3.txt", "w3")
-	_, err := Deliver(s, 3, l, forge, "")
+	_, err := Deliver(t.Context(), s, 3, l, forge, "")
 	if err == nil || !strings.Contains(err.Error(), "did not push") {
 		t.Fatalf("delivered over a head the kernel did not push: %v", err)
 	}
@@ -861,11 +865,11 @@ func TestDeliverRewrittenBranch(t *testing.T) {
 	l = newLane(t, s, "v", wt)
 	l.Delivery, l.Branch = DeliverPush, "feature/v"
 	commit(t, wt, "v.txt", "v1")
-	if _, err := Deliver(s, 4, l, forge, ""); err != nil {
+	if _, err := Deliver(t.Context(), s, 4, l, forge, ""); err != nil {
 		t.Fatal(err)
 	}
 	must(t, wt, "commit", "-q", "--amend", "-m", "v amended")
-	if _, err := Deliver(s, 5, l, forge, ""); err == nil || !strings.Contains(err.Error(), "did not push") {
+	if _, err := Deliver(t.Context(), s, 5, l, forge, ""); err == nil || !strings.Contains(err.Error(), "did not push") {
 		t.Fatalf("force-pushed a branch that is not ak/<lane>: %v", err)
 	}
 }
@@ -882,11 +886,11 @@ func TestDeliverAfterMergedPR(t *testing.T) {
 	forge.merged = map[string]*PR{"ak/m": {Number: 7, URL: "pr/old", State: "MERGED", HeadRefOid: old}}
 
 	// HEAD is the merged PR's head: that PR is the delivery.
-	if d, err := Deliver(s, 1, l, forge, ""); err != nil || d.PRURL != "pr/old" || forge.creates != 0 {
+	if d, err := Deliver(t.Context(), s, 1, l, forge, ""); err != nil || d.PRURL != "pr/old" || forge.creates != 0 {
 		t.Fatalf("merged at HEAD: %+v %v creates=%d", d, err, forge.creates)
 	}
 	head := commit(t, wt, "m2.txt", "m2")
-	d, err := Deliver(s, 2, l, forge, "")
+	d, err := Deliver(t.Context(), s, 2, l, forge, "")
 	if err != nil || d.PRURL != "pr/ak/m" || d.Head != head || forge.creates != 1 {
 		t.Fatalf("merged PR behind HEAD: %+v %v creates=%d", d, err, forge.creates)
 	}
@@ -906,7 +910,7 @@ echo '[{"number":1,"url":"fork","state":"OPEN","headRefOid":"a","isCrossReposito
 	if err := os.Chmod(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	pr, err := GH{Bin: bin}.FindPR(wt, "ak/o")
+	pr, err := GH{Bin: bin}.FindPR(t.Context(), wt, "ak/o")
 	if err != nil || pr == nil || pr.URL != "own" {
 		t.Fatalf("FindPR: %+v %v", pr, err)
 	}
@@ -915,7 +919,7 @@ echo '[{"number":1,"url":"fork","state":"OPEN","headRefOid":"a","isCrossReposito
 [ "$2" = list ] && echo '[{"number":1,"url":"old","state":"MERGED","headRefOid":"a"}]'
 exit 0
 `)
-	if pr, err := (GH{Bin: bin}).CreatePR(wt, "main", "ak/o", "t", "b"); err == nil {
+	if pr, err := (GH{Bin: bin}).CreatePR(t.Context(), wt, "main", "ak/o", "t", "b"); err == nil {
 		t.Fatalf("took the merged PR as the one just created: %+v", pr)
 	}
 }
@@ -929,7 +933,7 @@ func TestDeliverMergedPRContainsHead(t *testing.T) {
 	wt := f.worktree(t, "c")
 	l := newLane(t, s, "c", wt)
 	commit(t, wt, "c.txt", "c0")
-	if _, err := Deliver(s, 1, l, forge, ""); err != nil {
+	if _, err := Deliver(t.Context(), s, 1, l, forge, ""); err != nil {
 		t.Fatal(err)
 	}
 	must(t, f.seed, "fetch", "-q", "origin", "ak/c")
@@ -940,7 +944,7 @@ func TestDeliverMergedPRContainsHead(t *testing.T) {
 	forge.merged = map[string]*PR{"ak/c": {Number: 1, URL: "pr/ak/c", State: "MERGED",
 		HeadRefOid: must(t, f.seed, "rev-parse", "HEAD")}}
 	delete(forge.prs, "ak/c")
-	if _, err := Deliver(s, 2, l, forge, ""); err == nil || forge.creates != 1 {
+	if _, err := Deliver(t.Context(), s, 2, l, forge, ""); err == nil || forge.creates != 1 {
 		t.Fatalf("redeliver: err=%v creates=%d", err, forge.creates)
 	}
 }
@@ -956,11 +960,68 @@ func TestDeliverCrashAfterCreatePR(t *testing.T) {
 	old := commit(t, wt, "k.txt", "k1")
 	forge.merged = map[string]*PR{"ak/k": {Number: 9, URL: "pr/old", State: "MERGED", HeadRefOid: old}}
 	head := commit(t, wt, "k2.txt", "k2")
-	if _, err := Deliver(s, 1, l, forge, ""); err == nil {
+	if _, err := Deliver(t.Context(), s, 1, l, forge, ""); err == nil {
 		t.Fatal("crash not reported")
 	}
-	d, err := Deliver(s, 2, l, forge, "")
+	d, err := Deliver(t.Context(), s, 2, l, forge, "")
 	if err != nil || d.PRURL != "pr/ak/k" || d.Head != head || forge.creates != 1 {
 		t.Fatalf("retry: %+v %v creates=%d", d, err, forge.creates)
+	}
+}
+
+// A gh that never answers, or leaves a child holding its output, ends with
+// the context.
+func TestGHHonoursContext(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "gh")
+	pidf := filepath.Join(t.TempDir(), "pid")
+	write(t, bin, "#!/bin/sh\nsleep 20 &\necho $! > "+pidf+"\nsleep 20\n")
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := GH{Bin: bin}.run(ctx, t.TempDir(), "pr", "list")
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 5*time.Second {
+		t.Fatalf("gh ended after %v: %v", time.Since(start).Round(time.Millisecond), err)
+	} // The backgrounded child dies with the group, not just the pipe.
+	b, err := os.ReadFile(pidf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	for i := 0; syscall.Kill(pid, 0) == nil; i++ {
+		if i == 50 {
+			t.Fatalf("gh's child %d outlived the deadline", pid)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A fetch stopped at its deadline while it holds a ref lock leaves no lock
+// behind: lane worktrees share the git dir, so a stale one breaks every lane.
+func TestDeadlineLeavesNoRefLock(t *testing.T) {
+	f := newFixture(t)
+	commit(t, f.seed, "n.txt", "n")
+	must(t, f.seed, "push", "-q", "origin", "HEAD:main")
+	hooks := must(t, f.repo, "rev-parse", "--git-path", "hooks")
+	if !filepath.IsAbs(hooks) {
+		hooks = filepath.Join(f.repo, hooks)
+	}
+	hook := filepath.Join(hooks, "reference-transaction")
+	write(t, hook, "#!/bin/sh\n[ \"$1\" = prepared ] && sleep 20\nexit 0\n")
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	if _, err := gitCtx(ctx, f.repo, "fetch", "origin", "main"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("fetch: %v", err)
+	}
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git(f.repo, "fetch", "origin", "main"); err != nil {
+		t.Fatalf("fetch after the deadline: %v", err)
 	}
 }

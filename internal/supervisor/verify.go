@@ -156,7 +156,11 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 // that starts saves the lane and returns; its result comes back as an event
 // that queues the next kernel.deliver.
 func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (outcome, error) {
-	head, rej, err := devlane.Precheck(l)
+	// One deadline for the fetches, pushes and PR calls: they run inside the
+	// tick, and a timed-out delivery fails its event to be retried.
+	ctx, cancel := context.WithTimeout(sv.runCtx(), sv.cfg.DeliverTimeout)
+	defer cancel()
+	head, rej, err := devlane.Precheck(ctx, l)
 	if err != nil {
 		return outcome{}, err
 	}
@@ -180,7 +184,7 @@ func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (o
 	if p.Review && l.ReviewedHead != head {
 		return sv.startReview(ev, l, head)
 	}
-	d, err := devlane.Deliver(sv.S, sv.now(), l, sv.cfg.Forge, summary)
+	d, err := devlane.Deliver(ctx, sv.S, sv.now(), l, sv.cfg.Forge, summary)
 	if err != nil {
 		return outcome{}, err
 	}
