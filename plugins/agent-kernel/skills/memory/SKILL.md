@@ -62,7 +62,7 @@ When `list_memory` shows something to fix, suggest it to the user and do what th
 
 - Notes that overlap or say the same thing: `revise_memory` with all their ids and one merged text. The merged note keeps the strongest tier among them.
 - A note tagged "check it still holds": ask, then `confirm_memory` or `forget_memory`.
-- A scope near its budget (3000 bytes of user notes, 6000 per repo, and 2000 for a repo's unreviewed notes): merge or forget some. Over budget, the kernel archives the notes confirmed or used least recently, never pinned ones. Your call's result names them, and for a worker's note they're in the lane's audit trail that `show_lane` prints. If pinned notes alone fill a scope, a new note there is refused until some are merged or forgotten.
+- A scope near its budget (3000 bytes of user notes, 6000 per repo, and 2000 for a repo's unreviewed notes): merge or forget some. Over budget, the kernel archives the notes confirmed or used least recently, never pinned ones. Your call's result names them, and for a worker's note they're in the lane's audit trail that `show_lane` prints. If pinned notes alone fill a scope, a new note there is refused until some are merged, shortened or forgotten. Unpinning one adds the stale label to its size, so forget it instead.
 
 ## Following the notes yourself
 

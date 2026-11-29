@@ -801,3 +801,56 @@ func TestPinnedOverBudgetLeavesWorkerNotes(t *testing.T) {
 	_, err = Add(s.DB, 1, Note{Scope: Repo, Repo: repo, Text: "Use make lint."})
 	refused(t, err, "memory for "+repo+" is full")
 }
+
+// While pinned notes keep a scope over budget, a change that doesn't grow
+// it goes through, so the user can merge or shorten their way back in.
+func TestPinnedOverBudgetAllowsShrinking(t *testing.T) {
+	pinned := func(t *testing.T) (*store.Store, []int64) {
+		s := open(t)
+		var ids []int64
+		for _, c := range "pqrstuvw" {
+			text := strings.Repeat(string(c), 900)
+			m := store.Memory{Scope: Repo, Repo: repo, Text: text, Norm: Normalize(text), Tier: Pinned, Status: Active, Source: FromUser}
+			if err := store.InsertMemory(s.DB, &m); err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, m.ID)
+		}
+		return s, ids
+	}
+	ok := map[string]func(*store.Store, []int64) error{
+		"merge": func(s *store.Store, ids []int64) error {
+			_, err := Revise(s.DB, 1, ids[:2], strings.Repeat("m", 900), "", "")
+			return err
+		},
+		"shorten": func(s *store.Store, ids []int64) error {
+			_, err := Revise(s.DB, 1, ids[:1], "short", "", "")
+			return err
+		},
+		"confirm": func(s *store.Store, ids []int64) error {
+			_, err := Confirm(s.DB, 1, ids[:1], "")
+			return err
+		},
+		"restate": func(s *store.Store, _ []int64) error {
+			_, err := Add(s.DB, 1, Note{Scope: Repo, Repo: repo, Text: strings.Repeat("p", 900)})
+			return err
+		},
+	}
+	for name, f := range ok {
+		s, ids := pinned(t)
+		if err := f(s, ids); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// Growing it stays refused, and so does unpinning, since an aging note's
+	// line carries the stale label: forget is the way to drop a pinned note.
+	s, ids := pinned(t)
+	_, err := Revise(s.DB, 1, ids[:1], strings.Repeat("g", 990), "", "")
+	refused(t, err, "memory for "+repo+" is full")
+	s, ids = pinned(t)
+	_, err = Confirm(s.DB, 1, ids[:1], Aging)
+	refused(t, err, "memory for "+repo+" is full")
+	s, _ = pinned(t)
+	_, err = Add(s.DB, 1, Note{Scope: Repo, Repo: repo, Text: "Use make lint."})
+	refused(t, err, "memory for "+repo+" is full")
+}
