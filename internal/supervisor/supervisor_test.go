@@ -1601,3 +1601,23 @@ func TestSubmitRedrawsTakenID(t *testing.T) {
 		t.Fatalf("%s %d %v; %s %d %v", a, evA, errA, b, evB, errB)
 	}
 }
+
+// The harness version and login are read once for all the lanes one tick
+// launches, not once per lane: each is a process the tick waits on.
+func TestLaunchChecksOncePerTick(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.MaxLive = 3 })
+	v0, l0 := e.ad.Checks() // Open's own login check
+	for i := 0; i < 3; i++ {
+		e.submit(fmt.Sprintf("task %d", i))
+	}
+	e.tick()
+	e.launches(3)
+	if v, l := e.ad.Checks(); v-v0 != 1 || l-l0 != 1 {
+		t.Fatalf("version read %d times, login %d times, for one tick's launches", v-v0, l-l0)
+	}
+	// A tick with nothing to launch reads neither.
+	e.tick()
+	if v, l := e.ad.Checks(); v-v0 != 1 || l-l0 != 1 {
+		t.Fatalf("a tick with nothing to launch read version %d, login %d", v-v0-1, l-l0-1)
+	}
+}

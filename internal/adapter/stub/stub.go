@@ -47,6 +47,23 @@ type Adapter struct {
 	runs     map[string]*Run
 	launches []*Run
 	exits    []adapter.Handle
+	checks   map[string]int // Version and CheckLogin calls
+}
+
+// Checks returns how many times Version and CheckLogin were called.
+func (a *Adapter) Checks() (version, login int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.checks["version"], a.checks["login"]
+}
+
+func (a *Adapter) count(name string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.checks == nil {
+		a.checks = map[string]int{}
+	}
+	a.checks[name]++
 }
 
 // Exits returns every handle Exit was called with.
@@ -60,6 +77,7 @@ func (a *Adapter) Name() string       { return "stub" }
 func (a *Adapter) Caps() adapter.Caps { return a.Capability }
 
 func (a *Adapter) Version() (string, error) {
+	a.count("version")
 	if a.Ver == "" {
 		return "1.0.0", nil
 	}
@@ -71,6 +89,7 @@ func (a *Adapter) Verified(v string) bool { return v == "1.0.0" }
 func (a *Adapter) Prepare(adapter.LaunchSpec) error { return a.PrepareErr }
 
 func (a *Adapter) CheckLogin() adapter.Login {
+	a.count("login")
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.Login == nil {
