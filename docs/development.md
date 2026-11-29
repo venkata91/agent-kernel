@@ -1,6 +1,6 @@
 # Development
 
-`go test ./...` runs offline. It covers the store, lane table, lock and landed check against local bare repos, the Claude Code adapter launching a fake `claude` in real tmux, the supervisor over a stub adapter, check detection and verification end to end, every captain tool and setup check, the memory rules, and in `cmd/ak` the real binary end to end over tmux with `demo/fake-claude` and `demo/fake-gh` plus the plugin launcher with a fake `go`.
+`go test ./...` runs offline. It covers the store, lane table, lock and landed check against local bare repos, the Claude Code adapter launching a fake `claude` in real tmux, the supervisor over a stub adapter, check detection and verification end to end, delivery SIGKILLed before and after each git and gh call and then restarted, every captain tool and setup check, the memory rules, and in `cmd/ak` the real binary end to end over tmux with `demo/fake-claude` and `demo/fake-gh` plus the plugin launcher with a fake `go`.
 
 `go test ./cmd/ak -run EndToEnd` is the quickest demo. Commits should pass `CGO_ENABLED=0 go vet ./...` and `go test ./...`.
 
