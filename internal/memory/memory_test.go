@@ -76,7 +76,7 @@ func TestNormalizeAndCheckText(t *testing.T) {
 	_, err = CheckText(strings.Repeat("x", MaxText+1))
 	refused(t, err, "under 1000 bytes")
 	for _, s := range []string{"token ghp_" + strings.Repeat("a", 36), "AKIAABCDEFGHIJKLMNOP", "key sk-ant-api03-" + strings.Repeat("b7", 20),
-		"-----BEGIN OPENSSH PRIVATE KEY-----", "github_pat_" + strings.Repeat("c", 30),
+		"-----BEGIN OPENSSH PRIVATE KEY-----", "-----BEGIN PGP PRIVATE KEY BLOCK-----", "github_pat_" + strings.Repeat("c", 30),
 		"jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
 		"alerts go to https://hooks.slack.com/services/T00000000/B00000000/" + strings.Repeat("X", 24),
 		"https://discord.com/api/webhooks/123456789012345678/" + strings.Repeat("d", 40),
