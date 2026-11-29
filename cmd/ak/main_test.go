@@ -187,8 +187,9 @@ func TestCLI(t *testing.T) {
 	if _, _, code := ak(t, env, "", "frobnicate"); code != 2 {
 		t.Fatalf("unknown command exited %d", code)
 	}
+	// The backend is checked before the claude binary, so this needs no claude.
 	for _, cmd := range []string{"supervise", "mcp-captain"} {
-		if _, stderr, code := ak(t, env, "", cmd, "-session-backend", "screen"); code == 0 ||
+		if _, stderr, code := ak(t, append(env, "AK_CLAUDE=/nonexistent/claude"), "", cmd, "-session-backend", "screen"); code == 0 ||
 			!strings.Contains(stderr, `unknown session backend "screen"`) {
 			t.Fatalf("%s with an unknown backend: code %d, stderr %q", cmd, code, stderr)
 		}

@@ -34,7 +34,7 @@ That app is compiled into the kernel today (`internal/devlane`, called from the 
 
 ## Quickstart
 
-You need `git`, `tmux`, Claude Code and Go 1.26 or newer (the plugin builds `ak` from source), plus a logged-in `gh` if you want PRs. It uses Unix-only calls, so it doesn't build on Windows.
+You need `git` 2.38 or newer, `tmux`, Claude Code and Go 1.26 or newer (the plugin builds `ak` from source), plus a logged-in `gh` if you want PRs. It uses Unix-only calls, so it doesn't build on Windows.
 
 The repo you hand it needs an `origin` remote. Each lane starts from `origin/<base>` (origin's default branch, or `main`), so push anything the worker should see.
 

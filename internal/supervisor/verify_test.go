@@ -132,8 +132,12 @@ func TestChecksFailFinal(t *testing.T) {
 }
 
 // A check whose program is not on PATH fails the lane at once, with its
-// output kept.
+// output kept. The shell's wording varies: an unsearchable PATH directory
+// turns dash's "not found" into "Permission denied".
 func TestChecksNotRun(t *testing.T) {
+	locked := filepath.Join(t.TempDir(), "locked")
+	os.Mkdir(locked, 0)
+	t.Setenv("PATH", locked+string(os.PathListSeparator)+os.Getenv("PATH"))
 	e := newEnv(t, hooked, nil)
 	e.repoChecks(devlane.RepoConfig{Checks: []string{"mak-ak-test test"}})
 	id := e.submit("task")
@@ -147,7 +151,7 @@ func TestChecksNotRun(t *testing.T) {
 	l := e.want(id, "failed")
 	if l.VerifyAttempts != 0 ||
 		!strings.HasPrefix(l.OutcomeReason, "checks could not run: check `mak-ak-test test` could not run: mak-ak-test is not on") ||
-		!strings.Contains(l.Feedback, "not found") || len(e.ad.Launches()) != 1 {
+		!strings.Contains(l.Feedback, "mak-ak-test: ") || len(e.ad.Launches()) != 1 {
 		t.Fatalf("lane %+v", l)
 	}
 }

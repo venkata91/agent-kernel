@@ -10,29 +10,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/venkata91/agent-kernel/internal/gitenv"
 )
 
-// gitRepoVars (git rev-parse --local-env-vars) override -C. A git hook or
-// `git rebase -x` that starts ak sets them for another repository.
-var gitRepoVars = []string{"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
-	"GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
-	"GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
-	"GIT_COMMON_DIR"}
-
-// env is this process's environment without gitRepoVars, plus extra.
+// env is this process's environment without the variables that override -C,
+// plus extra.
 func env(extra ...string) []string {
-	var out []string
-	for _, kv := range os.Environ() {
-		if k, _, _ := strings.Cut(kv, "="); !slices.Contains(gitRepoVars, k) {
-			out = append(out, kv)
-		}
-	}
-	return append(out, extra...)
+	return append(gitenv.Without(os.Environ(), gitenv.RepoVars()), extra...)
 }
 
 // git runs git in dir and returns trimmed stdout.
@@ -273,7 +262,7 @@ var ErrInconclusive = errors.New("landed check inconclusive")
 //  2. HEAD reachable from an origin remote-tracking branch (pushed) is landed;
 //  3. a merged PR for the branch whose head contains HEAD is landed;
 //  4. HEAD's content already in origin/<base> (squash merge) is landed;
-//  5. anything else, or any error, is not landed.
+//  5. anything else is not landed, and an error (ErrInconclusive) is too.
 //
 // A local lane was never pushed, so after step 1 it is landed only when the
 // local <base> or origin/<base> holds HEAD's work, by ancestry or content.
@@ -286,14 +275,22 @@ func CheckLanded(ctx context.Context, wt, base, branch, mode string, forge Forge
 		return Landed{false, "uncommitted changes in the worktree"}, nil
 	}
 	if mode == DeliverLocal {
-		if contains(wt, "refs/heads/"+base) {
+		// origin/<base> may hold HEAD by plain ancestry even when the
+		// local <base> needs a merge-tree this git can't run.
+		ok, localErr := contains(wt, "refs/heads/"+base)
+		if ok {
 			return Landed{true, "HEAD's work is on " + base}, nil
 		}
 		if _, err := gitCtx(ctx, wt, "fetch", "origin", base); err != nil {
 			return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
 		}
-		if contains(wt, "origin/"+base) {
+		if ok, err := contains(wt, "origin/"+base); err != nil {
+			return Landed{}, err
+		} else if ok {
 			return Landed{true, "HEAD's work is on origin/" + base}, nil
+		}
+		if localErr != nil {
+			return Landed{}, localErr
 		}
 		return Landed{false, fmt.Sprintf("branch %s is not in %s yet; merge it into %s", branch, base, base)}, nil
 	}
@@ -318,23 +315,32 @@ func CheckLanded(ctx context.Context, wt, base, branch, mode string, forge Forge
 			}
 		}
 	}
-	if contains(wt, "origin/"+base) {
+	if ok, err := contains(wt, "origin/"+base); err != nil {
+		return Landed{}, err
+	} else if ok {
 		return Landed{true, "HEAD's changes are already on origin/" + base}, nil
 	}
 	return Landed{false, fmt.Sprintf("%d commit(s) not on origin and not merged", len(strings.Fields(unpushed)))}, nil
 }
 
 // contains reports whether ref already has HEAD's work: HEAD is its ancestor,
-// or merging HEAD into it changes nothing (a squash or rebase merge).
-func contains(wt, ref string) bool {
+// or merging HEAD into it changes nothing (a squash or rebase merge). It
+// returns ErrInconclusive when merge-tree cannot answer.
+func contains(wt, ref string) (bool, error) {
 	if gitOK(wt, "merge-base", "--is-ancestor", "HEAD", ref) {
-		return true
+		return true, nil
 	}
-	// merge-tree exits 1 on conflicts, which correctly reads as not landed.
-	out, err := git(wt, "merge-tree", "--write-tree", ref, "HEAD")
+	tree, err := git(wt, "rev-parse", "--verify", "-q", ref+"^{tree}")
 	if err != nil {
-		return false
+		return false, nil // no such ref holds anything
 	}
-	tree, err := git(wt, "rev-parse", ref+"^{tree}")
-	return err == nil && strings.SplitN(out, "\n", 2)[0] == tree
+	out, err := git(wt, "merge-tree", "--write-tree", ref, "HEAD")
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return false, nil // conflicts: not landed
+	}
+	if err != nil {
+		return false, fmt.Errorf("%w: squash-merge detection needs git 2.38 or later: %v", ErrInconclusive, err)
+	}
+	return strings.SplitN(out, "\n", 2)[0] == tree, nil
 }
