@@ -246,6 +246,14 @@ func OriginKey(raw, top string) string {
 	return trim(filepath.Clean(u))
 }
 
+// LaneKey is the key of a lane's repo, from origin as it was at submit.
+func LaneKey(l *store.Lane) (string, error) {
+	if l.OriginURL != "" {
+		return OriginKey(l.OriginURL, l.Repo), nil
+	}
+	return RepoKey(l.Repo)
+}
+
 // RepoKey is the key of the repo checked out at dir.
 func RepoKey(dir string) (string, error) {
 	top, u, err := devlane.Origin(dir)
@@ -367,13 +375,8 @@ func Add(q store.Q, now int64, n Note) (Result, error) {
 		return res, err
 	}
 	if same == nil && n.Source == FromWorker {
-		// Only the user's word brings back a note they dropped; a note that
-		// aged out may be proposed again.
-		if gone, err := lastArchived(q, n.Scope, n.Repo, norm); err != nil {
+		if err := dropped(q, n.Scope, n.Repo, norm); err != nil {
 			return res, err
-		} else if gone != nil && droppedByUser(gone) {
-			return res, refuse("the user dropped this note as #%d (%s); don't save it again. If you found it holds, "+
-				"say so in your report.", gone.ID, gone.ArchiveReason)
 		}
 	}
 	if same != nil {
@@ -431,6 +434,27 @@ func find(q store.Q, scope, repo, norm string, skip []int64) (*store.Memory, err
 		}
 	}
 	return nil, nil
+}
+
+// Dropped refuses a worker's note for a repo whose text the user dropped,
+// unless a live note says the same.
+func Dropped(q store.Q, repo, text string) error {
+	norm := Normalize(text)
+	if same, err := find(q, Repo, repo, norm, nil); err != nil || same != nil {
+		return err
+	}
+	return dropped(q, Repo, repo, norm)
+}
+
+// dropped refuses a worker's note the user forgot or rejected. Only the
+// user's word brings one back; a note that aged out may be proposed again.
+func dropped(q store.Q, scope, repo, norm string) error {
+	gone, err := lastArchived(q, scope, repo, norm)
+	if err != nil || gone == nil || !droppedByUser(gone) {
+		return err
+	}
+	return refuse("the user dropped this note as #%d (%s); don't save it again. If you found it holds, "+
+		"say so in your report.", gone.ID, gone.ArchiveReason)
 }
 
 // lastArchived returns the most recently archived note in a scope with

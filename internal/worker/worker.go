@@ -246,6 +246,12 @@ func Propose(s *store.Store, now int64, token string, n Learning) (int64, error)
 		LaneID: l.ID, Corrects: n.Corrects}); err != nil {
 		return 0, err
 	}
+	// Without a key the supervisor refuses the note anyway.
+	if key, err := memory.LaneKey(l); err == nil {
+		if err := memory.Dropped(s.DB, key, text); err != nil {
+			return 0, err
+		}
+	}
 	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%d\x00%s", memory.Normalize(text), n.Corrects, n.Until))
 	id, _, err := store.InsertEvent(s.DB, now, store.NewEvent{Source: "worker", Type: "worker." + Remember,
 		LaneID: r.LaneID, RunID: r.ID, Token: token,

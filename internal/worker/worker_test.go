@@ -376,6 +376,21 @@ func TestPropose(t *testing.T) {
 		!strings.Contains(err.Error(), "over the 2000-byte budget of memory for this repo. Shorten it.") {
 		t.Fatalf("oversized note: %v", err)
 	}
+	// A note the user rejected is refused here, keyed by the lane's origin.
+	ol := &store.Lane{ID: "l2", Pack: "dev", State: "running", OriginURL: "https://github.com/o/r.git"}
+	if err := store.InsertLane(s.DB, ol); err != nil {
+		t.Fatal(err)
+	}
+	or := newRun(t, s, ol, 3)
+	gone := store.Memory{Scope: "repo", Repo: "github.com/o/r", Text: "Tests need Docker.", Norm: "tests need docker",
+		Tier: "aging", Status: "archived", Source: "worker", ArchiveReason: "rejected by the user: wrong"}
+	if err := store.InsertMemory(s.DB, &gone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Propose(s, 3, or.Token, Learning{Note: "Tests need Docker"}); err == nil ||
+		!strings.Contains(err.Error(), "the user dropped this note") {
+		t.Fatalf("dropped note: %v", err)
+	}
 	newRun(t, s, l, 2)
 	if _, err := Propose(s, 4, r.Token, Learning{Note: "late"}); !errors.Is(err, ErrStale) {
 		t.Fatalf("stale run: %v", err)

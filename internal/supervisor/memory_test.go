@@ -191,29 +191,45 @@ func TestRememberBudget(t *testing.T) {
 	}
 }
 
-// A worker saving the text of a note the user rejected is refused, and the
-// lane's audit says so.
+// A worker saving the text of a note the user rejected is told so at once.
+// If the user rejects it after the worker sent it, the supervisor refuses it
+// and the lane's audit says so.
 func TestRememberRejectedNote(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	key, _ := memory.RepoKey(e.repo)
-	w, err := memory.Add(e.sv.S.DB, e.clk.Now(), memory.Note{Scope: memory.Repo, Repo: key, Text: "Tests need Docker.",
-		Source: memory.FromWorker})
-	if err != nil {
-		t.Fatal(err)
+	add := func(text string) int64 {
+		t.Helper()
+		w, err := memory.Add(e.sv.S.DB, e.clk.Now(), memory.Note{Scope: memory.Repo, Repo: key, Text: text,
+			Source: memory.FromWorker})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.Note.ID
 	}
-	if _, err := memory.Forget(e.sv.S.DB, e.clk.Now(), []int64{w.Note.ID}, "wrong"); err != nil {
-		t.Fatal(err)
+	reject := func(id int64) {
+		t.Helper()
+		if _, err := memory.Forget(e.sv.S.DB, e.clk.Now(), []int64{id}, "wrong"); err != nil {
+			t.Fatal(err)
+		}
 	}
+	reject(add("Lint is slow."))
 	id := e.submit("x")
 	e.tick()
 	r := e.launches(1)
+	if _, err := worker.Propose(e.sv.S, e.clk.Now(), r.Spec.Token, worker.Learning{Note: "lint is slow"}); err == nil ||
+		!strings.Contains(err.Error(), "the user dropped this note as #1 (rejected by the user: wrong)") {
+		t.Fatalf("propose: %v", err)
+	}
+
+	w := add("Tests need Docker.")
 	if _, err := worker.Propose(e.sv.S, e.clk.Now(), r.Spec.Token, worker.Learning{Note: "Tests need Docker."}); err != nil {
 		t.Fatal(err)
 	}
+	reject(w)
 	e.tick()
 	audit, _ := store.AuditLog(e.sv.S.DB, id, 100)
 	if got := audit[0].Action + " " + audit[0].Detail; !strings.HasPrefix(got,
-		"memory_refused the user dropped this note as #1 (rejected by the user: wrong)") {
+		"memory_refused the user dropped this note as #2 (rejected by the user: wrong)") {
 		t.Fatalf("audit %q", got)
 	}
 	if live, _ := store.ListMemory(e.sv.S.DB, store.MemoryFilter{Statuses: []string{memory.Unreviewed}}); len(live) != 0 {

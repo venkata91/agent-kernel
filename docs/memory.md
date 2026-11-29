@@ -31,7 +31,7 @@ Confirming a note, you saving its text again, or a worker reporting it as used r
 
 Each scope has a byte budget: 3000 for your notes, 6000 per repo, and another 2000 for a repo's unreviewed notes. A note counts as the line a worker's brief shows for it, with its id, `until` and labels at their longest (such as the stale label), so a note's size doesn't change as it ages and notes within their budgets always fit in the brief. A note that would fill its budget alone is refused. One note's text can be at most 1000 bytes, and its `until` 200. When a scope goes over, the kernel archives the notes confirmed or used least recently, never pinned ones. If pinned notes alone fill it, the new note is refused. Since notes count bigger than their text, a scope that was near its budget before this counting may lose some notes, least recently confirmed or used first, the first time the kernel applies budgets after an upgrade; `list_memory` with `archived` shows them. The brief's memory section is capped at 16 KB; if notes still don't fit, the brief says how many it left out, and the launch entry in the lane's audit trail names them.
 
-Nothing is deleted. Forgotten, replaced and aged-out notes are archived with the reason, and `list_memory` with `archived` shows the latest 30. Saving one's text again makes it live again under a new id. A worker can't do that for a note you forgot or rejected: it's refused, and the lane's history says so. It can propose a note that aged out again.
+Nothing is deleted. Forgotten, replaced and aged-out notes are archived with the reason, and `list_memory` with `archived` shows the latest 30. Saving one's text again makes it live again under a new id. A worker can't do that for a note you forgot or rejected: it's refused, and the lane's history says so. It can propose one again that aged out or went over budget.
 
 When you save text that matches a live note in the same scope, that note is confirmed instead of copied. When a worker does, the note is left as it was. Matching ignores case, spacing, quotes and trailing punctuation, nothing more. Merging notes that say the same thing in other words is the assistant's job, with `revise_memory` once you agree.
 
@@ -54,6 +54,7 @@ A change reaches workers launched after it, not ones already running. `submit_ta
 ## Gaps
 
 - Unreviewed worker notes reach later workers' briefs, quoted and labeled. Keeping them out by default for lanes that read untrusted input waits for the sandbox (#10).
+- A worker can restate a note that a correction you confirmed replaced. It comes back as a new unreviewed note.
 - Repo notes follow the origin URL. Point a repo at a new origin and its notes stay under the old key. A lane keeps the key from submit, so a worker that changes origin can't move its notes.
 - The MCP instructions list your notes as they were when the server started. A session that began while the plugin was still building `ak` doesn't have them until the assistant calls `list_memory`.
 - A supervisor started before your `ak` had memory launches workers without notes until you restart it.

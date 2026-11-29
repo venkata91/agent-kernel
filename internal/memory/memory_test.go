@@ -493,7 +493,9 @@ func TestWorkerCannotRestoreDroppedNote(t *testing.T) {
 	_, err := Add(s.DB, 2*day, Note{Scope: Repo, Repo: repo, Text: "tests need docker", Source: FromWorker})
 	refused(t, err, "the user dropped this note as #1 (rejected by the user: wrong)")
 	u := add(t, s, 2*day, Note{Scope: Repo, Repo: repo, Text: "Use make lint."}).Note
-	Forget(s.DB, 3*day, []int64{u.ID}, "")
+	if _, err := Forget(s.DB, 3*day, []int64{u.ID}, ""); err != nil {
+		t.Fatal(err)
+	}
 	_, err = Add(s.DB, 4*day, Note{Scope: Repo, Repo: repo, Text: "Use make lint.", Source: FromWorker})
 	refused(t, err, "as #2 (forgotten by the user)")
 
