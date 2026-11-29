@@ -20,10 +20,11 @@ The kernel reads Claude Code hooks and checks the worker process by pid plus sta
 - No hook within 120 seconds of launch: the kernel saves the screen to `grace-capture.txt` in the run dir. If it shows a login prompt the lane fails with that reason. Otherwise the run counts as lost.
 - Idle 60 seconds after a `Stop` with no report: the kernel nudges it, up to twice, then parks the lane as stale. A worker expecting a long silent stretch can call `progress` with `wait_minutes` (120 at most).
 - Busy 30 minutes with no hook shows as `busy-stale` in `ak status` and becomes a `silent` attention item. The kernel doesn't stop or nudge the worker.
+- A launch that fails and leaves a session the kernel can't kill keeps its run unended, so the lane doesn't relaunch beside it. It holds a slot, shows as `session survives a failed launch` and becomes a `silent` item whose guidance says so. The kernel tries the kill again once a minute, and once it works the run ends as the launch failure and spends a relaunch.
 
 Whenever the kernel ends a session the worker didn't report on (a stale park, a failed login, pause, cancel), it first saves the screen to `exit-capture.txt`. `ak show` and `show_lane` print the last 15 lines of the newest saved screen, with its path.
 
-On start, the supervisor reconciles with the session backend. It adopts live runs, stops orphans and turns dead runs into exit events. A run it finds that never started (the last supervisor died mid-launch) requeues its lane without spending a relaunch, up to 3 in a row since the lane last had a live worker, and the next launch resumes the conversation from before it.
+On start, the supervisor reconciles with the session backend. It adopts live runs, stops orphans and turns dead runs into exit events. A run it finds that never started (the last supervisor died mid-launch) requeues its lane without spending a relaunch, up to 3 in a row since the lane last had a live worker, and the next launch resumes the conversation from before it. A failed launch whose session outlived the kill isn't one of these. It ends as that launch failure, spends a relaunch, and the next launch starts fresh.
 
 ## Steering a worker
 

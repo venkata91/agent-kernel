@@ -35,11 +35,17 @@ func (sv *Supervisor) reconcile() error {
 		current := l.State == string(lane.Running) && l.CurrentRunID == r.ID
 		switch {
 		case r.PIDStart == "":
-			// The last supervisor died between recording the run and seeing it start.
+			// The last supervisor died between recording the run and seeing
+			// it start, or the launch failed and its session survived.
 			if err := a.Exit(adapter.Handle{Backend: r.Backend, SessionName: r.SessionName}, sv.cfg.ExitTimeout); err != nil {
 				return err
 			}
-			if err := sv.S.Tx(func(tx *sql.Tx) error { return sv.launchInterrupted(tx, l, r) }); err != nil {
+			if err := sv.S.Tx(func(tx *sql.Tx) error {
+				if stuckLaunch(r) {
+					return sv.runLost(tx, l, r, 0, r.EndCause)
+				}
+				return sv.launchInterrupted(tx, l, r)
+			}); err != nil {
 				return err
 			}
 		case !proc.Alive(r.PID, r.PIDStart):

@@ -465,6 +465,9 @@ func (sv *Supervisor) steer(ev *store.Event, l *store.Lane, text string) (outcom
 	switch lane.State(l.State) {
 	case lane.Running:
 		result = "message queued; the running worker is told to read it"
+		if r, err := store.GetRun(sv.S.DB, l.CurrentRunID); err == nil && stuckLaunch(r) {
+			result = "message queued; the lane's launch failed, so the next run gets it in its prompt"
+		}
 	case lane.Verifying:
 		result = "message queued; the worker finished, so it gets it only if verification sends the lane back"
 	}

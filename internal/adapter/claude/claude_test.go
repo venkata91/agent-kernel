@@ -2,6 +2,7 @@ package claude
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -408,5 +409,35 @@ func TestPrepareLongBrief(t *testing.T) {
 			t.Fatalf("short brief: prompt %q", out)
 		}
 		os.RemoveAll(runDir)
+	}
+}
+
+// killBackend's Kill returns killErr and leaves the session if stuck.
+type killBackend struct {
+	recBackend
+	killErr error
+	stuck   bool
+}
+
+func (b killBackend) Has(string) bool     { return b.stuck }
+func (b killBackend) Kill(n string) error { b.rec("kill", n); return b.killErr }
+
+// With no pid to watch, Exit succeeds only once the session is gone,
+// whatever Kill returned.
+func TestExitNoPIDChecksSession(t *testing.T) {
+	killErr := errors.New("kill-session failed")
+	for _, c := range []struct {
+		killErr error
+		stuck   bool
+	}{{killErr, true}, {nil, true}, {killErr, false}, {nil, false}} {
+		var calls []string
+		a := &Adapter{Backend: killBackend{recBackend{"tmux", &calls}, c.killErr, c.stuck}}
+		err := a.Exit(adapter.Handle{SessionName: "ak-l1-1"}, 30*time.Millisecond)
+		if (err != nil) != c.stuck {
+			t.Fatalf("kill error %v, session stuck %v: Exit returned %v", c.killErr, c.stuck, err)
+		}
+		if len(calls) != 1 || calls[0] != "tmux:kill:ak-l1-1" {
+			t.Fatalf("calls %q", calls)
+		}
 	}
 }

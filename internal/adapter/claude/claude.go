@@ -315,11 +315,24 @@ func (a *Adapter) Interrupt(h adapter.Handle) error {
 
 // Exit closes the session (SIGHUP to the pane), then escalates to SIGTERM and
 // SIGKILL on the process group while the leader is verifiably the same
-// process. A session on an unknown backend gets the signals only.
+// process. A session on an unknown backend gets the signals only. With no
+// recorded pid, a session on a known backend must be gone afterwards.
 func (a *Adapter) Exit(h adapter.Handle, timeout time.Duration) error {
 	step := timeout / 3
 	if b := a.host(h); b != nil {
-		if err := b.Kill(h.SessionName); err != nil && proc.Alive(h.PID, h.PIDStart) {
+		err := b.Kill(h.SessionName)
+		if h.PIDStart == "" {
+			// Both backends' Has reads a failed probe as gone, so this
+			// is only as sure as that probe.
+			if b.Has(h.SessionName) {
+				if err == nil {
+					err = errors.New("kill reported success")
+				}
+				return fmt.Errorf("session %s still exists after kill: %w", h.SessionName, err)
+			}
+			return nil
+		}
+		if err != nil && proc.Alive(h.PID, h.PIDStart) {
 			return err
 		}
 	}

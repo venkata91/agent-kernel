@@ -430,6 +430,9 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 		if strings.HasPrefix(v.Activity, "busy-stale") {
 			return "the worker has been silent a long time. show_lane gives a command to watch it; pause_lane or cancel_lane if it is stuck."
 		}
+		if v.Activity == supervisor.ActivityStuckLaunch {
+			return "the launch failed and the kernel can't kill its session, so the lane holds a worker slot. The kernel retries the kill each minute. show_lane has the cause and a command to look at the session; cancel_lane, or kill the session by hand."
+		}
 		return "a worker is on it; nothing to do."
 	case lane.Parked:
 		switch v.ParkedReason {
