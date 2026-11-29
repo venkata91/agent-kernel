@@ -131,4 +131,8 @@ type ScreenLiveness interface {
 	// ScreenState reads a captured screen: HookBusy, HookIdle, or "" when
 	// the screen does not say.
 	ScreenState(screen string) string
+	// ScreenContent is the part of a screen that changes only when the
+	// worker does something: without the status row, spinners or timers.
+	// A busy run whose content changes records activity.
+	ScreenContent(screen string) string
 }

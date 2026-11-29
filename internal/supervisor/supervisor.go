@@ -123,6 +123,8 @@ type Supervisor struct {
 	// screens is what pollScreen last read for each run whose harness has
 	// no hooks.
 	screens map[int64]*screenRead
+	// fellBack is the runs adapterOf has logged as having no adapter here.
+	fellBack map[int64]bool
 
 	checksMu sync.Mutex
 	checks   map[string]*checkJob // by lane id
@@ -343,6 +345,14 @@ func (sv *Supervisor) adapterNamed(name string) (adapter.Adapter, bool) {
 func (sv *Supervisor) adapterOf(r *store.Run) adapter.Adapter {
 	if a, ok := sv.adapterNamed(r.Adapter); ok {
 		return a
+	}
+	if sv.fellBack == nil {
+		sv.fellBack = map[int64]bool{}
+	}
+	if !sv.fellBack[r.ID] {
+		sv.fellBack[r.ID] = true
+		sv.logf("run %d: harness %s is not configured on this supervisor; %s handles its session, and liveness "+
+			"checks the harness provided are off", r.ID, r.Adapter, sv.cfg.Adapter.Name())
 	}
 	return sv.cfg.Adapter
 }

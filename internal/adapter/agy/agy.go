@@ -1,5 +1,5 @@
-// Package agy is the adapter for Google Antigravity's agy TUI. agy has no
-// hooks, so liveness comes from its pinned status row (ScreenState).
+// Package agy is the adapter for Google Antigravity's agy TUI. agy 1.2.x has
+// no hooks, so liveness comes from its pinned status row (ScreenState).
 //
 // Operating facts (launch flags, status rows, trust dialog and store, exit,
 // interrupt, resume limits) are from firstmate's verification of agy 1.2.0
@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/adapter/term"
@@ -59,7 +60,7 @@ func (a *Adapter) term() term.Host { return term.Host{Backend: a.Backend, Others
 
 func (a *Adapter) Name() string { return Name }
 
-// Caps: no hooks, and --continue and --conversation were never verified, so
+// Caps: no hooks on 1.2.x, and --continue and --conversation were never verified, so
 // every relaunch starts fresh from the brief.
 func (a *Adapter) Caps() adapter.Caps {
 	return adapter.Caps{HookLiveness: false, CanResume: false, CanInterrupt: true, NeedsTrustPrep: true}
@@ -130,6 +131,20 @@ func (a *Adapter) ScreenState(screen string) string {
 		return adapter.HookIdle
 	}
 	return ""
+}
+
+// ScreenContent drops the status row and spinner lines, which animate while
+// a hung turn does nothing.
+func (a *Adapter) ScreenContent(screen string) string {
+	lines := strings.Split(strings.TrimRight(screen, " \t\n"), "\n")
+	var keep []string
+	for _, line := range lines[:len(lines)-1] {
+		if r, _ := utf8.DecodeRuneInString(strings.TrimLeft(line, " ")); r >= 0x2800 && r <= 0x28ff {
+			continue // a braille spinner frame, such as "⣯  Generating..."
+		}
+		keep = append(keep, line)
+	}
+	return strings.Join(keep, "\n")
 }
 
 func (a *Adapter) launchScript(s adapter.LaunchSpec) string {

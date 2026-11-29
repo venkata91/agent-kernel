@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +30,17 @@ func (a *screenStub) ScreenState(screen string) string {
 		return adapter.HookIdle
 	}
 	return ""
+}
+
+// ScreenContent drops the status line and "spin" lines.
+func (a *screenStub) ScreenContent(screen string) string {
+	var keep []string
+	for _, line := range strings.Split(strings.TrimSpace(screen), "\n") {
+		if line != "BUSY" && line != "IDLE" && !strings.HasPrefix(line, "spin") {
+			keep = append(keep, line)
+		}
+	}
+	return strings.Join(keep, "\n")
 }
 
 func (a *screenStub) show(s string) {
@@ -173,12 +185,16 @@ func TestScreenLivenessLaunchGraceAndActivity(t *testing.T) {
 	if got <= first {
 		t.Fatalf("a changing busy screen recorded no activity (%d, was %d)", got, first)
 	}
-	// An unchanged screen is not activity.
-	e.clk.Add(screenActivityEvery)
-	e.tick()
-	e.tick()
-	if again := e.run(run.ID).LastActivityAt; again != got {
-		t.Fatalf("an unchanged screen recorded activity at %d", again)
+	// An unchanged screen is not activity, nor is a spinner turning on an
+	// otherwise unchanged one: a hung turn must still go busy-stale.
+	for _, spin := range []string{"", "spin |\n", "spin /\n"} {
+		sc.show(spin + "step 2\nBUSY")
+		e.clk.Add(screenActivityEvery)
+		e.tick()
+		e.tick()
+		if again := e.run(run.ID).LastActivityAt; again != got {
+			t.Fatalf("screen %q recorded activity at %d", spin, again)
+		}
 	}
 }
 
@@ -246,6 +262,48 @@ func TestUnknownHarness(t *testing.T) {
 	}
 	if len(e.ad.Launches()) != 1 {
 		t.Fatalf("default launches %d", len(e.ad.Launches()))
+	}
+}
+
+// A submit event that skipped the client's check (written while no leader
+// ran, say) is still rejected by the supervisor.
+func TestSupervisorRejectsUnknownHarness(t *testing.T) {
+	e, _ := newScreenEnv(t, nil)
+	ev, _, err := store.InsertEvent(e.sv.S.DB, e.clk.Now(), store.NewEvent{Source: "captain",
+		Type: "captain." + CmdSubmit, LaneID: "lnope", DedupKey: "submit:lnope",
+		Payload: Command{Task: "x", Repo: e.repo, Harness: "nope"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	got, err := store.GetEvent(e.sv.S.DB, ev)
+	if err != nil || !strings.Contains(got.Result, "harness nope is not configured on this supervisor (have stub, screeny)") {
+		t.Fatalf("event %+v %v", got, err)
+	}
+	if _, err := store.GetLane(e.sv.S.DB, "lnope"); err == nil {
+		t.Fatal("lane created")
+	}
+}
+
+// A run whose harness this supervisor lacks is handled by the default
+// adapter, and the log says so once.
+func TestRunOutlivesItsHarness(t *testing.T) {
+	e, sc := newScreenEnv(t, nil)
+	e.submitHarness("task", "screeny")
+	sc.show("BUSY")
+	e.tick()
+	if len(sc.Launches()) != 1 {
+		t.Fatal("no screeny launch")
+	}
+	var logged strings.Builder
+	e.cfg.Harnesses, e.cfg.Log = nil, log.New(&logged, "", 0)
+	e.reopen()
+	for range 3 {
+		e.clk.Add(screenEvery)
+		e.tick()
+	}
+	if n := strings.Count(logged.String(), "harness screeny is not configured on this supervisor; stub handles"); n != 1 {
+		t.Fatalf("logged %d times:\n%s", n, logged.String())
 	}
 }
 

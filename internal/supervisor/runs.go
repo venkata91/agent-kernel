@@ -698,14 +698,19 @@ func (sv *Supervisor) poll() error {
 			delete(sv.screens, id)
 		}
 	}
+	for id := range sv.fellBack {
+		if !slices.ContainsFunc(runs, func(r store.Run) bool { return r.ID == id }) {
+			delete(sv.fellBack, id)
+		}
+	}
 	return nil
 }
 
 // screenRead is what pollScreen last saw on a run's screen.
 type screenRead struct {
-	at     int64
-	state  string // the state it last recorded
-	screen string
+	at      int64
+	state   string // the state it last recorded
+	content string // ScreenContent of the last capture
 }
 
 const (
@@ -718,8 +723,8 @@ const (
 
 // pollScreen gives a run whose harness has no hooks the hooks its screen
 // implies: busy or idle when the status row changes, and activity now and
-// then while a busy screen keeps changing. These drive launch grace, idle
-// checks and nudges as real hooks would. A screen that shows neither state
+// then while a busy screen's content keeps changing. These drive launch
+// grace, idle checks and nudges as real hooks would. A screen that shows neither state
 // (a dialog, or output that scrolled the row away) records nothing.
 func (sv *Supervisor) pollScreen(r *store.Run, now int64) error {
 	a := sv.adapterOf(r)
@@ -739,8 +744,9 @@ func (sv *Supervisor) pollScreen(r *store.Run, now int64) error {
 		return nil
 	}
 	screen := a.Capture(handleOf(r))
-	changed := screen != last.screen
-	last.at, last.screen = now, screen
+	content := sl.ScreenContent(screen)
+	changed := content != last.content
+	last.at, last.content = now, content
 	kind := sl.ScreenState(screen)
 	switch {
 	case kind == "":

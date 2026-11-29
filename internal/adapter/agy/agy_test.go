@@ -66,6 +66,25 @@ func TestScreenState(t *testing.T) {
 	}
 }
 
+// The spinner and the status row animate during a hung turn, so neither
+// counts as a change.
+func TestScreenContent(t *testing.T) {
+	a := &Adapter{}
+	frame := func(spin, row string) string {
+		return "> brief\nwrote a.go\n" + spin + "  Generating...\n└ Tip: press f\n\n" + row + "\n\n"
+	}
+	one := a.ScreenContent(frame("⣯", "esc to cancel   3s"))
+	if two := a.ScreenContent(frame("⣷", "esc to cancel   8s")); one != two {
+		t.Fatalf("spinner frames differ:\n%q\n%q", one, two)
+	}
+	if one != "> brief\nwrote a.go\n└ Tip: press f\n" {
+		t.Fatalf("content %q", one)
+	}
+	if more := a.ScreenContent(strings.Replace(frame("⣯", "esc to cancel"), "a.go", "b.go", 1)); more == one {
+		t.Fatal("new output did not change the content")
+	}
+}
+
 func TestParseVersion(t *testing.T) {
 	for out, want := range map[string]string{"1.2.0\n": "1.2.0", "notice\n1.2.1 (agy)\n\n": "1.2.1", "": ""} {
 		if got := ParseVersion([]byte(out)); got != want {
@@ -137,6 +156,7 @@ if [ -e "$0.dialog" ] || ! grep -qF "\"$PWD\"" "$HOME/.gemini/antigravity-cli/se
   draw "Accessing workspace:" "" "$PWD" "" "Do you trust the contents of this project?" "" "> Yes, I trust this folder" "  No, exit"
   read -r _
   echo x >> "$AK_RUN_DIR/answered"
+  sleep 0.6 # a slow agy leaves the dialog up after the answer
 fi
 turn() {
   rm -f "$AK_RUN_DIR/idle"
@@ -330,13 +350,16 @@ func TestLaunchAnswersTrustDialog(t *testing.T) {
 	if got := f.a.ScreenState(f.a.Capture(h)); got != adapter.HookBusy {
 		t.Fatalf("after launch: %q\n%s", got, f.a.Capture(h))
 	}
-	time.Sleep(300 * time.Millisecond)
 	if got := read(t, spec.RunDir, "answered"); got != "x\n" {
 		t.Fatalf("dialog answered %q", got)
 	}
-	// The Enter went to the dialog, not into the brief's turn.
+	// The dialog stayed up for a few polls after the answer. Any further
+	// Enter waits in the input and starts a turn once this one ends.
+	os.WriteFile(filepath.Join(spec.RunDir, "idle"), nil, 0o600)
+	f.waitState(t, h, adapter.HookIdle)
+	time.Sleep(500 * time.Millisecond)
 	if got := read(t, spec.RunDir, "sent"); got != "" {
-		t.Fatalf("sent %q", got)
+		t.Fatalf("Enter pressed more than once: sent %q", got)
 	}
 }
 
