@@ -510,6 +510,22 @@ func TestDeliverTimeout(t *testing.T) {
 	}
 }
 
+// A delivery fetches origin once, in its precheck. Here origin's base is
+// gone by the time the delivery pushes, so a second fetch would fail it.
+func TestDeliverFetchesOnce(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.sv.beforePush = func(context.Context, string) { git(t, e.origin, "update-ref", "-d", "refs/heads/main") }
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	if l := e.want(id, "done"); l.PRURL == "" {
+		t.Fatalf("lane %+v has no PR", l)
+	}
+}
+
 // Ctrl-C on a foreground supervisor stops a hung delivery at once. Its git
 // runs in its own process group, so only Run's ctx can reach it.
 func TestDeliverStopsWithRun(t *testing.T) {

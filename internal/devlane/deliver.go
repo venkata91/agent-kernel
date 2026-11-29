@@ -71,10 +71,22 @@ type Delivery struct {
 // only one is the push to its gate. summary is the worker's complete summary,
 // which goes into the PR body.
 func Deliver(ctx context.Context, s *store.Store, now int64, l *store.Lane, forge Forge, summary string) (Delivery, error) {
-	wt := l.Worktree
 	head, reject, err := Precheck(ctx, l)
 	if err != nil || reject != "" {
 		return Delivery{Reject: reject}, err
+	}
+	return DeliverHead(ctx, s, now, l, forge, summary, head)
+}
+
+// DeliverHead is Deliver for the head a Precheck just returned, so it does
+// not fetch again. It refuses if HEAD has moved since: that commit was not
+// the one checked.
+func DeliverHead(ctx context.Context, s *store.Store, now int64, l *store.Lane, forge Forge, summary, head string) (Delivery, error) {
+	wt := l.Worktree
+	if got, err := Head(wt); err != nil {
+		return Delivery{}, err
+	} else if got != head {
+		return Delivery{}, fmt.Errorf("HEAD moved from %s to %s during delivery", head, got)
 	}
 	mode := modeOf(l)
 	switch mode {
