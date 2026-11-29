@@ -416,7 +416,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 				return outcome{}, reject("%s, then clean it up again; or discard the lane to remove it anyway", why)
 			}
 			ctx, cancel := context.WithTimeout(sv.runCtx(), sv.cfg.DeliverTimeout)
-			res, err := devlane.CheckLanded(ctx, l.Worktree, l.BaseBranch, l.Branch, l.Delivery, sv.cfg.Forge)
+			res, err := devlane.CheckLanded(ctx, l.Worktree, devlane.FetchURL(l), l.BaseBranch, l.Branch, l.Delivery, sv.cfg.Forge)
 			cancel()
 			if err != nil {
 				return outcome{}, reject("%v; fix that, or discard the lane to remove it anyway", err)

@@ -359,3 +359,20 @@ func TestOriginPinnedAtSubmit(t *testing.T) {
 	e.tick()
 	e.want(id2, "running")
 }
+
+// Git resolves a relative origin URL against the directory it runs in, so the
+// landed check fetches the lane's recorded URL rather than origin by name.
+func TestCleanupRelativeOrigin(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	git(t, e.repo, "remote", "set-url", "origin", "../origin.git")
+	id := e.submit("Add hello.txt")
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "hello.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "added"})
+	e.tick()
+	e.want(id, "done")
+	if res := e.send(CmdCleanup, id, Command{}); res != "worktree removed; lane closed" {
+		t.Fatalf("cleanup: %s", res)
+	}
+}

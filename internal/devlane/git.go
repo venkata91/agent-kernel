@@ -205,6 +205,12 @@ func urls(fetch, push string) string {
 	return fetch + " (push " + push + ")"
 }
 
+// FetchURL is where l fetches origin from; see remotes.
+func FetchURL(l *store.Lane) string {
+	fetch, _ := remotes(l)
+	return fetch
+}
+
 // remotes are where l fetches and pushes: origin's URLs at submit, or origin
 // itself on a lane from before they were recorded.
 func remotes(l *store.Lane) (fetch, push string) {
@@ -347,7 +353,10 @@ var ErrInconclusive = errors.New("landed check inconclusive")
 //
 // A local lane was never pushed, so after step 1 it is landed only when the
 // local <base> or origin/<base> holds HEAD's work, by ancestry or content.
-func CheckLanded(ctx context.Context, wt, base, branch, mode string, forge Forge) (Landed, error) {
+//
+// remote is where to fetch origin from: the lane's recorded URL, or "origin".
+// Git resolves a relative origin URL against the worktree, not the repo.
+func CheckLanded(ctx context.Context, wt, remote, base, branch, mode string, forge Forge) (Landed, error) {
 	dirty, err := Dirty(wt)
 	if err != nil {
 		return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
@@ -362,7 +371,7 @@ func CheckLanded(ctx context.Context, wt, base, branch, mode string, forge Forge
 		if ok {
 			return Landed{true, "HEAD's work is on " + base}, nil
 		}
-		if _, err := gitCtx(ctx, wt, "fetch", "origin", base); err != nil {
+		if _, err := gitCtx(ctx, wt, "fetch", remote, "+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
 			return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
 		}
 		if ok, err := contains(wt, "origin/"+base); err != nil {
@@ -375,7 +384,7 @@ func CheckLanded(ctx context.Context, wt, base, branch, mode string, forge Forge
 		}
 		return Landed{false, fmt.Sprintf("branch %s is not in %s yet; merge it into %s", branch, base, base)}, nil
 	}
-	if _, err := gitCtx(ctx, wt, "fetch", "--prune", "origin"); err != nil {
+	if _, err := gitCtx(ctx, wt, "fetch", "--prune", remote, "+refs/heads/*:refs/remotes/origin/*"); err != nil {
 		return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
 	}
 	head, err := Head(wt)
