@@ -1056,7 +1056,7 @@ func workerCmd(args []string) error {
 	noChange := fs.Bool("no-change", false, "complete: the task needs no change; -summary says why")
 	findings := fs.String("findings", "", "request_changes: what the worker must fix")
 	used := fs.String("used", "", "complete: ids of memory notes you relied on and found true, comma-separated")
-	until := fs.String("until", "", "remember: when the fact stops holding")
+	until := fs.String("until", "", "remember: when the fact stops holding (a label; the note is archived after 7 days unconfirmed)")
 	corrects := fs.Int64("corrects", 0, "remember: the id of a note about this repo that this one shows is wrong")
 	fs.Parse(args[1:])
 	if kind == worker.Remember {
