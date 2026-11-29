@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,7 +45,7 @@ func nudgeText(l *store.Lane) string {
 }
 
 func handleOf(r *store.Run) adapter.Handle {
-	return adapter.Handle{Backend: r.Backend, SessionName: r.SessionName, PID: r.PID, PIDStart: r.PIDStart}
+	return adapter.Handle{Backend: r.Backend, SessionName: r.SessionName, PID: r.PID, PIDStart: r.PIDStart, Token: r.Token}
 }
 
 // Screens the kernel saves in a run dir when it ends a run the worker did not
@@ -323,6 +324,52 @@ func (p *preflight) checkLogin() (adapter.Login, bool) {
 	return p.login, p.loginOK
 }
 
+// leftovers ends processes the lane's earlier runs left running, found by
+// their run token, and reports whether the relaunch must wait: one survived,
+// or another process works in the worktree. That one may be the user's, so
+// it is left alone, but a new run beside it would make two writers. A lane
+// that waits retries after the relaunch backoff.
+func (sv *Supervisor) leftovers(l *store.Lane) (bool, error) {
+	runs, err := store.LaneRuns(sv.S.DB, l.ID)
+	if err != nil {
+		return false, err
+	}
+	tokens := make([]string, len(runs))
+	for i := range runs {
+		tokens[i] = runs[i].Token
+	}
+	left := proc.Kill(func() []proc.P { return proc.WithEnv(adapter.TokenEnv, tokens...) }, sv.cfg.ExitTimeout/3)
+	for _, p := range proc.InDir(l.Worktree) {
+		if !slices.Contains(left, p) {
+			left = append(left, p)
+		}
+	}
+	if len(left) == 0 {
+		return false, nil
+	}
+	names := make([]string, 0, 5)
+	for _, p := range left[:min(len(left), 5)] {
+		names = append(names, p.String())
+	}
+	if len(left) > 5 {
+		names = append(names, fmt.Sprintf("%d more", len(left)-5))
+	}
+	detail := "relaunch waits until processes from an earlier run or in the worktree end: " + strings.Join(names, ", ")
+	l.NotBefore = sv.now() + sv.cfg.RelaunchBackoff
+	if err := store.SaveLane(sv.S.DB, l, sv.now()); err != nil {
+		return false, err
+	}
+	if sv.waits == nil {
+		sv.waits = map[string]string{}
+	}
+	if sv.waits[l.ID] == detail {
+		return true, nil
+	}
+	sv.waits[l.ID] = detail
+	sv.logf("lane %s: %s", l.ID, detail)
+	return true, sv.audit(sv.S.DB, l, l.CurrentRunID, 0, "relaunch_wait", detail)
+}
+
 // launch starts a new run for a queued lane. Checks that cannot pass on a
 // retry (harness version, worktree, Prepare) refuse the launch and fail the
 // lane with the reason. It returns whether the run now holds a slot: a live
@@ -355,6 +402,9 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		if prev.Phase != store.PhaseExited {
 			sv.logf("lane %s: run %d has not ended; not launching", l.ID, prev.ID)
 			return false, nil
+		}
+		if wait, err := sv.leftovers(l); err != nil || wait {
+			return false, err
 		}
 	}
 	if why := devlane.OriginMoved(l); why != "" {
@@ -437,13 +487,14 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		return false, err
 	}
 
+	delete(sv.waits, l.ID)
 	h, lerr := a.Launch(spec)
 	if lerr != nil {
 		// A half-started session may remain. If it cannot be killed the run
 		// stays unended, so the lane does not relaunch beside it. poll and
 		// reconcile retry the kill.
 		cause := "launch failed: " + lerr.Error()
-		if err := a.Exit(adapter.Handle{SessionName: spec.SessionName}, sv.cfg.ExitTimeout); err != nil {
+		if err := a.Exit(adapter.Handle{SessionName: spec.SessionName, Token: spec.Token}, sv.cfg.ExitTimeout); err != nil {
 			sv.logf("lane %s: launch failed (%v) and its session survives: %v", l.ID, lerr, err)
 			r.EndCause = cause
 			sv.triedStuck(r.ID)
@@ -540,7 +591,7 @@ func (sv *Supervisor) retryStuck(r *store.Run) error {
 		return nil
 	}
 	sv.triedStuck(r.ID)
-	if sv.cfg.Adapter.Exit(adapter.Handle{Backend: r.Backend, SessionName: r.SessionName}, sv.cfg.ExitTimeout) != nil {
+	if sv.cfg.Adapter.Exit(adapter.Handle{Backend: r.Backend, SessionName: r.SessionName, Token: r.Token}, sv.cfg.ExitTimeout) != nil {
 		return nil // still there; poll tries again in a minute
 	}
 	l, err := store.GetLane(sv.S.DB, r.LaneID)

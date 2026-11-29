@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -73,6 +74,109 @@ func WaitGone(pid int, start string, timeout time.Duration) bool {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// P is a running process a scan found.
+type P struct {
+	PID   int
+	Start string
+	Cmd   string // its name, for messages
+}
+
+func (p P) String() string { return fmt.Sprintf("pid %d (%s)", p.PID, p.Cmd) }
+
+// scan returns running processes, other than this one, that match. It reads
+// procfs, so without one (macOS) it finds nothing.
+func scan(match func(dir string) bool) []P {
+	ents, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	self := os.Getpid()
+	var out []P
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid == self {
+			continue
+		}
+		dir := "/proc/" + e.Name()
+		if !match(dir) {
+			continue
+		}
+		if start := StartTime(pid); start != "" {
+			comm, _ := os.ReadFile(dir + "/comm")
+			out = append(out, P{PID: pid, Start: start, Cmd: strings.TrimSpace(string(comm))})
+		}
+	}
+	return out
+}
+
+// WithEnv finds processes started with key set to one of vals. The
+// environment survives setsid, nohup and cd, so this finds processes that
+// left their starter's process group or directory. Only what a process had
+// at exec counts, and other users' processes can't be read.
+func WithEnv(key string, vals ...string) []P {
+	want := map[string]bool{}
+	for _, v := range vals {
+		if v != "" {
+			want[key+"="+v] = true
+		}
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	return scan(func(dir string) bool {
+		b, err := os.ReadFile(dir + "/environ")
+		if err != nil {
+			return false
+		}
+		for _, kv := range bytes.Split(b, []byte{0}) {
+			if want[string(kv)] {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// InDir finds processes whose working directory is dir or below it.
+func InDir(dir string) []P {
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil // a directory that isn't there holds no process
+	}
+	return scan(func(p string) bool {
+		cwd, err := os.Readlink(p + "/cwd")
+		return err == nil && (cwd == root || strings.HasPrefix(cwd, root+"/"))
+	})
+}
+
+// Kill ends the processes find returns: SIGTERM, then SIGKILL after step. It
+// calls find again on every poll, so a child forked meanwhile gets the
+// signal too, and returns whatever is still running at the end.
+func Kill(find func() []P, step time.Duration) []P {
+	step = max(step, 200*time.Millisecond)
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
+		sent := map[P]bool{}
+		deadline := time.Now().Add(step)
+		for {
+			ps := find()
+			if len(ps) == 0 {
+				return nil
+			}
+			if time.Now().After(deadline) {
+				break
+			}
+			for _, p := range ps {
+				if !sent[p] {
+					Signal(p.PID, p.Start, sig)
+					sent[p] = true
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	return find()
 }
 
 // BootID identifies the current boot where the OS exposes one.

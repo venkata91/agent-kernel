@@ -47,7 +47,13 @@ type Handle struct {
 	SessionName string
 	PID         int
 	PIDStart    string
+	// Token is the run's token. Launch must export it to the harness as
+	// TokenEnv, so Exit can find every process the run started.
+	Token string
 }
+
+// TokenEnv names the environment variable that carries a run's token.
+const TokenEnv = "AK_TOKEN"
 
 type Adapter interface {
 	Name() string
@@ -63,8 +69,9 @@ type Adapter interface {
 	// Send types a message to the worker, such as a nudge.
 	Send(h Handle, text string) error
 	Interrupt(h Handle) error
-	// Exit ends the session and returns only once the harness process is
-	// confirmed gone. It never touches the worktree.
+	// Exit ends the session and returns only once the harness process, and
+	// any process carrying the run's token, is confirmed gone. It never
+	// touches the worktree.
 	Exit(h Handle, timeout time.Duration) error
 	// Capture returns the tail of the session's screen, for diagnosis.
 	Capture(h Handle) string

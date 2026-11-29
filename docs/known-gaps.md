@@ -12,6 +12,8 @@
 ## Workers
 
 - On tmux a TUI can drop an Enter that arrives with pasted text, so the backend waits 300 ms first. A nudge that doesn't land just leads to the next one and then a park.
+- The kernel finds a run's leftover processes only through Linux's `/proc`. On macOS it ends the harness's process group and nothing more. It misses a process that clears its environment (`env -i`) and has also left the worktree, and anything a worker starts through a daemon, such as a Docker container. There is no cgroup per run.
+- A lane doesn't relaunch while any process works in its worktree, including your own shell there, or a server a check left running after it detached. It waits without telling the captain. Only the audit log says why.
 - `busy-stale` only reports. Nothing stops or nudges a worker that is busy but silent.
 - If the kernel can't kill a session, the supervisor won't start. That covers a session left by a failed launch and one no run owns. The captain sees `supervisor: NOT running and could not start one`, and every queued command waits until someone kills the session by hand.
 - If a repo's `CLAUDE.md` imports files from outside it, Claude Code asks for approval and nobody answers. The launch grace check should stop the run. Not tested live.

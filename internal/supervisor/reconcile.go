@@ -37,7 +37,7 @@ func (sv *Supervisor) reconcile() error {
 		case r.PIDStart == "":
 			// The last supervisor died between recording the run and seeing
 			// it start, or the launch failed and its session survived.
-			if err := a.Exit(adapter.Handle{Backend: r.Backend, SessionName: r.SessionName}, sv.cfg.ExitTimeout); err != nil {
+			if err := a.Exit(adapter.Handle{Backend: r.Backend, SessionName: r.SessionName, Token: r.Token}, sv.cfg.ExitTimeout); err != nil {
 				return err
 			}
 			if err := sv.S.Tx(func(tx *sql.Tx) error {

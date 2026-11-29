@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -288,6 +289,83 @@ func TestLaunchWithTmux(t *testing.T) {
 	spec.Resume = true
 	if !strings.Contains(a.launchScript(spec), "--resume 'sid-1'") {
 		t.Fatal("resume flag missing")
+	}
+}
+
+// detachingClaude starts what a worker's Bash tool can leave behind, records
+// their pids, then waits; %s is how it waits.
+const detachingClaude = `#!/bin/bash
+if [ "$1" = --version ]; then echo "2.1.332 (Claude Code)"; exit 0; fi
+setsid sleep 600 & a=$!
+nohup sleep 600 >/dev/null 2>&1 & b=$!
+sleep 600 & c=$!
+# Leaves the worktree and ignores SIGTERM, so only SIGKILL ends it.
+(cd / && exec setsid sh -c 'trap "" TERM HUP; exec sleep 600') & d=$!
+sleep 0.3
+echo "$a $b $c $d" > "$AK_RUN_DIR/kids.tmp" && mv "$AK_RUN_DIR/kids.tmp" "$AK_RUN_DIR/kids"
+%s
+`
+
+// Exit ends everything the run started, not only the harness's process
+// group (#1).
+func TestExitEndsDetachedProcesses(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid not installed")
+	}
+	if _, err := os.Stat("/proc/self/environ"); err != nil {
+		t.Skip("needs procfs")
+	}
+	for name, wait := range map[string]string{
+		"dies on SIGHUP": "exec sleep 600",
+		"ignores SIGHUP": `trap "" HUP; while :; do sleep 1; done`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, wt := scratch(t)
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			bin := filepath.Join(t.TempDir(), "claude")
+			os.WriteFile(bin, []byte(fmt.Sprintf(detachingClaude, wait)), 0o755)
+			tm := session.Tmux{Socket: fmt.Sprintf("ak-claude-detach-%d", os.Getpid())}
+			t.Cleanup(func() { exec.Command("tmux", "-L", tm.Socket, "kill-server").Run() })
+			a := &Adapter{Backend: tm, Bin: bin}
+			runDir := filepath.Join(t.TempDir(), "run")
+			spec := adapter.LaunchSpec{LaneID: "l1", Incarnation: 1, Token: "tok-" + strings.ReplaceAll(name, " ", "-"),
+				Worktree: wt, RunDir: runDir, SessionName: "ak-l1-1", Prompt: "go", HarnessSessionID: "sid-1",
+				AKBin: "/x/ak", AKHome: "/x/home"}
+			if err := a.Prepare(spec); err != nil {
+				t.Fatal(err)
+			}
+			h, err := a.Launch(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var kids []string
+			for i := 0; i < 100 && len(kids) == 0; i++ {
+				b, _ := os.ReadFile(filepath.Join(runDir, "kids"))
+				kids = strings.Fields(string(b))
+				time.Sleep(50 * time.Millisecond)
+			}
+			if len(kids) != 4 {
+				t.Fatalf("kids %q", kids)
+			}
+			starts := map[int]string{}
+			for _, k := range kids {
+				var pid int
+				fmt.Sscan(k, &pid)
+				starts[pid] = proc.StartTime(pid)
+				t.Cleanup(func() { proc.Signal(pid, starts[pid], syscall.SIGKILL) })
+			}
+			if err := a.Exit(h, 3*time.Second); err != nil {
+				t.Fatal(err)
+			}
+			for pid, st := range starts {
+				if proc.Alive(pid, st) {
+					t.Errorf("pid %d survived Exit", pid)
+				}
+			}
+		})
 	}
 }
 
