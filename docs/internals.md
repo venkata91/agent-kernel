@@ -1,5 +1,30 @@
 # Internals
 
+## Overview
+
+```
+ captain CLI/MCP ─┐                                  ┌─> lane table (pure, no I/O)
+ worker MCP/CLI ──┼─> events (SQLite) ─> supervisor ─┼─> adapter (Claude Code) ─> session backend (tmux, hc)
+ Claude hooks ────┘                                  ├─> devlane: worktree, deliver (push, PR), landed check
+                                                     └─> lanes, runs, timers, effects, decisions, audit
+```
+
+[Architecture](architecture.md) has diagrams of the whole system and a lane's run, with the RFC parts that aren't built yet marked.
+
+## Lane states
+
+A lane moves through these states:
+
+```
+queued ──launch──> running ──complete──> verifying ──verify_pass | no_change──> done
+running ──report──> done              (a report lane: its findings, no delivery)
+running ──needs_decision | blocked | stale_park──> parked ──answer | resume──> queued
+running ──run_lost──> queued          (at most 2 relaunches, then failed)
+verifying ──verify_reject──> queued   (at most 2, then failed)
+```
+
+plus pause, cancel, retry, cleanup and discard. In `verifying` the kernel checks the worktree is clean and has commits, runs the checks and any review, then delivers. A worker that dies is relaunched, an idle one is nudged and then parked, and one that can't log in fails the lane with that reason.
+
 ## Events and the supervisor
 
 Only the supervisor changes state. Everything else (your commands, worker reports, Claude Code hooks) inserts an event with a dedup key. The supervisor holds an `flock` leader lock. Each tick (every 2 seconds by default) it fires due timers, drains events, polls live runs and launches queued lanes up to `-max-live` (default 2).
