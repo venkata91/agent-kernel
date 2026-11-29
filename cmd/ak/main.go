@@ -570,7 +570,7 @@ func status(args []string) error {
 func clip(s string, n int) string {
 	s = strings.ReplaceAll(s, "\n", " ")
 	if len(s) > n {
-		return s[:n-3] + "..."
+		return strings.ToValidUTF8(s[:n-3], "") + "..."
 	}
 	return s
 }
@@ -1263,8 +1263,8 @@ func ghAuth(gh string) error {
 	msg := strings.Join(strings.Fields(string(out)), " ")
 	if msg == "" {
 		msg = err.Error()
-	} else if len(msg) > 300 {
-		msg = msg[:300] + "..."
+	} else {
+		msg = clip(msg, 303)
 	}
 	return fmt.Errorf("`gh auth status` failed: %s", msg)
 }

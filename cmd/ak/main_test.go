@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/venkata91/agent-kernel/internal/captain"
 	"github.com/venkata91/agent-kernel/internal/memory"
@@ -773,4 +774,20 @@ func TestMemoryCLI(t *testing.T) {
 	run("archived #6 (replaced by #7)", "revise", "5,", "6", "Tests need Docker, locally and in CI.")
 	run("saved #8 in user memory (pinned)", "add", "--", "Pass", "-tier", "pinned", "to", "pin.")
 	run("- #8 (pinned) Pass -tier pinned to pin.", "list")
+}
+
+// A cut through a multi-byte character drops the partial bytes.
+func TestClipRuneBoundary(t *testing.T) {
+	if got := clip(strings.Repeat("x", 36)+"·tail-of-a-title", 40); got != strings.Repeat("x", 36)+"..." {
+		t.Errorf("clip: %q", got)
+	}
+	gh := filepath.Join(t.TempDir(), "gh")
+	script := "#!/bin/sh\nprintf '" + strings.Repeat("x", 299) + "✓ Logged in'\nexit 1\n"
+	if err := os.WriteFile(gh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := ghAuth(gh)
+	if err == nil || !utf8.ValidString(err.Error()) || !strings.HasSuffix(err.Error(), strings.Repeat("x", 299)+"...") {
+		t.Errorf("ghAuth: %v", err)
+	}
 }
