@@ -331,7 +331,7 @@ func TestExitEndsDetachedProcesses(t *testing.T) {
 			t.Cleanup(func() { exec.Command("tmux", "-L", tm.Socket, "kill-server").Run() })
 			a := &Adapter{Backend: tm, Bin: bin}
 			runDir := filepath.Join(t.TempDir(), "run")
-			spec := adapter.LaunchSpec{LaneID: "l1", Incarnation: 1, Token: "tok-" + strings.ReplaceAll(name, " ", "-"),
+			spec := adapter.LaunchSpec{LaneID: "l1", Incarnation: 1, Token: fmt.Sprintf("tok-%d-%s", os.Getpid(), strings.ReplaceAll(name, " ", "-")),
 				Worktree: wt, RunDir: runDir, SessionName: "ak-l1-1", Prompt: "go", HarnessSessionID: "sid-1",
 				AKBin: "/x/ak", AKHome: "/x/home"}
 			if err := a.Prepare(spec); err != nil {

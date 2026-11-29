@@ -126,10 +126,6 @@ type Supervisor struct {
 	// beforePush, if set, runs in a delivery job just before it pushes; tests
 	// stall it there.
 	beforePush func(ctx context.Context, laneID string)
-
-	// waits holds, by lane id, the last relaunch wait audited, so a lane that
-	// keeps waiting on the same processes is audited once.
-	waits map[string]string
 }
 
 func (sv *Supervisor) runCtx() context.Context {

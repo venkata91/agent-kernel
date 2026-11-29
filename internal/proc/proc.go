@@ -80,10 +80,10 @@ func WaitGone(pid int, start string, timeout time.Duration) bool {
 type P struct {
 	PID   int
 	Start string
-	Cmd   string // its name, for messages
+	Cmd   string // its name, which the process sets itself; String quotes it
 }
 
-func (p P) String() string { return fmt.Sprintf("pid %d (%s)", p.PID, p.Cmd) }
+func (p P) String() string { return fmt.Sprintf("pid %d %q", p.PID, p.Cmd) }
 
 // scan returns running processes, other than this one, that match. It reads
 // procfs, so without one (macOS) it finds nothing.

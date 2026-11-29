@@ -73,8 +73,40 @@ func TestRelaunchWaitsForLeftovers(t *testing.T) {
 			waits = append(waits, r.Detail)
 		}
 	}
-	if len(waits) != 1 || !strings.Contains(waits[0], fmt.Sprintf("pid %d (sleep)", other.PID)) {
+	pid := fmt.Sprintf("pid %d \"sleep\"", other.PID)
+	if len(waits) != 1 || !strings.Contains(waits[0], pid) {
 		t.Fatalf("relaunch_wait audit %q", waits)
+	}
+	// The captain sees why the lane waits, and once it has waited a while,
+	// gets an item for it.
+	views, err := Status(e.sv.S, e.clk.Now(), DefaultBusyStale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := views[0]; !strings.Contains(v.Activity, pid) || v.RelaunchWait != waits[0] {
+		t.Fatalf("activity %q, wait %q", v.Activity, v.RelaunchWait)
+	}
+	if items, _, _ := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale); len(items) != 0 {
+		t.Fatalf("attention after %ds: %+v", e.clk.Now()-views[0].WaitSince, items)
+	}
+	for range 4 {
+		e.clk.Add(30)
+		e.tick()
+	}
+	items, _, err := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Kind != AttnSilent || !strings.Contains(items[0].Note().Text, pid) {
+		t.Fatalf("attention %+v", items)
+	}
+	e.launches(1)
+	// A new wait after pause and resume is audited and timed afresh.
+	e.send(CmdPause, id, Command{})
+	e.send(CmdResume, id, Command{})
+	e.launches(1)
+	if v, _ := Status(e.sv.S, e.clk.Now(), DefaultBusyStale); v[0].WaitSince != e.clk.Now() {
+		t.Fatalf("wait since %d, now %d", v[0].WaitSince, e.clk.Now())
 	}
 
 	syscall.Kill(other.PID, syscall.SIGKILL)

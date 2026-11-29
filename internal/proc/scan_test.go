@@ -49,21 +49,24 @@ func TestScanAndKill(t *testing.T) {
 	sub := filepath.Join(dir, "sub")
 	os.Mkdir(sub, 0o755)
 
+	// Unique per test process: WithEnv sees every process the user owns,
+	// including another go test's.
+	yes, other := "yes-"+strconv.Itoa(os.Getpid()), "other-"+strconv.Itoa(os.Getpid())
 	tagged := exec.Command("sleep", "600")
-	tagged.Env = append(os.Environ(), "AK_TEST_TAG=yes")
+	tagged.Env = append(os.Environ(), "AK_TEST_TAG="+yes)
 	a := start(t, tagged)
 	// Ignores SIGTERM, so only the SIGKILL ends it.
 	stubborn := exec.Command("sh", "-c", `trap "" TERM; exec sleep 600`)
-	stubborn.Env = append(os.Environ(), "AK_TEST_TAG=other")
+	stubborn.Env = append(os.Environ(), "AK_TEST_TAG="+other)
 	b := start(t, stubborn)
 	inSub := exec.Command("sleep", "600")
 	inSub.Dir = sub
 	c := start(t, inSub)
 
-	if got, want := pids(WithEnv("AK_TEST_TAG", "yes", "other")), pids([]P{{PID: a}, {PID: b}}); !slices.Equal(got, want) {
+	if got, want := pids(WithEnv("AK_TEST_TAG", yes, other)), pids([]P{{PID: a}, {PID: b}}); !slices.Equal(got, want) {
 		t.Fatalf("WithEnv %v, want %v", got, want)
 	}
-	if got := WithEnv("AK_TEST_TAG", "ye"); len(got) != 0 {
+	if got := WithEnv("AK_TEST_TAG", yes[:len(yes)-1]); len(got) != 0 {
 		t.Fatalf("a prefix matched: %v", got)
 	}
 	if got := WithEnv("AK_TEST_TAG", ""); len(got) != 0 {
@@ -76,7 +79,7 @@ func TestScanAndKill(t *testing.T) {
 		t.Fatalf("a sibling matched: %v", got)
 	}
 
-	if left := Kill(func() []P { return WithEnv("AK_TEST_TAG", "yes", "other") }, 200*time.Millisecond); len(left) != 0 {
+	if left := Kill(func() []P { return WithEnv("AK_TEST_TAG", yes, other) }, 200*time.Millisecond); len(left) != 0 {
 		t.Fatalf("survived: %v", left)
 	}
 	if StartTime(a) != "" || StartTime(b) != "" || StartTime(c) == "" {

@@ -53,3 +53,25 @@ func LastMove(q Q, laneID string) (int64, error) {
 	err := q.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM audit WHERE lane_id = ? AND before != after`, laneID).Scan(&id)
 	return id, err
 }
+
+// SinceMove returns the lane's audit rows with action written after its
+// latest state change, oldest first.
+func SinceMove(q Q, laneID, action string) ([]AuditRow, error) {
+	rows, err := q.Query(`SELECT id, at, actor, lane_id, run_id, event_id, action, before, after, detail FROM audit
+		WHERE lane_id = ? AND action = ? AND id > (SELECT COALESCE(MAX(id), 0) FROM audit WHERE lane_id = ? AND before != after)
+		ORDER BY id`, laneID, action, laneID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuditRow
+	for rows.Next() {
+		var a AuditRow
+		if err := rows.Scan(&a.ID, &a.At, &a.Actor, &a.LaneID, &a.RunID, &a.EventID, &a.Action, &a.Before, &a.After,
+			&a.Detail); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}

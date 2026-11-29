@@ -136,6 +136,9 @@ func newEnv(t *testing.T, caps adapter.Caps, tweak func(*Config)) *env {
 	}
 	e.open()
 	t.Cleanup(func() {
+		if hs := e.ad.Untokened(); len(hs) > 0 {
+			t.Errorf("Exit without the run's token: %+v", hs)
+		}
 		e.sv.Close()
 		for _, r := range e.ad.Launches() {
 			r.Crash()

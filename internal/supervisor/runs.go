@@ -324,6 +324,10 @@ func (p *preflight) checkLogin() (adapter.Login, bool) {
 	return p.login, p.loginOK
 }
 
+// ActionRelaunchWait audits a lane held by leftovers. Status reads the rows
+// since the lane's last move to tell the captain.
+const ActionRelaunchWait = "relaunch_wait"
+
 // leftovers ends processes the lane's earlier runs left running, found by
 // their run token, and reports whether the relaunch must wait: one survived,
 // or another process works in the worktree. That one may be the user's, so
@@ -359,15 +363,13 @@ func (sv *Supervisor) leftovers(l *store.Lane) (bool, error) {
 	if err := store.SaveLane(sv.S.DB, l, sv.now()); err != nil {
 		return false, err
 	}
-	if sv.waits == nil {
-		sv.waits = map[string]string{}
+	// One row per change in what the lane waits on, not one per retry.
+	rows, err := store.SinceMove(sv.S.DB, l.ID, ActionRelaunchWait)
+	if err != nil || len(rows) > 0 && rows[len(rows)-1].Detail == detail {
+		return true, err
 	}
-	if sv.waits[l.ID] == detail {
-		return true, nil
-	}
-	sv.waits[l.ID] = detail
 	sv.logf("lane %s: %s", l.ID, detail)
-	return true, sv.audit(sv.S.DB, l, l.CurrentRunID, 0, "relaunch_wait", detail)
+	return true, sv.audit(sv.S.DB, l, l.CurrentRunID, 0, ActionRelaunchWait, detail)
 }
 
 // launch starts a new run for a queued lane. Checks that cannot pass on a
@@ -487,7 +489,6 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		return false, err
 	}
 
-	delete(sv.waits, l.ID)
 	h, lerr := a.Launch(spec)
 	if lerr != nil {
 		// A half-started session may remain. If it cannot be killed the run
