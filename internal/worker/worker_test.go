@@ -271,7 +271,7 @@ func TestReviewVerdicts(t *testing.T) {
 	rr := newRun(t, s, rl, 2)
 	for _, bad := range []Declaration{{Kind: Complete, Note: "fine"}, {Kind: Complete, Verdict: "maybe"},
 		{Kind: Complete, Verdict: VerdictChanges, Note: " "}, {Kind: Complete, Verdict: VerdictApprove, NoChange: true, Note: "x"},
-		{Kind: NeedsDecision, Question: "which?"}} {
+		{Kind: NeedsDecision, Question: "which?"}, {Kind: Fail, Note: "x"}} {
 		if _, err := Declare(s, 2, rr.Token, bad); err == nil {
 			t.Errorf("accepted %+v", bad)
 		}

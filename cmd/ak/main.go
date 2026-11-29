@@ -1027,7 +1027,7 @@ The worker MCP tools as commands, for this run ($AK_TOKEN):
   remember -note TEXT [-until TEXT] [-corrects ID]
   read                      read_messages: print and acknowledge the captain's messages
 
-A reviewer's instead of complete and needs_decision:
+A reviewer has only progress, blocked and these:
   approve [-summary TEXT]
   request_changes -findings TEXT
 `
