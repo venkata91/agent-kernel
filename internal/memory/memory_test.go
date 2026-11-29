@@ -365,6 +365,22 @@ func TestCurateAgesOut(t *testing.T) {
 	}
 }
 
+// A worker's note with an until is perishable, so it goes after 7 days, not
+// the 14 an unreviewed note gets.
+func TestUnreviewedWithUntilPerishes(t *testing.T) {
+	s := open(t)
+	w := add(t, s, 0, Note{Scope: Repo, Repo: repo, Text: "CI is red.", Until: "PR 9 lands", Source: FromWorker}).Note
+	if _, err := Curate(s.DB, PerishableDays*day-1); err != nil || get(t, s, w.ID).Status != Unreviewed {
+		t.Fatalf("archived early: %+v %v", get(t, s, w.ID), err)
+	}
+	if _, err := Curate(s.DB, PerishableDays*day); err != nil {
+		t.Fatal(err)
+	}
+	if m := get(t, s, w.ID); m.Status != Archived || m.ArchiveReason != "perishable, not reinforced in 7 days" {
+		t.Fatalf("%+v", m)
+	}
+}
+
 func TestReinforceSkipsOtherReposAndArchived(t *testing.T) {
 	s := open(t)
 	u := add(t, s, 100, Note{Scope: User, Text: "user"}).Note
