@@ -121,6 +121,11 @@ type Supervisor struct {
 
 	checksMu sync.Mutex
 	checks   map[string]*checkJob // by lane id
+	// deliveries is touched only by the tick (and Close after it).
+	deliveries map[int64]*deliverJob // by kernel.deliver event id
+	// beforePush, if set, runs in a delivery job just before it pushes; tests
+	// stall it there.
+	beforePush func(ctx context.Context, laneID string)
 }
 
 func (sv *Supervisor) runCtx() context.Context {
@@ -178,7 +183,7 @@ func Open(cfg Config) (*Supervisor, error) {
 		return nil, err
 	}
 	sv := &Supervisor{cfg: cfg, S: s, lock: lk, epoch: epoch, owner: claimOwner(o.PID, epoch, o.PIDStart),
-		checks: map[string]*checkJob{}}
+		checks: map[string]*checkJob{}, deliveries: map[int64]*deliverJob{}}
 	sv.logf("leader epoch %d (pid %d)", epoch, o.PID)
 	// A database from before attention was recorded has open items that are
 	// not news; record them unannounced rather than notify each at once. This
@@ -287,6 +292,7 @@ func (sv *Supervisor) releaseClaims() error {
 // Close releases the lock and leaves sessions running, as a crash would.
 // The next supervisor adopts them.
 func (sv *Supervisor) Close() {
+	sv.stopDeliveries("")
 	sv.stopAllChecks()
 	if sv.notify != nil {
 		sv.notify.stop()
@@ -333,14 +339,18 @@ func (sv *Supervisor) Run(ctx context.Context, interval time.Duration) error {
 	}
 }
 
-// Tick does one pass: fire due timers, handle pending events in order, start
-// checks that verification waits on, check live runs, launch queued lanes
-// into free slots, then record what now needs the captain.
+// Tick does one pass: fire due timers, take the results of deliveries that
+// ended, handle pending events in order, start checks that verification
+// waits on, check live runs, launch queued lanes into free slots, then record
+// what now needs the captain.
 func (sv *Supervisor) Tick() error {
 	if err := sv.checkLeader(); err != nil {
 		return err
 	}
 	if _, err := sv.S.FireDueTimers(sv.now()); err != nil {
+		return err
+	}
+	if err := sv.finishDeliveries(); err != nil {
 		return err
 	}
 	if err := sv.drain(200); err != nil {
@@ -384,33 +394,49 @@ func (sv *Supervisor) drain(max int) error {
 		if err != nil || ev == nil {
 			return err
 		}
-		out, herr := sv.handle(ev)
-		now := sv.now()
-		var re *rejectErr
-		switch {
-		case errors.As(herr, &re):
-			sv.logf("event %d %s rejected: %s", ev.ID, ev.Type, re.msg)
-			err = store.Ack(sv.S.DB, ev.ID, sv.owner, now, "rejected: "+re.msg)
-		case herr != nil:
-			err = sv.fail(ev, now, herr)
-		default:
-			err = sv.S.Tx(func(tx *sql.Tx) error {
-				if out.apply != nil {
-					if err := out.apply(tx); err != nil {
-						return err
-					}
+		if err := sv.process(ev); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// errDelivering leaves an event claimed while its delivery runs off the
+// tick; see deliverJob.
+var errDelivering = errors.New("delivery running")
+
+// process handles claimed event ev and acks or fails it.
+func (sv *Supervisor) process(ev *store.Event) error {
+	out, herr := sv.handle(ev)
+	if errors.Is(herr, errDelivering) {
+		return nil
+	}
+	now := sv.now()
+	var re *rejectErr
+	var err error
+	switch {
+	case errors.As(herr, &re):
+		sv.logf("event %d %s rejected: %s", ev.ID, ev.Type, re.msg)
+		err = store.Ack(sv.S.DB, ev.ID, sv.owner, now, "rejected: "+re.msg)
+	case herr != nil:
+		err = sv.fail(ev, now, herr)
+	default:
+		err = sv.S.Tx(func(tx *sql.Tx) error {
+			if out.apply != nil {
+				if err := out.apply(tx); err != nil {
+					return err
 				}
-				return store.Ack(tx, ev.ID, sv.owner, now, out.result)
-			})
-			// A change that cannot commit is retried and goes dead like a
-			// handler error, rather than sitting claimed until its claim expires.
-			if err != nil && !errors.Is(err, store.ErrClaimLost) {
-				err = sv.fail(ev, now, fmt.Errorf("commit: %w", err))
 			}
+			return store.Ack(tx, ev.ID, sv.owner, now, out.result)
+		})
+		// A change that cannot commit is retried and goes dead like a
+		// handler error, rather than sitting claimed until its claim expires.
+		if err != nil && !errors.Is(err, store.ErrClaimLost) {
+			err = sv.fail(ev, now, fmt.Errorf("commit: %w", err))
 		}
-		if err != nil {
-			return fmt.Errorf("event %d: %w", ev.ID, err)
-		}
+	}
+	if err != nil {
+		return fmt.Errorf("event %d: %w", ev.ID, err)
 	}
 	return nil
 }

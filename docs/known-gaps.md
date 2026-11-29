@@ -27,7 +27,7 @@
 
 ## Everything else
 
-- Each hook is a separate `ak` process start, and the tick is single-threaded and blocks on git and `gh` calls. A delivery's calls stop at `ak supervise -deliver-timeout` (default 5m).
+- Each hook is a separate `ak` process start, and the tick is single-threaded. Deliveries run off it and stop at `ak supervise -deliver-timeout` (default 5m), but it still blocks on a cleanup's landed check (same limit) and on the fetch when a lane's worktree is made (no limit).
 - No outbox, attention budget, dashboard, phone channel or remote access.
 - The race detector isn't part of the default `go test ./...`, since it needs cgo. Run it by hand ([development.md](development.md)).
 

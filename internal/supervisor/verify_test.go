@@ -6,11 +6,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/adapter/stub"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -479,8 +483,8 @@ func TestChecksPassKeyedToCommands(t *testing.T) {
 	}
 }
 
-// A delivery stalled on the network gives up at DeliverTimeout, so the tick
-// goes on, and its event is retried like any failed delivery.
+// A delivery stalled on the network gives up at DeliverTimeout, and its event
+// is retried like any failed delivery.
 func TestDeliverTimeout(t *testing.T) {
 	e := newEnv(t, hooked, func(c *Config) { c.DeliverTimeout = time.Second })
 	id := e.submit("task")
@@ -497,7 +501,7 @@ func TestDeliverTimeout(t *testing.T) {
 	start := time.Now()
 	e.tick()
 	if d := time.Since(start); d > 5*time.Second {
-		t.Fatalf("tick blocked %v on a hung fetch", d.Round(time.Second))
+		t.Fatalf("a hung fetch ran %v past its deadline", d.Round(time.Second))
 	}
 	e.want(id, "verifying")
 	evs, _ := store.ListEvents(e.sv.S.DB, "pending", id, 10)
@@ -542,4 +546,234 @@ func TestDeliverTimeoutUnderVisibility(t *testing.T) {
 	}
 	e.cfg.DeliverTimeout = 0
 	e.open()
+}
+
+// holdPR stalls FindPR for lane id's branch until the returned func runs.
+func (e *env) holdPR(id string) (release func()) {
+	held := make(chan struct{})
+	e.fg.mu.Lock()
+	e.fg.hold = map[string]chan struct{}{"ak/" + id: held}
+	e.fg.mu.Unlock()
+	return sync.OnceFunc(func() { close(held) })
+}
+
+// holdPush stalls lane id's delivery just before it pushes, until the
+// returned func runs.
+func (e *env) holdPush(id string) (release func()) {
+	held := make(chan struct{})
+	e.sv.beforePush = func(ctx context.Context, laneID string) {
+		if laneID == id {
+			select {
+			case <-held:
+			case <-ctx.Done():
+			}
+		}
+	}
+	return sync.OnceFunc(func() { close(held) })
+}
+
+// stallAfterOpen delivers lane id's work until CreatePR has opened the PR
+// and stalls there.
+func (e *env) stallAfterOpen(id string) {
+	e.t.Helper()
+	r := e.runOf(id)
+	e.commit(r, "a.txt")
+	e.fg.mu.Lock()
+	e.fg.stallCreate = true
+	e.fg.mu.Unlock()
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tickOnce()
+	for i := 0; i < 250 && e.fg.opened() == 0; i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if e.fg.opened() != 1 {
+		e.t.Fatal("the delivery never opened its PR")
+	}
+}
+
+// runOf returns the run launched in lane id's worktree.
+func (e *env) runOf(id string) *stub.Run {
+	e.t.Helper()
+	wt := e.lane(id).Worktree
+	for _, r := range e.ad.Launches() {
+		if r.Spec.Worktree == wt {
+			return r
+		}
+	}
+	e.t.Fatalf("no run for lane %s", id)
+	return nil
+}
+
+// A delivery stalled on the network holds up only its own lane: the tick goes
+// on, and another lane's hooks, report and delivery are handled meanwhile.
+func TestDeliverOffTick(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.DeliverTimeout = 5 * time.Second })
+	a, b := e.submit("task a"), e.submit("task b")
+	e.tick()
+	ra, rb := e.runOf(a), e.runOf(b)
+	release := e.holdPR(a)
+	defer release()
+	e.commit(ra, "a.txt")
+	e.declare(ra, worker.Declaration{Kind: worker.Complete})
+	start := time.Now()
+	e.tickOnce()
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("tick blocked %v on a stalled delivery", d.Round(time.Second))
+	}
+	e.want(a, "verifying")
+
+	e.hook(rb, adapter.HookBusy)
+	e.commit(rb, "b.txt")
+	e.declare(rb, worker.Declaration{Kind: worker.Complete})
+	for i := 0; i < 100 && e.lane(b).State != "done"; i++ {
+		e.tickOnce()
+		time.Sleep(20 * time.Millisecond)
+	}
+	if l := e.want(b, "done"); l.PRURL == "" || e.run(l.CurrentRunID).LastHook == "" {
+		t.Fatalf("lane b %+v", l)
+	}
+	if e.want(a, "verifying"); !e.sv.delivering(a) || time.Since(start) > 5*time.Second {
+		t.Fatalf("lane a's delivery ended (%v) before it was released", time.Since(start).Round(time.Second))
+	}
+
+	release()
+	e.tick()
+	if l := e.want(a, "done"); l.PRURL == "" || e.fg.opened() != 2 {
+		t.Fatalf("lane a %+v, %d PRs", l, e.fg.opened())
+	}
+}
+
+// A supervisor that stops mid-delivery leaves the event claimed; the next one
+// releases it and delivers again, finding the PR the first one opened rather
+// than opening another.
+func TestDeliverRestartMidDelivery(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	e.stallAfterOpen(id)
+	deliver, _ := store.ListEvents(e.sv.S.DB, "claimed", id, 10)
+	if len(deliver) != 1 || deliver[0].Type != "kernel.deliver" {
+		t.Fatalf("claimed %+v", deliver)
+	}
+
+	e.reopen()
+	e.fg.mu.Lock()
+	e.fg.stallCreate = false
+	e.fg.mu.Unlock()
+	e.tick()
+	l := e.want(id, "done")
+	if l.PRURL != "https://example.invalid/pull/1" || e.fg.opened() != 1 {
+		t.Fatalf("lane %+v, %d PRs opened", l, e.fg.opened())
+	}
+	if ev, _ := store.GetEvent(e.sv.S.DB, deliver[0].ID); ev.Status != "done" || ev.Attempts != 2 {
+		t.Fatalf("deliver event %s after %d attempts: %q", ev.Status, ev.Attempts, ev.Result)
+	}
+}
+
+// Cancelling a lane stops its delivery, and the delivery's result is dropped.
+func TestDeliverCancelled(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	release := e.holdPush(id)
+	defer release()
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tickOnce()
+	if res := e.send(CmdCancel, id, Command{}); !strings.HasPrefix(res, "cancelled") || strings.Contains(res, "pushing") {
+		t.Fatalf("cancel: %q", res)
+	}
+	e.want(id, "cancelled")
+	evs, _ := store.ListEvents(e.sv.S.DB, "", id, 20)
+	for _, ev := range evs {
+		if ev.Type == "kernel.deliver" && ev.Result != "rejected: lane is cancelled, not verifying" {
+			t.Fatalf("deliver event %s %q", ev.Status, ev.Result)
+		}
+	}
+	if len(e.sv.deliveries) != 0 || e.fg.opened() != 0 || git(t, e.origin, "branch", "--list", "ak/"+id) != "" {
+		t.Fatalf("%d deliveries left, %d PRs, or the branch was pushed", len(e.sv.deliveries), e.fg.opened())
+	}
+}
+
+// Cancelling a delivery that has opened its PR can't take the PR back; the
+// reply and the audit trail say what may be left.
+func TestDeliverCancelledAfterPR(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	e.stallAfterOpen(id)
+	res := e.send(CmdCancel, id, Command{})
+	if !strings.Contains(res, "began pushing ak/"+id) || !strings.Contains(res, "open PR is left for the user to close") {
+		t.Fatalf("cancel: %q", res)
+	}
+	e.want(id, "cancelled")
+	log, _ := store.AuditLog(e.sv.S.DB, id, 50)
+	for _, a := range log {
+		if a.Action == "cancel" && strings.Contains(a.Detail, "open PR is left") {
+			return
+		}
+	}
+	t.Fatalf("no cancel audit says the PR is left: %+v", log)
+}
+
+// New checks set during a delivery stop it, and verification starts over with
+// them before it pushes.
+func TestDeliverChecksChanged(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	release := e.holdPush(id)
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tickOnce()
+	res := e.send(CmdSetChecks, id, Command{Checks: []string{"true"}})
+	if !strings.Contains(res, "the running delivery stopped") {
+		t.Fatalf("set_checks: %q", res)
+	}
+	if l := e.want(id, "verifying"); l.VerifyStep != StepChecks || e.fg.opened() != 0 {
+		t.Fatalf("lane %+v, %d PRs", l, e.fg.opened())
+	}
+	if git(t, e.origin, "branch", "--list", "ak/"+id) != "" {
+		t.Fatal("the stopped delivery pushed")
+	}
+	release()
+	e.waitChecks()
+	e.tick()
+	e.want(id, "done")
+	if e.fg.opened() != 1 {
+		t.Fatalf("%d PRs", e.fg.opened())
+	}
+}
+
+// New checks set once a delivery has begun pushing don't stop it: stopped, it
+// would leave a pushed branch or open PR the lane doesn't record.
+func TestDeliverChecksChangedWhilePushing(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	release := e.holdPR(id)
+	defer release()
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tickOnce()
+	for i := 0; i < 250 && git(t, e.origin, "branch", "--list", "ak/"+id) == ""; i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Not e.send: its tick would wait for the held delivery.
+	evID, err := Send(e.sv.S, e.clk.Now(), CmdSetChecks, id, Command{Checks: []string{"false"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tickOnce()
+	if ev, _ := store.GetEvent(e.sv.S.DB, evID); !strings.Contains(ev.Result, "has begun pushing ak/"+id+", so it finishes") {
+		t.Fatalf("set_checks: %q", ev.Result)
+	}
+	release()
+	e.tick()
+	if l := e.want(id, "done"); l.PRURL == "" || e.fg.opened() != 1 || !slices.Equal(l.Checks, []string{"false"}) {
+		t.Fatalf("lane %+v, %d PRs", l, e.fg.opened())
+	}
 }

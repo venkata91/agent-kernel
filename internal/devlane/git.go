@@ -29,8 +29,9 @@ func git(dir string, args ...string) (string, error) {
 	return gitCtx(context.Background(), dir, args...)
 }
 
-// gitCtx is git, stopped when ctx ends. Delivery runs inside the
-// supervisor's tick, so a stalled fetch, push or ls-remote must not hold it.
+// gitCtx is git, stopped when ctx ends, so a stalled fetch, push or
+// ls-remote cannot hold up a delivery, or a landed check in the supervisor's
+// tick, past its deadline.
 func gitCtx(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := command(ctx, "git", append([]string{"-C", dir}, args...)...)
 	// Never let git block on a credential prompt or an editor.

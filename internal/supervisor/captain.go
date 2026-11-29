@@ -331,6 +331,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 
 	case CmdPause, CmdCancel:
 		sv.stopChecks(l.ID)
+		pushed := sv.stopDeliveries(l.ID)
 		drop, err := sv.dropCurrentReview(ev.ID, l, "the lane it reviews: "+kind+" by captain")
 		if err != nil {
 			return outcome{}, err
@@ -346,7 +347,13 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		case kind == CmdCancel:
 			result = "cancelled; worktree kept at " + l.Worktree
 		}
-		return outcome{result, move("", func(tx *sql.Tx) error {
+		detail := ""
+		if pushed && l.Delivery != devlane.DeliverLocal {
+			detail = fmt.Sprintf("its delivery stopped after it began pushing %s; "+
+				"a pushed branch or open PR is left for the user to close", l.Branch)
+			result += "; " + detail
+		}
+		return outcome{result, move(detail, func(tx *sql.Tx) error {
 			if drop != nil {
 				if err := drop(tx); err != nil {
 					return err
