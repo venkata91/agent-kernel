@@ -366,6 +366,33 @@ func TestCheckLandedLocal(t *testing.T) {
 	}
 }
 
+// A git without merge-tree --write-tree (before 2.38) cannot detect a squash
+// merge, so the check says it cannot tell rather than "not landed".
+func TestCheckLandedOldGit(t *testing.T) {
+	f := newFixture(t)
+	wt := f.worktree(t, "s")
+	commit(t, wt, "s.txt", "s\n")
+	must(t, f.repo, "merge", "-q", "--squash", "ak/s")
+	must(t, f.repo, "commit", "-qm", "squashed s")
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	// git 2.34 reads --write-tree as the merge base: "fatal: unknown rev".
+	write(t, filepath.Join(bin, "git"), "#!/bin/sh\n"+
+		"[ \"$3\" = merge-tree ] && { echo 'fatal: unknown rev --write-tree' >&2; exit 128; }\n"+
+		"exec "+real+" \"$@\"\n")
+	os.Chmod(filepath.Join(bin, "git"), 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, mode := range []string{DeliverLocal, DeliverPR} {
+		l, err := CheckLanded(t.Context(), wt, "main", "ak/s", mode, &fakeForge{origin: f.origin, prs: map[string]*PR{}})
+		if !errors.Is(err, ErrInconclusive) || !strings.Contains(err.Error(), "2.38") {
+			t.Fatalf("%s: %+v, %v", mode, l, err)
+		}
+	}
+}
+
 func openStore(t *testing.T) *store.Store {
 	s, err := store.Open(filepath.Join(t.TempDir(), "ak.db"))
 	if err != nil {
