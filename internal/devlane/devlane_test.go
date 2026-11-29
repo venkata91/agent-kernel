@@ -234,7 +234,7 @@ func TestCheckLanded(t *testing.T) {
 	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
 	check := func(wt, branch string) Landed {
 		t.Helper()
-		l, err := CheckLanded(t.Context(), wt, "main", branch, DeliverPR, forge)
+		l, err := CheckLanded(t.Context(), wt, "origin", "main", branch, DeliverPR, forge)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -303,8 +303,42 @@ func TestCheckLanded(t *testing.T) {
 	}
 
 	// A broken worktree is inconclusive, never landed.
-	if _, err := CheckLanded(t.Context(), filepath.Join(f.tmp, "missing"), "main", "x", DeliverPR, forge); !errors.Is(err, ErrInconclusive) {
+	if _, err := CheckLanded(t.Context(), filepath.Join(f.tmp, "missing"), "origin", "main", "x", DeliverPR, forge); !errors.Is(err, ErrInconclusive) {
 		t.Fatalf("missing worktree: %v", err)
+	}
+}
+
+// The landed check fetches origin from the URL recorded on the lane. Git
+// resolves a relative origin URL against the worktree, where it names nothing.
+func TestCheckLandedRelativeOrigin(t *testing.T) {
+	f := newFixture(t)
+	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
+	must(t, f.repo, "remote", "set-url", "origin", "../origin.git")
+	url, _, err := Remotes(f.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(f.tmp, "wts", "r")
+	if err := CreateWorktree(f.repo, wt, "ak/r", "main"); err != nil {
+		t.Fatal(err)
+	}
+	head := commit(t, wt, "r.txt", "r")
+	must(t, wt, "push", "-q", f.origin, "HEAD:refs/heads/ak/r")
+	if _, err := CheckLanded(t.Context(), wt, "origin", "main", "ak/r", DeliverPR, forge); !errors.Is(err, ErrInconclusive) {
+		t.Fatalf("fetching origin from the worktree worked, so this tests nothing: %v", err)
+	}
+	if l, err := CheckLanded(t.Context(), wt, url, "main", "ak/r", DeliverPR, forge); err != nil || !l.Landed {
+		t.Fatalf("pushed: %+v %v", l, err)
+	}
+	// It still prunes: a branch deleted on origin no longer counts.
+	must(t, f.origin, "update-ref", "-d", "refs/heads/ak/r")
+	if l, err := CheckLanded(t.Context(), wt, url, "main", "ak/r", DeliverPR, forge); err != nil || l.Landed {
+		t.Fatalf("branch deleted on origin: %+v %v", l, err)
+	}
+
+	must(t, f.origin, "update-ref", "refs/heads/main", head)
+	if l, err := CheckLanded(t.Context(), wt, url, "main", "ak/r", DeliverLocal, nil); err != nil || !l.Landed {
+		t.Fatalf("local lane merged on origin: %+v %v", l, err)
 	}
 }
 
@@ -317,7 +351,7 @@ func TestCheckLandedLocal(t *testing.T) {
 	f := newFixture(t)
 	check := func(wt, branch string) Landed {
 		t.Helper()
-		l, err := CheckLanded(t.Context(), wt, "main", branch, DeliverLocal, nil)
+		l, err := CheckLanded(t.Context(), wt, "origin", "main", branch, DeliverLocal, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -368,7 +402,7 @@ func TestCheckLandedLocal(t *testing.T) {
 		t.Fatalf("landed on origin: %+v", l)
 	}
 
-	if _, err := CheckLanded(t.Context(), filepath.Join(f.tmp, "missing"), "main", "x", DeliverLocal, nil); !errors.Is(err, ErrInconclusive) {
+	if _, err := CheckLanded(t.Context(), filepath.Join(f.tmp, "missing"), "origin", "main", "x", DeliverLocal, nil); !errors.Is(err, ErrInconclusive) {
 		t.Fatalf("missing worktree: %v", err)
 	}
 }
@@ -395,7 +429,7 @@ func TestCheckLandedOldGit(t *testing.T) {
 	os.Chmod(filepath.Join(bin, "git"), 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for _, mode := range []string{DeliverLocal, DeliverPR} {
-		l, err := CheckLanded(t.Context(), wt, "main", "ak/s", mode, &fakeForge{origin: f.origin, prs: map[string]*PR{}})
+		l, err := CheckLanded(t.Context(), wt, "origin", "main", "ak/s", mode, &fakeForge{origin: f.origin, prs: map[string]*PR{}})
 		if !errors.Is(err, ErrInconclusive) || !strings.Contains(err.Error(), "2.38") {
 			t.Fatalf("%s: %+v, %v", mode, l, err)
 		}
@@ -404,7 +438,7 @@ func TestCheckLandedOldGit(t *testing.T) {
 	// Landed on origin/main by ancestry while the local main is behind: no
 	// merge-tree needed, so an old git still says landed.
 	must(t, wto, "push", "-q", "origin", "HEAD:refs/heads/main")
-	if l, err := CheckLanded(t.Context(), wto, "main", "ak/o", DeliverLocal, nil); err != nil || !l.Landed ||
+	if l, err := CheckLanded(t.Context(), wto, "origin", "main", "ak/o", DeliverLocal, nil); err != nil || !l.Landed ||
 		!strings.Contains(l.Reason, "origin/main") {
 		t.Fatalf("landed on origin with the local main behind: %+v, %v", l, err)
 	}
