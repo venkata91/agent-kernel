@@ -191,6 +191,36 @@ func TestRememberBudget(t *testing.T) {
 	}
 }
 
+// A worker saving the text of a note the user rejected is refused, and the
+// lane's audit says so.
+func TestRememberRejectedNote(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	key, _ := memory.RepoKey(e.repo)
+	w, err := memory.Add(e.sv.S.DB, e.clk.Now(), memory.Note{Scope: memory.Repo, Repo: key, Text: "Tests need Docker.",
+		Source: memory.FromWorker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memory.Forget(e.sv.S.DB, e.clk.Now(), []int64{w.Note.ID}, "wrong"); err != nil {
+		t.Fatal(err)
+	}
+	id := e.submit("x")
+	e.tick()
+	r := e.launches(1)
+	if _, err := worker.Propose(e.sv.S, e.clk.Now(), r.Spec.Token, worker.Learning{Note: "Tests need Docker."}); err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	audit, _ := store.AuditLog(e.sv.S.DB, id, 100)
+	if got := audit[0].Action + " " + audit[0].Detail; !strings.HasPrefix(got,
+		"memory_refused the user dropped this note as #1 (rejected by the user: wrong)") {
+		t.Fatalf("audit %q", got)
+	}
+	if live, _ := store.ListMemory(e.sv.S.DB, store.MemoryFilter{Statuses: []string{memory.Unreviewed}}); len(live) != 0 {
+		t.Fatalf("restated note saved: %+v", live)
+	}
+}
+
 // A reviewer's brief has no memory section, so its launch loads no notes.
 func TestReviewGetsNoMemory(t *testing.T) {
 	e := newEnv(t, hooked, nil)
