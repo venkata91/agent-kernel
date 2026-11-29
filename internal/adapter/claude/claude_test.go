@@ -231,7 +231,7 @@ func TestLaunchWithTmux(t *testing.T) {
 		t.Fatalf("version %q %v", v, err)
 	}
 	runDir := filepath.Join(t.TempDir(), "run")
-	spec := adapter.LaunchSpec{LaneID: "l1", Incarnation: 1, Token: "tok'1", Worktree: wt, RunDir: runDir,
+	spec := adapter.LaunchSpec{LaneID: "l1", Incarnation: 1, Token: fmt.Sprintf("tok'%d-%s", os.Getpid(), t.Name()), Worktree: wt, RunDir: runDir,
 		SessionName: "ak-l1-1", Prompt: "Do it.\nIt's \"quoted\" $(not run)", HarnessSessionID: "sid-1",
 		AKBin: "/x/ak", AKHome: "/x/home"}
 	if err := a.Prepare(spec); err != nil {
@@ -268,7 +268,7 @@ func TestLaunchWithTmux(t *testing.T) {
 	}
 	cwd, _ := os.ReadFile(filepath.Join(runDir, "cwd"))
 	env, _ := os.ReadFile(filepath.Join(runDir, "env"))
-	if strings.TrimSpace(string(cwd)) != wt || string(env) != "token=tok'1 claudecode=unset child=unset suggest=false autoupdate=1 hc=unsetunset git=unset pane=unset\n" {
+	if strings.TrimSpace(string(cwd)) != wt || string(env) != "token="+spec.Token+" claudecode=unset child=unset suggest=false autoupdate=1 hc=unsetunset git=unset pane=unset\n" {
 		t.Fatalf("cwd %q env %q", cwd, env)
 	}
 	if !trusted(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json"), wt) {
