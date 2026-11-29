@@ -202,3 +202,26 @@ func TestReviewGetsNoMemory(t *testing.T) {
 		t.Fatalf("review launch detail %q", d)
 	}
 }
+
+// Notes left out of a brief for size are named in the launch audit, and not
+// listed as notes the worker got.
+func TestLaunchAuditNamesDroppedNotes(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	// Pinned notes kept over the budget, as the user may.
+	for i := 0; i < 20; i++ {
+		text := strings.Repeat(string(rune('a'+i)), 900)
+		if err := store.InsertMemory(e.sv.S.DB, &store.Memory{Scope: memory.User, Text: text, Norm: memory.Normalize(text),
+			Tier: memory.Pinned, Status: memory.Active, Source: memory.FromUser}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := e.submit("Add hello.txt")
+	e.tick()
+	e.launches(1)
+	audit, _ := store.AuditLog(e.sv.S.DB, id, 100)
+	d := auditDetail(audit, "launch")
+	shown, dropped, ok := strings.Cut(d, " notes did not fit in the brief: ")
+	if !ok || !strings.Contains(shown, ", memory #1 #2 ") || strings.Contains(shown, "#20") || !strings.HasSuffix(dropped, " #20") {
+		t.Fatalf("launch detail %q", d)
+	}
+}

@@ -745,7 +745,7 @@ func TestMemoryCLI(t *testing.T) {
 	run("archived #1 (replaced by #3)", "revise", "#1", "Use", "local", "delivery", "for", "agent-kernel.")
 	run("ak memory list -archived shows them", "forget", "-reason", "CI is green", "2")
 	run("- #2 (archived today: forgotten by the user: CI is green; repo github.com/o/r; aging) CI is red.", "list", "-archived")
-	run("user memory, for every repo (36 of 3000 bytes):\n- #3 (pinned) Use local delivery for agent-kernel.", "list")
+	run("user memory, for every repo (42 of 3000 bytes):\n- #3 (pinned) Use local delivery for agent-kernel.", "list")
 
 	// ak show lists the notes a lane's workers saved.
 	s, err := store.Open(supervisor.DBPath(home))

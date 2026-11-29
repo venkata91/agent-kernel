@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -440,7 +441,9 @@ func TestReviseMerges(t *testing.T) {
 
 func TestSection(t *testing.T) {
 	s := open(t)
-	if set, err := Load(s.DB, repo); err != nil || set.Section(0) != "" || set.Count() != 0 {
+	if set, err := Load(s.DB, repo); err != nil || set.Count() != 0 {
+		t.Fatalf("empty: %+v %v", set, err)
+	} else if text, shown, dropped := set.Section(0); text != "" || shown != nil || dropped != nil {
 		t.Fatalf("empty: %+v %v", set, err)
 	}
 	const t0 = 1_000_000
@@ -457,7 +460,10 @@ func TestSection(t *testing.T) {
 	if err != nil || set.Count() != 5 {
 		t.Fatalf("%+v %v", set, err)
 	}
-	got := set.Section(t0 + 40*day)
+	got, shown, dropped := set.Section(t0 + 40*day)
+	if len(shown) != 5 || dropped != nil {
+		t.Fatalf("shown %v dropped %v", shown, dropped)
+	}
 	for _, want := range []string{
 		"## Memory\n",
 		"### From the user\n",
@@ -479,7 +485,7 @@ func TestSection(t *testing.T) {
 	_, _, _ = u, per, w
 
 	// Without a repo key the worker still gets the user's notes.
-	if set, _ := Load(s.DB, ""); set.Count() != 1 || strings.Contains(set.Section(t0), "About this repo") {
+	if set, _ := Load(s.DB, ""); set.Count() != 1 || strings.Contains(section(set, t0), "About this repo") {
 		t.Fatalf("no repo: %+v", set)
 	}
 }
@@ -488,18 +494,137 @@ func TestSectionUserUntil(t *testing.T) {
 	s := open(t)
 	add(t, s, 100, Note{Scope: User, Text: "Don't touch release/*.", Until: "the release ships"})
 	set, _ := Load(s.DB, "")
-	if got := set.Section(100); !strings.Contains(got, "- #1 (holds until: the release ships) Don't touch release/*.\n") {
+	if got := section(set, 100); !strings.Contains(got, "- #1 (holds until: the release ships) Don't touch release/*.\n") {
 		t.Fatalf("section:\n%s", got)
 	}
 }
 
+func section(s Set, now int64) string {
+	text, _, _ := s.Section(now)
+	return text
+}
+
+// Notes that don't fit are left out whole, headings with them, the section
+// stays under the cap, and Section names the notes it showed and left out.
 func TestSectionCap(t *testing.T) {
-	var set Set
-	for i := 0; i < 40; i++ {
-		set.User = append(set.User, store.Memory{ID: int64(i + 1), Text: strings.Repeat("x", 900)})
+	set := Set{Repo: strings.Repeat("r", 1000)}
+	for i := 0; i < 18; i++ {
+		set.User = append(set.User, store.Memory{ID: int64(i + 1), Scope: User, Text: strings.Repeat("x", 900)})
 	}
-	got := set.Section(0)
-	if len(got) > MaxSection+200 || !strings.Contains(got, "more notes did not fit") {
-		t.Fatalf("section is %d bytes", len(got))
+	un := store.Memory{ID: 20, Scope: Repo, Status: Unreviewed, LaneID: "l1", Text: "z"}
+	// Fill the user list so un's line fits under the cap but not with its heading.
+	set.User[17].Text = "x"
+	got, _, _ := set.Section(0)
+	set.User[17].Text = strings.Repeat("x", MaxSection-tail-len(line(&un, 0))-len(got)+1)
+	set.Approved = []store.Memory{{ID: 19, Scope: Repo, Status: Active, Text: strings.Repeat("y", 900)}}
+	set.Unreviewed = []store.Memory{un}
+	got, shown, dropped := set.Section(0)
+	if len(got) > MaxSection || !strings.Contains(got, "(2 more notes did not fit") || strings.Contains(got, "### About") ||
+		strings.Contains(got, "### Unreviewed") {
+		t.Fatalf("section is %d bytes:\n%s", len(got), got[len(got)-400:])
+	}
+	if len(shown) != 18 || !slices.Equal(dropped, []int64{19, 20}) {
+		t.Fatalf("shown %v dropped %v", shown, dropped)
+	}
+}
+
+// A note's size doesn't grow as it ages, so a full scope loses nothing to
+// the stale tag at day 30.
+func TestBudgetsDontGrowWithAge(t *testing.T) {
+	s := open(t)
+	for i := 0; i < 200; i++ {
+		_, err := Add(s.DB, int64(1000+i), Note{Scope: Repo, Repo: repo, Text: fmt.Sprintf("%03d %s", i, strings.Repeat("n", 100))})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := func() int {
+		ms, _ := store.ListMemory(s.DB, store.MemoryFilter{Scope: Repo, Repo: repo, Statuses: []string{Active}})
+		return len(ms)
+	}
+	before := live()
+	if arch, err := Curate(s.DB, 1000+31*day); err != nil || len(arch) != 0 || live() != before {
+		t.Fatalf("day 31 archived %d of %d: %v", len(arch), before, err)
+	}
+	// And the size counted the stale tag all along, so they still fit.
+	ms, _ := store.ListMemory(s.DB, store.MemoryFilter{Scope: Repo, Repo: repo, Statuses: []string{Active}})
+	n := 0
+	for i := range ms {
+		n += len(line(&ms[i], 1000+89*day))
+	}
+	if n > RepoBudget {
+		t.Fatalf("at day 89 the notes take %d bytes, over %d", n, RepoBudget)
+	}
+}
+
+// trim counts a note at its size before archiving drops its unreviewed tag,
+// so it archives no more than it needs to.
+func TestTrimMeasuresBeforeArchiving(t *testing.T) {
+	s := open(t)
+	a := store.Memory{Scope: Repo, Repo: repo, Text: strings.Repeat("a", 100), Norm: "a", Tier: Aging, Status: Unreviewed,
+		Source: FromWorker, LaneID: "l1", CreatedAt: 1, ReinforcedAt: 1}
+	b := a
+	b.Norm, b.ReinforcedAt = "b", 2
+	if err := store.InsertMemory(s.DB, &a); err != nil {
+		t.Fatal(err)
+	}
+	// b alone is 5 bytes under budget, so the scope is over by 5 bytes less
+	// than a takes.
+	b.Text, b.ID = "", 2
+	b.Text, b.ID = strings.Repeat("b", UnreviewedBudget-5-Size([]store.Memory{b})), 0
+	if err := store.InsertMemory(s.DB, &b); err != nil {
+		t.Fatal(err)
+	}
+	arch, err := Curate(s.DB, 3)
+	if err != nil || len(arch) != 1 || arch[0].ID != a.ID {
+		t.Fatalf("archived %+v %v", arch, err)
+	}
+}
+
+// A note that fills its budget alone is refused as too big, not blamed on
+// pinned notes.
+func TestNoteOverBudgetAlone(t *testing.T) {
+	s := open(t)
+	big := "a" + strings.Repeat("\n", 998) + "a"
+	_, err := Add(s.DB, 1, Note{Scope: User, Text: big})
+	refused(t, err, "this note takes")
+	// Callers roll back a refused write; a fresh store stands in for that.
+	s = open(t)
+	n := add(t, s, 1, Note{Scope: User, Text: "Short."}).Note
+	_, err = Revise(s.DB, 2, []int64{n.ID}, big, "", "")
+	refused(t, err, "this note takes")
+}
+
+// Budgets count notes as the brief renders them, until and tags included, so
+// every scope filled to its budget still fits in one section.
+func TestFullBudgetsFitSection(t *testing.T) {
+	s := open(t)
+	until := strings.Repeat("u", MaxUntil)
+	for i := 0; i < 700; i++ {
+		now := int64(1000 + i)
+		add(t, s, now, Note{Scope: User, Text: fmt.Sprintf("u%d", i), Until: until})
+		add(t, s, now, Note{Scope: Repo, Repo: repo, Text: fmt.Sprintf("r%d", i), Until: until})
+		add(t, s, now, Note{Scope: Repo, Repo: repo, Text: fmt.Sprintf("w%d", i), Until: until, Source: FromWorker,
+			LaneID: "l123456"})
+	}
+	now := int64(1000 + 6*day)
+	if _, err := Curate(s.DB, now); err != nil {
+		t.Fatal(err)
+	}
+	set, err := Load(s.DB, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		ms     []store.Memory
+		budget int
+	}{{set.User, UserBudget}, {set.Approved, RepoBudget}, {set.Unreviewed, UnreviewedBudget}} {
+		if n := Size(c.ms); n > c.budget || len(c.ms) == 0 {
+			t.Fatalf("%d notes of %d bytes, budget %d", len(c.ms), n, c.budget)
+		}
+	}
+	got, shown, dropped := set.Section(now)
+	if len(got) > MaxSection || len(dropped) != 0 || len(shown) != set.Count() {
+		t.Fatalf("section %d bytes, %d shown, %d dropped of %d", len(got), len(shown), len(dropped), set.Count())
 	}
 }
