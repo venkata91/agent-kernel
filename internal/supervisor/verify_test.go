@@ -315,9 +315,13 @@ func TestLaneChecks(t *testing.T) {
 		t.Fatalf("lane %+v", l)
 	}
 
+	// The new check waits for gate, so the lane can't pass checks and deliver
+	// inside the tick below before the test sees it verifying.
+	gate := filepath.Join(e.tmp, "gate")
+	check := "until [ -e " + gate + " ]; do sleep 0.01; done"
 	start := time.Now()
-	res := e.send(CmdSetChecks, id, Command{Checks: []string{"true"}})
-	if !strings.Contains(res, "checks: true (set for this lane)") || !strings.Contains(res, "the running checks stopped") ||
+	res := e.send(CmdSetChecks, id, Command{Checks: []string{check}})
+	if !strings.Contains(res, "checks: "+check+" (set for this lane)") || !strings.Contains(res, "the running checks stopped") ||
 		time.Since(start) > 15*time.Second {
 		t.Fatalf("set_checks: %q after %v", res, time.Since(start))
 	}
@@ -326,12 +330,15 @@ func TestLaneChecks(t *testing.T) {
 	if l.VerifyRound != 3 || l.VerifyStep != StepChecks {
 		t.Fatalf("lane %+v", l)
 	}
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	e.waitChecks()
 	e.tick()
 	if l := e.want(id, "done"); l.CheckedHead == "" {
 		t.Fatalf("lane %+v", l)
 	}
-	if !e.audited(id, "set_checks", "true") || !e.audited(id, "checks_passed", "") {
+	if !e.audited(id, "set_checks", check) || !e.audited(id, "checks_passed", "") {
 		t.Fatal("audit trail")
 	}
 	if res := e.send(CmdSetChecks, id, Command{NoChecks: true}); !strings.Contains(res, "rejected: lane "+id+" is done") {
