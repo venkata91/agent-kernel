@@ -44,7 +44,7 @@ Tiers decide how long a note lasts:
 - `aging` is flagged "check it still holds" after 30 days without being confirmed or used, and archived after 90. Repo notes start aging.
 - `perishable` is archived after 7 days without being confirmed or used.
 
-A worker that relied on a note and found it true reports it as used when it completes, which counts like a confirmation. Nothing is deleted. Forgotten, replaced and aged-out notes are archived with the reason, and `list_memory` with `archived: true` shows the last 30.
+A worker that relied on a note from its brief and found it true reports it as used when it completes, which counts like a confirmation. That doesn't apply to unreviewed notes, and a worker saving a note's text again doesn't count. Nothing is deleted. Forgotten, replaced and aged-out notes are archived with the reason, and `list_memory` with `archived: true` shows the last 30.
 
 ## A worker's note
 
@@ -54,7 +54,7 @@ A lane can show "memory note #N from the worker, unreviewed". Its text comes quo
 - no: `forget_memory`, with their reason if they gave one.
 - partly: `revise_memory` with the user's wording. If the worker's note said another note is wrong and the user agrees, drop that one too with `forget_memory`. The result of `revise_memory` reminds you.
 
-Don't confirm a worker's note without the user's yes. One nobody confirms is archived after 14 days unless later workers keep using it.
+Don't confirm a worker's note without the user's yes. One nobody confirms is archived after 14 days.
 
 ## Tidying
 

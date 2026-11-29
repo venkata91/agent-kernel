@@ -101,6 +101,7 @@ CREATE TABLE IF NOT EXISTS runs (
   ended_at           INTEGER NOT NULL DEFAULT 0,
   end_cause          TEXT    NOT NULL DEFAULT '',
   exit_confirmed     INTEGER NOT NULL DEFAULT 0,
+  memory_ids         TEXT    NOT NULL DEFAULT '',  -- the memory notes its brief showed, space-separated
   UNIQUE (lane_id, incarnation)
 );
 

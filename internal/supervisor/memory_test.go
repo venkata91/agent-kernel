@@ -63,7 +63,7 @@ func TestMemoryAcrossLanes(t *testing.T) {
 		t.Fatalf("user note %+v", m)
 	}
 	audit, _ = store.AuditLog(e.sv.S.DB, id, 100)
-	if d := auditDetail(audit, "memory_used"); d != "#1" {
+	if d := auditDetail(audit, "memory_used"); d != "#1; ignored #42: not in its brief" {
 		t.Fatalf("memory_used %q", d)
 	}
 
@@ -80,12 +80,20 @@ func TestMemoryAcrossLanes(t *testing.T) {
 		t.Fatalf("launch detail %q", d)
 	}
 
+	// Relying on an unreviewed note doesn't count, but the audit says so.
+	e.commit(r2, "bye.txt")
+	e.declare(r2, worker.Declaration{Kind: worker.Complete, Note: "added", MemoryUsed: []int64{note.ID}})
+	e.tick()
+	e.want(id2, "done")
+	audit, _ = store.AuditLog(e.sv.S.DB, id2, 100)
+	if d := auditDetail(audit, "memory_used"); d != "not counted #2: unreviewed or no longer live" {
+		t.Fatalf("memory_used %q", d)
+	}
+
 	// The user confirms it; the next brief lists it as the repo's.
 	if _, err := memory.Confirm(e.sv.S.DB, e.clk.Now(), []int64{note.ID}, ""); err != nil {
 		t.Fatal(err)
 	}
-	e.declare(r2, worker.Declaration{Kind: worker.Fail, Note: "stop"})
-	e.tick()
 	e.submit("Add again.txt")
 	e.tick()
 	if p := e.launches(3).Spec.Prompt; !strings.Contains(p, "### About this repo ("+key+")\n\n- #2 Run ./gen.sh") ||
@@ -223,5 +231,53 @@ func TestLaunchAuditNamesDroppedNotes(t *testing.T) {
 	shown, dropped, ok := strings.Cut(d, " notes did not fit in the brief: ")
 	if !ok || !strings.Contains(shown, ", memory #1 #2 ") || strings.Contains(shown, "#20") || !strings.HasSuffix(dropped, " #20") {
 		t.Fatalf("launch detail %q", d)
+	}
+	// A note the brief dropped doesn't count as used.
+	r := e.launches(1)
+	e.clk.Add(86400)
+	e.commit(r, "hello.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "added", MemoryUsed: []int64{1, 20}})
+	e.tick()
+	e.want(id, "done")
+	if m, _ := store.GetMemory(e.sv.S.DB, 20); m.Reinforced != 0 {
+		t.Fatalf("dropped note reinforced: %+v", m)
+	}
+	audit, _ = store.AuditLog(e.sv.S.DB, id, 100)
+	if d := auditDetail(audit, "memory_used"); d != "#1; ignored #20: not in its brief" {
+		t.Fatalf("memory_used %q", d)
+	}
+}
+
+// memory_used counts only notes the run's brief showed.
+func TestMemoryUsedOnlyFromBrief(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	key, _ := memory.RepoKey(e.repo)
+	shown, err := memory.Add(e.sv.S.DB, e.clk.Now(), memory.Note{Scope: memory.Repo, Repo: key, Text: "Run ./gen.sh first."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := e.submit("Add hello.txt")
+	e.tick()
+	r := e.launches(1)
+	// A live note on this repo that the brief never showed.
+	later, err := memory.Add(e.sv.S.DB, e.clk.Now(), memory.Note{Scope: memory.Repo, Repo: key, Text: "CI is slow."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.clk.Add(86400)
+	e.commit(r, "hello.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "added",
+		MemoryUsed: []int64{shown.Note.ID, later.Note.ID}})
+	e.tick()
+	e.want(id, "done")
+	if m, _ := store.GetMemory(e.sv.S.DB, shown.Note.ID); m.Reinforced != 1 || m.ReinforcedAt != e.clk.Now() {
+		t.Fatalf("note in the brief %+v", m)
+	}
+	if m, _ := store.GetMemory(e.sv.S.DB, later.Note.ID); m.Reinforced != 0 || m.ReinforcedAt == e.clk.Now() {
+		t.Fatalf("note not in the brief %+v", m)
+	}
+	audit, _ := store.AuditLog(e.sv.S.DB, id, 100)
+	if d := auditDetail(audit, "memory_used"); d != "#1; ignored #2: not in its brief" {
+		t.Fatalf("memory_used %q", d)
 	}
 }

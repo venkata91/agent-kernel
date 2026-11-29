@@ -4,6 +4,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
+	"strings"
 )
 
 // ---- lanes ----
@@ -163,6 +166,7 @@ type Run struct {
 	EndedAt          int64
 	EndCause         string
 	ExitConfirmed    bool
+	MemoryIDs        []int64 // the memory notes its brief showed; set at insert
 }
 
 const (
@@ -173,26 +177,41 @@ const (
 
 const runCols = `id, lane_id, incarnation, token, adapter, adapter_version, backend, session_name, harness_session_id,
 	pid, pid_start, phase, busy, last_hook, last_hook_at, last_hook_event, last_activity_at, wait_until, wait_reason,
-	nudges, started_at, ended_at, end_cause, exit_confirmed`
+	nudges, started_at, ended_at, end_cause, exit_confirmed, memory_ids`
 
 func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
+	var mem string
 	err := sc.Scan(&r.ID, &r.LaneID, &r.Incarnation, &r.Token, &r.Adapter, &r.AdapterVersion, &r.Backend,
 		&r.SessionName, &r.HarnessSessionID, &r.PID, &r.PIDStart, &r.Phase, &r.Busy, &r.LastHook, &r.LastHookAt,
 		&r.LastHookEvent, &r.LastActivityAt, &r.WaitUntil, &r.WaitReason, &r.Nudges, &r.StartedAt, &r.EndedAt,
-		&r.EndCause, &r.ExitConfirmed)
+		&r.EndCause, &r.ExitConfirmed, &mem)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	return &r, err
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range strings.Fields(mem) {
+		id, err := strconv.ParseInt(f, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("run %d: memory_ids %q: %v", r.ID, mem, err)
+		}
+		r.MemoryIDs = append(r.MemoryIDs, id)
+	}
+	return &r, nil
 }
 
 // InsertRun stores a new run and sets r.ID.
 func InsertRun(q Q, r *Run) error {
+	mem := make([]string, len(r.MemoryIDs))
+	for i, id := range r.MemoryIDs {
+		mem[i] = strconv.FormatInt(id, 10)
+	}
 	res, err := q.Exec(`INSERT INTO runs (lane_id, incarnation, token, adapter, adapter_version, backend, session_name,
-		harness_session_id, phase, started_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		harness_session_id, phase, started_at, memory_ids) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 		r.LaneID, r.Incarnation, r.Token, r.Adapter, r.AdapterVersion, r.Backend, r.SessionName,
-		r.HarnessSessionID, r.Phase, r.StartedAt)
+		r.HarnessSessionID, r.Phase, r.StartedAt, strings.Join(mem, " "))
 	if err != nil {
 		return err
 	}

@@ -98,8 +98,8 @@ func line(m *store.Memory, now int64) string {
 }
 
 // widest is m's line with its longest tags, so budgets don't change as notes
-// age: an aging note is archived before 100 days unconfirmed, and 4 digits
-// of age cover an unreviewed note that restating kept alive.
+// age: an aging note is archived before 100 days unconfirmed, and an
+// unreviewed one 14 days after it was saved, well inside 4 digits of age.
 func widest(m *store.Memory) string {
 	stale := int64(-1)
 	if m.Scope == Repo && m.Status == Active && m.Tier == Aging {
