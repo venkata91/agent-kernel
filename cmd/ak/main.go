@@ -283,6 +283,10 @@ func supervise(args []string) error {
 	}
 
 	h := home()
+	bs := backends(h)
+	if bs[*backend] == nil {
+		return fmt.Errorf("unknown session backend %q (want tmux or hc)", *backend)
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -294,11 +298,7 @@ func supervise(args []string) error {
 	if err != nil {
 		return fmt.Errorf("claude binary: %w", err)
 	}
-	bs := backends(h)
 	ad := &claude.Adapter{Backend: bs[*backend], Bin: bin, Pass: pass}
-	if ad.Backend == nil {
-		return fmt.Errorf("unknown session backend %q (want tmux or hc)", *backend)
-	}
 	for name, b := range bs {
 		if name != *backend {
 			ad.Others = append(ad.Others, b)
