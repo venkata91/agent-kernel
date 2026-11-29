@@ -125,9 +125,10 @@ var (
 		`eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})|-----BEGIN [A-Z ]*PRIVATE KEY-----|` +
 		`hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/-]{20,}|` +
 		`discord(?:app)?\.com/api/(?:v[0-9]+/)?webhooks/[0-9]+/[A-Za-z0-9_-]{20,}|` +
-		// A password in a URL. One that starts with $, <, {, %, [ or * is a
-		// variable, placeholder or redaction. Userinfo ends at ? or #.
-		`[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#:@]*:[^\s/?#@$<{*%\[][^\s/?#@]*@|` +
+		// A password in a URL. One that starts with $, <, {, [ or a printf
+		// verb, or is all asterisks, is a variable, placeholder or redaction.
+		// %XX is a percent-escape, so a real password. Userinfo ends at ? or #.
+		`[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#:@]*:(?:[^\s/?#@$<{*%\[]|%[0-9A-Fa-f]{2}|\*+[^\s/?#@*])[^\s/?#@]*@|` +
 		`(?i:aws_secret_access_key|SecretAccessKey)["']?\s*[:=]\s*["']?[A-Za-z0-9/+]{40}`)
 	// An sk- key or a bearer token has digits; a kebab-case name or prose
 	// after "sk-" or "Bearer" usually has none.

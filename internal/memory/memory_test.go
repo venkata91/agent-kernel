@@ -73,7 +73,9 @@ func TestNormalizeAndCheckText(t *testing.T) {
 		"aws_secret_access_key = " + strings.Repeat("k", 40), `"SecretAccessKey": "` + strings.Repeat("K", 40) + `"`,
 		"cache at redis://:p4ssw0rdXYZ@redis.internal:6379/0", "rk_live_" + strings.Repeat("l", 24),
 		"sk_test_" + strings.Repeat("m", 24), "https://hooks.slack.com/workflows/" + strings.Repeat("N", 24),
-		"https://discordapp.com/api/v10/webhooks/1234/" + strings.Repeat("o", 30), "authorization: bearer abc123" + strings.Repeat("p", 20)} {
+		"https://discordapp.com/api/v10/webhooks/1234/" + strings.Repeat("o", 30), "authorization: bearer abc123" + strings.Repeat("p", 20),
+		"https://deploy:%21Passw0rd@git.example.com/o/r.git", "https://deploy:*Hunter22x@git.example.com/o/r.git",
+		"https://hooks.slack.com/triggers/T00000000/1234567890/" + strings.Repeat("Q", 24)} {
 		_, err = CheckText(s)
 		refused(t, err, "secret")
 	}
@@ -94,7 +96,9 @@ func TestNormalizeAndCheckText(t *testing.T) {
 		"Logs redact it as https://deploy:[REDACTED]@git.example.com/o/r.git.",
 		`Build it with fmt.Sprintf("https://x-access-token:%s@github.com/%s.git", tok, repo).`,
 		"Open http://localhost:3000?email=a@b.com to prefill the form.",
-		"Use https://ci:<token>@git.example.com or https://ci:{{token}}@git.example.com in templates."} {
+		"Use https://ci:<token>@git.example.com or https://ci:{{token}}@git.example.com in templates.",
+		"CI masks it as https://ci-bot:***@git.example.com.",
+		"Open https://app.example.com?next=mailto:bob@example.com to sign in."} {
 		if _, err := CheckText(s); err != nil {
 			t.Fatalf("%q refused: %v", s, err)
 		}
