@@ -263,11 +263,7 @@ func TestLauncher(t *testing.T) {
 		t.Skip("builds the binary and runs it")
 	}
 	bin := filepath.Join(t.TempDir(), "ak")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
+	buildAK(t, bin)
 	const realInstr = "runs each task as a lane"
 
 	t.Run("AK_BIN", func(t *testing.T) {

@@ -29,6 +29,6 @@
 
 - Each hook is a separate `ak` process start, and the tick is single-threaded and blocks on git and `gh` calls. A delivery's calls stop at `ak supervise -deliver-timeout` (default 5m).
 - No outbox, attention budget, dashboard, phone channel or remote access.
-- Tests have never run under the race detector, which needs cgo.
+- The race detector isn't part of the default `go test ./...`, since it needs cgo. Run it by hand ([development.md](development.md)).
 
 The hc backend and memory have gaps of their own, listed in [hc-backend.md](hc-backend.md#gaps) and [memory.md](memory.md#gaps).

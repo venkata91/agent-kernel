@@ -150,6 +150,7 @@ The kernel also adds a workspace trust entry for each lane worktree to `~/.claud
 CGO_ENABLED=0 go vet ./...
 go test ./...                      # offline, fake claude and gh over real tmux
 go test ./cmd/ak -run EndToEnd     # the quickest demo
+CGO_ENABLED=1 go test -race ./...  # race detector; needs a C compiler
 ```
 
-Commits should pass both. [docs/development.md](docs/development.md) covers what the tests cover, the live hc tests and trying real Claude Code against a scratch repo.
+Commits should pass the first two. [docs/development.md](docs/development.md) covers what the tests cover, the live hc tests and trying real Claude Code against a scratch repo.
