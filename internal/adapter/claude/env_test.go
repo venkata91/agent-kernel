@@ -3,11 +3,10 @@ package claude
 import (
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
+
+	"github.com/venkata91/agent-kernel/internal/adapter/term"
 )
 
 func TestPassEnv(t *testing.T) {
@@ -42,7 +41,7 @@ func TestPassEnv(t *testing.T) {
 func TestEnvScriptsInBash(t *testing.T) {
 	env := []string{"ANTHROPIC_API_KEY=it's $HOME `x` \"q\"\nline2", "MY_PORT="}
 	pats, _ := PassPatterns("MY_PORT")
-	script := unsetScript(pats) + "\n" + string(exportScript(env)) +
+	script := term.UnsetScript(pats) + "\n" + string(term.ExportScript(env)) +
 		`printf '%s|%s|%s|%s' "$ANTHROPIC_API_KEY" "${MY_PORT-unset}" "${ANTHROPIC_MODEL-unset}" "$KEEP"`
 	cmd := exec.Command("bash", "-c", script)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ANTHROPIC_MODEL=stale", "MY_PORT=stale", "KEEP=yes"}
@@ -55,55 +54,6 @@ func TestEnvScriptsInBash(t *testing.T) {
 	}
 }
 
-func TestSendEnv(t *testing.T) {
-	pipe := filepath.Join(t.TempDir(), envPipe)
-	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	out := filepath.Join(t.TempDir(), "out")
-	cmd := exec.Command("bash", "-c", `sleep 0.2; . "$1" || exit 1; printf %s "$ANTHROPIC_API_KEY" > "$2"`, "x", pipe, out)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	if err := sendEnv(pipe, exportScript([]string{"ANTHROPIC_API_KEY=s3"}), cmd.Process.Pid, 5*time.Second); err != nil {
-		t.Fatal(err)
-	}
-	cmd.Wait()
-	if b, _ := os.ReadFile(out); string(b) != "s3" {
-		t.Fatalf("got %q", b)
-	}
-
-	// A session that dies without opening the pipe must not hang the launch.
-	dead := exec.Command("true")
-	dead.Start()
-	pid := dead.Process.Pid
-	go dead.Wait()
-	start := time.Now()
-	if err := sendEnv(pipe, []byte("x"), pid, 5*time.Second); err == nil || time.Since(start) > 3*time.Second {
-		t.Fatalf("err %v after %s", err, time.Since(start))
-	}
-
-	// Nor must a live session that never opens it.
-	live := exec.Command("sleep", "5")
-	live.Start()
-	defer func() { live.Process.Kill(); live.Wait() }()
-	start = time.Now()
-	if err := sendEnv(pipe, []byte("x"), live.Process.Pid, 200*time.Millisecond); err == nil ||
-		!strings.Contains(err.Error(), "did not read") || time.Since(start) > 3*time.Second {
-		t.Fatalf("err %v after %s", err, time.Since(start))
-	}
-
-	// A reader that goes away before reading it all fails the send.
-	quit := exec.Command("bash", "-c", `exec 3<"$1"; sleep 0.2`, "x", pipe)
-	if err := quit.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer quit.Wait()
-	if err := sendEnv(pipe, make([]byte, 1<<20), quit.Process.Pid, 5*time.Second); err == nil {
-		t.Fatal("a write nobody read succeeded")
-	}
-}
-
 // Every variable git names as repository-local is dropped for the worker.
 func TestRepoVarsCoverGit(t *testing.T) {
 	out, err := exec.Command("git", "rev-parse", "--local-env-vars").Output()
@@ -111,7 +61,7 @@ func TestRepoVarsCoverGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, v := range strings.Fields(string(out)) {
-		if !dropped(v) {
+		if !term.Dropped(v) {
 			t.Errorf("%s is not dropped", v)
 		}
 	}

@@ -62,6 +62,11 @@ const AttentionSeed = "attention_seed"
 // and quiet modes never writes it; see LeaderNotify.
 const NotifyMeta = "notify_cmd"
 
+// HarnessesMeta is "<epoch>:<name>,<name>...", the harnesses the leader of
+// that epoch can launch, its default first. A supervisor built before lanes
+// could pick a harness never writes it; see LeaderHarnesses.
+const HarnessesMeta = "harnesses"
+
 func (s *Store) applySchema(tx *sql.Tx) error {
 	var events, attention int
 	if err := tx.QueryRow(`SELECT COALESCE(SUM(name = 'events'), 0), COALESCE(SUM(name = 'attention'), 0)
@@ -130,6 +135,7 @@ var added = []struct{ table, column, def string }{
 	{"lanes", "origin_url", "TEXT NOT NULL DEFAULT ''"},
 	{"lanes", "push_url", "TEXT NOT NULL DEFAULT ''"},
 	{"lanes", "handoff_url", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "harness", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func (s *Store) addColumns() error {

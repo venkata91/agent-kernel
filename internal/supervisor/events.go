@@ -101,7 +101,7 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 	}
 	// Every other declaration ends the run. Stop the session first; the
 	// worktree stays.
-	if err := sv.cfg.Adapter.Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
+	if err := sv.adapterOf(r).Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
 		return outcome{}, err
 	}
 	return outcome{"run ended: " + kind, func(tx *sql.Tx) error {
@@ -159,7 +159,7 @@ func (sv *Supervisor) handleHook(ev *store.Event) (outcome, error) {
 		// Nudges and relaunches cannot fix this (a missing login, say), so
 		// stop the session and fail the lane; retry after fixing the cause.
 		sv.captureExit(r)
-		if err := sv.cfg.Adapter.Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
+		if err := sv.adapterOf(r).Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
 			return outcome{}, err
 		}
 		cause := p.Detail

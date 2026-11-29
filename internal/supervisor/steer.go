@@ -32,7 +32,7 @@ func (sv *Supervisor) dueMessages(laneID string, now int64) ([]store.Message, er
 // queued twice. A run that has sent no hook may sit at a startup dialog, where
 // the doorbell's Enter would pick an option, so it is not rung yet.
 func (sv *Supervisor) pollRing(r *store.Run, now int64) error {
-	if r.Busy == "" && sv.cfg.Adapter.Caps().HookLiveness {
+	if r.Busy == "" && hasLiveness(sv.adapterOf(r)) {
 		return nil
 	}
 	due, err := sv.dueMessages(r.LaneID, now)
@@ -73,7 +73,7 @@ func (sv *Supervisor) ring(ev *store.Event) (outcome, error) {
 		}
 	}
 	if len(rung) > 0 {
-		if err := sv.cfg.Adapter.Send(handleOf(r), worker.Doorbell); err != nil {
+		if err := sv.adapterOf(r).Send(handleOf(r), worker.Doorbell); err != nil {
 			return outcome{}, err
 		}
 	}
