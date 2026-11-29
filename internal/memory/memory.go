@@ -380,17 +380,16 @@ func Add(q store.Q, now int64, n Note) (Result, error) {
 			return res, err
 		}
 	}
+	if same != nil && n.Source == FromWorker {
+		// A worker restating a note is not the user's word, so its clock stays.
+		return Result{Note: *same, Existing: true}, nil
+	}
 	before, err := sizes(q, n.Scope, n.Repo)
 	if err != nil {
 		return res, err
 	}
 	if same != nil {
 		res.Existing = true
-		if n.Source == FromWorker {
-			// A worker restating a note is not the user's word, so its clock stays.
-			res.Note = *same
-			return res, nil
-		}
 		same.ReinforcedAt = now
 		same.Reinforced++
 		if n.Tier != "" || n.Until != "" {
@@ -503,13 +502,14 @@ func archive(q store.Q, now int64, m *store.Memory, reason string, by int64) err
 }
 
 // fit keeps a scope within its budgets, archiving notes that are not pinned,
-// least recently reinforced first, never one in keep. It refuses when that is not
-// enough for a budget a note in keep counts against and what is left is bigger
-// than that budget's pinned notes were before the change (sizes, measured by
-// the caller), so the caller's transaction rolls back. Another budget left
-// over by pinned notes, or one the change didn't grow, is the user's to fix,
-// as in Curate, and doesn't block this change: merging or shortening is how
-// they fix it.
+// least recently reinforced first, never one in keep. It refuses when that is
+// not enough for a budget a note in keep counts against, so the caller's
+// transaction rolls back. When pinned notes alone had that budget over before
+// the change (sizes, measured by the caller), it refuses only a kept note that
+// isn't pinned, which the next Curate would archive, or a change that leaves
+// more than the pinned notes were: merging or shortening is how the user gets
+// back in. Another budget left over by pinned notes is the user's to fix, as
+// in Curate, and doesn't block this change.
 func fit(q store.Q, now int64, scope, repo string, keep []int64, before map[string]int) ([]store.Memory, error) {
 	statuses := []string{Active}
 	if scope == Repo {
@@ -522,9 +522,20 @@ func fit(q store.Q, now int64, scope, repo string, keep []int64, before map[stri
 			return nil, err
 		}
 		out = append(out, arch...)
-		if over > 0 && kept && over+Budget(scope, st) > before[st] {
+		if over == 0 || len(kept) == 0 {
+			continue
+		}
+		name, budget, was, after := scopeName(scope, repo), Budget(scope, st), before[st], over+Budget(scope, st)
+		switch {
+		case was <= budget:
 			return nil, refuse("%s is full: its pinned notes and this one come to %d bytes, over its %d-byte budget. "+
-				"Merge or forget some notes first.", scopeName(scope, repo), over+Budget(scope, st), Budget(scope, st))
+				"Merge or forget some notes first.", name, after, budget)
+		case slices.ContainsFunc(kept, func(m store.Memory) bool { return m.Tier != Pinned }):
+			return nil, refuse("%s is full: its pinned notes alone come to %d bytes, over its %d-byte budget, so a note "+
+				"that isn't pinned would be archived at once. Merge or forget some pinned notes first.", name, was, budget)
+		case after > was:
+			return nil, refuse("%s is full: its pinned notes come to %d bytes, over its %d-byte budget, and this would "+
+				"make them %d. Shorten it by %d bytes, or merge or forget some notes first.", name, was, budget, after, after-was)
 		}
 	}
 	return out, nil
@@ -545,13 +556,19 @@ func sizes(q store.Q, scope, repo string) (map[string]int, error) {
 }
 
 // trim archives notes in one scope and status until they fit their budget,
-// and returns them and how many bytes remain over.
-func trim(q store.Q, now int64, scope, repo, status string, keep []int64) ([]store.Memory, int, bool, error) {
+// and returns them, how many bytes remain over, and the notes in keep that
+// have this status.
+func trim(q store.Q, now int64, scope, repo, status string, keep []int64) ([]store.Memory, int, []store.Memory, error) {
 	ms, err := store.ListMemory(q, store.MemoryFilter{Scope: scope, Repo: repo, Statuses: []string{status}})
 	if err != nil {
-		return nil, 0, false, err
+		return nil, 0, nil, err
 	}
-	kept := slices.ContainsFunc(ms, func(m store.Memory) bool { return has(keep, m.ID) })
+	var kept []store.Memory
+	for _, m := range ms {
+		if has(keep, m.ID) {
+			kept = append(kept, m)
+		}
+	}
 	over := Size(ms) - Budget(scope, status)
 	if over <= 0 {
 		return nil, 0, kept, nil
@@ -568,7 +585,7 @@ func trim(q store.Q, now int64, scope, repo, status string, keep []int64) ([]sto
 		}
 		size := Size(ms[i : i+1]) // before archiving changes its tag
 		if err := archive(q, now, m, "over budget: least recently reinforced", 0); err != nil {
-			return nil, 0, false, err
+			return nil, 0, nil, err
 		}
 		over -= size
 		out = append(out, *m)

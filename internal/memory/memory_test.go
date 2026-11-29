@@ -803,14 +803,19 @@ func TestPinnedOverBudgetLeavesWorkerNotes(t *testing.T) {
 }
 
 // While pinned notes keep a scope over budget, a change that doesn't grow
-// it goes through, so the user can merge or shorten their way back in.
+// them goes through, so the user can merge or shorten their way back in. A
+// note that isn't pinned can't stay there, so it is refused, not archived at
+// the next Curate.
 func TestPinnedOverBudgetAllowsShrinking(t *testing.T) {
-	pinned := func(t *testing.T) (*store.Store, []int64) {
+	pinned := func(t *testing.T, scope string, n int) (*store.Store, []int64) {
 		s := open(t)
 		var ids []int64
-		for _, c := range "pqrstuvw" {
+		for _, c := range "pqrstuvw"[:n] {
 			text := strings.Repeat(string(c), 900)
-			m := store.Memory{Scope: Repo, Repo: repo, Text: text, Norm: Normalize(text), Tier: Pinned, Status: Active, Source: FromUser}
+			m := store.Memory{Scope: scope, Text: text, Norm: Normalize(text), Tier: Pinned, Status: Active, Source: FromUser}
+			if scope == Repo {
+				m.Repo = repo
+			}
 			if err := store.InsertMemory(s.DB, &m); err != nil {
 				t.Fatal(err)
 			}
@@ -818,39 +823,79 @@ func TestPinnedOverBudgetAllowsShrinking(t *testing.T) {
 		}
 		return s, ids
 	}
-	ok := map[string]func(*store.Store, []int64) error{
-		"merge": func(s *store.Store, ids []int64) error {
-			_, err := Revise(s.DB, 1, ids[:2], strings.Repeat("m", 900), "", "")
-			return err
-		},
-		"shorten": func(s *store.Store, ids []int64) error {
-			_, err := Revise(s.DB, 1, ids[:1], "short", "", "")
-			return err
-		},
-		"confirm": func(s *store.Store, ids []int64) error {
-			_, err := Confirm(s.DB, 1, ids[:1], "")
-			return err
-		},
-		"restate": func(s *store.Store, _ []int64) error {
-			_, err := Add(s.DB, 1, Note{Scope: Repo, Repo: repo, Text: strings.Repeat("p", 900)})
-			return err
-		},
+	// Eight repo notes come to 7248 bytes against 6000, four user notes to
+	// 3624 against 3000.
+	for _, c := range []struct {
+		name, scope string
+		do          func(*store.Store, []int64) (Result, error)
+		live        int // live notes after, all of them pinned
+	}{
+		{"merge", Repo, func(s *store.Store, ids []int64) (Result, error) {
+			return Revise(s.DB, 1, ids[:2], strings.Repeat("m", 900), "", "")
+		}, 7},
+		{"shorten", Repo, func(s *store.Store, ids []int64) (Result, error) {
+			return Revise(s.DB, 1, ids[:1], "short", "", "")
+		}, 8},
+		{"confirm", Repo, func(s *store.Store, ids []int64) (Result, error) {
+			rs, err := Confirm(s.DB, 1, ids[:1], "")
+			if err != nil {
+				return Result{}, err
+			}
+			return rs[0], nil
+		}, 8},
+		{"restate", Repo, func(s *store.Store, _ []int64) (Result, error) {
+			return Add(s.DB, 1, Note{Scope: Repo, Repo: repo, Text: strings.Repeat("p", 900)})
+		}, 8},
+		{"user merge", User, func(s *store.Store, ids []int64) (Result, error) {
+			return Revise(s.DB, 1, ids[:2], strings.Repeat("m", 900), "", "")
+		}, 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, ids := pinned(t, c.scope, map[string]int{Repo: 8, User: 4}[c.scope])
+			r, err := c.do(s, ids)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ms, _ := store.ListMemory(s.DB, store.MemoryFilter{Statuses: live})
+			if len(ms) != c.live || !slices.ContainsFunc(ms, func(m store.Memory) bool { return m.ID == r.Note.ID }) ||
+				slices.ContainsFunc(ms, func(m store.Memory) bool { return m.Tier != Pinned }) {
+				t.Fatalf("live notes after: %+v", ms)
+			}
+			for _, a := range r.Archived {
+				if !strings.HasPrefix(a.ArchiveReason, "replaced by") {
+					t.Fatalf("archived %+v", a)
+				}
+			}
+		})
 	}
-	for name, f := range ok {
-		s, ids := pinned(t)
-		if err := f(s, ids); err != nil {
-			t.Errorf("%s: %v", name, err)
-		}
+	for _, c := range []struct {
+		name, scope, want string
+		do                func(*store.Store, []int64) error
+	}{
+		{"grow", Repo, "would make them 7338. Shorten it by 90 bytes", func(s *store.Store, ids []int64) error {
+			_, err := Revise(s.DB, 1, ids[:1], strings.Repeat("g", 990), "", "")
+			return err
+		}},
+		{"revise to aging", Repo, "isn't pinned", func(s *store.Store, ids []int64) error {
+			_, err := Revise(s.DB, 1, ids[:2], strings.Repeat("m", 900), Aging, "")
+			return err
+		}},
+		{"confirm as aging", Repo, "isn't pinned", func(s *store.Store, ids []int64) error {
+			_, err := Confirm(s.DB, 1, ids[:1], Aging)
+			return err
+		}},
+		{"user confirm as aging", User, "isn't pinned", func(s *store.Store, ids []int64) error {
+			_, err := Confirm(s.DB, 1, ids[:1], Aging)
+			return err
+		}},
+		{"new note", Repo, "isn't pinned", func(s *store.Store, _ []int64) error {
+			_, err := Add(s.DB, 1, Note{Scope: Repo, Repo: repo, Text: "Use make lint."})
+			return err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, ids := pinned(t, c.scope, map[string]int{Repo: 8, User: 4}[c.scope])
+			refused(t, c.do(s, ids), c.want)
+		})
 	}
-	// Growing it stays refused, and so does unpinning, since an aging note's
-	// line carries the stale label: forget is the way to drop a pinned note.
-	s, ids := pinned(t)
-	_, err := Revise(s.DB, 1, ids[:1], strings.Repeat("g", 990), "", "")
-	refused(t, err, "memory for "+repo+" is full")
-	s, ids = pinned(t)
-	_, err = Confirm(s.DB, 1, ids[:1], Aging)
-	refused(t, err, "memory for "+repo+" is full")
-	s, _ = pinned(t)
-	_, err = Add(s.DB, 1, Note{Scope: Repo, Repo: repo, Text: "Use make lint."})
-	refused(t, err, "memory for "+repo+" is full")
 }
