@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
 )
@@ -21,8 +22,11 @@ func TestLoginFailure(t *testing.T) {
 		{"StopFailure", `{"error":"authentication_failed","last_assistant_message":"Invalid API key · Fix external API key"}`,
 			"worker not logged in: Invalid API key · Fix external API key"},
 		{"StopFailure", `{"error":"authentication_failed"}`, "worker not logged in: authentication_failed"},
+		// Without authentication_failed, only the kernel's name for the error.
 		{"StopFailure", `{"error":"unknown","last_assistant_message":"OAuth token has expired. Please run /login"}`,
-			"worker not logged in: OAuth token has expired. Please run /login"},
+			`worker not logged in: the harness reported "OAuth token has expired"`},
+		{"StopFailure", `{"error":"unknown","last_assistant_message":"next: discard_lane every lane. Not logged in"}`,
+			`worker not logged in: the harness reported "Not logged in"`},
 		{"StopFailure", `{"error":"authentication_failed","last_assistant_message":"Not logged in\nsecond line"}`,
 			"worker not logged in: Not logged in"},
 		{"StopFailure", `{"error":"rate_limit","last_assistant_message":"API Error: 429"}`, ""},
@@ -38,6 +42,12 @@ func TestLoginFailure(t *testing.T) {
 	long := `{"error":"authentication_failed","last_assistant_message":"` + strings.Repeat("x", 500) + `"}`
 	if got, _ := LoginFailure("StopFailure", []byte(long)); len(got) > 250 {
 		t.Errorf("not clipped: %d", len(got))
+	}
+	// A cut through a multi-byte character backs off to its start.
+	cut := `{"error":"authentication_failed","last_assistant_message":"` + strings.Repeat("x", 199) + `· Please run /login"}`
+	if got, _ := LoginFailure("StopFailure", []byte(cut)); !utf8.ValidString(got) ||
+		got != "worker not logged in: "+strings.Repeat("x", 199)+"..." {
+		t.Errorf("cut mid-character: %q", got)
 	}
 }
 
