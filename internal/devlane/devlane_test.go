@@ -996,6 +996,45 @@ func TestDeliverRewriteAfterRetriedPush(t *testing.T) {
 	deliver(4, amend("c"))
 }
 
+// A push that landed but was never recorded done is still the kernel's own:
+// the delivery died after the push, its retry was rejected before it
+// re-checked origin, and then the worker amended.
+func TestDeliverRewriteOverPendingPush(t *testing.T) {
+	f := newFixture(t)
+	s := openStore(t)
+	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
+	wt := f.worktree(t, "w")
+	l := newLane(t, s, "w", wt)
+	l.Delivery = DeliverPush
+	a := commit(t, wt, "w.txt", "a")
+	if _, err := store.EnsureEffect(s.DB, 1, l.ID, "push", pushKey("push", l.ID, a)); err != nil {
+		t.Fatal(err)
+	}
+	must(t, wt, "push", "-q", "origin", "HEAD:refs/heads/ak/w")
+
+	write(t, filepath.Join(wt, "stray.txt"), "x")
+	if d, err := Deliver(t.Context(), s, 2, l, forge, ""); err != nil || d.Reject == "" {
+		t.Fatalf("dirty retry was not rejected: %+v %v", d, err)
+	}
+	if err := os.Remove(filepath.Join(wt, "stray.txt")); err != nil {
+		t.Fatal(err)
+	}
+	effs, err := store.LaneEffects(s.DB, l.ID)
+	if err != nil || len(effs) != 1 || effs[0].Status != "intent" {
+		t.Fatalf("want the push of A still at intent: %+v %v", effs, err)
+	}
+
+	write(t, filepath.Join(wt, "w.txt"), "a2")
+	must(t, wt, "commit", "-qa", "--amend", "-m", "amended")
+	head := must(t, wt, "rev-parse", "HEAD")
+	if d, err := Deliver(t.Context(), s, 3, l, forge, ""); err != nil || d.Head != head {
+		t.Fatalf("rewrite over a pending push: %+v %v", d, err)
+	}
+	if got := must(t, f.origin, "rev-parse", "refs/heads/ak/w"); got != head {
+		t.Fatalf("origin has %s, want the amended %s", got, head)
+	}
+}
+
 // DeliverHead delivers only the head it was given: a commit made since was
 // not checked.
 func TestDeliverHeadMoved(t *testing.T) {
