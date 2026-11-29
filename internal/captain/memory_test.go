@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -273,15 +274,48 @@ func TestInstructionsFit(t *testing.T) {
 		t.Fatalf("instructions (%d bytes):\n%s", len(ins), ins)
 	}
 
+	// Newer notes sort ahead of the routing note, which must still be listed.
 	for i := 0; i < 20; i++ {
 		text := fmt.Sprintf("Note %d: %s", i, strings.Repeat("keep this preference in mind. ", 3))
-		if _, err := memory.Add(s.DB, now, memory.Note{Scope: memory.User, Text: text, Source: memory.FromUser}); err != nil {
+		if _, err := memory.Add(s.DB, now+1, memory.Note{Scope: memory.User, Text: text, Source: memory.FromUser}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	ins := connect(t, svc).cs.InitializeResult().Instructions
 	if len(ins) > maxInstructions || !strings.Contains(ins, "- #1 "+route) || !regexp.MustCompile(`- \d+ notes more: call list_memory\.\n$`).MatchString(ins) {
 		t.Fatalf("instructions (%d bytes):\n%s", len(ins), ins)
+	}
+}
+
+// fitNotes must stay within its budget at every cut and count exactly the
+// notes it leaves out.
+func TestFitNotes(t *testing.T) {
+	var notes []store.Memory
+	for i := 1; i <= 6; i++ {
+		notes = append(notes, store.Memory{ID: int64(i), Tier: memory.Pinned, Text: strings.Repeat("x", 10*i)})
+	}
+	notes = append(notes, store.Memory{ID: 7, Tier: memory.Pinned, Text: "Send reviews to agent-kernel."})
+	more := regexp.MustCompile(`- (\d+) notes? more: call list_memory\.\n$`)
+	full := len(fitNotes(notes, 1<<20))
+	for budget := 0; budget <= full+5; budget++ {
+		out := fitNotes(notes, budget)
+		if len(out) > budget {
+			t.Fatalf("budget %d: %d bytes:\n%s", budget, len(out), out)
+		}
+		if out == "" {
+			continue
+		}
+		listed := strings.Count(out, "\n- #")
+		hidden := 0
+		if m := more.FindStringSubmatch(out); m != nil {
+			hidden, _ = strconv.Atoi(m[1])
+		}
+		if listed+hidden != len(notes) || (budget >= full) != (hidden == 0) {
+			t.Fatalf("budget %d: %d listed, %d more, of %d:\n%s", budget, listed, hidden, len(notes), out)
+		}
+		if listed > 0 && !strings.Contains(out, ":\n- #7 ") {
+			t.Fatalf("budget %d: the routing note isn't first:\n%s", budget, out)
+		}
 	}
 }
 
@@ -299,11 +333,16 @@ func TestSkillDescriptionRoutes(t *testing.T) {
 			break
 		}
 	}
+	// A plain YAML scalar ends at " #" (a comment) and can't hold ": ", so
+	// the client would see a cut description, or none.
+	if strings.Contains(desc, " #") || strings.Contains(desc, ": ") || strings.ContainsAny(desc[:1], `"'>|`) {
+		t.Fatalf("description must stay a plain YAML scalar without \" #\" or \": \": %s", desc)
+	}
 	// The Agent Skills spec caps a description at 1024 characters.
 	if len(desc) > 1024 {
 		t.Fatalf("description is %d bytes", len(desc))
 	}
-	for _, want := range []string{"reviews", `"review PR #N"`, `"fix X in ~/src/app"`, "notes say to send dev work or reviews to agent-kernel", "inline"} {
+	for _, want := range []string{"reviews", `"review PR 12"`, `"fix X in ~/src/app"`, "notes say to send dev work or reviews to agent-kernel", "inline"} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("description lacks %q: %s", want, desc)
 		}

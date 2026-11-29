@@ -11,12 +11,13 @@ import (
 )
 
 // instructions stay short: Claude Code cuts a stdio server's instructions at
-// maxInstructions characters, and the user's notes come after them. Details
-// live in the agent-kernel skill and the tool descriptions. Go counts bytes,
-// never fewer than the client's UTF-16 units.
+// maxInstructions characters (unless CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH
+// sets another cap), and the user's notes come after them. Details live in the
+// agent-kernel skill and the tool descriptions. Go counts bytes, never fewer
+// than the client's UTF-16 units.
 const maxInstructions = 4096
 
-const instructions = `Routing: use agent-kernel (submit_task) when the user wants work done in the background, in parallel or by a worker, or names agent-kernel. If the user's notes below say to send dev work or reviews to agent-kernel, that is their default: a code change, a review of a PR, branch or diff, or an investigation in a repo with a local checkout goes to submit_task, not inline work and not another review skill such as code-review. A change is a dev lane (the default kind); a review, question or investigation is kind "report". For a PR review, name the PR in the task. Work inline only when the user asks for that ("do it here", "inline"). Without such a note, use agent-kernel only when asked.
+const instructions = `Routing: use agent-kernel (submit_task) when the user wants work done in the background, in parallel or by a worker, or names agent-kernel. If the user's notes below say to send dev work or reviews to agent-kernel, that is their default: a code change, a review of a PR, branch or diff, or an investigation in a repo with a local checkout goes to submit_task, not inline work and not another review skill such as code-review. A change is a dev lane (the default kind); a review, question or investigation is kind "report". For a PR review, name the PR in the task. With that note, work inline only when the user asks for that ("do it here", "inline"). Without such a note, use agent-kernel only when asked.
 
 agent-kernel runs each task as a lane: its own git worktree and branch, a Claude Code worker, and when the worker finishes and the repo's checks pass, delivery of the branch (a PR by default). It never merges. A report lane ends with findings and delivers nothing. Follow the agent-kernel skill and the "next:" line in each result.
 

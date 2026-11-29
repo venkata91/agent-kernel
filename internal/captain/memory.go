@@ -1,6 +1,7 @@
 package captain
 
 import (
+	"cmp"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -497,21 +498,35 @@ func userNotes(s *store.Store, now int64, budget int) string {
 		set, err = memory.Load(tx, "")
 		return err
 	})
-	if err != nil || len(set.User) == 0 {
+	if err != nil {
 		return ""
 	}
+	return fitNotes(set.User, budget)
+}
+
+// fitNotes puts notes that name agent-kernel first: the routing rule reads the
+// opt-in from this list, and a note about routing is rarely reinforced, so in
+// reinforcement order it would sink below the cut.
+func fitNotes(notes []store.Memory, budget int) string {
+	if len(notes) == 0 {
+		return ""
+	}
+	notes = slices.Clone(notes)
+	slices.SortStableFunc(notes, func(a, b store.Memory) int {
+		return cmp.Compare(routing(b.Text), routing(a.Text))
+	})
 	var b strings.Builder
 	b.WriteString("\n\nThe user's notes when this server started (list_memory has the current ones):\n")
-	for i, m := range set.User {
+	for i, m := range notes {
 		until := ""
 		if m.Tier == memory.Perishable {
 			until = "(holds until: " + m.Until + ") "
 		}
 		line := fmt.Sprintf("- #%d %s%s\n", m.ID, until, strings.ReplaceAll(m.Text, "\n", "\n  "))
-		more := fmt.Sprintf("- %s more: call list_memory.\n", plural(len(set.User)-i, "note"))
+		more := fmt.Sprintf("- %s more: call list_memory.\n", plural(len(notes)-i, "note"))
 		rest := ""
-		if i < len(set.User)-1 {
-			rest = fmt.Sprintf("- %s more: call list_memory.\n", plural(len(set.User)-i-1, "note"))
+		if i < len(notes)-1 {
+			rest = fmt.Sprintf("- %s more: call list_memory.\n", plural(len(notes)-i-1, "note"))
 		}
 		if b.Len()+len(line)+len(rest) > budget {
 			if i == 0 && b.Len()+len(more) > budget {
@@ -523,4 +538,11 @@ func userNotes(s *store.Store, now int64, budget int) string {
 		b.WriteString(line)
 	}
 	return b.String()
+}
+
+func routing(text string) int {
+	if strings.Contains(strings.ToLower(text), "agent-kernel") {
+		return 1
+	}
+	return 0
 }
