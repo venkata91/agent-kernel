@@ -1053,6 +1053,22 @@ func TestDeliverHeadMoved(t *testing.T) {
 	}
 }
 
+// A commit the worker makes after the head was checked is not what gets pushed.
+func TestPushCheckedHead(t *testing.T) {
+	f := newFixture(t)
+	s := openStore(t)
+	wt := f.worktree(t, "w")
+	l := newLane(t, s, "w", wt)
+	checked := commit(t, wt, "a.txt", "a")
+	commit(t, wt, "b.txt", "unchecked")
+	if err := pushOnce(t.Context(), s, 1, l, "push", "origin", checked); err != nil {
+		t.Fatal(err)
+	}
+	if got := must(t, f.origin, "rev-parse", "refs/heads/ak/w"); got != checked {
+		t.Fatalf("origin has %s, want the checked %s", got, checked)
+	}
+}
+
 // The lease protects a commit someone pushed after the kernel looked.
 func TestPushStaleLease(t *testing.T) {
 	f := newFixture(t)
@@ -1064,7 +1080,8 @@ func TestPushStaleLease(t *testing.T) {
 	theirs := commit(t, f.seed, "x.txt", "x")
 	must(t, f.seed, "push", "-q", "origin", "HEAD:refs/heads/ak/w")
 	must(t, wt, "commit", "-q", "--amend", "-m", "amended")
-	if err := push(t.Context(), wt, "origin", "ak/w", a); err == nil {
+	amended := must(t, wt, "rev-parse", "HEAD")
+	if err := push(t.Context(), wt, "origin", "ak/w", amended, a); err == nil {
 		t.Fatal("pushed over a stale lease")
 	}
 	if must(t, f.origin, "rev-parse", "refs/heads/ak/w") != theirs {

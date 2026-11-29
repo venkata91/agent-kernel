@@ -322,14 +322,15 @@ func remoteSHA(ctx context.Context, wt, remote, branch string) (string, error) {
 	return "", nil
 }
 
-// push pushes HEAD to branch on remote. With lease set it force-pushes, but
-// only while remote still has branch at lease.
-func push(ctx context.Context, wt, remote, branch, lease string) error {
+// push pushes sha to branch on remote. With lease set it force-pushes, but
+// only while remote still has branch at lease. It takes sha, not HEAD, since
+// the worker may have committed past the head that was checked.
+func push(ctx context.Context, wt, remote, branch, sha, lease string) error {
 	args := []string{"push"}
 	if lease != "" {
 		args = append(args, "--force-with-lease=refs/heads/"+branch+":"+lease)
 	}
-	_, err := gitCtx(ctx, wt, append(args, remote, "HEAD:refs/heads/"+branch)...)
+	_, err := gitCtx(ctx, wt, append(args, remote, sha+":refs/heads/"+branch)...)
 	return err
 }
 

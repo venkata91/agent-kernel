@@ -182,7 +182,7 @@ func pushOnce(ctx context.Context, s *store.Store, now int64, l *store.Lane, kin
 			}
 			lease = got
 		}
-		if err := push(ctx, l.Worktree, remote, l.Branch, lease); err != nil {
+		if err := push(ctx, l.Worktree, remote, l.Branch, head, lease); err != nil {
 			return err
 		}
 		if got, err = remoteSHA(ctx, l.Worktree, remote, l.Branch); err != nil {
