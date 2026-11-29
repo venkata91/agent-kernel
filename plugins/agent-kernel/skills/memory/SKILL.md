@@ -54,7 +54,7 @@ A lane can show "memory note #N from the worker, unreviewed". Its text comes quo
 - no: `forget_memory`, with their reason if they gave one.
 - partly: `revise_memory` with the user's wording. If the worker's note said another note is wrong and the user agrees, drop that one too with `forget_memory`. The result of `revise_memory` reminds you.
 
-Don't confirm a worker's note without the user's yes. One nobody confirms is archived after 14 days.
+Don't confirm a worker's note without the user's yes. One nobody confirms is archived after 14 days, or 7 if it has an `until`.
 
 ## Tidying
 
