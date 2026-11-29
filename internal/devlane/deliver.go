@@ -103,6 +103,11 @@ func Deliver(s *store.Store, now int64, l *store.Lane, forge Forge, summary stri
 	if err != nil {
 		return Delivery{}, err
 	}
+	// A merged PR at another commit is an earlier delivery (a retried lane's,
+	// or an old lane's that had this branch name), not this one.
+	if pr != nil && pr.State == "MERGED" && pr.HeadRefOid != head {
+		pr = nil
+	}
 	if pr == nil {
 		if pr, err = forge.CreatePR(wt, l.BaseBranch, l.Branch, l.Title, prBody(l, summary)); err != nil {
 			return Delivery{}, err

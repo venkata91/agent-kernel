@@ -83,6 +83,7 @@ func commit(t *testing.T, wt, file, content string) string {
 type fakeForge struct {
 	origin     string
 	prs        map[string]*PR
+	merged     map[string]*PR // found only when the branch has no PR in prs
 	creates    int
 	failCreate int
 	body       string // the last PR body created
@@ -90,6 +91,9 @@ type fakeForge struct {
 
 func (f *fakeForge) FindPR(dir, branch string) (*PR, error) {
 	pr := f.prs[branch]
+	if pr == nil {
+		pr = f.merged[branch]
+	}
 	if pr == nil {
 		return nil, nil
 	}
@@ -600,14 +604,39 @@ func TestGHForgeWithFakeGH(t *testing.T) {
 
 func TestPickPR(t *testing.T) {
 	prs := []PR{{Number: 1, State: "CLOSED"}, {Number: 2, State: "MERGED"}, {Number: 3, State: "OPEN"}}
-	if p := pickPR(prs); p.Number != 3 {
+	if p := pickPR(prs, ""); p.Number != 3 {
 		t.Fatalf("picked %d", p.Number)
 	}
-	if p := pickPR(prs[:2]); p.Number != 2 {
+	if p := pickPR(prs[:2], ""); p.Number != 2 {
 		t.Fatalf("picked %d", p.Number)
 	}
-	if p := pickPR(prs[:1]); p != nil {
+	if p := pickPR(prs[:1], ""); p != nil {
 		t.Fatal("a closed PR must not count")
+	}
+
+	// A fork's PR from a branch of the same name is not the lane's.
+	prs[2].HeadOwner.Login = "fork"
+	if p := pickPR(prs, "Me"); p.Number != 2 {
+		t.Fatalf("picked %d", p.Number)
+	}
+	prs[1].HeadOwner.Login = "me"
+	if p := pickPR(prs, "Me"); p.Number != 2 {
+		t.Fatalf("picked %d", p.Number)
+	}
+	if p := pickPR(prs[2:], "me"); p != nil {
+		t.Fatalf("picked the fork's %d", p.Number)
+	}
+	for url, want := range map[string]string{
+		"https://github.com/me/repo.git":        "me",
+		"git@github.com:me/repo":                "me",
+		"ssh://git@github.com:22/me/repo/":      "me",
+		"/tmp/x/origin.git":                     "",
+		"file:///tmp/x/origin.git":              "",
+		"https://github.com/repo-without-owner": "",
+	} {
+		if got := urlOwner(url); got != want {
+			t.Errorf("urlOwner(%q) = %q, want %q", url, got, want)
+		}
 	}
 }
 
@@ -849,5 +878,27 @@ func TestDeliverRewrittenBranch(t *testing.T) {
 	must(t, wt, "commit", "-q", "--amend", "-m", "v amended")
 	if _, err := Deliver(s, 5, l, forge, ""); err == nil || !strings.Contains(err.Error(), "did not push") {
 		t.Fatalf("force-pushed a branch that is not ak/<lane>: %v", err)
+	}
+}
+
+// A merged PR for the lane's branch whose head is not HEAD (new commits
+// after a retry, or an old lane's branch name) is not this delivery's PR.
+func TestDeliverAfterMergedPR(t *testing.T) {
+	f := newFixture(t)
+	s := openStore(t)
+	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
+	wt := f.worktree(t, "m")
+	l := newLane(t, s, "m", wt)
+	old := commit(t, wt, "m.txt", "m1")
+	forge.merged = map[string]*PR{"ak/m": {Number: 7, URL: "pr/old", State: "MERGED", HeadRefOid: old}}
+
+	// HEAD is the merged PR's head: that PR is the delivery.
+	if d, err := Deliver(s, 1, l, forge, ""); err != nil || d.PRURL != "pr/old" || forge.creates != 0 {
+		t.Fatalf("merged at HEAD: %+v %v creates=%d", d, err, forge.creates)
+	}
+	head := commit(t, wt, "m2.txt", "m2")
+	d, err := Deliver(s, 2, l, forge, "")
+	if err != nil || d.PRURL != "pr/ak/m" || d.Head != head || forge.creates != 1 {
+		t.Fatalf("merged PR behind HEAD: %+v %v creates=%d", d, err, forge.creates)
 	}
 }
