@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/venkata91/agent-kernel/internal/gitenv"
 )
 
 // Claude Code shows an interactive trust dialog for a directory it has not
@@ -84,11 +86,7 @@ func linkedWorktree(dir string) (string, error) {
 		return "", err
 	}
 	cmd := exec.Command("git", "-C", real, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
-	for _, kv := range os.Environ() {
-		if k, _, _ := strings.Cut(kv, "="); !matches(k, gitRepoVars) {
-			cmd.Env = append(cmd.Env, kv)
-		}
-	}
+	cmd.Env = gitenv.Without(os.Environ(), gitenv.RepoVars())
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("%s is not a git worktree: %w", real, err)

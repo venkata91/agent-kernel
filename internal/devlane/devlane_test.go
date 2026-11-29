@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/venkata91/agent-kernel/internal/gitenv"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
@@ -802,7 +803,7 @@ func TestRepoVarsCoverGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, v := range strings.Fields(string(out)) {
-		if !slices.Contains(gitRepoVars, v) {
+		if !slices.Contains(gitenv.RepoVars(), v) {
 			t.Errorf("%s is not dropped", v)
 		}
 	}

@@ -10,29 +10,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/venkata91/agent-kernel/internal/gitenv"
 )
 
-// gitRepoVars (git rev-parse --local-env-vars) override -C. A git hook or
-// `git rebase -x` that starts ak sets them for another repository.
-var gitRepoVars = []string{"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
-	"GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
-	"GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
-	"GIT_COMMON_DIR"}
-
-// env is this process's environment without gitRepoVars, plus extra.
+// env is this process's environment without the variables that override -C,
+// plus extra.
 func env(extra ...string) []string {
-	var out []string
-	for _, kv := range os.Environ() {
-		if k, _, _ := strings.Cut(kv, "="); !slices.Contains(gitRepoVars, k) {
-			out = append(out, kv)
-		}
-	}
-	return append(out, extra...)
+	return append(gitenv.Without(os.Environ(), gitenv.RepoVars()), extra...)
 }
 
 // git runs git in dir and returns trimmed stdout.

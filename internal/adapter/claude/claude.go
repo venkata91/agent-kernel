@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/gitenv"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/session"
 )
@@ -193,18 +194,10 @@ var parentSessionVars = []string{"CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLA
 // sessions, or at the captain's if the kernel was started inside one.
 var multiplexerVars = []string{"TMUX", "TMUX_PANE", "HC_SESSION", "HC_SOCKET", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"}
 
-// gitRepoVars (git rev-parse --local-env-vars) would point the worker's git,
-// and trust's rev-parse, at another repository than its worktree; a git hook
-// or `git rebase -x` that started the kernel sets them.
-var gitRepoVars = []string{"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
-	"GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
-	"GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
-	"GIT_COMMON_DIR"}
-
 // dropped reports whether the launch script unsets k. AK_PASS_ENV cannot put
 // it back.
 func dropped(k string) bool {
-	return slices.Contains(parentSessionVars, k) || slices.Contains(multiplexerVars, k) || slices.Contains(gitRepoVars, k)
+	return slices.Contains(parentSessionVars, k) || slices.Contains(multiplexerVars, k) || slices.Contains(gitenv.RepoVars(), k)
 }
 
 func (a *Adapter) launchScript(s adapter.LaunchSpec) string {
@@ -229,7 +222,7 @@ export AK_HOME=%s AK_LANE=%s AK_TOKEN=%s AK_BIN=%s AK_RUN_DIR=%s
 cd %s || exit 1
 exec %s --mcp-config %s --strict-mcp-config %s --dangerously-skip-permissions --settings %s "$(cat %s)"
 `, s.LaneID, s.Incarnation, strings.Join(parentSessionVars, " "), strings.Join(multiplexerVars, " "),
-		strings.Join(gitRepoVars, " "),
+		strings.Join(gitenv.RepoVars(), " "),
 		unsetScript(a.patterns()), run(envPipe), shq(s.AKHome), shq(s.LaneID), shq(s.Token), shq(s.AKBin), shq(s.RunDir),
 		shq(s.Worktree), shq(a.bin()), run("mcp.json"), sessionFlag, run("settings.json"), run("prompt.md"))
 }
