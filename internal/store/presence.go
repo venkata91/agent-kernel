@@ -136,3 +136,24 @@ func LeaderNotify(q Q) (known, notify bool, err error) {
 	}
 	return true, on == "1", nil
 }
+
+// LeaderHarnesses returns the harnesses the current leader can launch. known
+// is false when there is no leader or it did not say.
+func LeaderHarnesses(q Q) (names []string, known bool, err error) {
+	l, err := CurrentLeader(q)
+	if errors.Is(err, ErrNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	v, ok, err := MetaValue(q, HarnessesMeta)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	epoch, list, _ := strings.Cut(v, ":")
+	if epoch != strconv.FormatInt(l.Epoch, 10) {
+		return nil, false, nil
+	}
+	return strings.Split(list, ","), true, nil
+}

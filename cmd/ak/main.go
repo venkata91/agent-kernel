@@ -24,7 +24,9 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/adapter/agy"
 	"github.com/venkata91/agent-kernel/internal/adapter/claude"
+	"github.com/venkata91/agent-kernel/internal/adapter/term"
 	"github.com/venkata91/agent-kernel/internal/captain"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
@@ -99,7 +101,9 @@ Worker side (run by the kernel inside a session):
 
 Environment: AK_HOME (default ~/.agent-kernel),
 AK_CLAUDE (claude, or a launcher that execs it, such as maigent-claude; a launcher
-picks and may update the claude it runs), AK_GH, AK_ALLOW_UNVERIFIED=1,
+picks and may update the claude it runs), AK_AGY (agy, for lanes submitted with
+-harness agy; with the default, a supervisor that finds no agy on PATH runs
+without it), AK_GH, AK_ALLOW_UNVERIFIED=1,
 AK_SESSION_BACKEND (tmux or hc), AK_HC, AK_HC_SESSION, AK_HC_SOCKET,
 AK_HC_ENV (NAME=VALUE,... added to hc calls only, e.g. a lab core's XDG dirs),
 AK_PASS_ENV (extra variables workers get from the supervisor, e.g. "MAIGENT_*"),
@@ -264,6 +268,7 @@ func supervise(args []string) error {
 	maxLive := fs.Int("max-live", 2, "lanes running at once")
 	allow := fs.Bool("allow-unverified", os.Getenv("AK_ALLOW_UNVERIFIED") == "1", "launch harness versions outside the verified range")
 	claudeBin := fs.String("claude", envOr("AK_CLAUDE", "claude"), "claude binary")
+	agyBin := fs.String("agy", envOr("AK_AGY", "agy"), "agy binary, for lanes submitted with -harness agy; the default is skipped if not on PATH")
 	gh := fs.String("gh", envOr("AK_GH", "gh"), "gh binary")
 	backend := fs.String("session-backend", envOr("AK_SESSION_BACKEND", "tmux"), "where new runs start: tmux or hc")
 	passEnv := fs.String("pass-env", os.Getenv("AK_PASS_ENV"),
@@ -277,6 +282,7 @@ func supervise(args []string) error {
 	if len(bad) > 0 {
 		return fmt.Errorf("-pass-env: not a variable name or PREFIX*: %s", strings.Join(bad, ", "))
 	}
+	agyPass, _ := agy.PassPatterns(*passEnv)
 
 	if _, bad := hcEnv(); len(bad) > 0 {
 		return fmt.Errorf("AK_HC_ENV: not NAME=VALUE, or an HC_* name: %s", strings.Join(bad, ", "))
@@ -304,8 +310,16 @@ func supervise(args []string) error {
 			ad.Others = append(ad.Others, b)
 		}
 	}
+	var harnesses []adapter.Adapter
+	agyPath, err := term.ResolveBin(*agyBin)
+	switch {
+	case err == nil:
+		harnesses = append(harnesses, &agy.Adapter{Backend: ad.Backend, Others: ad.Others, Bin: agyPath, Pass: agyPass})
+	case *agyBin != "agy":
+		return fmt.Errorf("agy binary: %w", err)
+	}
 	sv, err := supervisor.Open(supervisor.Config{Home: h, AKBin: self, Backend: *backend, Adapter: ad,
-		Forge: devlane.GH{Bin: *gh}, MaxLive: *maxLive, AllowUnverified: *allow,
+		Harnesses: harnesses, Forge: devlane.GH{Bin: *gh}, MaxLive: *maxLive, AllowUnverified: *allow,
 		NotifyCmd: *notifyCmd, NotifyTimeout: *notifyTimeout, DeliverTimeout: *deliverTimeout})
 	var held *lock.HeldError
 	if errors.As(err, &held) && held.Owner != nil {
@@ -332,6 +346,9 @@ func supervise(args []string) error {
 	default:
 		fmt.Fprintln(os.Stderr, "ak: no login variables in this environment; workers rely on the launcher or a stored claude login")
 	}
+	if len(harnesses) > 0 {
+		fmt.Fprintf(os.Stderr, "ak: lanes submitted with -harness agy start through %s\n", agyPath)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return sv.Run(ctx, *interval)
@@ -350,6 +367,7 @@ func submit(args []string) error {
 	noChecks := fs.Bool("no-checks", false, "dev lanes: run no checks before delivery")
 	review := fs.Bool("review", false, "dev lanes: a fresh worker reviews the change after its checks pass (default: the repo's setting)")
 	noReview := fs.Bool("no-review", false, "dev lanes: no review, whatever the repo's setting")
+	harness := fs.String("harness", "", "the worker harness: agy, or claude-code (default)")
 	wait := fs.Duration("wait", 30*time.Second, "how long to wait for the supervisor to accept it")
 	fs.Parse(args)
 	task := strings.Join(fs.Args(), " ")
@@ -387,7 +405,7 @@ func submit(args []string) error {
 	}
 	defer s.Close()
 	id, ev, err := supervisor.Submit(s, now(), supervisor.Command{Title: *title, Task: task, Repo: *repo, Base: *base,
-		Kind: *kind, Delivery: *deliver, Checks: checks, NoChecks: *noChecks, Review: rv})
+		Kind: *kind, Delivery: *deliver, Checks: checks, NoChecks: *noChecks, Review: rv, Harness: *harness})
 	if err != nil {
 		return err
 	}

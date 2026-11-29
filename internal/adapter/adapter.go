@@ -10,7 +10,8 @@ import (
 
 type Caps struct {
 	// HookLiveness: the harness reports busy and idle through hooks, so the
-	// kernel can run its idle and launch-grace checks.
+	// kernel can run its idle and launch-grace checks. An adapter without it
+	// can implement ScreenLiveness instead.
 	HookLiveness bool
 	// CanResume: a relaunch can continue the previous harness session.
 	CanResume bool
@@ -120,4 +121,18 @@ type LoginChecker interface {
 // session that never sent a hook that it is stuck at a login prompt.
 type LoginScreen interface {
 	LoginScreen(screen string) (reason string, ok bool)
+}
+
+// ScreenLiveness is implemented by adapters whose harness has no hooks but
+// shows on screen whether a turn is running. The kernel reads the screen of
+// each live run and records every change as the matching hook, so the
+// launch-grace, nudge and stale-park checks still run.
+type ScreenLiveness interface {
+	// ScreenState reads a captured screen: HookBusy, HookIdle, or "" when
+	// the screen does not say.
+	ScreenState(screen string) string
+	// ScreenContent is the part of a screen that changes only when the
+	// worker does something: without the status row, spinners or timers.
+	// A busy run whose content changes records activity.
+	ScreenContent(screen string) string
 }

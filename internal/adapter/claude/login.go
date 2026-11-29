@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/adapter/term"
 )
 
 // LoginFailure reports whether a hook payload says the harness cannot
@@ -86,7 +87,7 @@ func clip(s string, n int) string {
 func (a *Adapter) CheckLogin() adapter.Login {
 	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
-	cmd := bounded(ctx, a.bin(), "auth", "status", "--json")
+	cmd := term.Bounded(ctx, a.bin(), "auth", "status", "--json")
 	cmd.Env = a.authEnv()
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -215,7 +216,7 @@ func (a *Adapter) authEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if !matches(k, pats) && !dropped(k) {
+		if !term.Matches(k, pats) && !term.Dropped(k) {
 			env = append(env, kv)
 		}
 	}
@@ -256,7 +257,7 @@ func (a *Adapter) ProbeLogin(timeout time.Duration) adapter.Login {
 	defer os.RemoveAll(dir)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := bounded(ctx, a.bin(), "-p", "--output-format", "json", "--strict-mcp-config",
+	cmd := term.Bounded(ctx, a.bin(), "-p", "--output-format", "json", "--strict-mcp-config",
 		"--mcp-config", `{"mcpServers":{}}`, "--", "Reply with exactly: OK")
 	cmd.Dir, cmd.Env = dir, a.authEnv()
 	out, _ := cmd.Output()

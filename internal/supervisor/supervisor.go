@@ -24,13 +24,15 @@ import (
 )
 
 type Config struct {
-	Home    string // holds ak.db, leader.lock, worktrees/ and runs/
-	AKBin   string // the ak binary, for hooks and the worker MCP server
-	Adapter adapter.Adapter
-	Forge   devlane.Forge
-	Clock   func() int64 // unix seconds
-	Log     *log.Logger
-	Backend string // session backend name, recorded on each run
+	Home    string          // holds ak.db, leader.lock, worktrees/ and runs/
+	AKBin   string          // the ak binary, for hooks and the worker MCP server
+	Adapter adapter.Adapter // for lanes that name no harness
+	// Harnesses are the other adapters a lane can name.
+	Harnesses []adapter.Adapter
+	Forge     devlane.Forge
+	Clock     func() int64 // unix seconds
+	Log       *log.Logger
+	Backend   string // session backend name, recorded on each run
 
 	MaxLive          int   // lanes running at once
 	LaunchGrace      int64 // seconds a launch may go without any hook
@@ -118,6 +120,11 @@ type Supervisor struct {
 
 	// stuckTried is when retryStuck last tried each stuck launch's kill.
 	stuckTried map[int64]int64
+	// screens is what pollScreen last read for each run whose harness has
+	// no hooks.
+	screens map[int64]*screenRead
+	// fellBack is the runs adapterOf has logged as having no adapter here.
+	fellBack map[int64]bool
 
 	checksMu sync.Mutex
 	checks   map[string]*checkJob // by lane id
@@ -149,6 +156,13 @@ func Open(cfg Config) (*Supervisor, error) {
 	if cfg.Adapter == nil {
 		return nil, errors.New("no adapter")
 	}
+	for i, a := range cfg.Harnesses {
+		for _, b := range append([]adapter.Adapter{cfg.Adapter}, cfg.Harnesses[:i]...) {
+			if a.Name() == b.Name() {
+				return nil, fmt.Errorf("two adapters named %s", a.Name())
+			}
+		}
+	}
 	if err := os.MkdirAll(cfg.Home, 0o700); err != nil {
 		return nil, err
 	}
@@ -178,6 +192,15 @@ func Open(cfg Config) (*Supervisor, error) {
 		notify = "1"
 	}
 	if err = store.SetMeta(s.DB, store.NotifyMeta, fmt.Sprintf("%d:%s", epoch, notify)); err != nil {
+		s.Close()
+		lk.Release()
+		return nil, err
+	}
+	names := []string{cfg.Adapter.Name()}
+	for _, a := range cfg.Harnesses {
+		names = append(names, a.Name())
+	}
+	if err = store.SetMeta(s.DB, store.HarnessesMeta, fmt.Sprintf("%d:%s", epoch, strings.Join(names, ","))); err != nil {
 		s.Close()
 		lk.Release()
 		return nil, err
@@ -213,8 +236,10 @@ func Open(cfg Config) (*Supervisor, error) {
 	for _, p := range left {
 		devlane.KillLeftoverChecks(p)
 	}
-	if l, ok := sv.checkLogin(); ok && l.State != adapter.LoginOK {
-		sv.logf("worker login %s: %s", l.State, l.Detail)
+	for _, a := range append([]adapter.Adapter{cfg.Adapter}, cfg.Harnesses...) {
+		if l, ok := sv.checkLogin(a); ok && l.State != adapter.LoginOK {
+			sv.logf("%s worker login %s: %s", a.Name(), l.State, l.Detail)
+		}
 	}
 	if cfg.NotifyCmd != "" {
 		sv.notify = startNotifier(cfg.NotifyCmd, cfg.NotifyTimeout, sv.logf)
@@ -299,6 +324,46 @@ func (sv *Supervisor) Close() {
 	}
 	sv.S.Close()
 	sv.lock.Release()
+}
+
+// adapterNamed is the adapter a lane's harness names; "" is the default.
+func (sv *Supervisor) adapterNamed(name string) (adapter.Adapter, bool) {
+	if name == "" || name == sv.cfg.Adapter.Name() {
+		return sv.cfg.Adapter, true
+	}
+	for _, a := range sv.cfg.Harnesses {
+		if a.Name() == name {
+			return a, true
+		}
+	}
+	return nil, false
+}
+
+// adapterOf is the adapter that started r. A run from a harness this
+// supervisor was not given falls back to the default, whose session calls
+// still reach the run's session.
+func (sv *Supervisor) adapterOf(r *store.Run) adapter.Adapter {
+	if a, ok := sv.adapterNamed(r.Adapter); ok {
+		return a
+	}
+	if sv.fellBack == nil {
+		sv.fellBack = map[int64]bool{}
+	}
+	if !sv.fellBack[r.ID] {
+		sv.fellBack[r.ID] = true
+		sv.logf("run %d: harness %s is not configured on this supervisor; %s handles its session, and liveness "+
+			"checks the harness provided are off", r.ID, r.Adapter, sv.cfg.Adapter.Name())
+	}
+	return sv.cfg.Adapter
+}
+
+// HarnessNames lists the harnesses a lane can name, the default first.
+func (sv *Supervisor) HarnessNames() []string {
+	names := []string{sv.cfg.Adapter.Name()}
+	for _, a := range sv.cfg.Harnesses {
+		names = append(names, a.Name())
+	}
+	return names
 }
 
 func (sv *Supervisor) logf(format string, args ...any) { sv.cfg.Log.Printf(format, args...) }

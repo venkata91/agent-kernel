@@ -31,6 +31,8 @@ The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` 
 
 `-check CMD` (repeatable) sets the lane's own checks, `-no-checks` runs none, and `-review` or `-no-review` overrides the repo's review setting.
 
+`-harness agy` runs the lane's worker in Google Antigravity's `agy` instead of Claude Code. The supervisor must have found `agy` when it started (`AK_AGY`), or the submit is refused. A review lane always uses Claude Code.
+
 ## checks and lane-checks
 
 `ak checks` shows a repo's settings, with what detection finds right now, and changes them with `-set CMD` (repeatable), `-off`, `-auto` (back to detection), `-timeout MIN` and `-review on|off`. `ak lane-checks <lane>` takes `-set`, `-off`, `-auto` and `-review on|off|repo`.

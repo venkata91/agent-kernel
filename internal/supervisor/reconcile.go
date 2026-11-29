@@ -3,6 +3,7 @@ package supervisor
 import (
 	"database/sql"
 	"fmt"
+	"slices"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/lane"
@@ -14,10 +15,17 @@ import (
 // (re)start: adopt runs that are alive and current, end orphans, turn dead
 // runs into run_exited events, and kill sessions no run owns.
 func (sv *Supervisor) reconcile() error {
-	a := sv.cfg.Adapter
-	sessions, err := a.Sessions()
-	if err != nil {
-		return fmt.Errorf("list sessions: %w", err)
+	var sessions []string
+	for _, a := range append([]adapter.Adapter{sv.cfg.Adapter}, sv.cfg.Harnesses...) {
+		names, err := a.Sessions()
+		if err != nil {
+			return fmt.Errorf("list %s sessions: %w", a.Name(), err)
+		}
+		for _, n := range names {
+			if !slices.Contains(sessions, n) {
+				sessions = append(sessions, n)
+			}
+		}
 	}
 	runs, err := store.UnendedRuns(sv.S.DB)
 	if err != nil {
@@ -33,6 +41,7 @@ func (sv *Supervisor) reconcile() error {
 			return err
 		}
 		current := l.State == string(lane.Running) && l.CurrentRunID == r.ID
+		a := sv.adapterOf(r)
 		switch {
 		case r.PIDStart == "":
 			// The last supervisor died between recording the run and seeing
@@ -78,7 +87,7 @@ func (sv *Supervisor) reconcile() error {
 			continue
 		}
 		sv.logf("killing session %s: no unended run owns it", name)
-		if err := a.Exit(adapter.Handle{SessionName: name}, sv.cfg.ExitTimeout); err != nil {
+		if err := sv.cfg.Adapter.Exit(adapter.Handle{SessionName: name}, sv.cfg.ExitTimeout); err != nil {
 			return err
 		}
 		if err := store.Audit(sv.S.DB, store.AuditRow{At: now, Actor: "kernel", Action: "stray_session",

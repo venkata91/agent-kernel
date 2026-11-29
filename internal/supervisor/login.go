@@ -30,14 +30,18 @@ func ReadLogin(home string) (LoginRecord, error) {
 	return r, err
 }
 
-// checkLogin asks the adapter whether a worker launched now would be logged
-// in, and records the answer. ok is false when the adapter cannot tell.
-func (sv *Supervisor) checkLogin() (l adapter.Login, ok bool) {
-	c, ok := sv.cfg.Adapter.(adapter.LoginChecker)
+// checkLogin asks a whether a worker launched now would be logged in, and
+// records the default adapter's answer. ok is false when a cannot tell.
+func (sv *Supervisor) checkLogin(a adapter.Adapter) (l adapter.Login, ok bool) {
+	c, ok := a.(adapter.LoginChecker)
 	if !ok {
 		return adapter.Login{}, false
 	}
 	l = c.CheckLogin()
+	// The record is the default adapter's: status and doctor show one login.
+	if a != sv.cfg.Adapter {
+		return l, true
+	}
 	b, _ := json.Marshal(LoginRecord{Login: l, CheckedAt: sv.now(), PID: os.Getpid(),
 		PIDStart: proc.StartTime(os.Getpid())})
 	tmp := LoginPath(sv.cfg.Home) + ".tmp"

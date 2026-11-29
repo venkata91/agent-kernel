@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
@@ -58,6 +59,9 @@ type Command struct {
 	NoChecks bool     `json:"no_checks,omitempty"`
 	Auto     bool     `json:"auto,omitempty"`
 	Review   string   `json:"review,omitempty"`
+	// Harness names the adapter that runs the lane, such as agy; empty means
+	// the supervisor's default.
+	Harness string `json:"harness,omitempty"`
 }
 
 // Review settings; see Command.Review.
@@ -117,6 +121,30 @@ func oldLeader(s *store.Store, c Command) error {
 	return nil
 }
 
+var harnessRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// leaderHarness refuses a harness the running supervisor cannot launch; with
+// none running, the next one refuses the launch instead.
+func leaderHarness(s *store.Store, name string) error {
+	l, err := store.CurrentLeader(s.DB)
+	if err != nil || !proc.Alive(l.PID, l.PIDStart) {
+		return nil
+	}
+	names, known, err := store.LeaderHarnesses(s.DB)
+	if err != nil {
+		return err
+	}
+	if !known {
+		return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which runs every lane on its "+
+			"default harness; ask the user before restarting it with this ak, then try again", l.PID)
+	}
+	if !slices.Contains(names, name) {
+		return fmt.Errorf("the running supervisor (pid %d) has no harness %s (it has %s)", l.PID, name,
+			strings.Join(names, ", "))
+	}
+	return nil
+}
+
 // OldVerifyLeader says why the live supervisor in home, if any, would ignore
 // check and review settings, or "".
 func OldVerifyLeader(home string) string {
@@ -154,6 +182,14 @@ func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 	}
 	if err := oldLeader(s, c); err != nil {
 		return "", 0, fmt.Errorf("not submitted: %w", err)
+	}
+	if c.Harness = strings.TrimSpace(c.Harness); c.Harness != "" {
+		if !harnessRe.MatchString(c.Harness) {
+			return "", 0, fmt.Errorf("bad harness %q", c.Harness)
+		}
+		if err := leaderHarness(s, c.Harness); err != nil {
+			return "", 0, fmt.Errorf("not submitted: %w", err)
+		}
 	}
 	repo, err := filepath.Abs(c.Repo)
 	if err != nil {
@@ -514,6 +550,10 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	if err := submitChecks(&c, kind); err != nil {
 		return outcome{}, reject("%v", err)
 	}
+	if _, ok := sv.adapterNamed(c.Harness); !ok {
+		return outcome{}, reject("harness %s is not configured on this supervisor (have %s)", c.Harness,
+			strings.Join(sv.HarnessNames(), ", "))
+	}
 	root, err := devlane.RepoRoot(c.Repo)
 	if err != nil {
 		return outcome{}, reject("%v", err)
@@ -543,8 +583,11 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	l := &store.Lane{ID: ev.LaneID, Pack: kind, Title: c.Title, Task: c.Task, Repo: root, BaseBranch: base,
 		Branch: "ak/" + ev.LaneID, Worktree: filepath.Join(sv.cfg.Home, "worktrees", ev.LaneID),
 		WorktreeState: "none", Delivery: delivery, CreatedAt: sv.now(), Checks: c.Checks, NoChecks: c.NoChecks,
-		Review: c.Review, OriginURL: fetchURL, PushURL: pushURL, HandoffURL: handoff}
+		Review: c.Review, OriginURL: fetchURL, PushURL: pushURL, HandoffURL: handoff, Harness: c.Harness}
 	detail := fmt.Sprintf("%s lane, %s onto %s, delivery %s", kind, root, base, delivery)
+	if c.Harness != "" {
+		detail += ", harness " + c.Harness
+	}
 	if hasVerify(c) {
 		detail += "; checks " + laneChecks(l)
 	}

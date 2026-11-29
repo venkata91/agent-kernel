@@ -19,6 +19,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/memory"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
 // NudgeText is typed into an idle dev worker that has not reported;
@@ -94,7 +95,7 @@ func (sv *Supervisor) keepScreen(r *store.Run, name, screen string) string {
 // A replay after a crash finds the session already ended, so a blank capture
 // falls back to the screen saved as name before the crash, with its path.
 func (sv *Supervisor) checkScreen(r *store.Run, name string) (screen, saved string) {
-	screen = sv.cfg.Adapter.Capture(handleOf(r))
+	screen = sv.adapterOf(r).Capture(handleOf(r))
 	if strings.TrimSpace(screen) != "" {
 		return screen, ""
 	}
@@ -130,7 +131,7 @@ func LastScreen(home string, runs []store.Run) (*store.Run, string, string) {
 
 // captureExit saves the run's screen before the kernel ends its session.
 func (sv *Supervisor) captureExit(r *store.Run) string {
-	return sv.keepScreen(r, ExitCapture, sv.cfg.Adapter.Capture(handleOf(r)))
+	return sv.keepScreen(r, ExitCapture, sv.adapterOf(r).Capture(handleOf(r)))
 }
 
 func savedTo(path string) string {
@@ -166,7 +167,7 @@ func (sv *Supervisor) exitCurrent(l *store.Lane) (*store.Run, error) {
 		return nil, err
 	}
 	sv.captureExit(r)
-	if err := sv.cfg.Adapter.Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
+	if err := sv.adapterOf(r).Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
 		return nil, fmt.Errorf("exit run %d: %w", r.ID, err)
 	}
 	return r, nil
@@ -297,36 +298,54 @@ func (sv *Supervisor) launchQueued() error {
 	return nil
 }
 
-// preflight reads the harness version and login at most once per launch
+// preflight reads each harness's version and login at most once per launch
 // pass, and only once a lane gets that far. Neither result outlives the pass:
 // a refusal fails the lane, so a login fixed since must count at once. A
 // failed version read is not kept either, or one slow read would fail every
 // lane in the pass.
 type preflight struct {
-	sv                 *Supervisor
+	sv  *Supervisor
+	got map[string]*harnessCheck // by adapter name
+}
+
+type harnessCheck struct {
 	verRead, loginRead bool
 	ver                string
 	login              adapter.Login
 	loginOK            bool
 }
 
-func (p *preflight) version() (string, error) {
-	if !p.verRead {
-		ver, err := p.sv.cfg.Adapter.Version()
+func (p *preflight) of(a adapter.Adapter) *harnessCheck {
+	if p.got == nil {
+		p.got = map[string]*harnessCheck{}
+	}
+	c := p.got[a.Name()]
+	if c == nil {
+		c = &harnessCheck{}
+		p.got[a.Name()] = c
+	}
+	return c
+}
+
+func (p *preflight) version(a adapter.Adapter) (string, error) {
+	c := p.of(a)
+	if !c.verRead {
+		ver, err := a.Version()
 		if err != nil {
 			return "", err
 		}
-		p.ver, p.verRead = ver, true
+		c.ver, c.verRead = ver, true
 	}
-	return p.ver, nil
+	return c.ver, nil
 }
 
-func (p *preflight) checkLogin() (adapter.Login, bool) {
-	if !p.loginRead {
-		p.login, p.loginOK = p.sv.checkLogin()
-		p.loginRead = true
+func (p *preflight) checkLogin(a adapter.Adapter) (adapter.Login, bool) {
+	c := p.of(a)
+	if !c.loginRead {
+		c.login, c.loginOK = p.sv.checkLogin(a)
+		c.loginRead = true
 	}
-	return p.login, p.loginOK
+	return c.login, c.loginOK
 }
 
 // ActionRelaunchWait audits a lane held by leftovers, and
@@ -470,7 +489,6 @@ func (sv *Supervisor) recheckWaits(lanes []store.Lane) error {
 // lane with the reason. It returns whether the run now holds a slot: a live
 // one, or a stuck one (see stuckLaunch).
 func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
-	a := sv.cfg.Adapter
 	refuse := func(reason string) (bool, error) {
 		sv.logf("lane %s: launch refused: %s", l.ID, reason)
 		l.OutcomeReason = reason
@@ -478,7 +496,14 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 			return sv.move(tx, l, lane.LaunchRefused, lane.Kernel, 0, 0, reason)
 		})
 	}
-	ver, err := pf.version()
+	// A lane outlives the supervisor that took it, and the next one may not
+	// have been given its harness.
+	a, ok := sv.adapterNamed(l.Harness)
+	if !ok {
+		return refuse(fmt.Sprintf("harness %s is not configured on this supervisor (have %s)", l.Harness,
+			strings.Join(sv.HarnessNames(), ", ")))
+	}
+	ver, err := pf.version(a)
 	if err != nil {
 		return refuse(fmt.Sprintf("cannot read the %s version: %v", a.Name(), err))
 	}
@@ -486,7 +511,7 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		return refuse(fmt.Sprintf("%s %s is outside the verified range; allow unverified versions to run it anyway",
 			a.Name(), ver))
 	}
-	if login, ok := pf.checkLogin(); ok && login.State == adapter.LoginMissing {
+	if login, ok := pf.checkLogin(a); ok && login.State == adapter.LoginMissing {
 		return refuse("worker not logged in: " + login.Detail)
 	}
 	var prev *store.Run
@@ -617,7 +642,7 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 				return err
 			}
 		}
-		if a.Caps().HookLiveness {
+		if hasLiveness(a) {
 			if err := store.ArmTimer(tx, r.StartedAt, store.NewTimer{FireAt: r.StartedAt + sv.cfg.LaunchGrace,
 				Type: "launch_grace", LaneID: l.ID, RunID: r.ID, DedupKey: fmt.Sprintf("grace:%d", r.ID)}); err != nil {
 				return err
@@ -661,9 +686,82 @@ func (sv *Supervisor) poll() error {
 			}
 			continue
 		}
+		if err := sv.pollScreen(r, now); err != nil {
+			return err
+		}
 		if err := sv.pollRing(r, now); err != nil {
 			return err
 		}
+	}
+	for id := range sv.screens {
+		if !slices.ContainsFunc(runs, func(r store.Run) bool { return r.ID == id }) {
+			delete(sv.screens, id)
+		}
+	}
+	for id := range sv.fellBack {
+		if !slices.ContainsFunc(runs, func(r store.Run) bool { return r.ID == id }) {
+			delete(sv.fellBack, id)
+		}
+	}
+	return nil
+}
+
+// screenRead is what pollScreen last saw on a run's screen.
+type screenRead struct {
+	at      int64
+	state   string // the state it last recorded
+	content string // ScreenContent of the last capture
+}
+
+const (
+	// screenEvery spaces pollScreen's captures of one run, in seconds.
+	screenEvery = 5
+	// screenActivityEvery spaces the activity a busy, changing screen
+	// records, which keeps busy-stale honest without a hook per capture.
+	screenActivityEvery = 60
+)
+
+// pollScreen gives a run whose harness has no hooks the hooks its screen
+// implies: busy or idle when the status row changes, and activity now and
+// then while a busy screen's content keeps changing. These drive launch
+// grace, idle checks and nudges as real hooks would. A screen that shows neither state
+// (a dialog, or output that scrolled the row away) records nothing.
+func (sv *Supervisor) pollScreen(r *store.Run, now int64) error {
+	a := sv.adapterOf(r)
+	sl, ok := a.(adapter.ScreenLiveness)
+	if !ok || a.Caps().HookLiveness {
+		return nil
+	}
+	if sv.screens == nil {
+		sv.screens = map[int64]*screenRead{}
+	}
+	last := sv.screens[r.ID]
+	if last == nil {
+		// After a restart, what the run last recorded.
+		last = &screenRead{state: r.Busy}
+		sv.screens[r.ID] = last
+	} else if now-last.at < screenEvery {
+		return nil
+	}
+	screen := a.Capture(handleOf(r))
+	content := sl.ScreenContent(screen)
+	changed := content != last.content
+	last.at, last.content = now, content
+	kind := sl.ScreenState(screen)
+	switch {
+	case kind == "":
+		return nil
+	case kind != last.state:
+	case kind == adapter.HookBusy && changed && now-r.LastActivityAt >= screenActivityEvery:
+		kind = adapter.HookActivity
+	default:
+		return nil
+	}
+	if err := worker.Hook(sv.S, now, r.Token, kind, "screen", ""); err != nil && !errors.Is(err, worker.ErrStale) {
+		return err
+	}
+	if kind != adapter.HookActivity {
+		last.state = kind
 	}
 	return nil
 }
@@ -685,7 +783,7 @@ func (sv *Supervisor) retryStuck(r *store.Run) error {
 		return nil
 	}
 	sv.triedStuck(r.ID)
-	if sv.cfg.Adapter.Exit(adapter.Handle{Backend: r.Backend, SessionName: r.SessionName, Token: r.Token}, sv.cfg.ExitTimeout) != nil {
+	if sv.adapterOf(r).Exit(adapter.Handle{Backend: r.Backend, SessionName: r.SessionName, Token: r.Token}, sv.cfg.ExitTimeout) != nil {
 		return nil // still there; poll tries again in a minute
 	}
 	l, err := store.GetLane(sv.S.DB, r.LaneID)
@@ -715,7 +813,7 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 			return outcome{result: "run already ended"}, nil
 		}
 		// The process is gone; make sure its session is too.
-		if err := sv.cfg.Adapter.Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
+		if err := sv.adapterOf(r).Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
 			return outcome{}, err
 		}
 		l, err := store.GetLane(sv.S.DB, r.LaneID)
@@ -802,7 +900,7 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 	if r.Phase == store.PhaseExited || l.CurrentRunID != r.ID || l.State != string(lane.Running) {
 		return outcome{result: "run no longer current"}, nil
 	}
-	a, h, now := sv.cfg.Adapter, handleOf(r), sv.now()
+	a, h, now := sv.adapterOf(r), handleOf(r), sv.now()
 
 	switch ev.Type {
 	case "timer.launch_grace":
@@ -897,4 +995,15 @@ func (sv *Supervisor) armIdle(q store.Q, r *store.Run, hookEvent, at int64, suff
 	}
 	return store.ArmTimer(q, sv.now(), store.NewTimer{FireAt: at, Type: "idle_check", LaneID: r.LaneID, RunID: r.ID,
 		Payload: map[string]int64{"hook_event": hookEvent}, DedupKey: key})
+}
+
+// hasLiveness reports whether the kernel learns when a's workers are busy or
+// idle, from hooks or from the screen. Without it there is no launch grace,
+// idle check or nudge, and the doorbell rings even before the first turn.
+func hasLiveness(a adapter.Adapter) bool {
+	if a.Caps().HookLiveness {
+		return true
+	}
+	_, ok := a.(adapter.ScreenLiveness)
+	return ok
 }

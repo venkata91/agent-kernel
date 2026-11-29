@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/adapter/term"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/session"
 )
@@ -262,7 +263,7 @@ func TestLaunchWithTmux(t *testing.T) {
 			t.Errorf("%s holds the secret", f)
 		}
 	}
-	if _, err := os.Lstat(filepath.Join(runDir, envPipe)); !os.IsNotExist(err) {
+	if _, err := os.Lstat(filepath.Join(runDir, term.EnvPipe)); !os.IsNotExist(err) {
 		t.Errorf("env pipe left behind: %v", err)
 	}
 	cwd, _ := os.ReadFile(filepath.Join(runDir, "cwd"))

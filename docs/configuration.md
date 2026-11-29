@@ -5,8 +5,9 @@ State lives in `AK_HOME` (default `~/.agent-kernel`). With the plugin, the super
 | Variable | What it does |
 |---|---|
 | `AK_HOME` | state directory |
-| `AK_ALLOW_UNVERIFIED` | `1` launches Claude Code versions other than 2.1.332 |
+| `AK_ALLOW_UNVERIFIED` | `1` launches Claude Code versions other than 2.1.332 and agy versions other than 1.2.0 and 1.2.1 |
 | `AK_CLAUDE` | the `claude` binary, or a launcher like `maigent-claude` ([worker login](worker-login.md)) |
+| `AK_AGY` | the `agy` binary, for lanes submitted with harness `agy`. With the default, a supervisor that finds no `agy` on `PATH` runs without it |
 | `AK_GH` | the `gh` binary |
 | `AK_PASS_ENV` | extra variable names to pass to workers, comma separated, names ending in `*` match a prefix |
 | `AK_NOTIFY_CMD` | a command to run for each new attention item ([notifications](attention.md#notifications)) |
