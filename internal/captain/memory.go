@@ -431,7 +431,7 @@ func (c *Service) ForgetMemory(ids []int64, reason string) (string, error) {
 	if c.CLI {
 		shows = "ak memory list -archived"
 	}
-	fmt.Fprintf(&b, "Later workers no longer see them. %s shows them; adding a note's text again saves it as a new note.\n", shows)
+	fmt.Fprintf(&b, "Later workers no longer see them. %s shows them; adding a note's text again saves it as a new note. Workers can't.\n", shows)
 	return b.String(), nil
 }
 

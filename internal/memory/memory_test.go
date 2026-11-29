@@ -482,6 +482,46 @@ func TestWorkerCannotKeepNotesAlive(t *testing.T) {
 	}
 }
 
+// The user's "no" sticks: a worker can't bring back a note the user
+// dropped, but may propose one again that only aged out.
+func TestWorkerCannotRestoreDroppedNote(t *testing.T) {
+	s := open(t)
+	w := add(t, s, 0, Note{Scope: Repo, Repo: repo, Text: "Tests need Docker.", Source: FromWorker}).Note
+	if _, err := Forget(s.DB, day, []int64{w.ID}, "wrong"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Add(s.DB, 2*day, Note{Scope: Repo, Repo: repo, Text: "tests need docker", Source: FromWorker})
+	refused(t, err, "the user dropped this note as #1 (rejected by the user: wrong)")
+	u := add(t, s, 2*day, Note{Scope: Repo, Repo: repo, Text: "Use make lint."}).Note
+	if _, err := Forget(s.DB, 3*day, []int64{u.ID}, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Add(s.DB, 4*day, Note{Scope: Repo, Repo: repo, Text: "Use make lint.", Source: FromWorker})
+	refused(t, err, "as #2 (forgotten by the user)")
+
+	// The user can bring it back, and once that one ages out a worker may
+	// propose it again.
+	back := add(t, s, 4*day, Note{Scope: Repo, Repo: repo, Text: "Tests need Docker."}).Note
+	if back.Status != Active || back.ID == w.ID {
+		t.Fatalf("user re-add: %+v", back)
+	}
+	if _, err := Curate(s.DB, 4*day+AgingDays*day); err != nil {
+		t.Fatal(err)
+	}
+	again := add(t, s, 5*day+AgingDays*day, Note{Scope: Repo, Repo: repo, Text: "Tests need Docker.", Source: FromWorker}).Note
+	if again.Status != Unreviewed || again.ID == back.ID {
+		t.Fatalf("re-proposed after aging out: %+v", again)
+	}
+	aged := add(t, s, 0, Note{Scope: Repo, Repo: repo, Text: "Lint is slow.", Source: FromWorker}).Note
+	if _, err := Curate(s.DB, 6*day+AgingDays*day); err != nil {
+		t.Fatal(err)
+	}
+	if m := get(t, s, aged.ID); m.Status != Archived {
+		t.Fatalf("%+v", m)
+	}
+	add(t, s, 7*day+AgingDays*day, Note{Scope: Repo, Repo: repo, Text: "Lint is slow.", Source: FromWorker})
+}
+
 func TestReviseMerges(t *testing.T) {
 	s := open(t)
 	a := add(t, s, 100, Note{Scope: Repo, Repo: repo, Text: "Run make gen first."}).Note

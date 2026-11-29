@@ -246,6 +246,14 @@ func OriginKey(raw, top string) string {
 	return trim(filepath.Clean(u))
 }
 
+// LaneKey is the key of a lane's repo, from origin as it was at submit.
+func LaneKey(l *store.Lane) (string, error) {
+	if l.OriginURL != "" {
+		return OriginKey(l.OriginURL, l.Repo), nil
+	}
+	return RepoKey(l.Repo)
+}
+
 // RepoKey is the key of the repo checked out at dir.
 func RepoKey(dir string) (string, error) {
 	top, u, err := devlane.Origin(dir)
@@ -318,7 +326,8 @@ func scopeName(scope, repo string) string {
 
 // Add records a note. A user's note is active at once; a worker's is
 // unreviewed, and only a repo note. A note whose text matches one already
-// live in its scope stands for that one instead. The user restating a note
+// live in its scope stands for that one instead. A worker can't save the
+// text of a note the user forgot or rejected. The user restating a note
 // reinforces it, confirms it if it is a worker's, and applies any tier or
 // until they give. A worker restating one leaves it as it was. Older notes
 // are archived to keep the scope in budget; if pinned notes alone fill it,
@@ -364,6 +373,11 @@ func Add(q store.Q, now int64, n Note) (Result, error) {
 	same, err := find(q, n.Scope, n.Repo, norm, nil)
 	if err != nil {
 		return res, err
+	}
+	if same == nil && n.Source == FromWorker {
+		if err := dropped(q, n.Scope, n.Repo, norm); err != nil {
+			return res, err
+		}
 	}
 	if same != nil {
 		res.Existing = true
@@ -420,6 +434,53 @@ func find(q store.Q, scope, repo, norm string, skip []int64) (*store.Memory, err
 		}
 	}
 	return nil, nil
+}
+
+// Dropped refuses a worker's note for a repo whose text the user dropped,
+// unless a live note says the same.
+func Dropped(q store.Q, repo, text string) error {
+	norm := Normalize(text)
+	if same, err := find(q, Repo, repo, norm, nil); err != nil || same != nil {
+		return err
+	}
+	return dropped(q, Repo, repo, norm)
+}
+
+// dropped refuses a worker's note the user forgot or rejected. Only the
+// user's word brings one back; a note that aged out may be proposed again.
+func dropped(q store.Q, scope, repo, norm string) error {
+	gone, err := lastArchived(q, scope, repo, norm)
+	if err != nil || gone == nil || !droppedByUser(gone) {
+		return err
+	}
+	return refuse("the user dropped this note as #%d (%s); don't save it again. If you found it holds, "+
+		"say so in your report.", gone.ID, gone.ArchiveReason)
+}
+
+// lastArchived returns the most recently archived note in a scope with
+// this normalized text.
+func lastArchived(q store.Q, scope, repo, norm string) (*store.Memory, error) {
+	ms, err := store.ListMemory(q, store.MemoryFilter{Scope: scope, Repo: repo, Statuses: []string{Archived}})
+	if err != nil {
+		return nil, err
+	}
+	var last *store.Memory
+	for i := range ms {
+		if ms[i].Norm == norm && (last == nil || ms[i].ArchivedAt >= last.ArchivedAt) {
+			last = &ms[i]
+		}
+	}
+	return last, nil
+}
+
+// Reasons Forget archives a note with.
+const (
+	forgotten = "forgotten by the user"
+	rejected  = "rejected by the user"
+)
+
+func droppedByUser(m *store.Memory) bool {
+	return strings.HasPrefix(m.ArchiveReason, forgotten) || strings.HasPrefix(m.ArchiveReason, rejected)
 }
 
 func has(ids []int64, id int64) bool {
@@ -711,9 +772,9 @@ func Forget(q store.Q, now int64, ids []int64, why string) ([]store.Memory, erro
 		if err != nil {
 			return nil, err
 		}
-		reason := "forgotten by the user"
+		reason := forgotten
 		if m.Status == Unreviewed {
-			reason = "rejected by the user"
+			reason = rejected
 		}
 		if why = strings.TrimSpace(why); why != "" {
 			reason += ": " + why
