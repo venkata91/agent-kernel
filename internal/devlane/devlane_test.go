@@ -1132,3 +1132,42 @@ func TestDeadlineLeavesNoRefLock(t *testing.T) {
 		t.Fatalf("fetch after the deadline: %v", err)
 	}
 }
+
+// Delivery uses origin's URLs as recorded on the lane, and OriginMoved sees
+// a change to either of them.
+func TestOriginPinned(t *testing.T) {
+	f := newFixture(t)
+	s := openStore(t)
+	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
+	must(t, f.repo, "remote", "set-url", "origin", "../origin.git")
+	fetch, push, err := Remotes(f.repo)
+	if err != nil || fetch != f.origin || push != f.origin {
+		t.Fatalf("remotes %q %q %v", fetch, push, err)
+	}
+	wt := f.worktree(t, "p")
+	l := &store.Lane{ID: "p", Pack: "dev", Title: "p", Task: "p", Repo: f.repo, BaseBranch: "main", Branch: "ak/p",
+		Worktree: wt, WorktreeState: "present", State: "verifying", OriginURL: fetch, PushURL: push}
+	if err := store.InsertLane(s.DB, l); err != nil {
+		t.Fatal(err)
+	}
+	if why := OriginMoved(l); why != "" {
+		t.Fatal(why)
+	}
+
+	other := filepath.Join(f.tmp, "other.git")
+	must(t, f.tmp, "clone", "-q", "--bare", f.origin, other)
+	must(t, wt, "remote", "set-url", "--push", "origin", other)
+	if why := OriginMoved(l); !strings.Contains(why, "is now "+f.origin+" (push "+other+")") {
+		t.Fatalf("moved: %q", why)
+	}
+	head := commit(t, wt, "p.txt", "p")
+	if d, err := Deliver(t.Context(), s, 1, l, forge, ""); err != nil || d.Head != head {
+		t.Fatalf("deliver %+v %v", d, err)
+	}
+	if must(t, f.origin, "rev-parse", "refs/heads/ak/p") != head {
+		t.Fatal("not pushed to the recorded origin")
+	}
+	if gitOK(other, "rev-parse", "-q", "--verify", "refs/heads/ak/p") {
+		t.Fatal("pushed to the new push URL")
+	}
+}

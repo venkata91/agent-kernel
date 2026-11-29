@@ -89,7 +89,8 @@ func Deliver(ctx context.Context, s *store.Store, now int64, l *store.Lane, forg
 		}
 		return Delivery{Head: head, Where: Ready(l)}, nil
 	}
-	if err := pushOnce(ctx, s, now, l, "push", "origin", head); err != nil {
+	fetchURL, pushURL := remotes(l)
+	if err := pushOnce(ctx, s, now, l, "push", pushURL, head); err != nil {
 		return Delivery{}, err
 	}
 	if mode == DeliverPush {
@@ -113,7 +114,7 @@ func Deliver(ctx context.Context, s *store.Store, now int64, l *store.Lane, forg
 		// A PR opens at origin's branch head, so that must be HEAD. A done
 		// push effect skips the push, and the branch may have moved since
 		// (a reviewer's commit on a since-merged PR, say).
-		got, err := remoteSHA(ctx, wt, "origin", l.Branch)
+		got, err := remoteSHA(ctx, wt, fetchURL, l.Branch)
 		if err != nil {
 			return Delivery{}, err
 		}
@@ -213,7 +214,9 @@ func Precheck(ctx context.Context, l *store.Lane) (head, reject string, err erro
 	// A local lane counts commits against origin/<base> as last fetched, so it
 	// needs no network.
 	if modeOf(l) != DeliverLocal {
-		if _, err := gitCtx(ctx, wt, "fetch", "origin", l.BaseBranch); err != nil {
+		fetchURL, _ := remotes(l)
+		ref := "refs/heads/" + l.BaseBranch
+		if _, err := gitCtx(ctx, wt, "fetch", fetchURL, "+"+ref+":refs/remotes/origin/"+l.BaseBranch); err != nil {
 			return "", "", err
 		}
 	}

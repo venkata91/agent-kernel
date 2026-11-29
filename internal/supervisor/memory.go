@@ -12,10 +12,18 @@ import (
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
-// repoKey is the memory key of l's repo, or "" when it has none; the worker
-// then gets the user's notes only.
+// laneRepoKey is the memory key of l's repo, from origin as it was at submit.
+func laneRepoKey(l *store.Lane) (string, error) {
+	if l.OriginURL != "" {
+		return memory.OriginKey(l.OriginURL, l.Repo), nil
+	}
+	return memory.RepoKey(l.Repo)
+}
+
+// repoKey is laneRepoKey, or "" when it has none; the worker then gets the
+// user's notes only.
 func (sv *Supervisor) repoKey(l *store.Lane) string {
-	key, err := memory.RepoKey(l.Repo)
+	key, err := laneRepoKey(l)
 	if err != nil {
 		sv.logf("lane %s: no memory key for %s: %v", l.ID, l.Repo, err)
 	}
@@ -59,7 +67,7 @@ func (sv *Supervisor) handleRemember(ev *store.Event, l *store.Lane, r *store.Ru
 	if _, err := memory.CheckText(n.Note); err != nil {
 		return outcome{}, reject("%v", err)
 	}
-	key, err := memory.RepoKey(l.Repo)
+	key, err := laneRepoKey(l)
 	if err != nil {
 		return outcome{}, reject("the repo has no memory key: %v", err)
 	}

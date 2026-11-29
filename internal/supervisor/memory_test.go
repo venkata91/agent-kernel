@@ -1,6 +1,8 @@
 package supervisor
 
 import (
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -280,4 +282,57 @@ func TestMemoryUsedOnlyFromBrief(t *testing.T) {
 	if d := auditDetail(audit, "memory_used"); d != "#1; ignored #2: not in its brief" {
 		t.Fatalf("memory_used %q", d)
 	}
+}
+
+// A worker that repoints origin from its worktree (which shares the repo's
+// config) moves neither its notes nor its delivery: the lane keeps origin as
+// it was at submit, and stops for the user once it sees the change.
+func TestOriginPinnedAtSubmit(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("Add hello.txt")
+	e.tick()
+	r := e.launches(1)
+	other := filepath.Join(e.tmp, "other.git")
+	git(t, e.tmp, "init", "-q", "--bare", "-b", "main", other)
+	git(t, e.repo, "push", "-q", other, "HEAD:main")
+	git(t, r.Spec.Worktree, "remote", "set-url", "origin", other)
+
+	if _, err := worker.Propose(e.sv.S, e.clk.Now(), r.Spec.Token, worker.Learning{Note: "Run ./gen.sh first."}); err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	ms, _ := store.ListMemory(e.sv.S.DB, store.MemoryFilter{Scope: memory.Repo})
+	if len(ms) != 1 || ms[0].Repo != strings.TrimSuffix(e.origin, ".git") {
+		t.Fatalf("notes %+v", ms)
+	}
+
+	e.commit(r, "hello.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "added"})
+	e.tick()
+	if l := e.want(id, "failed"); !strings.Contains(l.OutcomeReason, "changed after the lane was submitted") ||
+		!strings.Contains(l.OutcomeReason, other) {
+		t.Fatalf("reason %q", l.OutcomeReason)
+	}
+	branch := "refs/heads/ak/" + id
+	if out, err := exec.Command("git", "-C", other, "rev-parse", "-q", "--verify", branch).Output(); err == nil {
+		t.Fatalf("pushed to the new origin: %s", out)
+	}
+	if e.fg.creates != 0 {
+		t.Fatal("opened a PR")
+	}
+	if res := e.send(CmdCleanup, id, Command{}); !strings.Contains(res, "changed after the lane was submitted") {
+		t.Fatalf("cleanup: %s", res)
+	}
+
+	e.send(CmdRetry, id, Command{})
+	e.tick()
+	if l := e.want(id, "failed"); !strings.Contains(l.OutcomeReason, "changed after the lane was submitted") {
+		t.Fatalf("relaunch: %q", l.OutcomeReason)
+	}
+	e.launches(1)
+
+	git(t, e.repo, "remote", "set-url", "origin", e.origin)
+	e.send(CmdRetry, id, Command{})
+	e.tick()
+	e.want(id, "running")
 }

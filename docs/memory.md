@@ -54,6 +54,6 @@ A change reaches workers launched after it, not ones already running. `submit_ta
 ## Gaps
 
 - Unreviewed worker notes reach later workers' briefs, quoted and labeled. Keeping them out by default for lanes that read untrusted input waits for the sandbox (#10).
-- Repo notes follow the origin URL. Point a repo at a new origin and its notes stay under the old key.
+- Repo notes follow the origin URL. Point a repo at a new origin and its notes stay under the old key. A lane keeps the key from submit, so a worker that changes origin can't move its notes.
 - The MCP instructions list your notes as they were when the server started. A session that began while the plugin was still building `ak` doesn't have them until the assistant calls `list_memory`.
 - A supervisor started before your `ak` had memory launches workers without notes until you restart it.

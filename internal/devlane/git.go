@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/gitenv"
+	"github.com/venkata91/agent-kernel/internal/store"
 )
 
 // env is this process's environment without the variables that override -C,
@@ -132,6 +133,61 @@ func Origin(dir string) (top, url string, err error) {
 	}
 	url, err = git(top, "remote", "get-url", "origin")
 	return top, url, err
+}
+
+// Remotes returns origin's fetch and push URLs in repo. A relative path is
+// made absolute, since git also runs from the lane's worktree.
+func Remotes(repo string) (fetch, push string, err error) {
+	top, fetch, err := Origin(repo)
+	if err != nil {
+		return "", "", err
+	}
+	if push, err = git(top, "remote", "get-url", "--push", "origin"); err != nil {
+		return "", "", err
+	}
+	return absURL(fetch, top), absURL(push, top), nil
+}
+
+func absURL(u, top string) string {
+	if filepath.IsAbs(u) || strings.Contains(u, ":") {
+		return u
+	}
+	return filepath.Join(top, u)
+}
+
+// OriginMoved says how origin in l's repo differs from what it was at submit,
+// or "" if it has not changed. The worktree shares the repo's config, so a
+// worker can repoint origin; the lane must not then deliver or remember there.
+func OriginMoved(l *store.Lane) string {
+	if l.OriginURL == "" {
+		return ""
+	}
+	fetch, push, err := Remotes(l.Repo)
+	if err != nil {
+		return fmt.Sprintf("cannot read origin in %s: %v", l.Repo, err)
+	}
+	if fetch == l.OriginURL && push == l.PushURL {
+		return ""
+	}
+	return fmt.Sprintf("origin in %s changed after the lane was submitted: it was %s, and is now %s. "+
+		"A worker may have changed it. Check it, restore it with git remote set-url, then retry the lane",
+		l.Repo, urls(l.OriginURL, l.PushURL), urls(fetch, push))
+}
+
+func urls(fetch, push string) string {
+	if fetch == push {
+		return fetch
+	}
+	return fetch + " (push " + push + ")"
+}
+
+// remotes are where l fetches and pushes: origin's URLs at submit, or origin
+// itself on a lane from before they were recorded.
+func remotes(l *store.Lane) (fetch, push string) {
+	if l.OriginURL == "" {
+		return "origin", "origin"
+	}
+	return l.OriginURL, l.PushURL
 }
 
 // EnsureWorktree creates the worktree, or accepts one already at path on
