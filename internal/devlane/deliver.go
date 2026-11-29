@@ -138,7 +138,13 @@ func DeliverHead(ctx context.Context, s *store.Store, now int64, l *store.Lane, 
 			return Delivery{}, fmt.Errorf("origin has %s at %q, not HEAD %s; not opening a PR for it", l.Branch, got, head)
 		}
 		if pr, err = forge.CreatePR(ctx, wt, l.BaseBranch, l.Branch, l.Title, prBody(l, summary)); err != nil {
-			return Delivery{}, err
+			// A gh pr create that a killed supervisor left running may have
+			// opened the PR since FindPR looked, and this one failed on it.
+			found, ferr := forge.FindPR(ctx, wt, l.Branch)
+			if ferr != nil || found == nil || found.State != "OPEN" {
+				return Delivery{}, err
+			}
+			pr = found
 		}
 	}
 	if err := store.FinishEffect(s.DB, now, prEff.ID, "done", pr.URL, pr.State); err != nil {
