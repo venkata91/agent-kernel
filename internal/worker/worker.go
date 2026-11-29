@@ -198,7 +198,7 @@ const Remember = "remember"
 // Learning is a note a worker proposes for its repo's memory.
 type Learning struct {
 	Note     string `json:"note"`
-	Until    string `json:"until,omitempty"`    // when it stops holding; makes the note perishable
+	Until    string `json:"until,omitempty"`    // a label for when it stops holding; makes the note perishable
 	Corrects int64  `json:"corrects,omitempty"` // a note this one says is wrong
 }
 

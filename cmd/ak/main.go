@@ -892,8 +892,9 @@ unreviewed until the user confirms them.
                             replace notes with one: correct one, or merge several
 
 Tiers: pinned never ages (the default for user notes); aging is archived after
-90 days unconfirmed (the default for repo notes); perishable holds until a known
-point, given with -until, and is archived after 7 days unconfirmed.
+90 days unconfirmed (the default for repo notes); perishable is for a fact that
+stops holding at a known point, given with -until, and is archived 7 days after
+it was saved, confirmed or used. The kernel doesn't check -until: it's a label.
 `
 
 // memoryFlags are the flags each memory command takes.
@@ -919,7 +920,7 @@ func memoryCmd(args []string) error {
 	fs := flag.NewFlagSet("memory "+sub, flag.ExitOnError)
 	repo := fs.String("repo", "", "a local checkout's path, or a repo key ak memory list shows")
 	tier := fs.String("tier", "", "pinned, aging or perishable")
-	until := fs.String("until", "", "for a perishable note: when it stops holding, such as \"PR 42 merges\"")
+	until := fs.String("until", "", "for a perishable note: when it stops holding, such as \"PR 42 merges\"; a label the kernel doesn't check")
 	reason := fs.String("reason", "", "why, kept with the archived notes")
 	archived := fs.Bool("archived", false, "also list archived notes, newest first")
 	fs.Parse(args)
@@ -1056,7 +1057,7 @@ func workerCmd(args []string) error {
 	noChange := fs.Bool("no-change", false, "complete: the task needs no change; -summary says why")
 	findings := fs.String("findings", "", "request_changes: what the worker must fix")
 	used := fs.String("used", "", "complete: ids of memory notes you relied on and found true, comma-separated")
-	until := fs.String("until", "", "remember: when the fact stops holding")
+	until := fs.String("until", "", "remember: when the fact stops holding (a label; the note is archived after 7 days unconfirmed)")
 	corrects := fs.Int64("corrects", 0, "remember: the id of a note about this repo that this one shows is wrong")
 	fs.Parse(args[1:])
 	if kind == worker.Remember {
