@@ -1,6 +1,6 @@
 ---
 name: agent-kernel-away
-description: Switch agent-kernel between present, away and quiet modes from chat. Use when the user says "I'm going afk", "stepping away", "back in an hour", "I'll be away", "quiet mode", "fewer interruptions", "only tell me what matters", "I'm back", or "normal mode", or when an agent-kernel tool result has a "mode: away" or "mode: quiet" line.
+description: 'Switch agent-kernel between present, away and quiet modes from chat. Use when the user says "I''m going afk", "stepping away", "back in an hour", "I''ll be away", "quiet mode", "fewer interruptions", "only tell me what matters", "I''m back", or "normal mode", or when an agent-kernel tool result has a "mode: away" or "mode: quiet" line.'
 ---
 
 # Away and quiet modes
