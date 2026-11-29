@@ -111,3 +111,7 @@ gofmt -l .                         # should print nothing
 ```
 
 `go test ./cmd/ak -run EndToEnd` is the quickest demo. [docs/development.md](docs/development.md) covers what the tests cover, the live hc tests and trying real Claude Code against a scratch repo.
+
+## License
+
+agent-kernel is licensed under the Apache License 2.0. See [LICENSE](LICENSE).
