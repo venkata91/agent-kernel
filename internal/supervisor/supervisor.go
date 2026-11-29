@@ -123,6 +123,9 @@ type Supervisor struct {
 	checks   map[string]*checkJob // by lane id
 	// deliveries is touched only by the tick (and Close after it).
 	deliveries map[int64]*deliverJob // by kernel.deliver event id
+	// beforePush, if set, runs in a delivery job just before it pushes; tests
+	// stall it there.
+	beforePush func(ctx context.Context, laneID string)
 }
 
 func (sv *Supervisor) runCtx() context.Context {

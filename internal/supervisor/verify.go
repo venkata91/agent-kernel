@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
@@ -23,6 +24,9 @@ import (
 const (
 	StepChecks = "checks"
 	StepReview = "review"
+	// stepDelivery is a running delivery's step in set_checks' reply; it is
+	// never saved.
+	stepDelivery = "delivery"
 )
 
 // plan is what verification runs for l.
@@ -125,11 +129,16 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 	}
 	verifying := l.State == string(lane.Verifying)
 	step := l.VerifyStep
-	// A delivery decided under the old settings starts over with the new ones.
+	// A delivery still deciding under the old settings starts over with the
+	// new ones. One that has begun pushing finishes: stopped, it would leave a
+	// pushed branch or open PR the lane doesn't record.
+	pushing := false
 	if step == "" && verifying && sv.delivering(l.ID) {
-		step = "delivery"
+		if pushing = !sv.takeBackDelivery(l.ID); !pushing {
+			step = stepDelivery
+		}
 	}
-	restart := verifying && ((checks && step == StepChecks) || (!p.Review && step == StepReview) || step == "delivery")
+	restart := verifying && ((checks && step == StepChecks) || (!p.Review && step == StepReview) || step == stepDelivery)
 	var drop func(tx *sql.Tx) error
 	if restart {
 		sv.stopChecks(l.ID)
@@ -141,6 +150,10 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 	result := "checks: " + ChecksText(sv.cfg.Home, l)
 	if restart {
 		result += fmt.Sprintf("; the running %s stopped, and verification goes on with these settings", step)
+	}
+	if pushing {
+		result += fmt.Sprintf("; the delivery under the old settings has begun pushing %s, so it finishes, "+
+			"and these settings apply if the lane is verified again", l.Branch)
 	}
 	return outcome{result, then(drop, func(tx *sql.Tx) error {
 		if restart {
@@ -170,7 +183,7 @@ func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (o
 	if job == nil {
 		for _, j := range sv.deliveries {
 			if j.lane == l.ID && !j.ended() {
-				return outcome{}, fmt.Errorf("lane %s is delivering already", l.ID)
+				return outcome{}, reject("lane %s is delivering already", l.ID)
 			}
 		}
 		sv.startDelivery(ev.ID, *l, summary)
@@ -229,10 +242,19 @@ func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (o
 type deliverJob struct {
 	lane   string
 	round  int // the lane's VerifyRound when it started
+	phase  atomic.Int32
 	cancel context.CancelFunc
 	done   chan struct{}
 	res    deliverResult // set before done closes
 }
+
+// A deliverJob's phase. It moves from deciding to pushing in the job, or to
+// stopped by set_checks, whichever comes first.
+const (
+	jobDeciding int32 = iota // prechecks and plans; safe to start over
+	jobPushing               // in devlane.Deliver, whose effects can't be taken back
+	jobStopped               // taken back before it pushed
+)
 
 func (j *deliverJob) ended() bool {
 	select {
@@ -259,14 +281,15 @@ func (sv *Supervisor) startDelivery(evID int64, l store.Lane, summary string) {
 	ctx, cancel := context.WithTimeout(sv.runCtx(), sv.cfg.DeliverTimeout)
 	job := &deliverJob{lane: l.ID, round: l.VerifyRound, cancel: cancel, done: make(chan struct{})}
 	sv.deliveries[evID] = job
+	sv.logf("lane %s: delivering", l.ID)
 	go func() {
 		defer close(job.done)
 		defer cancel()
-		job.res = sv.deliver(ctx, &l, summary)
+		job.res = sv.deliver(ctx, job, &l, summary)
 	}()
 }
 
-func (sv *Supervisor) deliver(ctx context.Context, l *store.Lane, summary string) (r deliverResult) {
+func (sv *Supervisor) deliver(ctx context.Context, job *deliverJob, l *store.Lane, summary string) (r deliverResult) {
 	if r.head, r.reject, r.err = devlane.Precheck(ctx, l); r.err != nil || r.reject != "" {
 		return r
 	}
@@ -279,6 +302,16 @@ func (sv *Supervisor) deliver(ctx context.Context, l *store.Lane, summary string
 	case r.plan.Review && l.ReviewedHead != r.head:
 		r.step = StepReview
 	default:
+		if sv.beforePush != nil {
+			sv.beforePush(ctx, l.ID)
+		}
+		if r.err = ctx.Err(); r.err != nil {
+			return r
+		}
+		if !job.phase.CompareAndSwap(jobDeciding, jobPushing) {
+			r.err = errors.New("delivery taken back")
+			return r
+		}
 		r.delivery, r.err = devlane.Deliver(ctx, sv.S, sv.now(), l, sv.cfg.Forge, summary)
 	}
 	return r
@@ -322,14 +355,29 @@ func (sv *Supervisor) delivering(id string) bool {
 
 // stopDeliveries stops lane id's deliveries, or with "" all of them, and
 // waits for them to end. Their events stay claimed: the tick rejects one
-// whose lane moved on, and a closing supervisor leaves it to the next.
-func (sv *Supervisor) stopDeliveries(id string) {
+// whose lane moved on, and a closing supervisor leaves it to the next. It
+// reports whether one had begun pushing.
+func (sv *Supervisor) stopDeliveries(id string) (pushed bool) {
 	for _, job := range sv.deliveries {
 		if id == "" || job.lane == id {
 			job.cancel()
 			<-job.done
+			pushed = pushed || job.phase.Load() == jobPushing
 		}
 	}
+	return pushed
+}
+
+// takeBackDelivery stops lane id's delivery unless it has begun pushing, and
+// reports whether it stopped.
+func (sv *Supervisor) takeBackDelivery(id string) bool {
+	for _, job := range sv.deliveries {
+		if job.lane == id && !job.phase.CompareAndSwap(jobDeciding, jobStopped) && job.phase.Load() == jobPushing {
+			return false
+		}
+	}
+	sv.stopDeliveries(id)
+	return true
 }
 
 // verifyReject returns a verifying lane to its worker with feedback, or past

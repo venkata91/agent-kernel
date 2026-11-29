@@ -182,7 +182,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 				TimeoutMinutes: in.TimeoutMinutes, Review: in.Review}))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "set_lane_checks", Annotations: change,
-		Description: "Change the checks one dev lane runs before delivery: its own commands, skip_checks, or auto (the repo's), and its review (on, off, or repo). Give at most one checks setting. Works until the lane is done; checks running now are stopped and run again with the new setting, and a review running now stops if the review is turned off."},
+		Description: "Change the checks one dev lane runs before delivery: its own commands, skip_checks, or auto (the repo's), and its review (on, off, or repo). Give at most one checks setting. Works until the lane is done; checks running now are stopped and run again with the new setting, and a review running now stops if the review is turned off. A delivery running now starts over with the new setting, unless it has begun pushing; then it finishes."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in LaneChecksArg) (*mcp.CallToolResult, any, error) {
 			return text(c.Command(supervisor.CmdSetChecks, in.Lane, supervisor.Command{Checks: in.Checks,
 				NoChecks: in.SkipChecks, Auto: in.Auto, Review: in.Review}))
@@ -232,7 +232,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 	}
 	laneCmd(supervisor.CmdPause, "Pause a queued or running lane: stops its worker and keeps the worktree. resume_lane continues it.", change)
 	laneCmd(supervisor.CmdResume, "Resume a parked lane (paused, blocked or stale) so a worker picks it up again. An unanswered question is withdrawn; use answer_question to answer it instead.", change)
-	laneCmd(supervisor.CmdCancel, "Cancel a lane: stops its worker. A worktree and branch it made are kept, so retry_lane can run it again.", change)
+	laneCmd(supervisor.CmdCancel, "Cancel a lane: stops its worker or its delivery. A worktree and branch it made are kept, so retry_lane can run it again. A branch or PR a stopped delivery already pushed is left for the user to close.", change)
 	laneCmd(supervisor.CmdRetry, "Run a failed or cancelled lane again from its current worktree, with fresh relaunch and verify budgets.", change)
 	laneCmd(supervisor.CmdCleanup, "DESTRUCTIVE: removes the lane's worktree and local branch and closes the lane. Refused unless the work is safe: for pr and push lanes, the branch is on origin or already in the base branch (it does not check that a PR merged); for local lanes, the branch is merged into the base branch. A report lane is refused only if its worktree has changes. If the worktree is already gone, the lane closes and the branch is kept. Use after the user says the work merged or they are done with it.", destroy)
 	laneCmd(supervisor.CmdDiscard, "DESTRUCTIVE: deletes the lane's worktree and local branch even if the work never landed, and closes the lane. Unpushed work is lost; a pushed branch or open PR is left for the user to close. Works on queued, parked, done, failed and cancelled lanes; cancel a running lane first. Only when the user explicitly asks to throw the work away.", destroy)
