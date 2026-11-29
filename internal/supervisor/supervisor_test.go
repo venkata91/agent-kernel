@@ -893,19 +893,83 @@ func TestLaunchRefused(t *testing.T) {
 
 // A failed launch whose session cannot be killed keeps its run unended, so
 // the lane does not relaunch beside a session that may still be running.
+// It holds its slot, asks for attention, and ends once a later kill works.
 func TestLaunchFailedExitFails(t *testing.T) {
-	e := newEnv(t, hooked, nil)
+	e := newEnv(t, hooked, func(c *Config) { c.MaxLive = 1 })
 	e.ad.LaunchErr = errors.New("no tmux")
 	e.ad.ExitErr = errors.New("session survives")
-	id := e.submit("task")
+	id, other := e.submit("task"), e.submit("other")
 	e.tick()
+	if e.lane(id).State != "running" {
+		id, other = other, id // either may go first
+	}
+	if e.lane(other).State != "queued" {
+		t.Fatalf("other lane %s: the stuck run must hold its slot", e.lane(other).State)
+	}
 	e.tick()
 	l := e.want(id, "running")
 	if r := e.run(l.CurrentRunID); r.Phase == store.PhaseExited || l.Relaunches != 0 {
 		t.Fatalf("run %+v, relaunches %d", r, l.Relaunches)
 	}
-	if n := len(e.ad.Exits()); n != 1 {
-		t.Fatalf("%d exits, want 1", n)
+	if !e.audited(id, "launch_exit_failed", "launch failed: no tmux") {
+		t.Fatal("no launch_exit_failed audit")
+	}
+	e.want(other, "queued")
+	if n := len(e.ad.Exits()); n < 2 {
+		t.Fatalf("%d exits: poll did not retry the kill", n)
+	}
+	items, _, err := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Kind != AttnSilent || items[0].Lane.ID != id ||
+		items[0].Note().Text != "session survives a failed launch" {
+		t.Fatalf("attention %+v", items)
+	}
+
+	e.ad.ExitErr = nil
+	e.tick()
+	l = e.want(id, "queued")
+	if r := e.run(l.CurrentRunID); r.Phase != store.PhaseExited || r.EndCause != "launch failed: no tmux" || l.Relaunches != 1 {
+		t.Fatalf("after the kill: run %+v, relaunches %d", r, l.Relaunches)
+	}
+}
+
+// A restart that finds a stuck launch ends it with the launch's own cause
+// and spends a relaunch, and the next launch starts fresh rather than
+// resuming past it as if the launch had been cut short. While its session
+// survives the supervisor won't start.
+func TestLaunchFailedExitRestart(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	e.hook(r1, adapter.HookBusy)
+	e.tick()
+	crash(t, r1)
+	e.tick()
+	e.tick()
+	e.want(id, "queued")
+
+	e.ad.LaunchErr = errors.New("no tmux")
+	e.ad.ExitErr = errors.New("session survives")
+	e.clk.Add(30)
+	e.tick()
+	run := e.want(id, "running").CurrentRunID
+	e.sv.Close()
+	if _, err := Open(e.cfg); err == nil || !strings.Contains(err.Error(), "session survives") {
+		t.Fatalf("Open with the session alive: %v", err)
+	}
+	e.ad.LaunchErr, e.ad.ExitErr = nil, nil
+	e.open()
+	l := e.want(id, "queued")
+	if r := e.run(run); r.EndCause != "launch failed: no tmux" || l.Relaunches != 2 {
+		t.Fatalf("after restart: run %+v, relaunches %d", r, l.Relaunches)
+	}
+	e.clk.Add(3600)
+	e.tick()
+	if r := e.launches(2); r.Spec.Resume {
+		t.Fatalf("relaunch after a failed launch resumed %s", r.Spec.HarnessSessionID)
 	}
 }
 

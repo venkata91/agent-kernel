@@ -165,7 +165,9 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 				}
 			}
 		case lane.Running:
-			if strings.HasPrefix(v.Activity, "busy-stale") {
+			// A stuck launch has no worker to go quiet, but it is just as
+			// stopped until its session dies.
+			if strings.HasPrefix(v.Activity, "busy-stale") || v.Run != nil && stuckLaunch(v.Run) {
 				kind = AttnSilent
 			}
 		}

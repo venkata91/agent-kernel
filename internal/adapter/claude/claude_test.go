@@ -412,26 +412,32 @@ func TestPrepareLongBrief(t *testing.T) {
 	}
 }
 
-// stuckBackend has a session that Kill cannot remove.
-type stuckBackend struct {
+// killBackend's Kill returns killErr and leaves the session if stuck.
+type killBackend struct {
 	recBackend
 	killErr error
+	stuck   bool
 }
 
-func (b stuckBackend) Has(string) bool     { return true }
-func (b stuckBackend) Kill(n string) error { b.rec("kill", n); return b.killErr }
+func (b killBackend) Has(string) bool     { return b.stuck }
+func (b killBackend) Kill(n string) error { b.rec("kill", n); return b.killErr }
 
-// With no pid to watch, Exit succeeds only once the session is gone.
+// With no pid to watch, Exit succeeds only once the session is gone,
+// whatever Kill returned.
 func TestExitNoPIDChecksSession(t *testing.T) {
-	var calls []string
-	for _, killErr := range []error{errors.New("kill-session failed"), nil} {
-		a := &Adapter{Backend: stuckBackend{recBackend{"tmux", &calls}, killErr}}
-		if err := a.Exit(adapter.Handle{SessionName: "ak-l1-1"}, 30*time.Millisecond); err == nil {
-			t.Fatalf("kill error %v: Exit reported success with the session still there", killErr)
+	killErr := errors.New("kill-session failed")
+	for _, c := range []struct {
+		killErr error
+		stuck   bool
+	}{{killErr, true}, {nil, true}, {killErr, false}, {nil, false}} {
+		var calls []string
+		a := &Adapter{Backend: killBackend{recBackend{"tmux", &calls}, c.killErr, c.stuck}}
+		err := a.Exit(adapter.Handle{SessionName: "ak-l1-1"}, 30*time.Millisecond)
+		if (err != nil) != c.stuck {
+			t.Fatalf("kill error %v, session stuck %v: Exit returned %v", c.killErr, c.stuck, err)
 		}
-	}
-	a := &Adapter{Backend: recBackend{"tmux", &calls}}
-	if err := a.Exit(adapter.Handle{SessionName: "ak-l1-1"}, 30*time.Millisecond); err != nil {
-		t.Fatalf("session gone: %v", err)
+		if len(calls) != 1 || calls[0] != "tmux:kill:ak-l1-1" {
+			t.Fatalf("calls %q", calls)
+		}
 	}
 }

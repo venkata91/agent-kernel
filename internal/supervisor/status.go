@@ -82,6 +82,8 @@ func Activity(r *store.Run, now, busyStale int64) string {
 	switch {
 	case r == nil || r.Phase == store.PhaseExited:
 		return ""
+	case stuckLaunch(r):
+		return "session survives a failed launch"
 	case r.Phase == store.PhaseLaunching:
 		return "launching"
 	case r.Busy == "":

@@ -325,7 +325,8 @@ func (p *preflight) checkLogin() (adapter.Login, bool) {
 
 // launch starts a new run for a queued lane. Checks that cannot pass on a
 // retry (harness version, worktree, Prepare) refuse the launch and fail the
-// lane with the reason. It returns whether a run is now live.
+// lane with the reason. It returns whether the run now holds a slot: a live
+// one, or a stuck one (see stuckLaunch).
 func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	a := sv.cfg.Adapter
 	refuse := func(reason string) (bool, error) {
@@ -433,15 +434,21 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	h, lerr := a.Launch(spec)
 	if lerr != nil {
 		// A half-started session may remain. If it cannot be killed the run
-		// stays unended, so the lane does not relaunch beside it; reconcile
-		// retries the kill on the next supervisor start.
+		// stays unended, so the lane does not relaunch beside it. poll and
+		// reconcile retry the kill.
+		cause := "launch failed: " + lerr.Error()
 		if err := a.Exit(adapter.Handle{SessionName: spec.SessionName}, sv.cfg.ExitTimeout); err != nil {
 			sv.logf("lane %s: launch failed (%v) and its session survives: %v", l.ID, lerr, err)
-			return false, sv.audit(sv.S.DB, l, r.ID, 0, "launch_exit_failed",
-				fmt.Sprintf("launch failed: %v; exit: %v", lerr, err))
+			r.EndCause = cause
+			return true, sv.S.Tx(func(tx *sql.Tx) error {
+				if err := store.SaveRun(tx, r); err != nil {
+					return err
+				}
+				return sv.audit(tx, l, r.ID, 0, "launch_exit_failed", fmt.Sprintf("%s; exit: %v", cause, err))
+			})
 		}
 		return false, sv.S.Tx(func(tx *sql.Tx) error {
-			return sv.runLost(tx, l, r, 0, "launch failed: "+lerr.Error())
+			return sv.runLost(tx, l, r, 0, cause)
 		})
 	}
 	r.PID, r.PIDStart, r.Phase, r.StartedAt = h.PID, h.PIDStart, store.PhaseLive, sv.now()
@@ -486,6 +493,12 @@ func (sv *Supervisor) poll() error {
 	now := sv.now()
 	for i := range runs {
 		r := &runs[i]
+		if stuckLaunch(r) {
+			if err := sv.retryStuck(r); err != nil {
+				return err
+			}
+			continue
+		}
 		if r.Phase != store.PhaseLive {
 			continue
 		}
@@ -501,6 +514,26 @@ func (sv *Supervisor) poll() error {
 		}
 	}
 	return nil
+}
+
+// stuckLaunch reports whether r is a failed launch whose session survived
+// the kill. Such a run is unended with its launch error as EndCause.
+func stuckLaunch(r *store.Run) bool {
+	return r.Phase == store.PhaseLaunching && r.EndCause != ""
+}
+
+// retryStuck kills a stuck launch's session again and, once it is gone, ends
+// the run as the launch failure it was.
+func (sv *Supervisor) retryStuck(r *store.Run) error {
+	if sv.cfg.Adapter.Exit(adapter.Handle{Backend: r.Backend, SessionName: r.SessionName}, sv.cfg.ExitTimeout) != nil {
+		return nil // still there; the next tick tries again
+	}
+	l, err := store.GetLane(sv.S.DB, r.LaneID)
+	if err != nil {
+		return err
+	}
+	sv.logf("lane %s: killed the session left by run %d's failed launch", l.ID, r.ID)
+	return sv.S.Tx(func(tx *sql.Tx) error { return sv.runLost(tx, l, r, 0, r.EndCause) })
 }
 
 func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {

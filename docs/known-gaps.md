@@ -13,6 +13,7 @@
 
 - On tmux a TUI can drop an Enter that arrives with pasted text, so the backend waits 300 ms first. A nudge that doesn't land just leads to the next one and then a park.
 - `busy-stale` only reports. Nothing stops or nudges a worker that is busy but silent.
+- If the kernel can't kill a session, the supervisor won't start. That covers a session left by a failed launch and one no run owns. The captain sees `supervisor: NOT running and could not start one`, and every queued command waits until someone kills the session by hand.
 - If a repo's `CLAUDE.md` imports files from outside it, Claude Code asks for approval and nobody answers. The launch grace check should stop the run. Not tested live.
 - The idle login check matches the screen captured from a logged-out Claude Code 2.1.332, but hasn't run against a live one.
 - `check_setup` with `live: true` (and `ak doctor -live`) waits up to 90 seconds for its test prompt. A proxy that hangs on a bad key shows up as unknown, not failed.
