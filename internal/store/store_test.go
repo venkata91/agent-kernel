@@ -415,7 +415,7 @@ func TestLaneRunRoundTrip(t *testing.T) {
 	if err := InsertRun(s.DB, r); err != nil {
 		t.Fatal(err)
 	}
-	r.PID, r.Phase, r.Busy, r.ExitConfirmed = 42, PhaseLive, "busy", true
+	r.PID, r.Phase, r.Busy, r.ExitConfirmed, r.StartedAt = 42, PhaseLive, "busy", true, 5
 	if err := SaveRun(s.DB, r); err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +436,7 @@ func TestLaneRunRoundTrip(t *testing.T) {
 		gl.ReviewLane != "l1-r3" || gl.Verdict != "approve" || gl.VerifyHead != "c0" {
 		t.Fatalf("verification: %+v", gl)
 	}
-	if gr.PID != 42 || gr.Phase != PhaseLive || !gr.ExitConfirmed {
+	if gr.PID != 42 || gr.Phase != PhaseLive || gr.StartedAt != 5 || !gr.ExitConfirmed {
 		t.Fatalf("run: %+v", gr)
 	}
 	if _, err := GetLane(s.DB, "nope"); !errors.Is(err, ErrNotFound) {
