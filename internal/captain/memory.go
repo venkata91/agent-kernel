@@ -489,8 +489,9 @@ func plural(n int, word string) string {
 	return fmt.Sprintf("%d %ss", n, word)
 }
 
-// userNotes lists the user's notes for the server's instructions.
-func userNotes(s *store.Store, now int64) string {
+// userNotes lists the user's notes for the server's instructions, in at most
+// budget bytes; notes that don't fit are left to list_memory.
+func userNotes(s *store.Store, now int64, budget int) string {
 	var set memory.Set
 	err := memoryView(s, now, func(tx *sql.Tx) (err error) {
 		set, err = memory.Load(tx, "")
@@ -501,12 +502,25 @@ func userNotes(s *store.Store, now int64) string {
 	}
 	var b strings.Builder
 	b.WriteString("\n\nThe user's notes when this server started (list_memory has the current ones):\n")
-	for _, m := range set.User {
+	for i, m := range set.User {
 		until := ""
 		if m.Tier == memory.Perishable {
 			until = "(holds until: " + m.Until + ") "
 		}
-		fmt.Fprintf(&b, "- #%d %s%s\n", m.ID, until, strings.ReplaceAll(m.Text, "\n", "\n  "))
+		line := fmt.Sprintf("- #%d %s%s\n", m.ID, until, strings.ReplaceAll(m.Text, "\n", "\n  "))
+		more := fmt.Sprintf("- %s more: call list_memory.\n", plural(len(set.User)-i, "note"))
+		rest := ""
+		if i < len(set.User)-1 {
+			rest = fmt.Sprintf("- %s more: call list_memory.\n", plural(len(set.User)-i-1, "note"))
+		}
+		if b.Len()+len(line)+len(rest) > budget {
+			if i == 0 && b.Len()+len(more) > budget {
+				return ""
+			}
+			b.WriteString(more)
+			break
+		}
+		b.WriteString(line)
 	}
 	return b.String()
 }

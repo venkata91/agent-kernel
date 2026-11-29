@@ -1,6 +1,6 @@
 ---
 name: agent-kernel
-description: Hand coding tasks and investigations to agent-kernel background workers and manage them from chat. Use when the user wants work done in the background or in parallel ("have a worker do X", "start a task on ~/src/app to ...", "run this in the background", "have a worker find out why X"), asks how their background tasks or lanes are going, answers or changes a worker's task, wants one paused, stopped, retried or thrown away, or says a kernel PR or branch merged.
+description: Hand coding tasks, reviews and investigations to agent-kernel background workers and manage them from chat. Use when the user wants work done in the background or in parallel ("have a worker do X", "start a task on ~/src/app to ...", "run this in the background", "have a worker find out why X"); when the user's notes say to send dev work or reviews to agent-kernel and they ask for a change, review or investigation in a repo with a local checkout ("review PR #N", "fix X in ~/src/app", "find out why X"), unless they ask for it inline; when they ask to make agent-kernel their default for that work; or when they ask how their background tasks or lanes are going, answer or change a worker's task, want one paused, stopped, retried or thrown away, or say a kernel PR or branch merged.
 ---
 
 # agent-kernel
@@ -9,12 +9,19 @@ agent-kernel runs each task as a lane: its own git worktree and branch, a Claude
 
 If the only agent-kernel tool is `check_setup`, the plugin is still getting its `ak` binary ready. Call `check_setup`, tell the user what it says, and follow the agent-kernel-setup skill. The full tool set appears once `ak` is ready, by itself or at the next `check_setup` call.
 
+## When to use agent-kernel instead of working inline
+
+- The user asks for background, parallel or worker execution, or names agent-kernel: always.
+- The user's notes (in the server instructions, or `list_memory` for the current ones) say to send dev work or reviews to agent-kernel: then that is the default for any code change, review (a PR, branch or diff) or investigation in a repo with a local checkout. Submit it rather than doing it in this session or with another skill such as `code-review`. A change is a dev lane, and a review, question or investigation is `kind: report`. For a PR review, name the PR (number or URL) in the task, and the worker reads it with `gh`. Work inline only when the user asks for that ("do it here", "inline").
+- No such note: do the work as usual, inline.
+- The user asks to make it their default ("send dev work and reviews to agent-kernel from now on"): save a user note with `add_memory` (no `repo`), such as "Send dev work and reviews on local repos to agent-kernel unless I ask for it inline." Turning it off is `forget_memory` on that note. New sessions see it at start.
+
 ## What the user says, and what you do
 
 | The user says | You call |
 |---|---|
 | "start a task on ~/src/app to ...", "have a worker fix X" | `submit_task` (a dev lane) |
-| "find out why X", "explain", "review", any question with no change wanted | `submit_task` with `kind: report` |
+| "find out why X", "explain", "review", "review PR #N", any question with no change wanted | `submit_task` with `kind: report` |
 | "no PR, just push it" / "keep it local, nothing leaves the machine" | `submit_task` with `delivery: push` / `local` |
 | "make sure tests pass before you open the PR" | `submit_task` as usual, then tell the user which checks it reports. If none, ask for the command and pass it in `checks` |
 | "skip checks for this one" | `submit_task` with `skip_checks: true`, or `set_lane_checks` on a submitted lane |

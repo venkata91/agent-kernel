@@ -268,7 +268,7 @@ func TestLauncher(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
-	const realInstr = "Each task is a lane"
+	const realInstr = "runs each task as a lane"
 
 	t.Run("AK_BIN", func(t *testing.T) {
 		e := newLaunchEnv(t, bin)
