@@ -752,10 +752,9 @@ func (c *Service) Show(laneID string) (string, error) {
 			}
 		}
 		if r, path, screen := supervisor.LastScreen(c.Home, runs); r != nil {
-			fmt.Fprintf(&b, "\nscreen when the kernel stopped run #%d (last lines; all of it in %s):\n", r.Incarnation, path)
-			for _, line := range strings.Split(supervisor.ScreenTail(screen, 15), "\n") {
-				fmt.Fprintf(&b, "  | %s\n", line)
-			}
+			// The screen echoes whatever the worker read.
+			fmt.Fprintf(&b, "\nscreen when the kernel stopped run #%d (last lines; all of it in %s), %s\n", r.Incarnation,
+				path, quoted(supervisor.ScreenTail(screen, 15), "  "))
 		}
 	}
 	qs, err := store.Decisions(c.S.DB, l.ID, false)
