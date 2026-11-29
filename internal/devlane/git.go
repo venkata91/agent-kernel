@@ -208,9 +208,14 @@ func remoteSHA(wt, remote, branch string) (string, error) {
 	return "", nil
 }
 
-// push pushes HEAD to branch on remote. It never force-pushes.
-func push(wt, remote, branch string) error {
-	_, err := git(wt, "push", remote, "HEAD:refs/heads/"+branch)
+// push pushes HEAD to branch on remote. With lease set it force-pushes, but
+// only while remote still has branch at lease.
+func push(wt, remote, branch, lease string) error {
+	args := []string{"push"}
+	if lease != "" {
+		args = append(args, "--force-with-lease=refs/heads/"+branch+":"+lease)
+	}
+	_, err := git(wt, append(args, remote, "HEAD:refs/heads/"+branch)...)
 	return err
 }
 
