@@ -65,12 +65,14 @@ type Lane struct {
 	// on lanes from before they were recorded.
 	OriginURL string
 	PushURL   string
+	// The no-mistakes remote's push URL at submit, on a no-mistakes lane.
+	HandoffURL string
 }
 
 const laneCols = `id, pack, title, task, repo, base_branch, branch, worktree, worktree_state, state, parked_reason,
 	current_run_id, relaunches, verify_attempts, not_before, feedback, pr_url, outcome_reason, created_at, updated_at, delivery,
 	report, checks, no_checks, review, summary, verify_step, verify_round, checked_head, reviewed_head, review_lane, review_of,
-	start_at, verdict, verify_head, origin_url, push_url`
+	start_at, verdict, verify_head, origin_url, push_url, handoff_url`
 
 func scanLane(sc interface{ Scan(...any) error }) (*Lane, error) {
 	var l Lane
@@ -79,7 +81,7 @@ func scanLane(sc interface{ Scan(...any) error }) (*Lane, error) {
 		&l.State, &l.ParkedReason, &l.CurrentRunID, &l.Relaunches, &l.VerifyAttempts, &l.NotBefore, &l.Feedback,
 		&l.PRURL, &l.OutcomeReason, &l.CreatedAt, &l.UpdatedAt, &l.Delivery, &l.Report, &checks, &l.NoChecks, &l.Review,
 		&l.Summary, &l.VerifyStep, &l.VerifyRound, &l.CheckedHead, &l.ReviewedHead, &l.ReviewLane, &l.ReviewOf, &l.StartAt,
-		&l.Verdict, &l.VerifyHead, &l.OriginURL, &l.PushURL)
+		&l.Verdict, &l.VerifyHead, &l.OriginURL, &l.PushURL, &l.HandoffURL)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -100,12 +102,12 @@ func InsertLane(q Q, l *Lane) error {
 	if l.Delivery == "" {
 		l.Delivery = "pr"
 	}
-	_, err := q.Exec(`INSERT INTO lanes (`+laneCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := q.Exec(`INSERT INTO lanes (`+laneCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		l.ID, l.Pack, l.Title, l.Task, l.Repo, l.BaseBranch, l.Branch, l.Worktree, l.WorktreeState, l.State,
 		l.ParkedReason, l.CurrentRunID, l.Relaunches, l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL,
 		l.OutcomeReason, l.CreatedAt, l.UpdatedAt, l.Delivery, l.Report, checksJSON(l.Checks), l.NoChecks, l.Review,
 		l.Summary, l.VerifyStep, l.VerifyRound, l.CheckedHead, l.ReviewedHead, l.ReviewLane, l.ReviewOf, l.StartAt, l.Verdict,
-		l.VerifyHead, l.OriginURL, l.PushURL)
+		l.VerifyHead, l.OriginURL, l.PushURL, l.HandoffURL)
 	return err
 }
 

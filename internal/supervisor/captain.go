@@ -413,7 +413,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 			}
 		} else if l.WorktreeState == "present" {
 			if why := devlane.OriginMoved(l); why != "" {
-				return outcome{}, reject("%s; or discard the lane to remove it anyway", why)
+				return outcome{}, reject("%s, then clean it up again; or discard the lane to remove it anyway", why)
 			}
 			ctx, cancel := context.WithTimeout(sv.runCtx(), sv.cfg.DeliverTimeout)
 			res, err := devlane.CheckLanded(ctx, l.Worktree, l.BaseBranch, l.Branch, l.Delivery, sv.cfg.Forge)
@@ -519,6 +519,12 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	if err != nil {
 		return outcome{}, reject("%v", err)
 	}
+	handoff := ""
+	if delivery == devlane.DeliverNoMistakes {
+		if handoff, err = devlane.HandoffURL(root); err != nil {
+			return outcome{}, reject("delivery no-mistakes: %v", err)
+		}
+	}
 	base := c.Base
 	if base == "" {
 		base = devlane.DefaultBranch(root)
@@ -529,7 +535,7 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	l := &store.Lane{ID: ev.LaneID, Pack: kind, Title: c.Title, Task: c.Task, Repo: root, BaseBranch: base,
 		Branch: "ak/" + ev.LaneID, Worktree: filepath.Join(sv.cfg.Home, "worktrees", ev.LaneID),
 		WorktreeState: "none", Delivery: delivery, CreatedAt: sv.now(), Checks: c.Checks, NoChecks: c.NoChecks,
-		Review: c.Review, OriginURL: fetchURL, PushURL: pushURL}
+		Review: c.Review, OriginURL: fetchURL, PushURL: pushURL, HandoffURL: handoff}
 	detail := fmt.Sprintf("%s lane, %s onto %s, delivery %s", kind, root, base, delivery)
 	if hasVerify(c) {
 		detail += "; checks " + laneChecks(l)

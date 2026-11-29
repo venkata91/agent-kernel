@@ -155,23 +155,47 @@ func absURL(u, top string) string {
 	return filepath.Join(top, u)
 }
 
-// OriginMoved says how origin in l's repo differs from what it was at submit,
-// or "" if it has not changed. The worktree shares the repo's config, so a
-// worker can repoint origin; the lane must not then deliver or remember there.
-func OriginMoved(l *store.Lane) string {
-	if l.OriginURL == "" {
-		return ""
-	}
-	fetch, push, err := Remotes(l.Repo)
+// HandoffURL returns the no-mistakes remote's push URL in repo, made
+// absolute as Remotes does.
+func HandoffURL(repo string) (string, error) {
+	top, err := git(repo, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return fmt.Sprintf("cannot read origin in %s: %v", l.Repo, err)
+		return "", err
 	}
-	if fetch == l.OriginURL && push == l.PushURL {
-		return ""
+	u, err := git(top, "remote", "get-url", "--push", NoMistakesRemote)
+	if err != nil {
+		return "", err
 	}
-	return fmt.Sprintf("origin in %s changed after the lane was submitted: it was %s, and is now %s. "+
-		"A worker may have changed it. Check it, restore it with git remote set-url, then retry the lane",
-		l.Repo, urls(l.OriginURL, l.PushURL), urls(fetch, push))
+	return absURL(u, top), nil
+}
+
+// OriginMoved says how origin (or the no-mistakes remote) in l's repo differs
+// from what it was at submit, or "" if it has not changed. The worktree shares
+// the repo's config, so a worker can repoint them; the lane must not then
+// deliver or remember there. The caller adds what to do next.
+func OriginMoved(l *store.Lane) string {
+	const tail = ". A worker may have changed it. Check it and restore it with git remote set-url"
+	if l.OriginURL != "" {
+		fetch, push, err := Remotes(l.Repo)
+		if err != nil {
+			return fmt.Sprintf("cannot read origin in %s: %v", l.Repo, err)
+		}
+		if fetch != l.OriginURL || push != l.PushURL {
+			return fmt.Sprintf("origin in %s changed after the lane was submitted: it was %s, and is now %s",
+				l.Repo, urls(l.OriginURL, l.PushURL), urls(fetch, push)) + tail
+		}
+	}
+	if l.HandoffURL != "" {
+		u, err := HandoffURL(l.Repo)
+		if err != nil {
+			return fmt.Sprintf("cannot read the %s remote in %s: %v", NoMistakesRemote, l.Repo, err)
+		}
+		if u != l.HandoffURL {
+			return fmt.Sprintf("the %s remote in %s changed after the lane was submitted: it was %s, and is now %s",
+				NoMistakesRemote, l.Repo, l.HandoffURL, u) + tail
+		}
+	}
+	return ""
 }
 
 func urls(fetch, push string) string {

@@ -288,7 +288,7 @@ func TestMemoryUsedOnlyFromBrief(t *testing.T) {
 // config) moves neither its notes nor its delivery: the lane keeps origin as
 // it was at submit, and stops for the user once it sees the change.
 func TestOriginPinnedAtSubmit(t *testing.T) {
-	e := newEnv(t, hooked, nil)
+	e := newEnv(t, hooked, func(c *Config) { c.MaxAttempts = 2 })
 	id := e.submit("Add hello.txt")
 	e.tick()
 	r := e.launches(1)
@@ -306,12 +306,17 @@ func TestOriginPinnedAtSubmit(t *testing.T) {
 		t.Fatalf("notes %+v", ms)
 	}
 
+	// Delivery goes dead, not the lane, and nothing reaches the new origin.
 	e.commit(r, "hello.txt")
 	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "added"})
 	e.tick()
-	if l := e.want(id, "failed"); !strings.Contains(l.OutcomeReason, "changed after the lane was submitted") ||
-		!strings.Contains(l.OutcomeReason, other) {
-		t.Fatalf("reason %q", l.OutcomeReason)
+	e.clk.Add(10)
+	e.tick()
+	e.want(id, "verifying")
+	dead, _ := store.ListEvents(e.sv.S.DB, "dead", id, 10)
+	if len(dead) != 1 || dead[0].Type != "kernel.deliver" || !strings.Contains(dead[0].LastError, other) ||
+		!strings.HasSuffix(dead[0].LastError, "then redrive the delivery") {
+		t.Fatalf("dead %+v", dead)
 	}
 	branch := "refs/heads/ak/" + id
 	if out, err := exec.Command("git", "-C", other, "rev-parse", "-q", "--verify", branch).Output(); err == nil {
@@ -320,19 +325,37 @@ func TestOriginPinnedAtSubmit(t *testing.T) {
 	if e.fg.creates != 0 {
 		t.Fatal("opened a PR")
 	}
-	if res := e.send(CmdCleanup, id, Command{}); !strings.Contains(res, "changed after the lane was submitted") {
+	// Restoring origin and redriving delivers without a new run.
+	git(t, e.repo, "remote", "set-url", "origin", e.origin)
+	if res := e.send(CmdRedrive, "", Command{Event: dead[0].ID}); !strings.Contains(res, "requeued") {
+		t.Fatalf("redrive: %q", res)
+	}
+	e.want(id, "done")
+
+	git(t, e.repo, "remote", "set-url", "origin", other)
+	if res := e.send(CmdCleanup, id, Command{}); !strings.Contains(res, "changed after the lane was submitted") ||
+		!strings.Contains(res, "then clean it up again") {
 		t.Fatalf("cleanup: %s", res)
 	}
 
-	e.send(CmdRetry, id, Command{})
-	e.tick()
-	if l := e.want(id, "failed"); !strings.Contains(l.OutcomeReason, "changed after the lane was submitted") {
-		t.Fatalf("relaunch: %q", l.OutcomeReason)
-	}
-	e.launches(1)
-
+	// A lane isn't relaunched while origin is moved.
 	git(t, e.repo, "remote", "set-url", "origin", e.origin)
-	e.send(CmdRetry, id, Command{})
+	id2 := e.submit("Add bye.txt")
 	e.tick()
-	e.want(id, "running")
+	r2 := e.launches(2)
+	git(t, r2.Spec.Worktree, "remote", "set-url", "origin", other)
+	e.declare(r2, worker.Declaration{Kind: worker.Fail, Note: "stop"})
+	e.tick()
+	e.want(id2, "failed")
+	e.send(CmdRetry, id2, Command{})
+	e.tick()
+	if l := e.want(id2, "failed"); !strings.Contains(l.OutcomeReason, "changed after the lane was submitted") ||
+		!strings.HasSuffix(l.OutcomeReason, "then retry the lane") {
+		t.Fatalf("launch: %q", l.OutcomeReason)
+	}
+	e.launches(2)
+	git(t, e.repo, "remote", "set-url", "origin", e.origin)
+	e.send(CmdRetry, id2, Command{})
+	e.tick()
+	e.want(id2, "running")
 }

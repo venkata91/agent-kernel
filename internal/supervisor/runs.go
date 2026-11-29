@@ -358,7 +358,7 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		}
 	}
 	if why := devlane.OriginMoved(l); why != "" {
-		return refuse(why)
+		return refuse(why + ", then retry the lane")
 	}
 	if err := devlane.EnsureWorktree(l.Repo, l.Worktree, l.Branch, l.BaseBranch, l.StartAt); err != nil {
 		return refuse("worktree: " + err.Error())
@@ -605,11 +605,10 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 				return outcome{}, reject("bad payload: %v", err)
 			}
 		}
+		// The event goes dead, not the lane, so restoring the remote and
+		// redriving delivers without a new run.
 		if why := devlane.OriginMoved(l); why != "" {
-			return outcome{"failed: " + why, func(tx *sql.Tx) error {
-				l.OutcomeReason, l.VerifyStep = why, ""
-				return sv.move(tx, l, lane.VerifyRejectFinal, lane.Kernel, ev.ID, ev.RunID, why)
-			}}, nil
+			return outcome{}, errors.New(why + ", then redrive the delivery")
 		}
 		// Infrastructure errors return as errors, so the event retries with
 		// backoff and goes dead for the captain to redrive.

@@ -84,7 +84,11 @@ func Deliver(ctx context.Context, s *store.Store, now int64, l *store.Lane, forg
 		if why := NoMistakesReady(l.Repo); why != "" {
 			return Delivery{}, fmt.Errorf("cannot hand off to no-mistakes: %s", why)
 		}
-		if err := pushOnce(ctx, s, now, l, "handoff", NoMistakesRemote, head); err != nil {
+		to := NoMistakesRemote
+		if l.HandoffURL != "" {
+			to = l.HandoffURL
+		}
+		if err := pushOnce(ctx, s, now, l, "handoff", to, head); err != nil {
 			return Delivery{}, err
 		}
 		return Delivery{Head: head, Where: Ready(l)}, nil
