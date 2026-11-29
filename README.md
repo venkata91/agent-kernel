@@ -96,6 +96,8 @@ More detail: [catch-up, away mode and notifications](docs/attention.md), [checks
                                                      └─> lanes, runs, timers, effects, decisions, audit
 ```
 
+[docs/architecture.md](docs/architecture.md) has the whole system in one diagram, with the RFC parts that aren't built yet marked.
+
 Only the supervisor changes state. Your commands, worker reports and Claude Code hooks all insert events, and the supervisor (one per `AK_HOME`, held by a lock) handles them every 2 seconds. It launches queued lanes up to 2 at a time by default.
 
 A lane moves through these states:
