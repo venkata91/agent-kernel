@@ -962,6 +962,24 @@ func TestDeliverRewriteAfterRetriedPush(t *testing.T) {
 	deliver(4, amend("c"))
 }
 
+// DeliverHead delivers only the head it was given: a commit made since was
+// not checked.
+func TestDeliverHeadMoved(t *testing.T) {
+	f := newFixture(t)
+	s := openStore(t)
+	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
+	wt := f.worktree(t, "w")
+	l := newLane(t, s, "w", wt)
+	head := commit(t, wt, "a.txt", "a")
+	commit(t, wt, "b.txt", "b")
+	if _, err := DeliverHead(t.Context(), s, 1, l, forge, "", head); err == nil || !strings.Contains(err.Error(), "HEAD moved") {
+		t.Fatalf("delivered a head it was not given: %v", err)
+	}
+	if got, _ := git(f.origin, "rev-parse", "--verify", "-q", "refs/heads/ak/w"); got != "" || forge.creates != 0 {
+		t.Fatalf("pushed %q or opened %d PRs", got, forge.creates)
+	}
+}
+
 // The lease protects a commit someone pushed after the kernel looked.
 func TestPushStaleLease(t *testing.T) {
 	f := newFixture(t)

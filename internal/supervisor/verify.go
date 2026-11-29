@@ -252,7 +252,7 @@ type deliverJob struct {
 // stopped by set_checks, whichever comes first.
 const (
 	jobDeciding int32 = iota // prechecks and plans; safe to start over
-	jobPushing               // in devlane.Deliver, whose effects can't be taken back
+	jobPushing               // in devlane.DeliverHead, whose effects can't be taken back
 	jobStopped               // taken back before it pushed
 )
 
@@ -312,7 +312,7 @@ func (sv *Supervisor) deliver(ctx context.Context, job *deliverJob, l *store.Lan
 			r.err = errors.New("delivery taken back")
 			return r
 		}
-		r.delivery, r.err = devlane.Deliver(ctx, sv.S, sv.now(), l, sv.cfg.Forge, summary)
+		r.delivery, r.err = devlane.DeliverHead(ctx, sv.S, sv.now(), l, sv.cfg.Forge, summary, r.head)
 	}
 	return r
 }
