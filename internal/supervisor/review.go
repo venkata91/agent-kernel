@@ -23,8 +23,7 @@ func (sv *Supervisor) startReview(ev *store.Event, l *store.Lane, head string) (
 	id := fmt.Sprintf("%s-r%d", l.ID, round)
 	c := &store.Lane{ID: id, Pack: lane.KindReview, Title: clipLine("review: "+l.Title, 72), Task: l.Task,
 		Repo: l.Repo, BaseBranch: l.BaseBranch, Branch: "ak/" + id, Worktree: filepath.Join(sv.cfg.Home, "worktrees", id),
-		WorktreeState: "none", Delivery: devlane.DeliverNone, CreatedAt: sv.now(), ReviewOf: l.ID, StartAt: head,
-		OriginURL: l.OriginURL, PushURL: l.PushURL}
+		WorktreeState: "none", Delivery: devlane.DeliverNone, CreatedAt: sv.now(), ReviewOf: l.ID, StartAt: head}
 	return outcome{"review started in lane " + id, func(tx *sql.Tx) error {
 		l.VerifyStep, l.VerifyRound, l.ReviewLane = StepReview, round, id
 		if err := store.SaveLane(tx, l, sv.now()); err != nil {

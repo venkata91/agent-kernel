@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -265,4 +266,42 @@ func TestReviewAcrossRestart(t *testing.T) {
 		t.Fatalf("lane %+v", l)
 	}
 	e.want(rv.ID, "closed")
+}
+
+// A review lane doesn't pin origin: it fetches, remembers and delivers
+// nothing. Origin moving while it waits for a slot leaves the parent's
+// delivery to go dead and be redriven, with no new worker run.
+func TestReviewIgnoresMovedOrigin(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.MaxAttempts = 2 })
+	id := e.submitReviewed("x")
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.sv.cfg.MaxLive = 0
+	e.tick()
+	e.tick()
+	other := filepath.Join(e.tmp, "other.git")
+	git(t, e.tmp, "init", "-q", "--bare", "-b", "main", other)
+	git(t, e.repo, "remote", "set-url", "origin", other)
+	e.sv.cfg.MaxLive = 2
+	e.tick()
+	rr := e.launches(2)
+	e.declare(rr, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictApprove})
+	e.tick()
+	e.clk.Add(10)
+	e.tick()
+	dead, _ := store.ListEvents(e.sv.S.DB, "dead", id, 10)
+	if len(dead) != 1 || dead[0].Type != "kernel.deliver" || !strings.HasSuffix(dead[0].LastError, "then redrive the delivery") {
+		t.Fatalf("dead %+v", dead)
+	}
+	git(t, e.repo, "remote", "set-url", "origin", e.origin)
+	if res := e.send(CmdRedrive, "", Command{Event: dead[0].ID}); !strings.Contains(res, "requeued") {
+		t.Fatalf("redrive: %q", res)
+	}
+	e.tick()
+	e.want(id, "done")
+	if n := len(e.ad.Launches()); n != 2 {
+		t.Fatalf("%d launches, want 2", n)
+	}
 }

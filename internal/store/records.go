@@ -62,7 +62,8 @@ type Lane struct {
 
 	// Origin's fetch and push URLs at submit. A worker can rewrite origin in
 	// the config its worktree shares, so memory and delivery use these. Empty
-	// on lanes from before they were recorded.
+	// on review lanes, which deliver nothing, and on lanes from before they
+	// were recorded.
 	OriginURL string
 	PushURL   string
 	// The no-mistakes remote's push URL at submit, on a no-mistakes lane.
