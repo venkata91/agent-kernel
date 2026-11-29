@@ -216,6 +216,7 @@ func (sv *Supervisor) launchQueued() error {
 	sort.SliceStable(lanes, func(i, j int) bool {
 		return lanes[i].Pack == lane.KindReview && lanes[j].Pack != lane.KindReview
 	})
+	pf := &preflight{sv: sv}
 	for i := range lanes {
 		if live >= sv.cfg.MaxLive {
 			break
@@ -223,7 +224,7 @@ func (sv *Supervisor) launchQueued() error {
 		if lanes[i].NotBefore > sv.now() {
 			continue
 		}
-		ok, err := sv.launch(&lanes[i])
+		ok, err := sv.launch(&lanes[i], pf)
 		if err != nil {
 			return fmt.Errorf("launch %s: %w", lanes[i].ID, err)
 		}
@@ -234,10 +235,38 @@ func (sv *Supervisor) launchQueued() error {
 	return nil
 }
 
+// preflight reads the harness version and login at most once per launch
+// pass, and only once a lane gets that far. Neither result outlives the pass:
+// a refusal fails the lane, so a login fixed since must count at once.
+type preflight struct {
+	sv              *Supervisor
+	verRead, logged bool
+	ver             string
+	verErr          error
+	login           adapter.Login
+	loginOK         bool
+}
+
+func (p *preflight) version() (string, error) {
+	if !p.verRead {
+		p.ver, p.verErr = p.sv.cfg.Adapter.Version()
+		p.verRead = true
+	}
+	return p.ver, p.verErr
+}
+
+func (p *preflight) checkLogin() (adapter.Login, bool) {
+	if !p.logged {
+		p.login, p.loginOK = p.sv.checkLogin()
+		p.logged = true
+	}
+	return p.login, p.loginOK
+}
+
 // launch starts a new run for a queued lane. Checks that cannot pass on a
 // retry (harness version, worktree, Prepare) refuse the launch and fail the
 // lane with the reason. It returns whether a run is now live.
-func (sv *Supervisor) launch(l *store.Lane) (bool, error) {
+func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	a := sv.cfg.Adapter
 	refuse := func(reason string) (bool, error) {
 		sv.logf("lane %s: launch refused: %s", l.ID, reason)
@@ -246,7 +275,7 @@ func (sv *Supervisor) launch(l *store.Lane) (bool, error) {
 			return sv.move(tx, l, lane.LaunchRefused, lane.Kernel, 0, 0, reason)
 		})
 	}
-	ver, err := a.Version()
+	ver, err := pf.version()
 	if err != nil {
 		return refuse(fmt.Sprintf("cannot read the %s version: %v", a.Name(), err))
 	}
@@ -254,7 +283,7 @@ func (sv *Supervisor) launch(l *store.Lane) (bool, error) {
 		return refuse(fmt.Sprintf("%s %s is outside the verified range; allow unverified versions to run it anyway",
 			a.Name(), ver))
 	}
-	if login, ok := sv.checkLogin(); ok && login.State == adapter.LoginMissing {
+	if login, ok := pf.checkLogin(); ok && login.State == adapter.LoginMissing {
 		return refuse("worker not logged in: " + login.Detail)
 	}
 	var prev *store.Run
