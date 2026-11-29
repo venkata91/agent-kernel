@@ -84,7 +84,9 @@ func (sv *Supervisor) handleRemember(ev *store.Event, l *store.Lane, r *store.Ru
 		if err != nil {
 			return err
 		}
-		detail := fmt.Sprintf("#%d %s", res.Note.ID, res.Note.Text)
+		// Only the id: show_lane prints recent audit rows unquoted, and the
+		// text is the worker's.
+		detail := fmt.Sprintf("#%d", res.Note.ID)
 		if res.Existing {
 			detail = fmt.Sprintf("#%d restated, reinforced", res.Note.ID)
 		}

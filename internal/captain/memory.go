@@ -141,8 +141,8 @@ func writeNote(b *strings.Builder, m *store.Memory, now int64) {
 	fmt.Fprintf(b, "- #%d (%s) %s\n", m.ID, tags(m, now), strings.ReplaceAll(m.Text, "\n", "\n  "))
 }
 
-// unvetted says whether a note is a worker's text the user has not
-// confirmed.
+// unvetted says whether a note is a worker's text that isn't live and
+// confirmed. An archived note is quoted even if it was once confirmed.
 func unvetted(m *store.Memory) bool {
 	return m.Source == memory.FromWorker && m.Status != memory.Active
 }

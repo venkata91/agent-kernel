@@ -50,7 +50,7 @@ func TestMemoryAcrossLanes(t *testing.T) {
 	}
 	note := ms[0]
 	audit, _ := store.AuditLog(e.sv.S.DB, id, 100)
-	if d := auditDetail(audit, "memory_noted"); d != "#2 Run ./gen.sh before ./test.sh." {
+	if d := auditDetail(audit, "memory_noted"); d != "#2" {
 		t.Fatalf("memory_noted %q", d)
 	}
 
@@ -153,7 +153,7 @@ func TestRememberBudget(t *testing.T) {
 		audit, _ := store.AuditLog(e.sv.S.DB, id, 100)
 		return audit[0].Action + " " + audit[0].Detail
 	}
-	if got := remember(big("c")); !strings.HasPrefix(got, "memory_noted archived #1 over budget, #3 ccc") {
+	if got := remember(big("c")); !strings.HasPrefix(got, "memory_noted archived #1 over budget, #3") {
 		t.Fatalf("audit %q", got)
 	}
 
