@@ -92,10 +92,15 @@ type fakeForge struct {
 	creates    int
 	failCreate int
 	crashAfter int    // creates the PR, then fails as a crash before the effect is finished would
+	crashed    bool   // set by crashAfter: the next FindPR fails, as a crashed process makes no more calls
 	body       string // the last PR body created
 }
 
 func (f *fakeForge) FindPR(_ context.Context, dir, branch string) (*PR, error) {
+	if f.crashed {
+		f.crashed = false
+		return nil, errors.New("crashed")
+	}
 	pr := f.prs[branch]
 	if pr == nil {
 		pr = f.merged[branch]
@@ -123,6 +128,7 @@ func (f *fakeForge) CreatePR(ctx context.Context, dir, base, branch, title, body
 	f.prs[branch] = &PR{Number: f.creates, URL: "pr/" + branch, State: "OPEN"}
 	if f.crashAfter > 0 {
 		f.crashAfter--
+		f.crashed = true
 		return nil, errors.New("crashed after create")
 	}
 	return f.FindPR(ctx, dir, branch)
@@ -1050,6 +1056,37 @@ func TestDeliverHeadMoved(t *testing.T) {
 	}
 	if got, _ := git(f.origin, "rev-parse", "--verify", "-q", "refs/heads/ak/w"); got != "" || forge.creates != 0 {
 		t.Fatalf("pushed %q or opened %d PRs", got, forge.creates)
+	}
+}
+
+// orphanForge opens the PR from another process right after the first
+// FindPR, as a gh pr create left running by a killed supervisor would.
+type orphanForge struct {
+	*fakeForge
+	looked bool
+}
+
+func (f *orphanForge) FindPR(ctx context.Context, dir, branch string) (*PR, error) {
+	pr, err := f.fakeForge.FindPR(ctx, dir, branch)
+	if !f.looked {
+		f.looked = true
+		f.prs[branch] = &PR{Number: 9, URL: "pr/orphan", State: "OPEN"}
+	}
+	return pr, err
+}
+
+// A PR that an orphaned gh pr create opened after FindPR looked is this
+// delivery's PR, not a reason to fail and retry.
+func TestDeliverPROpenedByOrphan(t *testing.T) {
+	f := newFixture(t)
+	s := openStore(t)
+	forge := &orphanForge{fakeForge: &fakeForge{origin: f.origin, prs: map[string]*PR{}}}
+	wt := f.worktree(t, "w")
+	l := newLane(t, s, "w", wt)
+	commit(t, wt, "a.txt", "a")
+	d, err := Deliver(t.Context(), s, 1, l, forge, "")
+	if err != nil || d.PRURL != "pr/orphan" || forge.creates != 0 {
+		t.Fatalf("delivery %+v %v, %d PRs created", d, err, forge.creates)
 	}
 }
 

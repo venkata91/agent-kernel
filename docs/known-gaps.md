@@ -31,6 +31,7 @@
 ## Everything else
 
 - Each hook is a separate `ak` process start, and the tick is single-threaded. Deliveries run off it and stop at `ak supervise -deliver-timeout` (default 5m), but it still blocks on a cleanup's landed check (same limit) and on the fetch when a lane's worktree is made (no limit).
+- A supervisor killed with SIGKILL leaves its delivery's `git` and `gh` calls running, since each runs in its own process group. Nothing stops them, and one that hangs stays until someone kills it. The next supervisor's delivery takes a PR one of them opened as its own.
 - No outbox, attention budget, dashboard, phone channel or remote access.
 - The race detector isn't part of the default `go test ./...`, since it needs cgo. Run it by hand ([development.md](development.md)).
 
