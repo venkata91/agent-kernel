@@ -48,13 +48,7 @@ func (sv *Supervisor) reconcile() error {
 				return err
 			}
 		case current:
-			r.LeaseOwner, r.LeaseExpiresAt = sv.epoch, now+leaseTTL
-			if err := sv.S.Tx(func(tx *sql.Tx) error {
-				if err := store.SaveRun(tx, r); err != nil {
-					return err
-				}
-				return sv.audit(tx, l, r.ID, 0, "adopt", fmt.Sprintf("pid %d, session %s", r.PID, r.SessionName))
-			}); err != nil {
+			if err := sv.audit(sv.S.DB, l, r.ID, 0, "adopt", fmt.Sprintf("pid %d, session %s", r.PID, r.SessionName)); err != nil {
 				return err
 			}
 			sv.logf("lane %s: adopted run %d (pid %d)", l.ID, r.ID, r.PID)

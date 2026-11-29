@@ -95,8 +95,8 @@ CREATE TABLE IF NOT EXISTS runs (
   wait_until         INTEGER NOT NULL DEFAULT 0,
   wait_reason        TEXT    NOT NULL DEFAULT '',
   nudges             INTEGER NOT NULL DEFAULT 0,
-  lease_owner        INTEGER NOT NULL DEFAULT 0,   -- leader epoch
-  lease_expires_at   INTEGER NOT NULL DEFAULT 0,
+  lease_owner        INTEGER NOT NULL DEFAULT 0,   -- unused
+  lease_expires_at   INTEGER NOT NULL DEFAULT 0,   -- unused
   started_at         INTEGER NOT NULL,
   ended_at           INTEGER NOT NULL DEFAULT 0,
   end_cause          TEXT    NOT NULL DEFAULT '',
