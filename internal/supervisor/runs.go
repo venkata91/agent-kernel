@@ -293,28 +293,32 @@ func (sv *Supervisor) launchQueued() error {
 
 // preflight reads the harness version and login at most once per launch
 // pass, and only once a lane gets that far. Neither result outlives the pass:
-// a refusal fails the lane, so a login fixed since must count at once.
+// a refusal fails the lane, so a login fixed since must count at once. A
+// failed version read is not kept either, or one slow read would fail every
+// lane in the pass.
 type preflight struct {
-	sv              *Supervisor
-	verRead, logged bool
-	ver             string
-	verErr          error
-	login           adapter.Login
-	loginOK         bool
+	sv                 *Supervisor
+	verRead, loginRead bool
+	ver                string
+	login              adapter.Login
+	loginOK            bool
 }
 
 func (p *preflight) version() (string, error) {
 	if !p.verRead {
-		p.ver, p.verErr = p.sv.cfg.Adapter.Version()
-		p.verRead = true
+		ver, err := p.sv.cfg.Adapter.Version()
+		if err != nil {
+			return "", err
+		}
+		p.ver, p.verRead = ver, true
 	}
-	return p.ver, p.verErr
+	return p.ver, nil
 }
 
 func (p *preflight) checkLogin() (adapter.Login, bool) {
-	if !p.logged {
+	if !p.loginRead {
 		p.login, p.loginOK = p.sv.checkLogin()
-		p.logged = true
+		p.loginRead = true
 	}
 	return p.login, p.loginOK
 }

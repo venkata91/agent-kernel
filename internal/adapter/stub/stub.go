@@ -4,6 +4,7 @@
 package stub
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -38,6 +39,7 @@ type Adapter struct {
 	Behave     func(*Run)
 	Capability adapter.Caps
 	Ver        string
+	VerFails   int // how many Version calls fail before one succeeds
 	PrepareErr error
 	LaunchErr  error
 	Login      *adapter.Login // nil reports logged in
@@ -78,6 +80,15 @@ func (a *Adapter) Caps() adapter.Caps { return a.Capability }
 
 func (a *Adapter) Version() (string, error) {
 	a.count("version")
+	a.mu.Lock()
+	fail := a.VerFails > 0
+	if fail {
+		a.VerFails--
+	}
+	a.mu.Unlock()
+	if fail {
+		return "", errors.New("stub version read failed")
+	}
 	if a.Ver == "" {
 		return "1.0.0", nil
 	}
