@@ -367,7 +367,7 @@ func (c *Service) writeLane(b *strings.Builder, v supervisor.LaneView) {
 		fmt.Fprintf(b, "  activity: %s\n", v.Activity)
 	}
 	if v.Report != "" {
-		fmt.Fprintf(b, "  %s: %s\n", supervisor.ReportHeading(&v.Lane), clip(v.Report, 300))
+		fmt.Fprintf(b, "  %s, %s\n", supervisor.ReportHeading(&v.Lane), quoted(clip(v.Report, 300), "    "))
 	} else if v.PRURL != "" {
 		fmt.Fprintf(b, "  pr: %s\n", v.PRURL)
 	} else if lane.State(v.State) == lane.Done && v.WorktreeState == "present" {
@@ -386,13 +386,7 @@ func (c *Service) writeLane(b *strings.Builder, v supervisor.LaneView) {
 }
 
 func writeQuestion(b *strings.Builder, q store.Decision) {
-	fmt.Fprintf(b, "  question: %s\n", q.Question)
-	if len(q.Options) > 0 {
-		fmt.Fprintf(b, "    options: %s\n", strings.Join(q.Options, " | "))
-	}
-	if q.Recommendation != "" {
-		fmt.Fprintf(b, "    worker recommends: %s\n", q.Recommendation)
-	}
+	fmt.Fprintf(b, "  question, %s\n", askText(q.Question, q.Options, q.Recommendation, "    "))
 }
 
 // guidance says what the captain can do about a lane now.
@@ -736,7 +730,7 @@ func (c *Service) Show(laneID string) (string, error) {
 		fmt.Fprintf(&b, "latest review: lane %s\n", l.ReviewLane)
 	}
 	if l.Report != "" {
-		fmt.Fprintf(&b, "\n%s:\n%s\n", supervisor.ReportHeading(l), l.Report)
+		fmt.Fprintf(&b, "\n%s, %s\n", supervisor.ReportHeading(l), quoted(l.Report, "  "))
 	}
 
 	runs, err := store.LaneRuns(c.S.DB, l.ID)
@@ -769,13 +763,7 @@ func (c *Service) Show(laneID string) (string, error) {
 		return "", err
 	}
 	for _, q := range qs {
-		fmt.Fprintf(&b, "\nquestion (%s): %s\n", q.Status, q.Question)
-		if len(q.Options) > 0 {
-			fmt.Fprintf(&b, "  options: %s\n", strings.Join(q.Options, " | "))
-		}
-		if q.Recommendation != "" {
-			fmt.Fprintf(&b, "  worker recommends: %s\n", q.Recommendation)
-		}
+		fmt.Fprintf(&b, "\nquestion (%s), %s\n", q.Status, askText(q.Question, q.Options, q.Recommendation, "  "))
 		if q.Answer != "" {
 			fmt.Fprintf(&b, "  answer: %s\n", q.Answer)
 		}

@@ -88,6 +88,10 @@ type BriefItem struct {
 	Next           string   `json:"next,omitempty"`
 	// UnreviewedMemory is notes the lane's workers saved that await the user.
 	UnreviewedMemory []supervisor.MemoryNote `json:"unreviewed_memory,omitempty"`
+
+	// For FormatBrief, which quotes the worker's part of Text: head, then
+	// quote, then tail.
+	head, quote, tail string
 }
 
 // Brief is a catch-up: what happened since a mark, what needs the user and
@@ -224,7 +228,7 @@ func (c *Service) fill(b *Brief, after int64) error {
 		it.At = m.At
 		switch lane.State(v.State) {
 		case lane.Done:
-			it.Text = landedText(v)
+			landed(&it, v)
 			b.Landed = append(b.Landed, it)
 		case lane.Closed:
 			switch {
@@ -297,7 +301,7 @@ func (c *Service) fill(b *Brief, after int64) error {
 		bi.Kind, bi.Text = it.Kind, it.Note().Text
 		switch it.Kind {
 		case supervisor.AttnReview, supervisor.AttnReport:
-			bi.Text = landedText(v)
+			landed(&bi, v)
 		case supervisor.AttnBlocked, supervisor.AttnStale, supervisor.AttnPaused:
 			bi.Text = parkedText(v)
 		case supervisor.AttnFailed:
@@ -336,7 +340,8 @@ func (c *Service) fill(b *Brief, after int64) error {
 		return err
 	}
 	for _, d := range answered {
-		bi := BriefItem{Lane: d.LaneID, Text: d.Question + " -> " + d.Answer, At: d.AnsweredAt}
+		bi := BriefItem{Lane: d.LaneID, Text: d.Question + " -> " + d.Answer, At: d.AnsweredAt,
+			head: "question", quote: d.Question, tail: "answer: " + d.Answer}
 		if v := byID[d.LaneID]; v != nil {
 			bi.Title, bi.Repo, bi.State = v.Title, v.Repo, stateOf(&v.Lane)
 		}
@@ -348,6 +353,15 @@ func (c *Service) fill(b *Brief, after int64) error {
 func (c *Service) briefLane(v *supervisor.LaneView) BriefItem {
 	return BriefItem{Lane: v.ID, Title: v.Title, Repo: v.Repo, State: stateOf(&v.Lane), PRURL: v.PRURL, Next: c.guidance(*v),
 		UnreviewedMemory: c.laneMemoryNotes(v.ID)}
+}
+
+// landed sets the text of a lane that is done. A report is the worker's
+// text, so FormatBrief quotes it.
+func landed(it *BriefItem, v *supervisor.LaneView) {
+	it.Text = landedText(v)
+	if v.Report != "" {
+		it.head, it.quote = supervisor.ReportHeading(&v.Lane), clip(v.Report, 300)
+	}
 }
 
 func landedText(v *supervisor.LaneView) string {
@@ -454,21 +468,25 @@ func (c *Service) FormatBrief(b *Brief) string {
 			}
 		}
 	}
-	at := func(it BriefItem) []string { return []string{fmt.Sprintf("%s (%s)", it.Text, clock(it.At, b.Now))} }
+	say := func(it BriefItem, when string) []string {
+		if it.quote == "" {
+			return []string{it.Text + when}
+		}
+		lines := []string{it.head + when + ", " + quoted(it.quote, "  ")}
+		if it.tail != "" {
+			lines = append(lines, it.tail)
+		}
+		return lines
+	}
+	at := func(it BriefItem) []string { return say(it, " ("+clock(it.At, b.Now)+")") }
 	section("landed since then", b.Landed, at)
 	section("stopped since then", b.Stopped, at)
 	section(fmt.Sprintf("waiting on the user: %d open question(s), oldest first", len(b.Questions)), b.Questions,
 		func(it BriefItem) []string {
-			lines := []string{fmt.Sprintf("question (asked %s): %s", clock(it.At, b.Now), it.Text)}
-			if len(it.Options) > 0 {
-				lines = append(lines, "options: "+strings.Join(it.Options, " | "))
-			}
-			if it.Recommendation != "" {
-				lines = append(lines, "worker recommends: "+it.Recommendation)
-			}
-			return lines
+			return []string{fmt.Sprintf("question (asked %s), %s", clock(it.At, b.Now),
+				askText(it.Text, it.Options, it.Recommendation, "  "))}
 		})
-	section("also needs the user", b.Open, func(it BriefItem) []string { return []string{it.Text} })
+	section("also needs the user", b.Open, func(it BriefItem) []string { return say(it, "") })
 	section("running now", b.Running, func(it BriefItem) []string { return []string{it.Text} })
 	section("answered since then", b.Answered, at)
 
