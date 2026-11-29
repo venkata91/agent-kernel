@@ -104,6 +104,8 @@ func tags(m *store.Memory, now int64) string {
 		}
 	}
 	switch {
+	case m.Tier == memory.Perishable && unvetted(m):
+		t = append(t, fmt.Sprintf("perishable, holds until: %q", m.Until))
 	case m.Tier == memory.Perishable:
 		t = append(t, "perishable, holds until: "+m.Until)
 	case m.Status == memory.Unreviewed:
