@@ -505,6 +505,17 @@ func TestGuidanceStuckLaunch(t *testing.T) {
 	}
 }
 
+// A lane held by leftover processes is not just a scheduled relaunch: the
+// guidance names them and what to do.
+func TestGuidanceRelaunchWait(t *testing.T) {
+	wait := `relaunch waits until processes from an earlier run or in the worktree end: pid 7 "bash"`
+	v := supervisor.LaneView{Lane: store.Lane{State: "queued", CurrentRunID: 1, NotBefore: 30}, RelaunchWait: wait}
+	g := (&Service{Clock: func() int64 { return 0 }}).guidance(v)
+	if !strings.HasPrefix(g, wait) || !strings.Contains(g, "end them") || strings.Contains(g, "nothing to do") {
+		t.Fatalf("guidance: %q", g)
+	}
+}
+
 // A limit over the cap gives the cap, not the default.
 func TestEventsLimit(t *testing.T) {
 	home := t.TempDir()

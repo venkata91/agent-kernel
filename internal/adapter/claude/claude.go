@@ -289,7 +289,8 @@ func (a *Adapter) Launch(s adapter.LaunchSpec) (adapter.Handle, error) {
 		a.Backend.Kill(s.SessionName)
 		return adapter.Handle{}, err
 	}
-	h := adapter.Handle{Backend: a.Backend.Name(), SessionName: s.SessionName, PID: pid, PIDStart: proc.StartTime(pid)}
+	h := adapter.Handle{Backend: a.Backend.Name(), SessionName: s.SessionName, PID: pid, PIDStart: proc.StartTime(pid),
+		Token: s.Token}
 	if h.PIDStart == "" {
 		a.Backend.Kill(s.SessionName)
 		return adapter.Handle{}, fmt.Errorf("claude exited immediately (pid %d)", pid)
@@ -316,10 +317,24 @@ func (a *Adapter) Interrupt(h adapter.Handle) error {
 // Exit closes the session (SIGHUP to the pane), then escalates to SIGTERM and
 // SIGKILL on the process group while the leader is verifiably the same
 // process. A session on an unknown backend gets the signals only. With no
-// recorded pid, a session on a known backend must be gone afterwards.
+// recorded pid, a session on a known backend must be gone afterwards. Then it
+// ends every process still carrying the run's token: Claude Code starts each
+// Bash tool shell in a session of its own, so the pane's SIGHUP and the
+// group signals miss anything a worker ran, as do setsid and nohup.
 func (a *Adapter) Exit(h adapter.Handle, timeout time.Duration) error {
+	err := exitLeader(a.host(h), h, timeout)
+	if h.Token != "" {
+		left := proc.Kill(func() []proc.P { return proc.WithEnv(adapter.TokenEnv, h.Token) }, timeout/3)
+		if len(left) > 0 {
+			err = errors.Join(err, fmt.Errorf("run processes still alive after SIGKILL: %s", procList(left)))
+		}
+	}
+	return err
+}
+
+func exitLeader(b session.Backend, h adapter.Handle, timeout time.Duration) error {
 	step := timeout / 3
-	if b := a.host(h); b != nil {
+	if b != nil {
 		err := b.Kill(h.SessionName)
 		if h.PIDStart == "" {
 			// Both backends' Has reads a failed probe as gone, so this
@@ -349,6 +364,14 @@ func (a *Adapter) Exit(h adapter.Handle, timeout time.Duration) error {
 		}
 	}
 	return fmt.Errorf("claude pid %d still alive after SIGKILL", h.PID)
+}
+
+func procList(ps []proc.P) string {
+	s := make([]string, len(ps))
+	for i, p := range ps {
+		s[i] = p.String()
+	}
+	return strings.Join(s, ", ")
 }
 
 func (a *Adapter) Capture(h adapter.Handle) string {

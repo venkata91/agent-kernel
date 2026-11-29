@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,7 +46,7 @@ func nudgeText(l *store.Lane) string {
 }
 
 func handleOf(r *store.Run) adapter.Handle {
-	return adapter.Handle{Backend: r.Backend, SessionName: r.SessionName, PID: r.PID, PIDStart: r.PIDStart}
+	return adapter.Handle{Backend: r.Backend, SessionName: r.SessionName, PID: r.PID, PIDStart: r.PIDStart, Token: r.Token}
 }
 
 // Screens the kernel saves in a run dir when it ends a run the worker did not
@@ -274,6 +275,9 @@ func (sv *Supervisor) launchQueued() error {
 	sort.SliceStable(lanes, func(i, j int) bool {
 		return lanes[i].Pack == lane.KindReview && lanes[j].Pack != lane.KindReview
 	})
+	if err := sv.recheckWaits(lanes); err != nil {
+		return err
+	}
 	pf := &preflight{sv: sv}
 	for i := range lanes {
 		if live >= sv.cfg.MaxLive {
@@ -325,6 +329,142 @@ func (p *preflight) checkLogin() (adapter.Login, bool) {
 	return p.login, p.loginOK
 }
 
+// ActionRelaunchWait audits a lane held by leftovers, and
+// ActionRelaunchWaitOver the end of that wait. Status reads them through
+// relaunchWait to tell the captain.
+const (
+	ActionRelaunchWait     = "relaunch_wait"
+	ActionRelaunchWaitOver = "relaunch_wait_over"
+)
+
+// wait is what holds a lane's relaunch (Detail, "" if nothing), since when,
+// and when Detail was last audited.
+type wait struct {
+	Detail       string
+	Since, Noted int64
+}
+
+// relaunchWait reads the lane's wait from its audit rows since its last move.
+func relaunchWait(q store.Q, laneID string) (wait, error) {
+	rows, err := store.SinceMove(q, laneID, ActionRelaunchWait, ActionRelaunchWaitOver)
+	var w wait
+	for _, r := range rows {
+		switch {
+		case r.Action == ActionRelaunchWaitOver:
+			w = wait{}
+		case w.Detail == "":
+			w = wait{r.Detail, r.At, r.At}
+		default:
+			w.Detail, w.Noted = r.Detail, r.At
+		}
+	}
+	return w, err
+}
+
+// leftovers ends processes the lane's earlier runs left running, found by
+// their run token, and reports whether the relaunch must wait: one survived,
+// or another process works in the worktree. That one may be the user's, so
+// it is left alone, but a new run beside it would make two writers. A lane
+// that waits retries after the relaunch backoff.
+func (sv *Supervisor) leftovers(l *store.Lane) (bool, error) {
+	left, err := sv.waitingOn(l, true)
+	if err != nil || len(left) == 0 {
+		if err == nil {
+			err = sv.noteWait(l, nil, 0)
+		}
+		return false, err
+	}
+	l.NotBefore = sv.now() + sv.cfg.RelaunchBackoff
+	if err := store.SaveLane(sv.S.DB, l, sv.now()); err != nil {
+		return false, err
+	}
+	return true, sv.noteWait(l, left, 0)
+}
+
+// waitingOn lists what would hold the lane's relaunch, ending the earlier
+// runs' processes first if kill is set.
+func (sv *Supervisor) waitingOn(l *store.Lane, kill bool) ([]proc.P, error) {
+	runs, err := store.LaneRuns(sv.S.DB, l.ID)
+	if err != nil {
+		return nil, err
+	}
+	tokens := make([]string, len(runs))
+	for i := range runs {
+		tokens[i] = runs[i].Token
+	}
+	find := func() []proc.P { return proc.WithEnv(adapter.TokenEnv, tokens...) }
+	left := find()
+	if kill {
+		left = proc.Kill(find, sv.cfg.ExitTimeout/3)
+	}
+	for _, p := range proc.InDir(l.Worktree) {
+		if !slices.Contains(left, p) {
+			left = append(left, p)
+		}
+	}
+	return left, nil
+}
+
+// noteWait audits a change in what holds the lane's relaunch, once per
+// change rather than once per try, and a changed list at most once per
+// every seconds. The end of a wait is audited at once.
+func (sv *Supervisor) noteWait(l *store.Lane, left []proc.P, every int64) error {
+	was, err := relaunchWait(sv.S.DB, l.ID)
+	if err != nil {
+		return err
+	}
+	if len(left) == 0 {
+		if was.Detail == "" {
+			return nil
+		}
+		sv.logf("lane %s: nothing holds the relaunch any more", l.ID)
+		return sv.audit(sv.S.DB, l, l.CurrentRunID, 0, ActionRelaunchWaitOver, "nothing holds the relaunch any more")
+	}
+	names := make([]string, 0, 5)
+	for _, p := range left[:min(len(left), 5)] {
+		names = append(names, p.String())
+	}
+	if len(left) > 5 {
+		names = append(names, fmt.Sprintf("%d more", len(left)-5))
+	}
+	detail := "relaunch waits until processes from an earlier run or in the worktree end: " + strings.Join(names, ", ")
+	if detail == was.Detail || sv.now()-was.Noted < every {
+		return nil
+	}
+	sv.logf("lane %s: %s", l.ID, detail)
+	return sv.audit(sv.S.DB, l, l.CurrentRunID, 0, ActionRelaunchWait, detail)
+}
+
+// recheckWaits keeps each queued lane's shown wait current while
+// launchQueued can't reach the lane (every slot busy, or the backoff not yet
+// over), so the captain isn't told to end a process that has exited. A
+// worktree whose processes keep changing (a build, a dev server) would
+// otherwise write an audit row every tick, so a changed list is audited only
+// as often as leftovers retries.
+func (sv *Supervisor) recheckWaits(lanes []store.Lane) error {
+	for i := range lanes {
+		l := &lanes[i]
+		if l.CurrentRunID == 0 {
+			continue
+		}
+		was, err := relaunchWait(sv.S.DB, l.ID)
+		if err != nil {
+			return err
+		}
+		if was.Detail == "" {
+			continue
+		}
+		left, err := sv.waitingOn(l, false)
+		if err != nil {
+			return err
+		}
+		if err := sv.noteWait(l, left, sv.cfg.RelaunchBackoff); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // launch starts a new run for a queued lane. Checks that cannot pass on a
 // retry (harness version, worktree, Prepare) refuse the launch and fail the
 // lane with the reason. It returns whether the run now holds a slot: a live
@@ -357,6 +497,9 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		if prev.Phase != store.PhaseExited {
 			sv.logf("lane %s: run %d has not ended; not launching", l.ID, prev.ID)
 			return false, nil
+		}
+		if wait, err := sv.leftovers(l); err != nil || wait {
+			return false, err
 		}
 	}
 	if why := devlane.OriginMoved(l); why != "" {
@@ -445,7 +588,7 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		// stays unended, so the lane does not relaunch beside it. poll and
 		// reconcile retry the kill.
 		cause := "launch failed: " + lerr.Error()
-		if err := a.Exit(adapter.Handle{SessionName: spec.SessionName}, sv.cfg.ExitTimeout); err != nil {
+		if err := a.Exit(adapter.Handle{SessionName: spec.SessionName, Token: spec.Token}, sv.cfg.ExitTimeout); err != nil {
 			sv.logf("lane %s: launch failed (%v) and its session survives: %v", l.ID, lerr, err)
 			r.EndCause = cause
 			sv.triedStuck(r.ID)
@@ -542,7 +685,7 @@ func (sv *Supervisor) retryStuck(r *store.Run) error {
 		return nil
 	}
 	sv.triedStuck(r.ID)
-	if sv.cfg.Adapter.Exit(adapter.Handle{Backend: r.Backend, SessionName: r.SessionName}, sv.cfg.ExitTimeout) != nil {
+	if sv.cfg.Adapter.Exit(adapter.Handle{Backend: r.Backend, SessionName: r.SessionName, Token: r.Token}, sv.cfg.ExitTimeout) != nil {
 		return nil // still there; poll tries again in a minute
 	}
 	l, err := store.GetLane(sv.S.DB, r.LaneID)

@@ -26,6 +26,10 @@ const (
 	AttnDead     = "dead"
 )
 
+// RelaunchWaitAttention is how long a lane's relaunch waits on leftover
+// processes before the captain is told.
+const RelaunchWaitAttention = 2 * 60
+
 // AttentionItem is one thing that needs the captain. Key names this
 // occurrence of it: a lane that fails, is retried and fails again gives two
 // keys.
@@ -164,6 +168,11 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 					kind = AttnReport
 				}
 			}
+		case lane.Queued:
+			// Only the captain or the user can end what holds the lane.
+			if v.RelaunchWait != "" && now-v.WaitSince >= RelaunchWaitAttention {
+				kind = AttnSilent
+			}
 		case lane.Running:
 			// A stuck launch has no worker to go quiet, but it is just as
 			// stopped until its session dies.
@@ -189,6 +198,8 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 			key = fmt.Sprintf("question:%d", v.Questions[0].ID)
 		case kind == AttnUnread:
 			key = unreadKey(v)
+		case kind == AttnSilent && v.RelaunchWait != "":
+			key = fmt.Sprintf("silent:%s:wait:%d", v.ID, v.WaitSince)
 		case kind == AttnSilent:
 			key = fmt.Sprintf("silent:%d:%d", v.Run.ID, v.Run.LastActivityAt)
 		default:

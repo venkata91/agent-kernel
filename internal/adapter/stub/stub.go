@@ -50,7 +50,8 @@ type Adapter struct {
 	runs     map[string]*Run
 	launches []*Run
 	exits    []adapter.Handle
-	checks   map[string]int // Version and CheckLogin calls
+	tokens   map[string]string // by session name, failed launches too
+	checks   map[string]int    // Version and CheckLogin calls
 }
 
 // Checks returns how many times Version and CheckLogin were called.
@@ -74,6 +75,21 @@ func (a *Adapter) Exits() []adapter.Handle {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return append([]adapter.Handle(nil), a.exits...)
+}
+
+// Untokened returns the Exit handles for a session Launch was asked for that
+// lack that launch's token, so the real Exit would leave the run's other
+// processes running.
+func (a *Adapter) Untokened() []adapter.Handle {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []adapter.Handle
+	for _, h := range a.exits {
+		if tok, ok := a.tokens[h.SessionName]; ok && h.Token != tok {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 func (a *Adapter) Name() string       { return "stub" }
@@ -118,6 +134,12 @@ func (a *Adapter) SetLogin(l *adapter.Login) {
 }
 
 func (a *Adapter) Launch(s adapter.LaunchSpec) (adapter.Handle, error) {
+	a.mu.Lock()
+	if a.tokens == nil {
+		a.tokens = map[string]string{}
+	}
+	a.tokens[s.SessionName] = s.Token
+	a.mu.Unlock()
 	if a.LaunchErr != nil {
 		return adapter.Handle{}, a.LaunchErr
 	}

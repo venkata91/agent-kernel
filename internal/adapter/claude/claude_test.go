@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -291,6 +292,83 @@ func TestLaunchWithTmux(t *testing.T) {
 	}
 }
 
+// detachingClaude starts what a worker's Bash tool can leave behind, records
+// their pids, then waits; %s is how it waits.
+const detachingClaude = `#!/bin/bash
+if [ "$1" = --version ]; then echo "2.1.332 (Claude Code)"; exit 0; fi
+setsid sleep 600 & a=$!
+nohup sleep 600 >/dev/null 2>&1 & b=$!
+sleep 600 & c=$!
+# Leaves the worktree and ignores SIGTERM, so only SIGKILL ends it.
+(cd / && exec setsid sh -c 'trap "" TERM HUP; exec sleep 600') & d=$!
+sleep 0.3
+echo "$a $b $c $d" > "$AK_RUN_DIR/kids.tmp" && mv "$AK_RUN_DIR/kids.tmp" "$AK_RUN_DIR/kids"
+%s
+`
+
+// Exit ends everything the run started, not only the harness's process
+// group (#1).
+func TestExitEndsDetachedProcesses(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid not installed")
+	}
+	if _, err := os.Stat("/proc/self/environ"); err != nil {
+		t.Skip("needs procfs")
+	}
+	for name, wait := range map[string]string{
+		"dies on SIGHUP": "exec sleep 600",
+		"ignores SIGHUP": `trap "" HUP; while :; do sleep 1; done`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, wt := scratch(t)
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			bin := filepath.Join(t.TempDir(), "claude")
+			os.WriteFile(bin, []byte(fmt.Sprintf(detachingClaude, wait)), 0o755)
+			tm := session.Tmux{Socket: fmt.Sprintf("ak-claude-detach-%d", os.Getpid())}
+			t.Cleanup(func() { exec.Command("tmux", "-L", tm.Socket, "kill-server").Run() })
+			a := &Adapter{Backend: tm, Bin: bin}
+			runDir := filepath.Join(t.TempDir(), "run")
+			spec := adapter.LaunchSpec{LaneID: "l1", Incarnation: 1, Token: fmt.Sprintf("tok-%d-%s", os.Getpid(), strings.ReplaceAll(name, " ", "-")),
+				Worktree: wt, RunDir: runDir, SessionName: "ak-l1-1", Prompt: "go", HarnessSessionID: "sid-1",
+				AKBin: "/x/ak", AKHome: "/x/home"}
+			if err := a.Prepare(spec); err != nil {
+				t.Fatal(err)
+			}
+			h, err := a.Launch(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var kids []string
+			for i := 0; i < 100 && len(kids) == 0; i++ {
+				b, _ := os.ReadFile(filepath.Join(runDir, "kids"))
+				kids = strings.Fields(string(b))
+				time.Sleep(50 * time.Millisecond)
+			}
+			if len(kids) != 4 {
+				t.Fatalf("kids %q", kids)
+			}
+			starts := map[int]string{}
+			for _, k := range kids {
+				var pid int
+				fmt.Sscan(k, &pid)
+				starts[pid] = proc.StartTime(pid)
+				t.Cleanup(func() { proc.Signal(pid, starts[pid], syscall.SIGKILL) })
+			}
+			if err := a.Exit(h, 3*time.Second); err != nil {
+				t.Fatal(err)
+			}
+			for pid, st := range starts {
+				if proc.Alive(pid, st) {
+					t.Errorf("pid %d survived Exit", pid)
+				}
+			}
+		})
+	}
+}
+
 // recBackend records which session calls reach it.
 type recBackend struct {
 	name  string
@@ -438,6 +516,36 @@ func TestExitNoPIDChecksSession(t *testing.T) {
 		}
 		if len(calls) != 1 || calls[0] != "tmux:kill:ak-l1-1" {
 			t.Fatalf("calls %q", calls)
+		}
+	}
+}
+
+// A handle with no pid, from a launch that never started or a supervisor that
+// died first, still gets the token sweep, whether or not its session ends.
+func TestExitNoPIDSweepsToken(t *testing.T) {
+	if _, err := os.Stat("/proc/self/environ"); err != nil {
+		t.Skip("needs procfs")
+	}
+	for _, stuck := range []bool{false, true} {
+		tok := fmt.Sprintf("tok-%d-nopid-%v", os.Getpid(), stuck)
+		cmd := exec.Command("sleep", "600")
+		cmd.Env = append(os.Environ(), adapter.TokenEnv+"="+tok)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		go cmd.Wait()
+		t.Cleanup(func() { cmd.Process.Kill() })
+		pid := cmd.Process.Pid
+		start := proc.StartTime(pid)
+		var calls []string
+		a := &Adapter{Backend: killBackend{recBackend{"tmux", &calls}, nil, stuck}}
+		err := a.Exit(adapter.Handle{Backend: "tmux", SessionName: "gone", Token: tok}, 600*time.Millisecond)
+		if (err != nil) != stuck {
+			t.Fatalf("session stuck %v: Exit returned %v", stuck, err)
+		}
+		if proc.Alive(pid, start) {
+			t.Fatalf("session stuck %v: the run's process survived", stuck)
 		}
 	}
 }
