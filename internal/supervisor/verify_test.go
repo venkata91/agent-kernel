@@ -496,7 +496,7 @@ func TestDeliverTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_SSH_COMMAND", hang)
-	git(t, e.repo, "remote", "set-url", "origin", "ssh://hang.invalid/x.git")
+	e.moveOrigin(id, "ssh://hang.invalid/x.git")
 	e.declare(r, worker.Declaration{Kind: worker.Complete})
 	start := time.Now()
 	e.tick()
@@ -523,7 +523,7 @@ func TestDeliverStopsWithRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_SSH_COMMAND", hang)
-	git(t, e.repo, "remote", "set-url", "origin", "ssh://hang.invalid/x.git")
+	e.moveOrigin(id, "ssh://hang.invalid/x.git")
 	e.declare(r, worker.Declaration{Kind: worker.Complete})
 	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(time.Second, cancel)

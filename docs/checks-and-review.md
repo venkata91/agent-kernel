@@ -33,6 +33,6 @@ Two failures aren't the worker's to fix, so they fail the lane at once without c
 
 ## Handing off to no-mistakes
 
-`delivery: no-mistakes` (`ak submit -deliver no-mistakes`) is for a repo already set up with `no-mistakes init`. The kernel's checks and review run as usual. Then, instead of pushing to origin, the kernel pushes the lane's branch to the repo's `no-mistakes` remote and the lane is done. The no-mistakes pipeline takes it from there.
+`delivery: no-mistakes` (`ak submit -deliver no-mistakes`) is for a repo already set up with `no-mistakes init`. The kernel's checks and review run as usual. Then, instead of pushing to origin, the kernel pushes the lane's branch to the URL the repo's `no-mistakes` remote had at submit and the lane is done. The no-mistakes pipeline takes it from there.
 
 The kernel never runs the `no-mistakes` command and doesn't follow the pipeline. `no-mistakes axi status` in the lane's worktree shows how it's going. A submit is refused unless `no-mistakes` is on PATH and the repo has that remote. `cleanup_lane` passes once the branch is on origin, so after the pipeline pushes it. If the pipeline changed the branch, run `no-mistakes sync` in the worktree first. This has only run against a bare repo standing in for the gate, never a real no-mistakes daemon.

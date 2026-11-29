@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
@@ -100,6 +101,45 @@ func TestNoMistakesAfterChecks(t *testing.T) {
 	e.waitChecks()
 	e.tick()
 	l = e.want(id, "done")
+	if got := git(t, gate, "rev-parse", "refs/heads/"+l.Branch); got != git(t, l.Worktree, "rev-parse", "HEAD") {
+		t.Fatalf("gate has %s", got)
+	}
+}
+
+// The gate's URL is pinned at submit like origin's, so a worker that repoints
+// the no-mistakes remote can't hand its branch elsewhere.
+func TestNoMistakesGatePinned(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.MaxAttempts = 2 })
+	bin := t.TempDir()
+	os.WriteFile(filepath.Join(bin, "no-mistakes"), []byte("#!/bin/sh\nexit 1\n"), 0o755)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	gate := filepath.Join(e.tmp, "gate.git")
+	other := filepath.Join(e.tmp, "other.git")
+	git(t, e.tmp, "init", "-q", "--bare", "-b", "main", gate)
+	git(t, e.tmp, "init", "-q", "--bare", "-b", "main", other)
+	git(t, e.repo, "remote", "add", devlane.NoMistakesRemote, gate)
+	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Delivery: devlane.DeliverNoMistakes, NoChecks: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	r := e.launches(1)
+	git(t, r.Spec.Worktree, "remote", "set-url", devlane.NoMistakesRemote, other)
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.clk.Add(10)
+	e.tick()
+	dead, _ := store.ListEvents(e.sv.S.DB, "dead", id, 10)
+	if len(dead) != 1 || !strings.Contains(dead[0].LastError, other) {
+		t.Fatalf("dead %+v", dead)
+	}
+	if out := git(t, other, "branch", "--list"); out != "" {
+		t.Fatalf("pushed to the new gate: %q", out)
+	}
+	git(t, e.repo, "remote", "set-url", devlane.NoMistakesRemote, gate)
+	e.send(CmdRedrive, "", Command{Event: dead[0].ID})
+	l := e.want(id, "done")
 	if got := git(t, gate, "rev-parse", "refs/heads/"+l.Branch); got != git(t, l.Worktree, "rev-parse", "HEAD") {
 		t.Fatalf("gate has %s", got)
 	}

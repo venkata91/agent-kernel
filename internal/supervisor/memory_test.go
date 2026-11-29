@@ -1,6 +1,8 @@
 package supervisor
 
 import (
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -280,4 +282,80 @@ func TestMemoryUsedOnlyFromBrief(t *testing.T) {
 	if d := auditDetail(audit, "memory_used"); d != "#1; ignored #2: not in its brief" {
 		t.Fatalf("memory_used %q", d)
 	}
+}
+
+// A worker that repoints origin from its worktree (which shares the repo's
+// config) moves neither its notes nor its delivery: the lane keeps origin as
+// it was at submit, and stops for the user once it sees the change.
+func TestOriginPinnedAtSubmit(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.MaxAttempts = 2 })
+	id := e.submit("Add hello.txt")
+	e.tick()
+	r := e.launches(1)
+	other := filepath.Join(e.tmp, "other.git")
+	git(t, e.tmp, "init", "-q", "--bare", "-b", "main", other)
+	git(t, e.repo, "push", "-q", other, "HEAD:main")
+	git(t, r.Spec.Worktree, "remote", "set-url", "origin", other)
+
+	if _, err := worker.Propose(e.sv.S, e.clk.Now(), r.Spec.Token, worker.Learning{Note: "Run ./gen.sh first."}); err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	ms, _ := store.ListMemory(e.sv.S.DB, store.MemoryFilter{Scope: memory.Repo})
+	if len(ms) != 1 || ms[0].Repo != strings.TrimSuffix(e.origin, ".git") {
+		t.Fatalf("notes %+v", ms)
+	}
+
+	// Delivery goes dead, not the lane, and nothing reaches the new origin.
+	e.commit(r, "hello.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "added"})
+	e.tick()
+	e.clk.Add(10)
+	e.tick()
+	e.want(id, "verifying")
+	dead, _ := store.ListEvents(e.sv.S.DB, "dead", id, 10)
+	if len(dead) != 1 || dead[0].Type != "kernel.deliver" || !strings.Contains(dead[0].LastError, other) ||
+		!strings.HasSuffix(dead[0].LastError, "then redrive the delivery") {
+		t.Fatalf("dead %+v", dead)
+	}
+	branch := "refs/heads/ak/" + id
+	if out, err := exec.Command("git", "-C", other, "rev-parse", "-q", "--verify", branch).Output(); err == nil {
+		t.Fatalf("pushed to the new origin: %s", out)
+	}
+	if e.fg.creates != 0 {
+		t.Fatal("opened a PR")
+	}
+	// Restoring origin and redriving delivers without a new run.
+	git(t, e.repo, "remote", "set-url", "origin", e.origin)
+	if res := e.send(CmdRedrive, "", Command{Event: dead[0].ID}); !strings.Contains(res, "requeued") {
+		t.Fatalf("redrive: %q", res)
+	}
+	e.want(id, "done")
+
+	git(t, e.repo, "remote", "set-url", "origin", other)
+	if res := e.send(CmdCleanup, id, Command{}); !strings.Contains(res, "changed after the lane was submitted") ||
+		!strings.Contains(res, "then clean it up again") {
+		t.Fatalf("cleanup: %s", res)
+	}
+
+	// A lane isn't relaunched while origin is moved.
+	git(t, e.repo, "remote", "set-url", "origin", e.origin)
+	id2 := e.submit("Add bye.txt")
+	e.tick()
+	r2 := e.launches(2)
+	git(t, r2.Spec.Worktree, "remote", "set-url", "origin", other)
+	e.declare(r2, worker.Declaration{Kind: worker.Fail, Note: "stop"})
+	e.tick()
+	e.want(id2, "failed")
+	e.send(CmdRetry, id2, Command{})
+	e.tick()
+	if l := e.want(id2, "failed"); !strings.Contains(l.OutcomeReason, "changed after the lane was submitted") ||
+		!strings.HasSuffix(l.OutcomeReason, "then retry the lane") {
+		t.Fatalf("launch: %q", l.OutcomeReason)
+	}
+	e.launches(2)
+	git(t, e.repo, "remote", "set-url", "origin", e.origin)
+	e.send(CmdRetry, id2, Command{})
+	e.tick()
+	e.want(id2, "running")
 }

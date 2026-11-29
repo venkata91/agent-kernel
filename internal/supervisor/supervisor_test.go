@@ -289,6 +289,16 @@ func (e *env) commit(r *stub.Run, file string) {
 	git(e.t, r.Spec.Worktree, "commit", "-qm", "add "+file)
 }
 
+// moveOrigin repoints origin, as the user would, along with the URLs the lane
+// recorded at submit, so the lane takes the change for its own.
+func (e *env) moveOrigin(id, url string) {
+	e.t.Helper()
+	git(e.t, e.repo, "remote", "set-url", "origin", url)
+	if _, err := e.sv.S.DB.Exec(`UPDATE lanes SET origin_url = ?, push_url = ? WHERE id = ?`, url, url, id); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
 func crash(t *testing.T, r *stub.Run) {
 	t.Helper()
 	r.Crash()
@@ -428,7 +438,7 @@ func TestDeliverPush(t *testing.T) {
 		t.Fatalf("prompt %s", r.Spec.Prompt)
 	}
 	e.commit(r, "a.txt")
-	git(t, e.repo, "remote", "set-url", "origin", filepath.Join(e.tmp, "gone.git"))
+	e.moveOrigin(id, filepath.Join(e.tmp, "gone.git"))
 	e.declare(r, worker.Declaration{Kind: worker.Complete})
 	e.tick()
 	e.clk.Add(10)
@@ -439,7 +449,7 @@ func TestDeliverPush(t *testing.T) {
 		t.Fatalf("dead %+v", dead)
 	}
 
-	git(t, e.repo, "remote", "set-url", "origin", e.origin)
+	e.moveOrigin(id, e.origin)
 	if res := e.send(CmdRedrive, "", Command{Event: dead[0].ID}); !strings.Contains(res, "requeued") {
 		t.Fatalf("redrive: %q", res)
 	}
