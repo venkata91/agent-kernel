@@ -272,8 +272,8 @@ func (c *Service) ListMemory(repo string, archived bool) (string, error) {
 		writeNotes(&b, fmt.Sprintf("memory for %s (%d of %d bytes)", key, memory.Size(set.Approved), memory.RepoBudget),
 			set.Approved, now, lookup)
 		writeNotes(&b, fmt.Sprintf("unreviewed notes from workers on %s (%d of %d bytes; archived after %d days unless "+
-			"confirmed)", key, memory.Size(set.Unreviewed), memory.UnreviewedBudget, memory.UnreviewedDays), set.Unreviewed,
-			now, lookup)
+			"confirmed, %d for a note with an until)", key, memory.Size(set.Unreviewed), memory.UnreviewedBudget,
+			memory.UnreviewedDays, memory.PerishableDays), set.Unreviewed, now, lookup)
 		if set.Count() > 0 {
 			fmt.Fprintf(&b, "\nevery worker on %s gets these notes in its brief, so a task there needn't repeat them.\n", key)
 		}
