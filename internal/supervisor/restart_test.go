@@ -374,13 +374,7 @@ func TestInterruptedLaunchKeepsRelaunchBudget(t *testing.T) {
 		t.Helper()
 		e.tick()
 		e.launches(n)
-		r := e.run(e.lane(id).CurrentRunID)
-		r.PID, r.PIDStart, r.Phase, r.StartedAt = 0, "", store.PhaseLaunching, 0
-		if err := store.SaveRun(e.sv.S.DB, r); err != nil {
-			t.Fatal(err)
-		}
-		e.reopen()
-		return e.lane(id)
+		return e.cutShort(id)
 	}
 	for i := 1; i <= 3; i++ {
 		if l := interrupt(i); l.State != "queued" || l.Relaunches != 0 || l.NotBefore > e.clk.Now() {
@@ -395,5 +389,72 @@ func TestInterruptedLaunchKeepsRelaunchBudget(t *testing.T) {
 	e.clk.Add(60)
 	if l := interrupt(6); l.State != "failed" || !strings.Contains(l.OutcomeReason, "relaunch budget spent") {
 		t.Fatalf("a launch that always interrupts never ends: %+v", l)
+	}
+}
+
+// cutShort rewinds the lane's current run to how a supervisor that died
+// before seeing it start leaves it, then restarts the supervisor.
+func (e *env) cutShort(id string) *store.Lane {
+	e.t.Helper()
+	r := e.run(e.lane(id).CurrentRunID)
+	r.PID, r.PIDStart, r.Phase, r.StartedAt = 0, "", store.PhaseLaunching, 0
+	if err := store.SaveRun(e.sv.S.DB, r); err != nil {
+		e.t.Fatal(err)
+	}
+	e.reopen()
+	return e.lane(id)
+}
+
+// A relaunch cut short by a restart took no prompt, so the next one still
+// resumes the conversation from before it.
+func TestCutShortLaunchKeepsConversation(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	e.hook(r1, adapter.HookBusy)
+	e.declare(r1, worker.Declaration{Kind: worker.NeedsDecision, Question: "Which API?"})
+	e.tick()
+	e.want(id, "parked/decision")
+	e.send(CmdAnswer, id, Command{Answer: "v2"})
+	if r2 := e.launches(2); !r2.Spec.Resume {
+		t.Fatal("the answer did not resume the conversation")
+	}
+	for i := 3; i <= 4; i++ {
+		e.cutShort(id)
+		e.tick()
+		if r := e.launches(i); !r.Spec.Resume || r.Spec.HarnessSessionID != r1.Spec.HarnessSessionID {
+			t.Fatalf("launch %d after a cut-short one: resume=%v session=%s, want %s",
+				i, r.Spec.Resume, r.Spec.HarnessSessionID, r1.Spec.HarnessSessionID)
+		}
+	}
+}
+
+// The free allowance counts cut-short launches since the lane last went
+// live, so restarts spread over a long lane's life never spend its budget.
+func TestCutShortAllowanceResetsWhenLive(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	for i := 1; i <= 3; i++ {
+		e.tick()
+		e.launches(i)
+		e.cutShort(id)
+	}
+	e.tick()
+	r := e.launches(4)
+	e.hook(r, adapter.HookBusy)
+	e.declare(r, worker.Declaration{Kind: worker.NeedsDecision, Question: "q?"})
+	e.tick()
+	e.send(CmdAnswer, id, Command{Answer: "a"})
+	for i := 5; i <= 7; i++ {
+		e.launches(i)
+		if l := e.cutShort(id); l.State != "queued" || l.Relaunches != 0 || l.NotBefore > e.clk.Now() {
+			t.Fatalf("cut-short %d after the lane went live: %+v", i-4, l)
+		}
+		e.tick()
+	}
+	e.launches(8)
+	if l := e.cutShort(id); l.Relaunches != 1 {
+		t.Fatalf("past the bound again: %+v", l)
 	}
 }

@@ -23,7 +23,7 @@ The kernel reads Claude Code hooks and checks the worker process by pid plus sta
 
 Whenever the kernel ends a session the worker didn't report on (a stale park, a failed login, pause, cancel), it first saves the screen to `exit-capture.txt`. `ak show` and `show_lane` print the last 15 lines of the newest saved screen, with its path.
 
-On start, the supervisor reconciles with the session backend. It adopts live runs, stops orphans and turns dead runs into exit events.
+On start, the supervisor reconciles with the session backend. It adopts live runs, stops orphans and turns dead runs into exit events. A run it finds that never started (the last supervisor died mid-launch) requeues its lane without spending a relaunch, up to 3 in a row since the lane last had a live worker, and the next launch resumes the conversation from before it.
 
 ## Steering a worker
 

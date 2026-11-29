@@ -200,13 +200,17 @@ func (sv *Supervisor) runLost(q store.Q, l *store.Lane, r *store.Run, eventID in
 }
 
 // A run ends with cutShort when its supervisor died between recording it and
-// seeing it start. No worker ran, so up to maxCutShort of them per lane
-// requeue without spending the relaunch budget; past that they spend it, so
-// a launch that always takes the supervisor down still ends.
+// seeing it start, so as a rule no worker ran. Up to maxCutShort of them in a
+// row, since the lane's last run that went live, requeue without spending the
+// relaunch budget; past that they spend it, so a launch that always takes the
+// supervisor down still ends.
 const (
 	cutShort    = "launch interrupted by a supervisor restart"
 	maxCutShort = 3
 )
+
+// A prefix match, so detail added to the cause later still counts.
+func wasCutShort(r *store.Run) bool { return strings.HasPrefix(r.EndCause, cutShort) }
 
 func (sv *Supervisor) launchInterrupted(q store.Q, l *store.Lane, r *store.Run) error {
 	runs, err := store.LaneRuns(q, l.ID)
@@ -214,9 +218,15 @@ func (sv *Supervisor) launchInterrupted(q store.Q, l *store.Lane, r *store.Run) 
 		return err
 	}
 	n := 0
-	for _, x := range runs {
-		if x.EndCause == cutShort {
+	for i := len(runs) - 1; i >= 0; i-- {
+		x := &runs[i]
+		if x.ID == r.ID {
+			continue
+		}
+		if wasCutShort(x) {
 			n++
+		} else if x.PIDStart != "" { // went live; StartedAt is never saved
+			break
 		}
 	}
 	if n >= maxCutShort || l.State != string(lane.Running) || l.CurrentRunID != r.ID {
@@ -227,6 +237,24 @@ func (sv *Supervisor) launchInterrupted(q store.Q, l *store.Lane, r *store.Run) 
 	}
 	return sv.move(q, l, lane.RunLost, lane.Kernel, 0, r.ID,
 		fmt.Sprintf("%s; not a relaunch (%d of %d free)", cutShort, n+1, maxCutShort))
+}
+
+// resumeFrom returns the lane's newest run that was not cut short, starting
+// from prev, its current one.
+func (sv *Supervisor) resumeFrom(laneID string, prev *store.Run) (*store.Run, error) {
+	if prev == nil || !wasCutShort(prev) {
+		return prev, nil
+	}
+	runs, err := store.LaneRuns(sv.S.DB, laneID)
+	if err != nil {
+		return nil, err
+	}
+	for i := len(runs) - 1; i >= 0; i-- {
+		if !wasCutShort(&runs[i]) {
+			return &runs[i], nil
+		}
+	}
+	return nil, nil
 }
 
 // launchQueued starts queued lanes, oldest first, into free slots.
@@ -345,8 +373,11 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	// Resume only a conversation the harness is known to hold: the last run
 	// took a prompt. One that saw only an exiting hook (a resume that found no
 	// conversation, say) starts fresh, or every relaunch fails the same way.
-	if a.Caps().CanResume && prev != nil && prev.HarnessSessionID != "" && prev.LastActivityAt > 0 {
-		spec.HarnessSessionID, spec.Resume = prev.HarnessSessionID, true
+	// Launches cut short never took a prompt, so look past them.
+	if from, err := sv.resumeFrom(l.ID, prev); err != nil {
+		return false, err
+	} else if a.Caps().CanResume && from != nil && from.HarnessSessionID != "" && from.LastActivityAt > 0 {
+		spec.HarnessSessionID, spec.Resume = from.HarnessSessionID, true
 	}
 	all, err := store.Decisions(sv.S.DB, l.ID, false)
 	if err != nil {
