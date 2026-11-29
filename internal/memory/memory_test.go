@@ -712,3 +712,23 @@ func TestFullBudgetsFitSection(t *testing.T) {
 		t.Fatalf("section %d bytes, %d shown, %d dropped of %d", len(got), len(shown), len(dropped), set.Count())
 	}
 }
+
+// CheckSize never passes a note Add then refuses for its size.
+func TestCheckSizeBeforeAdd(t *testing.T) {
+	s := open(t)
+	refusedOnce := false
+	for nl := 350; nl < 450; nl++ {
+		n := Note{Scope: Repo, Repo: repo, Text: "a" + strings.Repeat("\n", nl) + "b", Until: "PR 9 lands",
+			Source: FromWorker, LaneID: "l1", Corrects: 1}
+		if err := CheckSize(n); err != nil {
+			refusedOnce = true
+			continue
+		}
+		if _, err := Add(s.DB, 0, n); err != nil {
+			t.Fatalf("%d newlines: CheckSize passed, Add refused: %v", nl, err)
+		}
+	}
+	if !refusedOnce {
+		t.Fatal("CheckSize refused nothing")
+	}
+}
