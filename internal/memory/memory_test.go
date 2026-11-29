@@ -782,3 +782,22 @@ func TestCheckSizeBeforeAdd(t *testing.T) {
 		t.Fatalf("CheckSize's limit is outside the range tried: largest passed %d", largest)
 	}
 }
+
+// Pinned repo notes over the active budget refuse the user's next note, but
+// not a worker's, which counts against the unreviewed budget.
+func TestPinnedOverBudgetLeavesWorkerNotes(t *testing.T) {
+	s := open(t)
+	for _, c := range "pqrstuvw" {
+		text := strings.Repeat(string(c), 900)
+		if err := store.InsertMemory(s.DB, &store.Memory{Scope: Repo, Repo: repo, Text: text, Norm: Normalize(text),
+			Tier: Pinned, Status: Active, Source: FromUser}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, err := Add(s.DB, 1, Note{Scope: Repo, Repo: repo, Text: "run make test", Source: FromWorker, LaneID: "l1"})
+	if err != nil || w.Note.Status != Unreviewed {
+		t.Fatalf("worker note: %+v %v", w, err)
+	}
+	_, err = Add(s.DB, 1, Note{Scope: Repo, Repo: repo, Text: "Use make lint."})
+	refused(t, err, "memory for "+repo+" is full")
+}

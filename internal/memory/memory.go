@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -499,7 +500,9 @@ func archive(q store.Q, now int64, m *store.Memory, reason string, by int64) err
 
 // fit keeps a scope within its budgets, archiving notes that are not pinned,
 // least recently reinforced first, never one in keep. It refuses when that is not
-// enough, so the caller's transaction rolls back.
+// enough for a budget a note in keep counts against, so the caller's
+// transaction rolls back. Another budget left over by pinned notes is the
+// user's to fix, as in Curate, and doesn't block this change.
 func fit(q store.Q, now int64, scope, repo string, keep []int64) ([]store.Memory, error) {
 	statuses := []string{Active}
 	if scope == Repo {
@@ -507,12 +510,12 @@ func fit(q store.Q, now int64, scope, repo string, keep []int64) ([]store.Memory
 	}
 	var out []store.Memory
 	for _, st := range statuses {
-		arch, over, err := trim(q, now, scope, repo, st, keep)
+		arch, over, kept, err := trim(q, now, scope, repo, st, keep)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, arch...)
-		if over > 0 {
+		if over > 0 && kept {
 			return nil, refuse("%s is full: its pinned notes and this one come to %d bytes, over its %d-byte budget. "+
 				"Merge or forget some notes first.", scopeName(scope, repo), over+Budget(scope, st), Budget(scope, st))
 		}
@@ -522,14 +525,15 @@ func fit(q store.Q, now int64, scope, repo string, keep []int64) ([]store.Memory
 
 // trim archives notes in one scope and status until they fit their budget,
 // and returns them and how many bytes remain over.
-func trim(q store.Q, now int64, scope, repo, status string, keep []int64) ([]store.Memory, int, error) {
+func trim(q store.Q, now int64, scope, repo, status string, keep []int64) ([]store.Memory, int, bool, error) {
 	ms, err := store.ListMemory(q, store.MemoryFilter{Scope: scope, Repo: repo, Statuses: []string{status}})
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
+	kept := slices.ContainsFunc(ms, func(m store.Memory) bool { return has(keep, m.ID) })
 	over := Size(ms) - Budget(scope, status)
 	if over <= 0 {
-		return nil, 0, nil
+		return nil, 0, kept, nil
 	}
 	sort.SliceStable(ms, func(i, j int) bool { return ms[i].ReinforcedAt < ms[j].ReinforcedAt })
 	var out []store.Memory
@@ -543,12 +547,12 @@ func trim(q store.Q, now int64, scope, repo, status string, keep []int64) ([]sto
 		}
 		size := Size(ms[i : i+1]) // before archiving changes its tag
 		if err := archive(q, now, m, "over budget: least recently reinforced", 0); err != nil {
-			return nil, 0, err
+			return nil, 0, false, err
 		}
 		over -= size
 		out = append(out, *m)
 	}
-	return out, max(over, 0), nil
+	return out, max(over, 0), kept, nil
 }
 
 // Curate archives notes that aged out, then keeps every scope within its
@@ -581,7 +585,7 @@ func Curate(q store.Q, now int64) ([]store.Memory, error) {
 			if k[0] == User && st == Unreviewed {
 				continue
 			}
-			arch, _, err := trim(q, now, k[0], k[1], st, nil)
+			arch, _, _, err := trim(q, now, k[0], k[1], st, nil)
 			if err != nil {
 				return nil, err
 			}

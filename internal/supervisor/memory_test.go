@@ -167,11 +167,11 @@ func TestRememberBudget(t *testing.T) {
 		t.Fatalf("audit %q", got)
 	}
 
-	// Pinned notes alone over the budget (only reachable by hand) refuse the
-	// worker's note, and its insert and archives roll back.
-	for _, c := range []string{"p", "q", "r", "s", "t", "u", "v"} {
+	// Pinned unreviewed notes alone over their budget (only reachable by hand)
+	// refuse the worker's note, and its insert and archives roll back.
+	for _, c := range []string{"p", "q", "r"} {
 		m := store.Memory{Scope: memory.Repo, Repo: key, Text: big(c), Norm: big(c), Tier: memory.Pinned,
-			Status: memory.Active, Source: memory.FromUser, CreatedAt: 1, ReinforcedAt: 1}
+			Status: memory.Unreviewed, Source: memory.FromWorker, LaneID: "l0", CreatedAt: 1, ReinforcedAt: 1}
 		if err := store.InsertMemory(e.sv.S.DB, &m); err != nil {
 			t.Fatal(err)
 		}
