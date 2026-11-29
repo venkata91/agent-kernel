@@ -795,3 +795,59 @@ func TestReviewBrief(t *testing.T) {
 		}
 	}
 }
+
+// A worker that rewrites commits the kernel already pushed still delivers:
+// the kernel replaces its own last push, and nothing else.
+func TestDeliverRewrittenBranch(t *testing.T) {
+	f := newFixture(t)
+	s := openStore(t)
+	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
+	wt := f.worktree(t, "w")
+	l := newLane(t, s, "w", wt)
+	l.Delivery = DeliverPush
+	commit(t, wt, "w.txt", "w1")
+	if d, err := Deliver(s, 1, l, forge, ""); err != nil || d.Reject != "" {
+		t.Fatalf("first delivery: %+v %v", d, err)
+	}
+
+	// The worker amends the pushed commit, as a rebase onto a newer base would.
+	write(t, filepath.Join(wt, "w.txt"), "w2")
+	must(t, wt, "commit", "-qa", "--amend", "-m", "w amended")
+	head := must(t, wt, "rev-parse", "HEAD")
+	if d, err := Deliver(s, 2, l, forge, ""); err != nil || d.Head != head {
+		t.Fatalf("rewritten delivery: %+v %v", d, err)
+	}
+	if must(t, f.origin, "rev-parse", "refs/heads/ak/w") != head {
+		t.Fatal("origin does not have the rewritten head")
+	}
+
+	// Someone else pushes to the branch; the kernel never overwrites that.
+	must(t, f.seed, "fetch", "-q", "origin")
+	must(t, f.seed, "checkout", "-q", "-b", "other", "origin/main")
+	write(t, filepath.Join(f.seed, "x.txt"), "x")
+	must(t, f.seed, "add", ".")
+	must(t, f.seed, "commit", "-qm", "theirs")
+	theirs := must(t, f.seed, "rev-parse", "HEAD")
+	must(t, f.seed, "push", "-q", "-f", "origin", "HEAD:refs/heads/ak/w")
+	commit(t, wt, "w3.txt", "w3")
+	_, err := Deliver(s, 3, l, forge, "")
+	if err == nil || !strings.Contains(err.Error(), "did not push") {
+		t.Fatalf("delivered over a head the kernel did not push: %v", err)
+	}
+	if must(t, f.origin, "rev-parse", "refs/heads/ak/w") != theirs {
+		t.Fatal("clobbered a head the kernel did not push")
+	}
+
+	// Nor a branch that is not the lane's own, even one the kernel pushed.
+	wt = f.worktree(t, "v")
+	l = newLane(t, s, "v", wt)
+	l.Delivery, l.Branch = DeliverPush, "feature/v"
+	commit(t, wt, "v.txt", "v1")
+	if _, err := Deliver(s, 4, l, forge, ""); err != nil {
+		t.Fatal(err)
+	}
+	must(t, wt, "commit", "-q", "--amend", "-m", "v amended")
+	if _, err := Deliver(s, 5, l, forge, ""); err == nil || !strings.Contains(err.Error(), "did not push") {
+		t.Fatalf("force-pushed a branch that is not ak/<lane>: %v", err)
+	}
+}

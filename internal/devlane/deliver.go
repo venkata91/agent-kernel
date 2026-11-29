@@ -129,7 +129,21 @@ func pushOnce(s *store.Store, now int64, l *store.Lane, kind, remote, head strin
 		return err
 	}
 	if got != head {
-		if err := push(l.Worktree, remote, l.Branch); err != nil {
+		lease := ""
+		if got != "" && !gitOK(l.Worktree, "merge-base", "--is-ancestor", got, head) {
+			// HEAD rewrote what is there (an amend or a rebase). Replace it
+			// only if it is the kernel's own last push to the lane's own branch.
+			last, err := lastPush(s, l.ID, kind)
+			if err != nil {
+				return err
+			}
+			if got != last || l.Branch != "ak/"+l.ID {
+				return fmt.Errorf("%s has %s at %s, which the kernel did not push; it will not overwrite it",
+					remote, l.Branch, got)
+			}
+			lease = got
+		}
+		if err := push(l.Worktree, remote, l.Branch, lease); err != nil {
 			return err
 		}
 		if got, err = remoteSHA(l.Worktree, remote, l.Branch); err != nil {
@@ -140,6 +154,22 @@ func pushOnce(s *store.Store, now int64, l *store.Lane, kind, remote, head strin
 		return fmt.Errorf("%s has %s at %q after push, want %s", remote, l.Branch, got, head)
 	}
 	return store.FinishEffect(s.DB, now, eff.ID, "done", head, "")
+}
+
+// lastPush returns the commit the lane's last finished push of kind put on
+// its remote, or "".
+func lastPush(s *store.Store, laneID, kind string) (string, error) {
+	effs, err := store.LaneEffects(s.DB, laneID)
+	if err != nil {
+		return "", err
+	}
+	last := ""
+	for _, e := range effs {
+		if e.Kind == kind && e.Status == "done" {
+			last = e.ExternalID
+		}
+	}
+	return last, nil
 }
 
 // Precheck checks that a lane's worktree is ready to verify and deliver:
