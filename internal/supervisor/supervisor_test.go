@@ -1616,9 +1616,48 @@ func TestLaunchChecksOncePerTick(t *testing.T) {
 	if v, l := e.ad.Checks(); v-v0 != 1 || l-l0 != 1 {
 		t.Fatalf("version read %d times, login %d times, for one tick's launches", v-v0, l-l0)
 	}
-	// A tick with nothing to launch reads neither.
+	// A tick with a lane queued but no free slot reads neither.
+	e.submit("task 3")
 	e.tick()
 	if v, l := e.ad.Checks(); v-v0 != 1 || l-l0 != 1 {
 		t.Fatalf("a tick with nothing to launch read version %d, login %d", v-v0-1, l-l0-1)
+	}
+}
+
+// A failed version read costs one lane, not the whole pass.
+func TestLaunchVersionErrorFailsOneLane(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.MaxLive = 3 })
+	e.ad.VerFails = 1
+	var ids []string
+	for i := 0; i < 3; i++ {
+		ids = append(ids, e.submit(fmt.Sprintf("task %d", i)))
+	}
+	e.tick()
+	e.launches(2)
+	states := map[string]int{}
+	for _, id := range ids {
+		states[e.lane(id).State]++
+	}
+	if states["failed"] != 1 || states["running"] != 2 {
+		t.Fatalf("lane states %v, want 1 failed and 2 running", states)
+	}
+}
+
+// A missing login refuses every lane in the pass off one read.
+func TestLaunchLoginMissingFailsPass(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.MaxLive = 3 })
+	_, l0 := e.ad.Checks()
+	e.ad.SetLogin(&adapter.Login{State: adapter.LoginMissing, Detail: "logged out"})
+	var ids []string
+	for i := 0; i < 3; i++ {
+		ids = append(ids, e.submit(fmt.Sprintf("task %d", i)))
+	}
+	e.tick()
+	e.launches(0)
+	for _, id := range ids {
+		e.want(id, "failed")
+	}
+	if _, l := e.ad.Checks(); l-l0 != 1 {
+		t.Fatalf("login read %d times for one pass", l-l0)
 	}
 }

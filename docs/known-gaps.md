@@ -2,7 +2,7 @@
 
 ## Agent and setup
 
-- One adapter, Claude Code, and only 2.1.332 is verified. Before each launch the kernel runs `claude --version` (or `$AK_CLAUDE --version`) and refuses any other version unless `AK_ALLOW_UNVERIFIED=1`. A launcher that upgrades Claude Code or runs a different `claude` after that check isn't caught.
+- One adapter, Claude Code, and only 2.1.332 is verified. Before launching, the kernel runs `claude --version` (or `$AK_CLAUDE --version`) once per launch pass and refuses any other version unless `AK_ALLOW_UNVERIFIED=1`. A launcher that upgrades Claude Code or runs a different `claude` after that check isn't caught, and that includes one that does it while an earlier lane in the same pass is launching.
 - The plugin needs Go to build `ak`. There are no prebuilt binaries.
 - After the launcher hands a session over to the real server, the client keeps the stub's short MCP instructions, which send it to the agent-kernel skill for the rest.
 - Claude Code times out a tool call after `MCP_TOOL_TIMEOUT` milliseconds, and progress messages don't extend it. If yours is shorter than `wait_attention`'s timeout, the call fails instead of returning "nothing new". Raise it or have the model pass a smaller `timeout_seconds`.
