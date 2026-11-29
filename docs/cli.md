@@ -45,4 +45,4 @@ The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` 
 
 `ak cleanup` passes only on a clean tree. For `pr` and `push` lanes it fetches origin and passes when the branch's head is reachable from an origin branch, or is in a merged PR's head, or its content is already in origin's base branch. Right after delivery the pushed branch is on origin, so a delivered lane passes at once. A `local` lane passes only once its work is in the base branch, locally or on origin, by ancestry or content. A report lane skips the landed check but is refused if the worker left changes or commits in its worktree. If the worktree is already gone, cleanup closes the lane and keeps the branch.
 
-`cancel` stops the worker and keeps the worktree and branch, if the lane had got that far.
+`cancel` stops the worker and keeps the worktree and branch, if the lane had got that far. A branch or PR a delivery already pushed or opened stays on the forge, and the reply says which.
