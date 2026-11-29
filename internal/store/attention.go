@@ -58,6 +58,9 @@ func LastMove(q Q, laneID string) (int64, error) {
 // SinceMove returns the lane's audit rows with one of actions written after
 // its latest state change, oldest first.
 func SinceMove(q Q, laneID string, actions ...string) ([]AuditRow, error) {
+	if len(actions) == 0 {
+		return nil, nil
+	}
 	args := []any{laneID}
 	for _, a := range actions {
 		args = append(args, a)

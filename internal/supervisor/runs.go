@@ -335,21 +335,28 @@ const (
 	ActionRelaunchWaitOver = "relaunch_wait_over"
 )
 
-// relaunchWait is what holds the lane's relaunch and since when, from the
-// audit rows since its last move, or "" if nothing does.
-func relaunchWait(q store.Q, laneID string) (detail string, since int64, err error) {
+// wait is what holds a lane's relaunch (Detail, "" if nothing), since when,
+// and when Detail was last audited.
+type wait struct {
+	Detail       string
+	Since, Noted int64
+}
+
+// relaunchWait reads the lane's wait from its audit rows since its last move.
+func relaunchWait(q store.Q, laneID string) (wait, error) {
 	rows, err := store.SinceMove(q, laneID, ActionRelaunchWait, ActionRelaunchWaitOver)
+	var w wait
 	for _, r := range rows {
 		switch {
 		case r.Action == ActionRelaunchWaitOver:
-			detail, since = "", 0
-		case detail == "":
-			detail, since = r.Detail, r.At
+			w = wait{}
+		case w.Detail == "":
+			w = wait{r.Detail, r.At, r.At}
 		default:
-			detail = r.Detail
+			w.Detail, w.Noted = r.Detail, r.At
 		}
 	}
-	return detail, since, err
+	return w, err
 }
 
 // leftovers ends processes the lane's earlier runs left running, found by
@@ -361,7 +368,7 @@ func (sv *Supervisor) leftovers(l *store.Lane) (bool, error) {
 	left, err := sv.waitingOn(l, true)
 	if err != nil || len(left) == 0 {
 		if err == nil {
-			err = sv.noteWait(l, nil)
+			err = sv.noteWait(l, nil, 0)
 		}
 		return false, err
 	}
@@ -369,7 +376,7 @@ func (sv *Supervisor) leftovers(l *store.Lane) (bool, error) {
 	if err := store.SaveLane(sv.S.DB, l, sv.now()); err != nil {
 		return false, err
 	}
-	return true, sv.noteWait(l, left)
+	return true, sv.noteWait(l, left, 0)
 }
 
 // waitingOn lists what would hold the lane's relaunch, ending the earlier
@@ -397,14 +404,15 @@ func (sv *Supervisor) waitingOn(l *store.Lane, kill bool) ([]proc.P, error) {
 }
 
 // noteWait audits a change in what holds the lane's relaunch, once per
-// change rather than once per try.
-func (sv *Supervisor) noteWait(l *store.Lane, left []proc.P) error {
-	was, _, err := relaunchWait(sv.S.DB, l.ID)
+// change rather than once per try, and a changed list at most once per
+// every seconds. The end of a wait is audited at once.
+func (sv *Supervisor) noteWait(l *store.Lane, left []proc.P, every int64) error {
+	was, err := relaunchWait(sv.S.DB, l.ID)
 	if err != nil {
 		return err
 	}
 	if len(left) == 0 {
-		if was == "" {
+		if was.Detail == "" {
 			return nil
 		}
 		sv.logf("lane %s: nothing holds the relaunch any more", l.ID)
@@ -418,7 +426,7 @@ func (sv *Supervisor) noteWait(l *store.Lane, left []proc.P) error {
 		names = append(names, fmt.Sprintf("%d more", len(left)-5))
 	}
 	detail := "relaunch waits until processes from an earlier run or in the worktree end: " + strings.Join(names, ", ")
-	if detail == was {
+	if detail == was.Detail || sv.now()-was.Noted < every {
 		return nil
 	}
 	sv.logf("lane %s: %s", l.ID, detail)
@@ -427,21 +435,28 @@ func (sv *Supervisor) noteWait(l *store.Lane, left []proc.P) error {
 
 // recheckWaits keeps each queued lane's shown wait current while
 // launchQueued can't reach the lane (every slot busy, or the backoff not yet
-// over), so the captain isn't told to end a process that has exited.
+// over), so the captain isn't told to end a process that has exited. A
+// worktree whose processes keep changing (a build, a dev server) would
+// otherwise write an audit row every tick, so a changed list is audited only
+// as often as leftovers retries.
 func (sv *Supervisor) recheckWaits(lanes []store.Lane) error {
 	for i := range lanes {
 		l := &lanes[i]
 		if l.CurrentRunID == 0 {
 			continue
 		}
-		if was, _, err := relaunchWait(sv.S.DB, l.ID); err != nil || was == "" {
+		was, err := relaunchWait(sv.S.DB, l.ID)
+		if err != nil {
 			return err
+		}
+		if was.Detail == "" {
+			continue
 		}
 		left, err := sv.waitingOn(l, false)
 		if err != nil {
 			return err
 		}
-		if err := sv.noteWait(l, left); err != nil {
+		if err := sv.noteWait(l, left, sv.cfg.RelaunchBackoff); err != nil {
 			return err
 		}
 	}

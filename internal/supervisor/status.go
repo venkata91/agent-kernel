@@ -18,8 +18,8 @@ type LaneView struct {
 	Questions []store.Decision
 	Unread    []store.Message // captain messages no worker will read; see Unread
 	Dead      []store.Event   // the lane's events the supervisor gave up on, newest first
-	// RelaunchWait is what holds a queued lane's relaunch, as of the last
-	// tick, and WaitSince when that began; see leftovers.
+	// RelaunchWait is what holds a queued lane's relaunch, as last audited,
+	// and WaitSince when that began; see leftovers and recheckWaits.
 	RelaunchWait string
 	WaitSince    int64
 }
@@ -48,10 +48,11 @@ func Status(s *store.Store, now, busyStale int64) ([]LaneView, error) {
 			v.Activity = VerifyActivity(&l)
 		}
 		if l.State == string(lane.Queued) && l.CurrentRunID != 0 {
-			if v.RelaunchWait, v.WaitSince, err = relaunchWait(s.DB, l.ID); err != nil {
+			w, err := relaunchWait(s.DB, l.ID)
+			if err != nil {
 				return nil, err
 			}
-			if v.RelaunchWait != "" {
+			if v.RelaunchWait, v.WaitSince = w.Detail, w.Since; v.RelaunchWait != "" {
 				v.Activity = v.RelaunchWait
 			}
 		}

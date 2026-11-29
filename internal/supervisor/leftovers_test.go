@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/adapter/stub"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
@@ -129,20 +130,6 @@ func TestRelaunchWaitRecheckedWhileSlotsBusy(t *testing.T) {
 	e.tick()
 	ra := e.launches(1)
 	e.hook(ra, adapter.HookBusy)
-	view := func() LaneView {
-		t.Helper()
-		views, err := Status(e.sv.S, e.clk.Now(), DefaultBusyStale)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, v := range views {
-			if v.ID == a {
-				return v
-			}
-		}
-		t.Fatal("lane a missing")
-		return LaneView{}
-	}
 	first := detach(t, ra.Spec.Worktree)
 	crash(t, ra)
 	e.tick()
@@ -151,7 +138,7 @@ func TestRelaunchWaitRecheckedWhileSlotsBusy(t *testing.T) {
 	e.tick()
 	e.launches(1)
 	since := e.clk.Now()
-	if v := view(); !strings.Contains(v.RelaunchWait, fmt.Sprintf("pid %d ", first.PID)) {
+	if v := laneView(e, a); !strings.Contains(v.RelaunchWait, fmt.Sprintf("pid %d ", first.PID)) {
 		t.Fatalf("wait %q", v.RelaunchWait)
 	}
 	b := e.submit("b")
@@ -163,7 +150,7 @@ func TestRelaunchWaitRecheckedWhileSlotsBusy(t *testing.T) {
 	second := detach(t, ra.Spec.Worktree)
 	e.clk.Add(30)
 	e.tick()
-	if v := view(); !strings.Contains(v.RelaunchWait, fmt.Sprintf("pid %d ", second.PID)) || v.WaitSince != since {
+	if v := laneView(e, a); !strings.Contains(v.RelaunchWait, fmt.Sprintf("pid %d ", second.PID)) || v.WaitSince != since {
 		t.Fatalf("wait %q since %d, want both pids since %d", v.RelaunchWait, v.WaitSince, since)
 	}
 	for _, p := range []proc.P{first, second} {
@@ -177,7 +164,7 @@ func TestRelaunchWaitRecheckedWhileSlotsBusy(t *testing.T) {
 		e.tick()
 	}
 	e.launches(2)
-	if v := view(); v.RelaunchWait != "" || strings.Contains(v.Activity, "pid") {
+	if v := laneView(e, a); v.RelaunchWait != "" || strings.Contains(v.Activity, "pid") {
 		t.Fatalf("stale wait %q, activity %q", v.RelaunchWait, v.Activity)
 	}
 	items, _, err := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale)
@@ -195,4 +182,140 @@ func TestRelaunchWaitRecheckedWhileSlotsBusy(t *testing.T) {
 	e.tick()
 	e.launches(3)
 	e.want(a, "running")
+}
+
+// laneView is lane id's row in Status.
+func laneView(e *env, id string) LaneView {
+	e.t.Helper()
+	views, err := Status(e.sv.S, e.clk.Now(), DefaultBusyStale)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	for _, v := range views {
+		if v.ID == id {
+			return v
+		}
+	}
+	e.t.Fatalf("lane %s missing", id)
+	return LaneView{}
+}
+
+// waitBehindBusySlot leaves lane a waiting on a detached process in its
+// worktree, with MaxLive 1 and that slot taken by a busy lane b, so only the
+// re-check reaches a.
+func waitBehindBusySlot(e *env, a string, ra *stub.Run, launched int) (b string, p proc.P) {
+	e.t.Helper()
+	p = detach(e.t, ra.Spec.Worktree)
+	crash(e.t, ra)
+	e.tick()
+	e.tick()
+	e.clk.Add(30)
+	e.tick()
+	e.launches(launched)
+	if v := laneView(e, a); !strings.Contains(v.RelaunchWait, fmt.Sprintf("pid %d ", p.PID)) {
+		e.t.Fatalf("no wait: %q", v.RelaunchWait)
+	}
+	e.clk.Add(1)
+	b = e.submit("b")
+	e.tick()
+	e.hook(e.launches(launched+1), adapter.HookBusy)
+	e.want(b, "running")
+	return b, p
+}
+
+// A queued lane with nothing holding it doesn't stop the re-check of lanes
+// queued after it.
+func TestRelaunchWaitRecheckedBehindAnotherLane(t *testing.T) {
+	if _, err := os.Stat("/proc/self/environ"); err != nil {
+		t.Skip("needs procfs")
+	}
+	e := newEnv(t, hooked, func(c *Config) { c.MaxLive = 1 })
+	x := e.submit("x")
+	e.tick()
+	e.hook(e.launches(1), adapter.HookBusy)
+	if res := e.send(CmdPause, x, Command{}); !strings.HasPrefix(res, "paused") {
+		t.Fatalf("pause x: %q", res)
+	}
+	e.clk.Add(1) // a sorts after x
+	a := e.submit("a")
+	e.tick()
+	ra := e.launches(2)
+	e.hook(ra, adapter.HookBusy)
+	_, p := waitBehindBusySlot(e, a, ra, 2)
+	// x goes back to the queue, ahead of a, with an earlier run and no wait.
+	e.send(CmdResume, x, Command{})
+	e.want(x, "queued")
+
+	syscall.Kill(p.PID, syscall.SIGKILL)
+	if !proc.WaitGone(p.PID, p.Start, 3*time.Second) {
+		t.Fatal("process survived SIGKILL")
+	}
+	e.clk.Add(2)
+	e.tick()
+	e.launches(3)
+	if v := laneView(e, a); v.RelaunchWait != "" {
+		t.Fatalf("stale wait on a: %q", v.RelaunchWait)
+	}
+}
+
+// Processes in the worktree that keep changing are audited at most once per
+// relaunch backoff, not once per tick, and the wait's end at once.
+func TestRelaunchWaitRecheckRateLimited(t *testing.T) {
+	if _, err := os.Stat("/proc/self/environ"); err != nil {
+		t.Skip("needs procfs")
+	}
+	e := newEnv(t, hooked, func(c *Config) { c.MaxLive = 1 })
+	a := e.submit("a")
+	e.tick()
+	ra := e.launches(1)
+	e.hook(ra, adapter.HookBusy)
+	_, p := waitBehindBusySlot(e, a, ra, 1)
+	waits := func() []string {
+		t.Helper()
+		rows, err := store.SinceMove(e.sv.S.DB, a, ActionRelaunchWait)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, r := range rows {
+			out = append(out, r.Detail)
+		}
+		return out
+	}
+	end := func(p proc.P) {
+		t.Helper()
+		syscall.Kill(p.PID, syscall.SIGKILL)
+		if !proc.WaitGone(p.PID, p.Start, 3*time.Second) {
+			t.Fatal("process survived SIGKILL")
+		}
+	}
+	// A new process every tick, as a build or a dev server starts them.
+	churn := func(ticks int) {
+		t.Helper()
+		for range ticks {
+			next := detach(t, ra.Spec.Worktree)
+			end(p)
+			p = next
+			e.clk.Add(2)
+			e.tick()
+		}
+	}
+	churn(10)
+	if w := waits(); len(w) != 1 {
+		t.Fatalf("%d relaunch_wait rows in 20s, want 1: %q", len(w), w)
+	}
+	e.clk.Add(10)
+	e.tick()
+	if w := waits(); len(w) != 2 || !strings.Contains(w[1], fmt.Sprintf("pid %d ", p.PID)) {
+		t.Fatalf("after the backoff, want a second row naming pid %d: %q", p.PID, w)
+	}
+	churn(5) // the next backoff counts from that row
+	if w := waits(); len(w) != 2 {
+		t.Fatalf("%d relaunch_wait rows, want 2: %q", len(w), w)
+	}
+	end(p)
+	e.tick()
+	if v := laneView(e, a); v.RelaunchWait != "" {
+		t.Fatalf("wait still shown after its processes ended: %q", v.RelaunchWait)
+	}
 }
