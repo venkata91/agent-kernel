@@ -68,6 +68,7 @@ The first submit starts a supervisor in the background. It logs to `~/.agent-ker
 - [The ak CLI](docs/cli.md)
 - [Architecture](docs/architecture.md) and [internals](docs/internals.md)
 - [Herdr Core instead of tmux](docs/hc-backend.md)
+- [Sandbox design](docs/sandbox.md)
 - [Known gaps](docs/known-gaps.md)
 
 ## Status
@@ -96,7 +97,7 @@ Other things that aren't there yet:
 
 ## Safety
 
-There isn't a credential boundary yet. Workers run as your OS user with all your credentials: git and SSH keys, the `gh` login, registry tokens and Claude Code's own login. They launch with `--dangerously-skip-permissions`. Nothing in v0 stops a worker from reading those, pushing somewhere else or writing to `ak.db`. The one rule the kernel enforces is on itself: it never merges.
+There isn't a credential boundary yet. Workers run as your OS user with all your credentials: git and SSH keys, the `gh` login, registry tokens and Claude Code's own login. They launch with `--dangerously-skip-permissions`. Nothing in v0 stops a worker from reading those, pushing somewhere else or writing to `ak.db`. The one rule the kernel enforces is on itself: it never merges. [docs/sandbox.md](docs/sandbox.md) has the plan for a sandbox.
 
 The kernel also adds a workspace trust entry for each lane worktree to `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), since nobody is there to answer Claude Code's trust dialog. The entries stay after cleanup.
 
