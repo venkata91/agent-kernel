@@ -1828,3 +1828,12 @@ func TestLaunchLoginMissingFailsPass(t *testing.T) {
 		t.Fatalf("login read %d times for one pass", l-l0)
 	}
 }
+
+// Every line break in a saved screen starts a line, so a renderer that marks
+// each line marks all the worker's text.
+func TestScreenTailSplitsEveryLineBreak(t *testing.T) {
+	got := ScreenTail("a\nb c\u0085d\re\n\n", 4)
+	if got != "b\nc\nd\ne" {
+		t.Fatalf("%q", got)
+	}
+}

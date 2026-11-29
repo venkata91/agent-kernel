@@ -15,6 +15,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
+	"github.com/venkata91/agent-kernel/internal/memory"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
@@ -138,9 +139,10 @@ func savedTo(path string) string {
 	return "screen saved to " + path
 }
 
-// ScreenTail returns the last n lines of a screen, ignoring blank ones at the end.
+// ScreenTail returns the last n lines of a screen, ignoring blank ones at the
+// end. Every line break counts, so each line it returns is one a reader sees.
 func ScreenTail(screen string, n int) string {
-	lines := strings.Split(strings.TrimRight(screen, " \t\n"), "\n")
+	lines := strings.Split(strings.TrimRight(memory.Newlines(screen), " \t\n"), "\n")
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")
 }
 
