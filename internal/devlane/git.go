@@ -48,7 +48,7 @@ func gitCtx(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd.Env = env("GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true")
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
+	if err := runCmd(ctx, cmd); err != nil {
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
@@ -58,18 +58,30 @@ func gitCtx(ctx context.Context, dir string, args ...string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
-// command is exec.Command, except that when ctx ends it kills the command's
-// whole process group: an ssh or credential helper left holding the output
-// pipe would otherwise keep Wait blocked.
+// command is exec.Command, except that when ctx ends it signals the
+// command's whole process group: an ssh or credential helper left holding the
+// output pipe would otherwise keep Wait blocked. It sends SIGTERM, not
+// SIGKILL, so git removes its ref locks in the shared git dir; runCmd kills
+// whatever is left.
 func command(ctx context.Context, name string, args ...string) *exec.Cmd {
 	if ctx.Done() == nil {
 		return exec.Command(name, args...)
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	cmd.WaitDelay = time.Second
 	return cmd
+}
+
+// runCmd runs a command from command, then kills its group if ctx ended, in
+// case something in it ignored SIGTERM.
+func runCmd(ctx context.Context, cmd *exec.Cmd) error {
+	err := cmd.Run()
+	if ctx.Err() != nil && cmd.Process != nil && cmd.SysProcAttr != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	return err
 }
 
 // gitOK runs git and reports only whether it exited 0.

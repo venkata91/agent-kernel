@@ -43,7 +43,7 @@ func (g GH) run(ctx context.Context, dir string, args ...string) (string, error)
 	cmd.Env = env("GH_PROMPT_DISABLED=1", "NO_COLOR=1")
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
+	if err := runCmd(ctx, cmd); err != nil {
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}

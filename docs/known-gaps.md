@@ -26,7 +26,7 @@
 
 ## Everything else
 
-- Each hook is a separate `ak` process start, and the tick is single-threaded and blocks on git and `gh` calls.
+- Each hook is a separate `ak` process start, and the tick is single-threaded and blocks on git and `gh` calls. A delivery's calls stop at `ak supervise -deliver-timeout` (default 5m).
 - No outbox, attention budget, dashboard, phone channel or remote access.
 - Tests have never run under the race detector, which needs cgo.
 

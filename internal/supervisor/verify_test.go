@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -499,4 +500,42 @@ func TestDeliverTimeout(t *testing.T) {
 	if len(evs) != 1 || evs[0].Type != "kernel.deliver" || !strings.Contains(evs[0].LastError, "deadline exceeded") {
 		t.Fatalf("pending %+v", evs)
 	}
+}
+
+// Ctrl-C on a foreground supervisor stops a hung delivery at once. Its git
+// runs in its own process group, so only Run's ctx can reach it.
+func TestDeliverStopsWithRun(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.DeliverTimeout = 30 * time.Second })
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	hang := filepath.Join(e.tmp, "hang-ssh")
+	if err := os.WriteFile(hang, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_SSH_COMMAND", hang)
+	git(t, e.repo, "remote", "set-url", "origin", "ssh://hang.invalid/x.git")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(time.Second, cancel)
+	start := time.Now()
+	if err := e.sv.Run(ctx, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("Run stopped %v after Ctrl-C", d.Round(time.Second))
+	}
+	e.want(id, "verifying")
+}
+
+func TestDeliverTimeoutUnderVisibility(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.sv.Close()
+	e.cfg.DeliverTimeout = 10 * time.Minute
+	if _, err := Open(e.cfg); err == nil || !strings.Contains(err.Error(), "claim visibility") {
+		t.Fatalf("Open: %v", err)
+	}
+	e.cfg.DeliverTimeout = 0
+	e.open()
 }

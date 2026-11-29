@@ -8,7 +8,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -971,7 +973,8 @@ func TestDeliverCrashAfterCreatePR(t *testing.T) {
 // the context.
 func TestGHHonoursContext(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "gh")
-	write(t, bin, "#!/bin/sh\nsleep 20 &\nsleep 20\n")
+	pidf := filepath.Join(t.TempDir(), "pid")
+	write(t, bin, "#!/bin/sh\nsleep 20 &\necho $! > "+pidf+"\nsleep 20\n")
 	if err := os.Chmod(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -981,5 +984,44 @@ func TestGHHonoursContext(t *testing.T) {
 	_, err := GH{Bin: bin}.run(ctx, t.TempDir(), "pr", "list")
 	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 5*time.Second {
 		t.Fatalf("gh ended after %v: %v", time.Since(start).Round(time.Millisecond), err)
+	} // The backgrounded child dies with the group, not just the pipe.
+	b, err := os.ReadFile(pidf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	for i := 0; syscall.Kill(pid, 0) == nil; i++ {
+		if i == 50 {
+			t.Fatalf("gh's child %d outlived the deadline", pid)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A fetch stopped at its deadline while it holds a ref lock leaves no lock
+// behind: lane worktrees share the git dir, so a stale one breaks every lane.
+func TestDeadlineLeavesNoRefLock(t *testing.T) {
+	f := newFixture(t)
+	commit(t, f.seed, "n.txt", "n")
+	must(t, f.seed, "push", "-q", "origin", "HEAD:main")
+	hooks := must(t, f.repo, "rev-parse", "--git-path", "hooks")
+	if !filepath.IsAbs(hooks) {
+		hooks = filepath.Join(f.repo, hooks)
+	}
+	hook := filepath.Join(hooks, "reference-transaction")
+	write(t, hook, "#!/bin/sh\n[ \"$1\" = prepared ] && sleep 20\nexit 0\n")
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	if _, err := gitCtx(ctx, f.repo, "fetch", "origin", "main"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("fetch: %v", err)
+	}
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git(f.repo, "fetch", "origin", "main"); err != nil {
+		t.Fatalf("fetch after the deadline: %v", err)
 	}
 }

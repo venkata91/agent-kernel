@@ -158,7 +158,7 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (outcome, error) {
 	// One deadline for the fetches, pushes and PR calls: they run inside the
 	// tick, and a timed-out delivery fails its event to be retried.
-	ctx, cancel := context.WithTimeout(context.Background(), sv.cfg.DeliverTimeout)
+	ctx, cancel := context.WithTimeout(sv.runCtx(), sv.cfg.DeliverTimeout)
 	defer cancel()
 	head, rej, err := devlane.Precheck(ctx, l)
 	if err != nil {

@@ -405,7 +405,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 				return outcome{}, err
 			}
 		} else if l.WorktreeState == "present" {
-			ctx, cancel := context.WithTimeout(context.Background(), sv.cfg.DeliverTimeout)
+			ctx, cancel := context.WithTimeout(sv.runCtx(), sv.cfg.DeliverTimeout)
 			res, err := devlane.CheckLanded(ctx, l.Worktree, l.BaseBranch, l.Branch, l.Delivery, sv.cfg.Forge)
 			cancel()
 			if err != nil {
