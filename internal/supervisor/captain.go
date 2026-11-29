@@ -348,9 +348,20 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 			result = "cancelled; worktree kept at " + l.Worktree
 		}
 		detail := ""
-		if pushed && l.Delivery != devlane.DeliverLocal {
+		switch {
+		case kind == CmdCancel:
+			// From the effect rows, not the job: a delivery that failed after
+			// it pushed or opened a PR may be backing off, or dead, with no job.
+			effs, err := store.LaneEffects(sv.S.DB, l.ID)
+			if err != nil {
+				return outcome{}, err
+			}
+			detail = leftBehind(effs, l.Branch)
+		case pushed && l.Delivery != devlane.DeliverLocal:
 			detail = fmt.Sprintf("its delivery stopped after it began pushing %s; "+
 				"a pushed branch or open PR is left for the user to close", l.Branch)
+		}
+		if detail != "" {
 			result += "; " + detail
 		}
 		return outcome{result, move(detail, func(tx *sql.Tx) error {
@@ -559,4 +570,42 @@ func defaultTitle(task string) string {
 		t = t[:i]
 	}
 	return strings.ToValidUTF8(t, "") + "..."
+}
+
+// leftBehind says what a lane's deliveries may have left on the forge for the
+// user to close, from its effect rows, or "" when nothing.
+func leftBehind(effs []store.Effect, branch string) string {
+	var pr *store.Effect
+	var pushed, mayPush, handed, mayHand bool
+	for i, e := range effs {
+		done := e.Status == "done"
+		switch e.Kind {
+		case "pr":
+			if pr == nil || done {
+				pr = &effs[i]
+			}
+		case "push":
+			pushed, mayPush = pushed || done, mayPush || !done
+		case "handoff":
+			handed, mayHand = handed || done, mayHand || !done
+		}
+	}
+	switch {
+	case pr != nil && pr.Status == "done" && pr.ExternalID != "":
+		return fmt.Sprintf("its delivery opened PR %s from %s; the PR and branch are left for the user to close", pr.ExternalID, branch)
+	case pr != nil:
+		return fmt.Sprintf("its delivery pushed %s and may have opened a PR for it; "+
+			"the branch and any PR are left for the user to close", branch)
+	case pushed:
+		return fmt.Sprintf("its delivery pushed %s; the branch is left for the user to delete", branch)
+	case mayPush:
+		return fmt.Sprintf("its delivery may have pushed %s; a pushed branch is left for the user to delete", branch)
+	case handed:
+		return fmt.Sprintf("its delivery handed %s to no-mistakes, whose pipeline can push it and open a PR; "+
+			"those are left for the user to close", branch)
+	case mayHand:
+		return fmt.Sprintf("its delivery may have handed %s to no-mistakes, whose pipeline can push it and open a PR; "+
+			"those are left for the user to close", branch)
+	}
+	return ""
 }

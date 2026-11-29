@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -704,17 +705,79 @@ func TestDeliverCancelledAfterPR(t *testing.T) {
 	e.tick()
 	e.stallAfterOpen(id)
 	res := e.send(CmdCancel, id, Command{})
-	if !strings.Contains(res, "began pushing ak/"+id) || !strings.Contains(res, "open PR is left for the user to close") {
+	if !strings.Contains(res, "pushed ak/"+id+" and may have opened a PR") {
 		t.Fatalf("cancel: %q", res)
 	}
 	e.want(id, "cancelled")
 	log, _ := store.AuditLog(e.sv.S.DB, id, 50)
 	for _, a := range log {
-		if a.Action == "cancel" && strings.Contains(a.Detail, "open PR is left") {
+		if a.Action == "cancel" && strings.Contains(a.Detail, "may have opened a PR") {
 			return
 		}
 	}
 	t.Fatalf("no cancel audit says the PR is left: %+v", log)
+}
+
+// A delivery that failed after it pushed is backing off with no job running,
+// and cancel still says the branch is left.
+func TestCancelAfterFailedDelivery(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.fg.mu.Lock()
+	e.fg.fail = errors.New("forge unavailable")
+	e.fg.mu.Unlock()
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	if git(t, e.origin, "branch", "--list", "ak/"+id) == "" || len(e.sv.deliveries) != 0 {
+		t.Fatalf("want the branch pushed and no delivery running, have %d", len(e.sv.deliveries))
+	}
+	if res := e.send(CmdCancel, id, Command{}); !strings.Contains(res, "its delivery pushed ak/"+id) {
+		t.Fatalf("cancel: %q", res)
+	}
+}
+
+// A delivery cut off by its deadline after CreatePR opened the PR leaves no
+// job and no PR URL on the lane, and cancel still says a PR may be open.
+func TestCancelAfterTimedOutPR(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.DeliverTimeout = time.Second })
+	id := e.submit("task")
+	e.tick()
+	e.stallAfterOpen(id)
+	e.waitDeliveries()
+	e.tickOnce()
+	if len(e.sv.deliveries) != 0 {
+		t.Fatal("the delivery is still running")
+	}
+	if res := e.send(CmdCancel, id, Command{}); !strings.Contains(res, "may have opened a PR") {
+		t.Fatalf("cancel: %q", res)
+	}
+}
+
+func TestLeftBehind(t *testing.T) {
+	eff := func(kind, status, ext string) store.Effect {
+		return store.Effect{Kind: kind, Status: status, ExternalID: ext}
+	}
+	for _, c := range []struct {
+		effs []store.Effect
+		want string
+	}{
+		{nil, ""},
+		{[]store.Effect{eff("push", "intent", "")}, "may have pushed ak/x;"},
+		{[]store.Effect{eff("push", "intent", ""), eff("push", "done", "abc")}, "pushed ak/x; the branch is left"},
+		{[]store.Effect{eff("push", "done", "abc"), eff("pr", "intent", "")}, "may have opened a PR"},
+		{[]store.Effect{eff("push", "done", "abc"), eff("pr", "done", "https://example.invalid/pull/3")},
+			"opened PR https://example.invalid/pull/3 from ak/x"},
+		{[]store.Effect{eff("handoff", "intent", "")}, "may have handed ak/x to no-mistakes"},
+		{[]store.Effect{eff("handoff", "done", "abc")}, "delivery handed ak/x to no-mistakes"},
+	} {
+		got := leftBehind(c.effs, "ak/x")
+		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
+			t.Errorf("%+v: got %q, want %q", c.effs, got, c.want)
+		}
+	}
 }
 
 // New checks set during a delivery stop it, and verification starts over with
