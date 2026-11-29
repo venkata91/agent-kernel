@@ -413,7 +413,7 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 
 	r := &store.Run{LaneID: l.ID, Incarnation: inc, Token: spec.Token, Adapter: a.Name(), AdapterVersion: ver,
 		Backend: sv.cfg.Backend, SessionName: spec.SessionName, HarnessSessionID: spec.HarnessSessionID,
-		Phase: store.PhaseLaunching}
+		Phase: store.PhaseLaunching, MemoryIDs: memIDs}
 	if err := sv.S.Tx(func(tx *sql.Tx) error {
 		if err := store.InsertRun(tx, r); err != nil {
 			return err

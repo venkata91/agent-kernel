@@ -109,7 +109,7 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 			return err
 		}
 		if kind == worker.Complete {
-			if err := sv.reinforce(tx, l, r.ID, ev.ID, key, d.MemoryUsed); err != nil {
+			if err := sv.reinforce(tx, l, r, ev.ID, key, d.MemoryUsed); err != nil {
 				return err
 			}
 		}

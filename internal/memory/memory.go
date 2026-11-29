@@ -237,7 +237,7 @@ type Note struct {
 // Result is what a change did.
 type Result struct {
 	Note store.Memory
-	// Existing: the text was already a note, which was reinforced instead.
+	// Existing: the text was already a note, which stands for it.
 	Existing bool
 	// Archived lists notes the change archived: replaced ones, and older
 	// ones archived to keep the scope within its budget.
@@ -281,10 +281,11 @@ func scopeName(scope, repo string) string {
 
 // Add records a note. A user's note is active at once; a worker's is
 // unreviewed, and only a repo note. A note whose text matches one already
-// live in its scope reinforces that one instead: the user restating a
-// worker's note confirms it, and a tier or until the user gives applies to
-// it. Older notes are archived to keep the scope in budget; if pinned notes
-// alone fill it, Add refuses.
+// live in its scope stands for that one instead. The user restating a note
+// reinforces it, confirms it if it is a worker's, and applies any tier or
+// until they give. A worker restating one leaves it as it was. Older notes
+// are archived to keep the scope in budget; if pinned notes alone fill it,
+// Add refuses.
 func Add(q store.Q, now int64, n Note) (Result, error) {
 	var res Result
 	text, err := CheckText(n.Text)
@@ -328,22 +329,26 @@ func Add(q store.Q, now int64, n Note) (Result, error) {
 		return res, err
 	}
 	if same != nil {
+		res.Existing = true
+		if n.Source == FromWorker {
+			// A worker restating a note is not the user's word, so its clock stays.
+			res.Note = *same
+			return res, nil
+		}
 		same.ReinforcedAt = now
 		same.Reinforced++
-		if n.Source == FromUser {
-			if n.Tier != "" || n.Until != "" {
-				same.Tier, same.Until = tier, n.Until
-			}
-			if same.Status == Unreviewed {
-				if res.Archived, err = activate(q, now, same); err != nil {
-					return res, err
-				}
+		if n.Tier != "" || n.Until != "" {
+			same.Tier, same.Until = tier, n.Until
+		}
+		if same.Status == Unreviewed {
+			if res.Archived, err = activate(q, now, same); err != nil {
+				return res, err
 			}
 		}
 		if err := store.SaveMemory(q, same); err != nil {
 			return res, err
 		}
-		res.Note, res.Existing = *same, true
+		res.Note = *same
 		arch, err := fit(q, now, n.Scope, n.Repo, []int64{same.ID})
 		res.Archived = append(res.Archived, arch...)
 		return res, err
@@ -509,8 +514,9 @@ func Stale(m *store.Memory, now int64) bool {
 }
 
 // Reinforce records that a worker relied on these notes and they held. Ids
-// that are archived, unknown or about another repo are skipped; it returns
-// those it reinforced.
+// that are unreviewed, archived, unknown or about another repo are skipped:
+// only the user's word keeps an unreviewed note past UnreviewedDays. It
+// returns those it reinforced.
 func Reinforce(q store.Q, now int64, ids []int64, repo string) ([]int64, error) {
 	var done []int64
 	for _, id := range ids {
@@ -524,7 +530,7 @@ func Reinforce(q store.Q, now int64, ids []int64, repo string) ([]int64, error) 
 		if err != nil {
 			return nil, err
 		}
-		if m.Status == Archived || m.Scope == Repo && m.Repo != repo {
+		if m.Status != Active || m.Scope == Repo && m.Repo != repo {
 			continue
 		}
 		m.ReinforcedAt = now

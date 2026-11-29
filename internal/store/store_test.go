@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -498,7 +499,8 @@ func TestOpenAddsMissingColumns(t *testing.T) {
 		t.Fatal(err)
 	}
 	qs := []string{"DROP TRIGGER leader_kinds", "DROP TRIGGER leader_verify", "ALTER TABLE lanes DROP COLUMN delivery",
-		"ALTER TABLE lanes DROP COLUMN report", "ALTER TABLE leader DROP COLUMN verify_epoch"}
+		"ALTER TABLE lanes DROP COLUMN report", "ALTER TABLE leader DROP COLUMN verify_epoch",
+		"ALTER TABLE runs DROP COLUMN memory_ids"}
 	for _, c := range []string{"checks", "no_checks", "review", "summary", "verify_step", "verify_round", "checked_head",
 		"reviewed_head", "review_lane", "review_of", "start_at", "verdict", "verify_head"} {
 		qs = append(qs, "ALTER TABLE lanes DROP COLUMN "+c)
@@ -522,5 +524,12 @@ func TestOpenAddsMissingColumns(t *testing.T) {
 	}
 	if l, err := GetLane(s.DB, "new"); err != nil || l.Delivery != "local" || l.Checks != nil || l.VerifyStep != "" {
 		t.Fatalf("new lane: %+v %v", l, err)
+	}
+	r := &Run{LaneID: "new", Incarnation: 1, Token: "t", Adapter: "stub", Phase: PhaseLaunching, MemoryIDs: []int64{3, 12}}
+	if err := InsertRun(s.DB, r); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := GetRun(s.DB, r.ID); err != nil || !slices.Equal(got.MemoryIDs, []int64{3, 12}) {
+		t.Fatalf("new run: %+v %v", got, err)
 	}
 }

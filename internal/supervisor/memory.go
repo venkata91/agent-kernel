@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/memory"
@@ -83,7 +84,7 @@ func (sv *Supervisor) handleRemember(ev *store.Event, l *store.Lane, r *store.Ru
 		// text is the worker's.
 		detail := fmt.Sprintf("#%d", res.Note.ID)
 		if res.Existing {
-			detail = fmt.Sprintf("#%d restated, reinforced", res.Note.ID)
+			detail = fmt.Sprintf("#%d restated, left as it was", res.Note.ID)
 		}
 		if len(res.Archived) > 0 {
 			ids := make([]int64, len(res.Archived))
@@ -96,14 +97,30 @@ func (sv *Supervisor) handleRemember(ev *store.Event, l *store.Lane, r *store.Ru
 	}}, nil
 }
 
-// reinforce counts the notes a completing worker relied on.
-func (sv *Supervisor) reinforce(tx *sql.Tx, l *store.Lane, runID, eventID int64, key string, ids []int64) error {
-	if len(ids) == 0 {
-		return nil
+// reinforce counts the notes a completing worker relied on. Only notes its
+// brief showed count: a worker can't keep alive a note it never saw.
+func (sv *Supervisor) reinforce(tx *sql.Tx, l *store.Lane, r *store.Run, eventID int64, key string, ids []int64) error {
+	var shown, ignored []int64
+	for _, id := range ids {
+		if slices.Contains(r.MemoryIDs, id) {
+			shown = append(shown, id)
+		} else if !slices.Contains(ignored, id) {
+			ignored = append(ignored, id)
+		}
 	}
-	done, err := memory.Reinforce(tx, sv.now(), ids, key)
-	if err != nil || len(done) == 0 {
+	done, err := memory.Reinforce(tx, sv.now(), shown, key)
+	if err != nil {
 		return err
 	}
-	return sv.audit(tx, l, runID, eventID, "memory_used", noteIDs(done))
+	var detail []string
+	if len(done) > 0 {
+		detail = append(detail, noteIDs(done))
+	}
+	if len(ignored) > 0 {
+		detail = append(detail, "ignored "+noteIDs(ignored)+": not in its brief")
+	}
+	if len(detail) == 0 {
+		return nil
+	}
+	return sv.audit(tx, l, r.ID, eventID, "memory_used", strings.Join(detail, "; "))
 }

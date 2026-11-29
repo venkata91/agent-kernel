@@ -206,12 +206,13 @@ func TestAddDedupReinforces(t *testing.T) {
 	s := open(t)
 	w := add(t, s, 100, Note{Scope: Repo, Repo: repo, Text: "Run `make gen` first.", Source: FromWorker}).Note
 	again := add(t, s, 200, Note{Scope: Repo, Repo: repo, Text: "run make gen first", Source: FromWorker})
-	if !again.Existing || again.Note.ID != w.ID || again.Note.Reinforced != 1 || again.Note.Status != Unreviewed {
+	if !again.Existing || again.Note.ID != w.ID || again.Note.Reinforced != 0 || again.Note.ReinforcedAt != 100 ||
+		again.Note.Status != Unreviewed {
 		t.Fatalf("worker restating: %+v", again)
 	}
 	// The user restating a worker's note confirms it, with the tier they give.
 	user := add(t, s, 300, Note{Scope: Repo, Repo: repo, Text: "Run make gen first", Tier: Pinned})
-	if !user.Existing || user.Note.Status != Active || user.Note.Reinforced != 2 || user.Note.ReinforcedAt != 300 ||
+	if !user.Existing || user.Note.Status != Active || user.Note.Reinforced != 1 || user.Note.ReinforcedAt != 300 ||
 		user.Note.Tier != Pinned {
 		t.Fatalf("user restating: %+v", user)
 	}
@@ -400,20 +401,43 @@ func TestConfirmForget(t *testing.T) {
 	refused(t, err, "by id")
 }
 
+// Only the user's word resets a note's clock: a worker restating a note, or
+// naming an unreviewed one as used, leaves it to age out.
+func TestWorkerCannotKeepNotesAlive(t *testing.T) {
+	s := open(t)
+	u := add(t, s, 100, Note{Scope: Repo, Repo: repo, Text: "Never push to main directly."}).Note
+	w := add(t, s, 100, Note{Scope: Repo, Repo: repo, Text: "Tests need Docker.", Source: FromWorker, LaneID: "l1"}).Note
+	for now := int64(100 + day); now < 100+80*day; now += 13 * day {
+		add(t, s, now, Note{Scope: Repo, Repo: repo, Text: "never push to main directly", Source: FromWorker, LaneID: "l2"})
+		add(t, s, now, Note{Scope: Repo, Repo: repo, Text: "Tests need Docker.", Source: FromWorker, LaneID: "l2"})
+		if done, err := Reinforce(s.DB, now, []int64{w.ID}, repo); err != nil || len(done) != 0 {
+			t.Fatalf("reinforced an unreviewed note: %v %v", done, err)
+		}
+	}
+	if m := get(t, s, u.ID); m.ReinforcedAt != 100 || m.Reinforced != 0 {
+		t.Fatalf("user note after worker restating: %+v", m)
+	}
+	if _, err := Curate(s.DB, 100+UnreviewedDays*day); err != nil {
+		t.Fatal(err)
+	}
+	if m := get(t, s, w.ID); m.Status != Archived {
+		t.Fatalf("unreviewed note kept alive by workers: %+v", m)
+	}
+}
+
 func TestReviseMerges(t *testing.T) {
 	s := open(t)
 	a := add(t, s, 100, Note{Scope: Repo, Repo: repo, Text: "Run make gen first."}).Note
 	b := add(t, s, 100, Note{Scope: Repo, Repo: repo, Text: "make gen needs protoc.", Source: FromWorker}).Note
 	c := add(t, s, 100, Note{Scope: Repo, Repo: repo, Text: "Release on Fridays.", Until: "the freeze ends"}).Note
 	Reinforce(s.DB, 150, []int64{a.ID, a.ID}, repo)
-	Reinforce(s.DB, 160, []int64{b.ID}, repo)
 
 	res, err := Revise(s.DB, 200, []int64{a.ID, b.ID, a.ID}, "Run make gen (needs protoc) before make test.", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	n := res.Note
-	if n.Status != Active || n.Source != FromUser || n.Tier != Aging || n.Reinforced != 2 || len(res.Archived) != 2 {
+	if n.Status != Active || n.Source != FromUser || n.Tier != Aging || n.Reinforced != 1 || len(res.Archived) != 2 {
 		t.Fatalf("merged: %+v archived %d", n, len(res.Archived))
 	}
 	for _, id := range []int64{a.ID, b.ID} {
