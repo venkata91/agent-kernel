@@ -2,6 +2,7 @@ package captain
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +126,26 @@ func TestCatchUpRunningAndStopped(t *testing.T) {
 	c.ok("discard_lane", map[string]any{"lane": hang}, "discarded")
 	c.until("show_lane", map[string]any{"lane": hang}, "closed")
 	c.ok("catch_up", nil, "stopped since then:\n  "+hang, "discarded: the worktree and local branch were deleted")
+}
+
+// A live run's start time survives the store, so catch_up counts from it, not from 1970 (#34).
+func TestCatchUpRunningForIsSaved(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"})
+	before := time.Now().Unix()
+	id := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG"}))
+	c.until("list_lanes", nil, id+"  running")
+	runs, err := store.LaneRuns(s.DB, id)
+	if err != nil || len(runs) == 0 {
+		t.Fatalf("runs %v, err %v", runs, err)
+	}
+	if got := runs[len(runs)-1].StartedAt; got < before || got > time.Now().Unix() {
+		t.Fatalf("saved StartedAt %d, want between %d and now", got, before)
+	}
+	if out := c.ok("catch_up", nil, "running for "); regexp.MustCompile(`running for \d+d`).MatchString(out) {
+		t.Fatalf("running for days:\n%s", out)
+	}
+	c.ok("cancel_lane", map[string]any{"lane": id}, "cancelled")
 }
 
 // A retried lane's time running counts from its current run.
