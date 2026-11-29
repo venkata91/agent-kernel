@@ -27,7 +27,7 @@ A failed check or a request for changes sends the lane back to its worker with t
 Two failures aren't the worker's to fix, so they fail the lane at once without counting as a return:
 
 - Checks that couldn't run: the setup failed, or a command exited 127 and its program isn't on the supervisor's PATH. A missing script in the repo is the worker's to fix.
-- A review that ended without a verdict: the reviewer called `blocked` or `fail`, sat idle until it was parked, or its run couldn't launch or was lost too many times.
+- A review that ended without a verdict: the reviewer called `blocked`, sat idle until it was parked, or its run couldn't launch or was lost too many times.
 
 `set_lane_checks` (`ak lane-checks`) changes a lane's checks or review until the lane is done. Checks running at that moment start again with the new setting, and turning review off stops a running review. A delivery running at that moment starts over with the new setting, unless it has begun pushing; then it finishes under the old one.
 

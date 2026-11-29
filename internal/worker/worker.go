@@ -126,7 +126,7 @@ func Declare(s *store.Store, now int64, token string, d Declaration) (int64, err
 	if err != nil {
 		return 0, err
 	}
-	if d.Kind == Complete || d.Kind == NeedsDecision {
+	if d.Kind == Complete || d.Kind == NeedsDecision || d.Kind == Fail {
 		l, err := store.GetLane(s.DB, r.LaneID)
 		if err != nil {
 			return 0, err
@@ -135,6 +135,8 @@ func Declare(s *store.Store, now int64, token string, d Declaration) (int64, err
 		switch {
 		case review && d.Kind == NeedsDecision:
 			return 0, errors.New("you are reviewing: put what is unclear in request_changes, or call blocked")
+		case review && d.Kind == Fail:
+			return 0, errors.New("you are reviewing: call request_changes, or blocked")
 		case review && d.Verdict == "":
 			return 0, errors.New("you are reviewing: call approve or request_changes")
 		case !review && d.Verdict != "":
