@@ -136,7 +136,7 @@ func Deliver(ctx context.Context, s *store.Store, now int64, l *store.Lane, forg
 // pushOnce pushes head to the lane's branch on remote, recorded as an effect
 // so a retry pushes only what is not there yet.
 func pushOnce(ctx context.Context, s *store.Store, now int64, l *store.Lane, kind, remote, head string) error {
-	eff, err := store.EnsureEffect(s.DB, now, l.ID, kind, fmt.Sprintf("%s:%s:%s", kind, l.ID, head))
+	eff, err := store.EnsureEffect(s.DB, now, l.ID, kind, pushKey(kind, l.ID, head))
 	if err != nil || eff.Status == "done" {
 		return err
 	}
@@ -148,13 +148,19 @@ func pushOnce(ctx context.Context, s *store.Store, now int64, l *store.Lane, kin
 		lease := ""
 		if got != "" && !gitOK(l.Worktree, "merge-base", "--is-ancestor", got, head) {
 			// HEAD rewrote what is there (an amend or a rebase). Replace it
-			// only if it is the kernel's own last push to the lane's own branch.
-			last, err := lastPush(s, l.ID, kind)
+			// only if it is one of the kernel's own pushes to the lane's own
+			// branch.
+			if l.Branch != "ak/"+l.ID {
+				return fmt.Errorf("%s has %s at %s, which HEAD does not contain; the kernel replaces a "+
+					"rewritten branch only on the lane's own ak/%s", remote, l.Branch, got, l.ID)
+			}
+			ours, err := kernelPushed(s, l.ID, kind, got)
 			if err != nil {
 				return err
 			}
-			if got != last || l.Branch != "ak/"+l.ID {
-				return fmt.Errorf("%s has %s at %s, which the kernel did not push; it will not overwrite it",
+			if !ours {
+				return fmt.Errorf("%s has %s at %s, which the kernel did not push; it will not overwrite it. "+
+					"Delete or reset the remote branch, or have the worker rebase onto it",
 					remote, l.Branch, got)
 			}
 			lease = got
@@ -172,20 +178,24 @@ func pushOnce(ctx context.Context, s *store.Store, now int64, l *store.Lane, kin
 	return store.FinishEffect(s.DB, now, eff.ID, "done", head, "")
 }
 
-// lastPush returns the commit the lane's last finished push of kind put on
-// its remote, or "".
-func lastPush(s *store.Store, laneID, kind string) (string, error) {
+func pushKey(kind, laneID, sha string) string { return fmt.Sprintf("%s:%s:%s", kind, laneID, sha) }
+
+// kernelPushed reports whether the lane ever set out to push sha. A pending
+// effect counts, since its push may have landed unrecorded. Any push counts,
+// not only the newest done one, because a worker can go back to an earlier
+// commit whose retried push then lands last.
+func kernelPushed(s *store.Store, laneID, kind, sha string) (bool, error) {
 	effs, err := store.LaneEffects(s.DB, laneID)
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	last := ""
+	key := pushKey(kind, laneID, sha)
 	for _, e := range effs {
-		if e.Kind == kind && e.Status == "done" {
-			last = e.ExternalID
+		if e.IdemKey == key {
+			return true, nil
 		}
 	}
-	return last, nil
+	return false, nil
 }
 
 // Precheck checks that a lane's worktree is ready to verify and deliver:

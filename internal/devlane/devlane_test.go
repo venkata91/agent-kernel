@@ -832,15 +832,18 @@ func TestDeliverRewrittenBranch(t *testing.T) {
 		t.Fatalf("first delivery: %+v %v", d, err)
 	}
 
-	// The worker amends the pushed commit, as a rebase onto a newer base would.
-	write(t, filepath.Join(wt, "w.txt"), "w2")
-	must(t, wt, "commit", "-qa", "--amend", "-m", "w amended")
-	head := must(t, wt, "rev-parse", "HEAD")
-	if d, err := Deliver(t.Context(), s, 2, l, forge, ""); err != nil || d.Head != head {
-		t.Fatalf("rewritten delivery: %+v %v", d, err)
-	}
-	if must(t, f.origin, "rev-parse", "refs/heads/ak/w") != head {
-		t.Fatal("origin does not have the rewritten head")
+	// The worker amends the pushed commit, as a rebase onto a newer base
+	// would, and does it again.
+	for i := 2; i <= 3; i++ {
+		write(t, filepath.Join(wt, "w.txt"), strings.Repeat("w", i))
+		must(t, wt, "commit", "-qa", "--amend", "-m", "w amended")
+		head := must(t, wt, "rev-parse", "HEAD")
+		if d, err := Deliver(t.Context(), s, int64(i), l, forge, ""); err != nil || d.Head != head {
+			t.Fatalf("rewritten delivery %d: %+v %v", i, d, err)
+		}
+		if must(t, f.origin, "rev-parse", "refs/heads/ak/w") != head {
+			t.Fatalf("origin does not have rewritten head %d", i)
+		}
 	}
 
 	// Someone else pushes to the branch; the kernel never overwrites that.
@@ -852,7 +855,7 @@ func TestDeliverRewrittenBranch(t *testing.T) {
 	theirs := must(t, f.seed, "rev-parse", "HEAD")
 	must(t, f.seed, "push", "-q", "-f", "origin", "HEAD:refs/heads/ak/w")
 	commit(t, wt, "w3.txt", "w3")
-	_, err := Deliver(t.Context(), s, 3, l, forge, "")
+	_, err := Deliver(t.Context(), s, 4, l, forge, "")
 	if err == nil || !strings.Contains(err.Error(), "did not push") {
 		t.Fatalf("delivered over a head the kernel did not push: %v", err)
 	}
@@ -865,12 +868,72 @@ func TestDeliverRewrittenBranch(t *testing.T) {
 	l = newLane(t, s, "v", wt)
 	l.Delivery, l.Branch = DeliverPush, "feature/v"
 	commit(t, wt, "v.txt", "v1")
-	if _, err := Deliver(t.Context(), s, 4, l, forge, ""); err != nil {
+	if _, err := Deliver(t.Context(), s, 5, l, forge, ""); err != nil {
 		t.Fatal(err)
 	}
 	must(t, wt, "commit", "-q", "--amend", "-m", "v amended")
-	if _, err := Deliver(t.Context(), s, 5, l, forge, ""); err == nil || !strings.Contains(err.Error(), "did not push") {
+	if _, err := Deliver(t.Context(), s, 6, l, forge, ""); err == nil || !strings.Contains(err.Error(), "only on the lane's own") {
 		t.Fatalf("force-pushed a branch that is not ak/<lane>: %v", err)
+	}
+}
+
+// A commit the kernel pushed is its own even when a later push finished
+// first: here the first push of A fails, B lands, and the worker goes back
+// to A, so origin has A while B is the newest push recorded as done.
+func TestDeliverRewriteAfterRetriedPush(t *testing.T) {
+	f := newFixture(t)
+	s := openStore(t)
+	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
+	wt := f.worktree(t, "w")
+	l := newLane(t, s, "w", wt)
+	l.Delivery = DeliverPush
+	hook := filepath.Join(f.origin, "hooks", "pre-receive")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := commit(t, wt, "w.txt", "a")
+	if _, err := Deliver(t.Context(), s, 1, l, forge, ""); err == nil {
+		t.Fatal("the push of A did not fail")
+	}
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	amend := func(content string) string {
+		write(t, filepath.Join(wt, "w.txt"), content)
+		must(t, wt, "commit", "-qa", "--amend", "-m", "amended")
+		return must(t, wt, "rev-parse", "HEAD")
+	}
+	deliver := func(id int64, head string) {
+		t.Helper()
+		if d, err := Deliver(t.Context(), s, id, l, forge, ""); err != nil || d.Head != head {
+			t.Fatalf("delivery %d: %+v %v", id, d, err)
+		}
+		if got := must(t, f.origin, "rev-parse", "refs/heads/ak/w"); got != head {
+			t.Fatalf("delivery %d: origin has %s, want %s", id, got, head)
+		}
+	}
+	deliver(2, amend("b"))
+	must(t, wt, "reset", "-q", "--hard", a)
+	deliver(3, a)
+	deliver(4, amend("c"))
+}
+
+// The lease protects a commit someone pushed after the kernel looked.
+func TestPushStaleLease(t *testing.T) {
+	f := newFixture(t)
+	wt := f.worktree(t, "w")
+	a := commit(t, wt, "a.txt", "a")
+	must(t, wt, "push", "-q", "origin", "HEAD:refs/heads/ak/w")
+	must(t, f.seed, "fetch", "-q", "origin")
+	must(t, f.seed, "checkout", "-q", "-b", "x", "origin/ak/w")
+	theirs := commit(t, f.seed, "x.txt", "x")
+	must(t, f.seed, "push", "-q", "origin", "HEAD:refs/heads/ak/w")
+	must(t, wt, "commit", "-q", "--amend", "-m", "amended")
+	if err := push(t.Context(), wt, "origin", "ak/w", a); err == nil {
+		t.Fatal("pushed over a stale lease")
+	}
+	if must(t, f.origin, "rev-parse", "refs/heads/ak/w") != theirs {
+		t.Fatal("stale lease did not protect the remote")
 	}
 }
 
