@@ -527,9 +527,11 @@ func Stale(m *store.Memory, now int64) bool {
 }
 
 // Reinforce records that a worker relied on these notes and they held. Ids
-// that are unreviewed, archived, unknown or about another repo are skipped:
-// only the user's word keeps an unreviewed note past UnreviewedDays. It
-// returns those it reinforced.
+// that are unreviewed, archived, expired, unknown or about another repo are
+// skipped: only the user's word keeps an unreviewed note past
+// UnreviewedDays, and an expired note is archived as soon as anything
+// curates, so whether it came back would depend on when a lane last
+// launched. It returns those it reinforced.
 func Reinforce(q store.Q, now int64, ids []int64, repo string) ([]int64, error) {
 	var done []int64
 	for _, id := range ids {
@@ -543,7 +545,7 @@ func Reinforce(q store.Q, now int64, ids []int64, repo string) ([]int64, error) 
 		if err != nil {
 			return nil, err
 		}
-		if m.Status != Active || m.Scope == Repo && m.Repo != repo {
+		if m.Status != Active || m.Scope == Repo && m.Repo != repo || Expired(m, now) != "" {
 			continue
 		}
 		m.ReinforcedAt = now
