@@ -381,6 +381,22 @@ func TestReinforceSkipsOtherReposAndArchived(t *testing.T) {
 	}
 }
 
+// A note past its time stays expired when a worker reports it used before
+// anything curates.
+func TestReinforceSkipsExpired(t *testing.T) {
+	s := open(t)
+	per := add(t, s, 0, Note{Scope: Repo, Repo: repo, Text: "CI is red.", Until: "PR 9 lands"}).Note
+	aging := add(t, s, 0, Note{Scope: Repo, Repo: repo, Text: "Tests need Docker."}).Note
+	now := int64(PerishableDays*day + day)
+	done, err := Reinforce(s.DB, now, []int64{per.ID, aging.ID}, repo)
+	if err != nil || !slices.Equal(done, []int64{aging.ID}) {
+		t.Fatalf("reinforced %v %v", done, err)
+	}
+	if m := get(t, s, per.ID); m.ReinforcedAt != 0 || Expired(m, now) == "" {
+		t.Fatalf("expired note revived: %+v", m)
+	}
+}
+
 func TestConfirmForget(t *testing.T) {
 	s := open(t)
 	old := learned(t, s, 100, "Tests run with make test.")
