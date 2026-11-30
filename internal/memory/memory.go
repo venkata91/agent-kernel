@@ -149,8 +149,9 @@ func Normalize(s string) string {
 // secret. There is no entropy check, since commit SHAs and hashes are normal
 // in repo notes.
 var (
-	secret = regexp.MustCompile(`\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|` +
-		`xox[abprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50,}|` +
+	// These prefixes are distinctive enough to match glued to a word.
+	secret = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|` +
+		`\b(xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50,}|` +
 		`AIza[0-9A-Za-z_-]{35}|[rs]k_(?:live|test)_[A-Za-z0-9]{20,}|AGE-(?:SECRET-KEY-(?:PQ-)?|PLUGIN-PQ-)1[02-9AC-HJ-NP-Z]{58}|` + // age: bech32, PQ- and PLUGIN-PQ- since age 1.3
 		`eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})|` +
 		// PEM, RFC 4716 (SSH2, four dashes) and PGP 2.x (SECRET) headers, and PuTTY's .ppk.
