@@ -40,6 +40,8 @@ CONFIG_IA32_EMULATION=y
 
 So user, network and PID namespaces work, mounts don't, and `bwrap` is out. Landlock is there.
 
+The design has since dropped the Landlock fallback these results were for (see [considered and rejected](sandbox.md#considered-and-rejected-a-landlock-fallback)). Several git findings below came from it and still hold for bwrap's grants.
+
 ## Landlock
 
 `ll` below is `python3 -I landlock-run.py`, the launcher at the end of this file. `--ro` grants read and execute, `--rw` grants everything (all 15 ABI 3 rights), `--dev` grants file read and write without creating files. `--no-unix` adds the seccomp filter. Everything else is denied. The workspace-write grants were:
