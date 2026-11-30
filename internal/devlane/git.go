@@ -468,6 +468,67 @@ func CheckLanded(ctx context.Context, wt, remote, base, branch, mode string, for
 	return Landed{false, fmt.Sprintf("%d commit(s) not on origin and not merged", len(strings.Fields(unpushed)))}, nil
 }
 
+// sharedGitlink returns a submodule path that both ref and HEAD change from a
+// merge base, or "". Without a merge base any gitlink on both sides counts.
+func sharedGitlink(wt, ref string) (string, error) {
+	bases, err := git(wt, "merge-base", "--all", ref, "HEAD")
+	var ee *exec.ExitError
+	if err != nil && !(errors.As(err, &ee) && ee.ExitCode() == 1) {
+		return "", err
+	}
+	links := func(base, side string) (map[string]bool, error) {
+		args := []string{"ls-tree", "-r", "-z", side}
+		if base != "" {
+			args = []string{"diff-tree", "-r", "-z", base, side}
+		}
+		out, err := git(wt, args...)
+		if err != nil {
+			return nil, err
+		}
+		got := map[string]bool{}
+		f := strings.Split(out, "\x00")
+		for i := 0; i < len(f); i++ {
+			meta := f[i]
+			if base != "" {
+				// diff-tree -z: ":<mode> <mode> <oid> <oid> <status>" NUL path NUL
+				if i+1 >= len(f) {
+					break
+				}
+				i++
+				if strings.Contains(meta, "160000 ") {
+					got[f[i]] = true
+				}
+				continue
+			}
+			// ls-tree -z: "<mode> <type> <oid>\t<path>" NUL
+			if m, path, ok := strings.Cut(meta, "\t"); ok && strings.HasPrefix(m, "160000 ") {
+				got[path] = true
+			}
+		}
+		return got, nil
+	}
+	bs := strings.Fields(bases)
+	if len(bs) == 0 {
+		bs = []string{""}
+	}
+	for _, base := range bs {
+		ours, err := links(base, "HEAD")
+		if err != nil {
+			return "", err
+		}
+		theirs, err := links(base, ref)
+		if err != nil {
+			return "", err
+		}
+		for path := range ours {
+			if theirs[path] {
+				return path, nil
+			}
+		}
+	}
+	return "", nil
+}
+
 // contains reports whether ref already has HEAD's work: HEAD is its ancestor,
 // or merging HEAD into it changes nothing (a squash or rebase merge). It
 // returns ErrInconclusive when merge-tree cannot answer.
@@ -478,6 +539,15 @@ func contains(wt, ref string) (bool, error) {
 	tree, err := git(wt, "rev-parse", "--verify", "-q", ref+"^{tree}")
 	if err != nil {
 		return false, nil // no such ref holds anything
+	}
+	// merge-ort opens the repo checked out at a gitlink both sides changed,
+	// and a worker can make that a partial clone whose lazy fetch runs a
+	// command it chose.
+	if path, err := sharedGitlink(wt, ref); err != nil {
+		return false, fmt.Errorf("%w: %v", ErrInconclusive, err)
+	} else if path != "" {
+		return false, fmt.Errorf("%w: HEAD and %s both change submodule %s, so squash-merge detection is skipped; "+
+			"check by hand that the work landed", ErrInconclusive, ref, path)
 	}
 	out, err := git(wt, "merge-tree", "--write-tree", ref, "HEAD")
 	var ee *exec.ExitError

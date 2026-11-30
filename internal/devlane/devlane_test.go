@@ -413,6 +413,53 @@ func TestCheckLandedLocal(t *testing.T) {
 	}
 }
 
+// When HEAD and the base both move a submodule's gitlink, merge-tree would
+// open the repo the worker checked out there. A partial clone planted there
+// lazy-fetches the missing commits with its own core.sshCommand, so the
+// squash check is skipped and says it can't tell.
+func TestCheckLandedSkipsSharedGitlink(t *testing.T) {
+	if !gitenv.MergeTreeWriteTree() {
+		t.Skip("squash-merge detection needs git 2.38 or later")
+	}
+	f := newFixture(t)
+	link := func(dir, oid string) {
+		t.Helper()
+		must(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+oid+",sub")
+		must(t, dir, "commit", "-qm", "sub at "+oid[:7])
+	}
+	link(f.repo, strings.Repeat("1", 40))
+	wt := f.worktree(t, "g")
+	link(wt, strings.Repeat("2", 40))
+	link(f.repo, strings.Repeat("3", 40))
+
+	marker := filepath.Join(f.tmp, "ran")
+	script := filepath.Join(f.tmp, "ssh.sh")
+	write(t, script, "#!/bin/sh\ntouch "+marker+"\nexit 1\n")
+	os.Chmod(script, 0o755)
+	sub := filepath.Join(wt, "sub")
+	must(t, f.tmp, "init", "-q", sub)
+	for _, kv := range [][2]string{{"core.repositoryformatversion", "1"}, {"extensions.partialClone", "origin"},
+		{"remote.origin.url", "ssh://example.invalid/r"}, {"remote.origin.promisor", "true"}, {"core.sshCommand", script}} {
+		must(t, sub, "config", kv[0], kv[1])
+	}
+
+	_, err := CheckLanded(t.Context(), wt, "origin", "main", "ak/g", DeliverLocal, nil)
+	if !errors.Is(err, ErrInconclusive) || !strings.Contains(err.Error(), "change submodule sub") {
+		t.Fatalf("shared gitlink: %v", err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the planted repo's core.sshCommand ran")
+	}
+
+	// A gitlink only one side moved doesn't stop the check.
+	wto := f.worktree(t, "o")
+	commit(t, wto, "o.txt", "o\n")
+	link(f.repo, strings.Repeat("4", 40))
+	if path, err := sharedGitlink(wto, "refs/heads/main"); err != nil || path != "" {
+		t.Fatalf("one side: %q %v", path, err)
+	}
+}
+
 // A git without merge-tree --write-tree (before 2.38) cannot detect a squash
 // merge, so the check says it cannot tell rather than "not landed".
 func TestCheckLandedOldGit(t *testing.T) {
