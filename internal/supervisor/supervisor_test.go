@@ -823,6 +823,26 @@ func TestDeliverLocal(t *testing.T) {
 	e.want(id2, "closed")
 }
 
+// A restarted supervisor serves the runs it inherited before the rest of
+// its tick, so a step that keeps failing, here a timers table gone, doesn't
+// cut their workers off.
+func TestSocketsBeforeFailingStep(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.reopen()
+	if _, err := e.sv.S.DB.Exec(`ALTER TABLE timers RENAME TO timers_gone`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sv.Tick(); err == nil {
+		t.Fatal("tick passed without a timers table")
+	}
+	if _, err := (worker.Relay{RunDir: r.Spec.RunDir, Token: r.Spec.Token}).Review(); err != nil {
+		t.Fatalf("inherited run's socket: %v", err)
+	}
+}
+
 func TestCrashRelaunchAndStaleTokens(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
