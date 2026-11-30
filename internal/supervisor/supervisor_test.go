@@ -557,6 +557,42 @@ func TestCleanupWithSubmodule(t *testing.T) {
 	refused(id3, `"sub"`)
 }
 
+// A repo cloned into an ignored directory is out of sight of Dirty and of
+// git's removal check. Cleanup refuses rather than delete its commits.
+func TestCleanupIgnoredRepo(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submitDelivery("x", devlane.DeliverLocal)
+	e.tick()
+	r := e.launches(1)
+	wt := r.Spec.Worktree
+	if err := os.WriteFile(filepath.Join(wt, ".gitignore"), []byte("deps/\nbuild/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, wt, "add", ".gitignore")
+	git(t, wt, "commit", "-qm", "ignore deps")
+	inner := filepath.Join(wt, "deps", "lib")
+	git(t, wt, "init", "-q", inner)
+	git(t, inner, "commit", "-q", "--allow-empty", "-m", "local only")
+	if err := os.MkdirAll(filepath.Join(wt, "build", "out"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	l := e.want(id, "done")
+	git(t, e.repo, "merge", "-q", "--no-edit", l.Branch)
+	if res := e.send(CmdCleanup, id, Command{}); !strings.Contains(res, `hold git repos ("deps/lib")`) ||
+		!strings.Contains(res, "discard the lane to remove it") {
+		t.Fatalf("cleanup: %s", res)
+	}
+	e.want(id, "done")
+	if err := os.RemoveAll(filepath.Join(inner, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if res := e.send(CmdCleanup, id, Command{}); !strings.Contains(res, "worktree removed") {
+		t.Fatalf("cleanup without the repo: %s", res)
+	}
+}
+
 // A worktree git won't remove is refused at once, not retried. A lock needs
 // unlocking, since cleanup never forces.
 func TestCleanupLocked(t *testing.T) {
