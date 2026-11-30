@@ -27,6 +27,14 @@ func TestPointersChecked(t *testing.T) {
 	write(t, included, "[core]\n\tsshCommand = \""+ssh+"\"\n[url \"ssh://example.invalid/\"]\n\tinsteadOf = "+f.origin+"\n")
 	must(t, f.repo, "config", "extensions.worktreeConfig", "true")
 	other := f.worktree(t, "q")
+	symlink := func(target, link string) {
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	for _, c := range []struct {
 		name   string
@@ -69,6 +77,45 @@ func TestPointersChecked(t *testing.T) {
 		}, false},
 		{"commondir names another repo", func(_, admin string) {
 			write(t, filepath.Join(admin, "commondir"), filepath.Join(evil, ".git")+"\n")
+		}, true},
+		// git drops the \r and opens fake, which names evil. The same line
+		// read with the \r names the real dir.
+		{".git names a path ending in CR", func(wt, admin string) {
+			symlink(admin, filepath.Join(wt, "fake\r"))
+			symlink(filepath.Join(evil, ".git"), filepath.Join(wt, "fake"))
+			write(t, filepath.Join(wt, ".git"), "gitdir: "+filepath.Join(wt, "fake")+"\r\n")
+		}, true},
+		{"commondir names a path ending in CR", func(wt, admin string) {
+			symlink(filepath.Join(f.repo, ".git"), filepath.Join(wt, "fake\r"))
+			symlink(filepath.Join(evil, ".git"), filepath.Join(wt, "fake"))
+			write(t, filepath.Join(admin, "commondir"), filepath.Join(wt, "fake")+"\r\n")
+		}, true},
+		// git resolves L before the .. after it, so it lands under L's target,
+		// and a lexical clean of L/.. lands on the real dir.
+		{".git climbs out of a symlink", func(wt, admin string) {
+			dir, err := filepath.EvalSymlinks(wt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rel, err := filepath.Rel(dir, admin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			symlink(filepath.Join(wt, "x", "x"), filepath.Join(wt, "L"))
+			if err := os.MkdirAll(filepath.Join(wt, "x", "x"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			symlink(filepath.Join(evil, ".git"), filepath.Join(wt, "x", rel))
+			write(t, filepath.Join(wt, ".git"), "gitdir: L/../"+rel+"\n")
+		}, true},
+		{"commondir climbs out of a symlink", func(_, admin string) {
+			// admin is <common>/worktrees/<name>, so ../.. is the common dir.
+			d := filepath.Join(evil, ".git", "d", "d", "d")
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			symlink(d, filepath.Join(admin, "L"))
+			write(t, filepath.Join(admin, "commondir"), "L/../../..\n")
 		}, true},
 		{"config.worktree sets core.sshCommand", func(_, admin string) {
 			write(t, filepath.Join(admin, "config.worktree"), "[core]\n\tsparseCheckout = true\n\tsshCommand = \""+ssh+

@@ -139,11 +139,14 @@ func pointer(file, prefix string) (string, error) {
 		return "", err
 	}
 	p, ok := strings.CutPrefix(strings.TrimSuffix(string(b), "\n"), prefix)
-	if !ok || p == "" || strings.ContainsAny(p, "\n\x00") {
+	// git drops a trailing \r, so a path with one names another file to git.
+	if !ok || p == "" || strings.ContainsAny(p, "\r\n\x00") {
 		return "", fmt.Errorf("%s doesn't name a path", file)
 	}
 	if !filepath.IsAbs(p) {
-		p = filepath.Join(filepath.Dir(file), p)
+		// Not filepath.Join, which drops L/.. before L's symlink is
+		// resolved; git resolves it first.
+		p = filepath.Dir(file) + string(filepath.Separator) + p
 	}
 	return filepath.EvalSymlinks(p)
 }
