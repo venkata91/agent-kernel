@@ -450,6 +450,29 @@ func TestSuperviseNeedsClaude(t *testing.T) {
 	}
 }
 
+// AK_MAX_LIVE is checked before the claude binary, so this needs no claude.
+// TestCaptainMCPBackend checks that a supervisor the MCP server starts honors it.
+func TestSuperviseMaxLiveEnv(t *testing.T) {
+	env := []string{"AK_HOME=" + filepath.Join(t.TempDir(), "home"), "AK_CLAUDE=/nonexistent/claude"}
+	for _, v := range []string{"0", "-1", "two", "2.5"} {
+		_, stderr, code := ak(t, append(env, "AK_MAX_LIVE="+v), "", "supervise")
+		if code == 0 || !strings.Contains(stderr, fmt.Sprintf("AK_MAX_LIVE: want a positive whole number, got %q", v)) {
+			t.Fatalf("AK_MAX_LIVE=%s: exit %d, stderr %q", v, code, stderr)
+		}
+	}
+	if _, stderr, _ := ak(t, append(env, "AK_MAX_LIVE=3"), "", "supervise"); strings.Contains(stderr, "AK_MAX_LIVE") {
+		t.Fatalf("AK_MAX_LIVE=3 refused: %q", stderr)
+	}
+}
+
+// ak status says when no supervisor runs, since its lanes still read running.
+func TestStatusSupervisorLine(t *testing.T) {
+	out, _, code := ak(t, []string{"AK_HOME=" + t.TempDir()}, "", "status")
+	if code != 0 || !strings.HasPrefix(out, "supervisor: NOT running. Commands stay queued until `ak supervise` runs.\nLANE") {
+		t.Fatalf("status: code %d\n%s", code, out)
+	}
+}
+
 // A worker's report cannot send escape sequences to the captain's terminal.
 func TestShowDropsControlCharacters(t *testing.T) {
 	home := t.TempDir()

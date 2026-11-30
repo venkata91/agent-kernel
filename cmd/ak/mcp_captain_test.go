@@ -150,11 +150,11 @@ func TestCaptainMCPStdio(t *testing.T) {
 }
 
 // TestCaptainMCPBackend checks that a supervisor the captain server starts
-// gets its -session-backend. The hc binary is /bin/false and no run starts,
-// so no hc core is ever contacted.
+// gets its -session-backend and AK_MAX_LIVE. The hc binary is /bin/false and
+// no run starts, so no hc core is ever contacted.
 func TestCaptainMCPBackend(t *testing.T) {
 	d := newDemo(t)
-	d.env = append(d.env, "AK_HC=/bin/false", "AK_HC_SESSION=ak-mcp-test", "AK_HC_SOCKET="+d.tmp+"/none.sock")
+	d.env = append(d.env, "AK_HC=/bin/false", "AK_HC_SESSION=ak-mcp-test", "AK_HC_SOCKET="+d.tmp+"/none.sock", "AK_MAX_LIVE=5")
 	t.Cleanup(func() {
 		if o := captain.Leader(d.home); o != nil {
 			syscall.Kill(o.PID, syscall.SIGTERM)
@@ -168,7 +168,7 @@ func TestCaptainMCPBackend(t *testing.T) {
 	// where it runs.
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		log := d.run("cat", d.home+"/supervise.log")
-		if strings.Contains(log, "(hc session ak-mcp-test)") {
+		if strings.Contains(log, "(hc session ak-mcp-test), up to 5 live lanes") {
 			break
 		}
 		if time.Now().After(deadline) {

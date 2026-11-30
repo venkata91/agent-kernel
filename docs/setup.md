@@ -26,7 +26,21 @@ The first submit starts a supervisor in the background, and so does any other to
 
 Pass `-no-autostart` to `ak mcp-captain` if you'd rather run `ak supervise` yourself.
 
-`ak supervise` takes flags matching the environment variables (`-claude`, `-gh`, `-pass-env`, `-session-backend`, `-notify-cmd`, `-allow-unverified`), plus `-interval` (default 2s) and `-max-live` (default 2).
+`ak supervise` takes flags matching the environment variables (`-claude`, `-gh`, `-pass-env`, `-session-backend`, `-notify-cmd`, `-allow-unverified`), plus `-interval` (default 2s) and `-max-live` (default `AK_MAX_LIVE`, else 2).
+
+## Running it daily
+
+Set these in the shell profile that starts your assistant, since the supervisor it starts takes that environment:
+
+- `export AK_ALLOW_UNVERIFIED=1` if your Claude Code isn't 2.1.332. It updates itself, so it usually isn't, and without this every lane is refused.
+- `export AK_MAX_LIVE=4` (or whatever suits you) to run more than 2 lanes at once. A review lane counts against it.
+- `export MCP_TOOL_TIMEOUT=1900000`, a bit over 30 minutes in milliseconds, so Claude Code doesn't cut off `wait_attention`, which can block that long.
+
+The supervisor pushes and opens PRs with the one `gh` and git login it was started with. If you work under two GitHub accounts, give each its own `AK_HOME` and start each assistant with that account's `GH_CONFIG_DIR`.
+
+After a plugin upgrade, restart the supervisor as described above. The running one keeps the old build until you do.
+
+ak stops at the PR. It doesn't watch CI, answer review comments or merge, so those are still yours.
 
 ## Without the plugin
 

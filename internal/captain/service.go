@@ -94,7 +94,13 @@ func (c *Service) supervisorNote() string {
 			return fmt.Sprintf("supervisor: started one in the background (pid %d, log %s).", pid, c.LogPath)
 		}
 	}
-	if o := Leader(c.Home); o != nil {
+	return SupervisorLine(c.Home)
+}
+
+// SupervisorLine says whether home has a live supervisor, for list_lanes and
+// ak status alike.
+func SupervisorLine(home string) string {
+	if o := Leader(home); o != nil {
 		return fmt.Sprintf("supervisor: running (pid %d).", o.PID)
 	}
 	return "supervisor: NOT running. Commands stay queued until `ak supervise` runs."
