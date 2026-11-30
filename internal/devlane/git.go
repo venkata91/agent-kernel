@@ -276,6 +276,46 @@ func RemoveWorktree(repo, path, branch string, force bool) error {
 	return nil
 }
 
+// Submodules names the submodules that stop git removing wt without --force:
+// ones checked out now, and the repos git keeps for wt's submodules after a
+// deinit. --force would delete their repos, and the kernel runs nothing inside
+// them to see what work they hold.
+func Submodules(wt string) (string, error) {
+	out, err := git(wt, "ls-files", "-s", "-z")
+	if err != nil {
+		return "", err
+	}
+	var names []string
+	for _, e := range strings.Split(out, "\x00") {
+		meta, path, ok := strings.Cut(e, "\t")
+		if !ok || !strings.HasPrefix(meta, "160000 ") {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(wt, path, ".git")); err == nil {
+			names = append(names, strconv.Quote(path))
+		}
+	}
+	gitDir, err := git(wt, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Lstat(filepath.Join(gitDir, "modules")); err == nil {
+		names = append(names, "the submodule repos in "+filepath.Join(gitDir, "modules"))
+	}
+	return strings.Join(names, ", "), nil
+}
+
+// Locked reports whether git worktree lock was run on wt, which makes git
+// refuse to remove it, even with one --force.
+func Locked(wt string) bool {
+	gitDir, err := git(wt, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return false
+	}
+	_, err = os.Lstat(filepath.Join(gitDir, "locked"))
+	return err == nil
+}
+
 // ForgetWorktree drops git's record of a worktree whose directory is gone
 // and reports whether its branch still exists.
 func ForgetWorktree(repo, branch string) (branchLeft bool, err error) {
