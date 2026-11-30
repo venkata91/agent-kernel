@@ -391,7 +391,9 @@ func (c *Service) writeLane(b *strings.Builder, v supervisor.LaneView) {
 	if v.Activity != "" {
 		fmt.Fprintf(b, "  activity: %s\n", activityText(v.Run, v.Activity, "    "))
 	}
-	if _, words := supervisor.SplitWords(v.OutcomeReason, v.ReasonByWorker); words != "" {
+	// Only where nextStep points at it: other states may carry an old reason.
+	if _, words := supervisor.SplitWords(v.OutcomeReason, v.ReasonByWorker); words != "" &&
+		(v.State == string(lane.Failed) || v.ParkedReason == lane.ReasonBlocked) {
 		fmt.Fprintf(b, "  reason: %s\n", reasonText(&v, "    "))
 	}
 	if v.Report != "" {
