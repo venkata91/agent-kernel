@@ -40,10 +40,6 @@ func LoginFailure(event string, payload []byte) (string, bool) {
 		// text, so only the error it names reaches the reason.
 		return "worker not logged in: the harness reported " + strconv.Quote(loginError(p.Message)), true
 	}
-	detail := strings.TrimSpace(firstLine(p.Message))
-	if detail == "" {
-		detail = p.Error
-	}
 	lead := "worker not logged in"
 	switch {
 	case account:
@@ -53,7 +49,12 @@ func LoginFailure(event string, payload []byte) (string, bool) {
 		// settings or the ANTHROPIC_* variables chose it.
 		lead = adapter.ModelUnavailable
 	}
-	return lead + ": " + clip(detail, 200), true
+	// The worker can send this hook itself, so its message stays quoted.
+	detail := strings.TrimSpace(firstLine(p.Message))
+	if detail == "" {
+		return lead + ": " + p.Error, true
+	}
+	return lead + ": the harness reported " + strconv.Quote(clip(detail, 200)), true
 }
 
 // accountErrors are the other StopFailure errors Claude Code 2.1.332 stops on
