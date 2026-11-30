@@ -130,6 +130,13 @@ const (
 // lane with it instead of nudging.
 const HookFatal = "fatal"
 
+// HookWait is how long an idle or fatal hook keeps trying to reach a
+// supervisor that is restarting. A dropped idle hook leaves the run busy
+// with no idle check, and a dropped fatal one leaves a failed login unfailed.
+// Other hooks try once, since the next hook corrects a dropped one. A
+// harness's timeout for a hook that can be idle or fatal must exceed it.
+const HookWait = 30 * time.Second
+
 // AccountUnusable leads a HookFatal reason when the harness is signed in but
 // its provider refuses the account. Retrying won't help until the account is
 // fixed.

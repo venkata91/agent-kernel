@@ -190,6 +190,13 @@ func TestShowAttach(t *testing.T) {
 // it as the supervisor runs one. It returns the store and the run dir.
 func liveRun(t *testing.T) (*store.Store, string) {
 	t.Helper()
+	s := runStore(t)
+	return s, broker(t, s, "tok")
+}
+
+// runStore is a store with a live run whose token is "tok".
+func runStore(t *testing.T) *store.Store {
+	t.Helper()
 	s, err := store.Open(supervisor.DBPath(t.TempDir()))
 	if err != nil {
 		t.Fatal(err)
@@ -207,7 +214,7 @@ func liveRun(t *testing.T) (*store.Store, string) {
 	if err := store.SaveLane(s.DB, l, 1); err != nil {
 		t.Fatal(err)
 	}
-	return s, broker(t, s, "tok")
+	return s
 }
 
 func broker(t *testing.T, s *store.Store, token string) string {
@@ -235,6 +242,63 @@ func TestHookKeepsStopError(t *testing.T) {
 	}
 	if typ != "hook.idle" || got != `{"detail":"cloud_credential_error","event":"StopFailure"}` {
 		t.Fatalf("event %s %s", typ, got)
+	}
+}
+
+// An idle or fatal hook waits for a supervisor that is restarting: dropping
+// one leaves the run busy with nothing to nudge it, or a failed login
+// unfailed. A busy or activity hook tries once.
+func TestHookWaitsForSupervisor(t *testing.T) {
+	login := `{"error":"authentication_failed","last_assistant_message":"Invalid API key"}`
+	for _, c := range []struct{ event, payload, want string }{
+		{"Stop", "{}", "hook.idle"},
+		{"StopFailure", login, "hook.fatal"},
+		{"PostToolUse", "{}", ""},
+	} {
+		t.Run(c.event, func(t *testing.T) {
+			s, runDir := runStore(t), t.TempDir()
+			cmd := exec.Command(os.Args[0], "hook", "claude", c.event)
+			cmd.Env = append(os.Environ(), "AK_TEST_MAIN=1", "AK_RUN_DIR="+runDir, "AK_TOKEN=tok")
+			cmd.Stdin = strings.NewReader(c.payload)
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			if c.want == "" {
+				// Waiting would take adapter.HookWait.
+				select {
+				case <-done:
+				case <-time.After(10 * time.Second):
+					cmd.Process.Kill()
+					t.Fatal("a busy or activity hook waited")
+				}
+				return
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("hook gave up before the supervisor came back: %v", err)
+			case <-time.After(time.Second):
+			}
+			b, err := worker.Listen(runDir, s, "tok", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Close()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(20 * time.Second):
+				cmd.Process.Kill()
+				t.Fatal("hook still running")
+			}
+			var typ string
+			if err := s.DB.QueryRow(`SELECT type FROM events WHERE source = 'hook'`).Scan(&typ); err != nil || typ != c.want {
+				t.Fatalf("event %q, %v", typ, err)
+			}
+		})
 	}
 }
 

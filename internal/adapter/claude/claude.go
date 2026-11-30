@@ -129,11 +129,10 @@ var hookEvents = []string{"UserPromptSubmit", "PostToolUse", "Stop", "StopFailur
 func settingsJSON(akBin string) ([]byte, error) {
 	hooks := map[string]any{}
 	for _, ev := range hookEvents {
-		// A StopFailure can be a login failure, whose hook waits up to 30s
-		// for a supervisor that is restarting.
+		// Stop and StopFailure wait out a supervisor restart.
 		timeout := 15
-		if ev == "StopFailure" {
-			timeout = 45
+		if kind, _ := HookKind(ev); kind == adapter.HookIdle {
+			timeout = int(adapter.HookWait/time.Second) + 15
 		}
 		entry := map[string]any{"hooks": []any{map[string]any{
 			"type": "command", "command": shq(akBin) + " hook claude " + ev, "timeout": timeout,

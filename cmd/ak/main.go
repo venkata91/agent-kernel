@@ -1277,11 +1277,11 @@ func hook(args []string) {
 	if why, bad := claude.LoginFailure(args[1], payload); bad {
 		kind, detail = adapter.HookFatal, why
 	}
-	// The rest try once, so a stopped supervisor doesn't slow each tool call,
-	// but a fatal hook fails the lane, so it waits like a worker's report.
+	// Busy and activity hooks try once, so a stopped supervisor doesn't slow
+	// each tool call.
 	var wait time.Duration
-	if kind == adapter.HookFatal {
-		wait = relayWait
+	if kind == adapter.HookIdle || kind == adapter.HookFatal {
+		wait = adapter.HookWait
 	}
 	k, _ := relay(wait)
 	k.Hook(kind, args[1], detail)

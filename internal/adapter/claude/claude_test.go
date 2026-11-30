@@ -170,7 +170,10 @@ func TestHookKind(t *testing.T) {
 	var s struct {
 		Hooks map[string][]struct {
 			Matcher string
-			Hooks   []struct{ Command string }
+			Hooks   []struct {
+				Command string
+				Timeout int
+			}
 		}
 		Attribution map[string]any
 	}
@@ -178,8 +181,14 @@ func TestHookKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ev := range hookEvents {
-		if c := s.Hooks[ev][0].Hooks[0].Command; c != `'/opt/a k/ak' hook claude `+ev {
-			t.Errorf("%s command %q", ev, c)
+		h := s.Hooks[ev][0].Hooks[0]
+		if h.Command != `'/opt/a k/ak' hook claude `+ev {
+			t.Errorf("%s command %q", ev, h.Command)
+		}
+		// Claude Code must not kill a hook that waits out a supervisor
+		// restart before the wait ends.
+		if k, _ := HookKind(ev); k == adapter.HookIdle && time.Duration(h.Timeout)*time.Second <= adapter.HookWait {
+			t.Errorf("%s timeout %ds, not over the %v it can wait", ev, h.Timeout, adapter.HookWait)
 		}
 	}
 	if s.Hooks["PostToolUse"][0].Matcher != "*" || s.Attribution["commit"] != "" {
