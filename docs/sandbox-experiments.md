@@ -82,7 +82,7 @@ I reran L1 to L10 with the hardened seccomp filter from R1, and again with R11's
 
 ## Review follow-ups
 
-The review and three re-reviews of https://github.com/venkata91/agent-kernel/pull/88 found the problems below. I reran each one here in fresh scratch repos. The kernel's side ran `git` with an empty environment (`env -i PATH=... GIT_CONFIG_NOSYSTEM=1 HOME=<scratch>`).
+The review and four re-reviews of https://github.com/venkata91/agent-kernel/pull/88 found the problems below. I reran each one here in fresh scratch repos. The kernel's side ran `git` with an empty environment (`env -i PATH=... GIT_CONFIG_NOSYSTEM=1 HOME=<scratch>`).
 
 `sockprobe` (source below) gets an `AF_UNIX` socket three ways, through libc `socket()`, through the i386 `int 0x80` entry (socket is 359 there) and through io_uring's `IORING_OP_SOCKET`. It then connects each one to a host listener that answers `reached-host-socket`, standing in for the tmux socket.
 
@@ -111,6 +111,12 @@ For R16, each run makes a fresh repo with N branches of yours, `main`, the lane 
 R17 runs in R6's grants plus `--no-unix`, in a repo whose main checkout added a submodule `sub` with `git submodule add`. In the unregistered runs, the main checkout then drops `submodule.sub` from its `config` and removes `.git/modules`.
 
 For R18, the main checkout's `config` sets `core.hooksPath .husky/_` as in R12, and your `post-checkout`, `post-index-change` and `reference-transaction` hooks there log. The worker commits its own three hooks into its lane's `.husky/_` with `git add -f`. The kernel's side runs R12's kernel flags and `worktree add -b <branch> <dir> <start>` in the main checkout, as `EnsureWorktree` does for a review lane.
+
+R19 and R20 come from the fourth re-review, and ran on 2026-11-30. "Doc flags" there means the ten settings in the design. Both ran on git 2.56.0 and on git 2.54.0, which I built from kernel.org's `git-2.54.0.tar.xz` after checking its sha256 against `sha256sums.asc`. Git 2.55.0's `Documentation/config/hook.adoc` adds `hook.<event>.enabled`, and 2.54.0's doesn't have it.
+
+For R19, the scratch `~/.gitconfig` defines one config hook, `lint`, on `pre-push`, `reference-transaction` and `post-index-change`, whose command is `./tools/check.sh`. The worker commits `tools/check.sh`, which logs each time it runs. "Per name" means `-c hook.<name>.enabled=false` for each name that `git config --name-only --get-regexp '^hook\..*\.command$'` printed in the lane worktree under the doc flags, which was just `lint`. The bare origin turns `lint` off in its own `config`. The receiving side of a push to a local path doesn't get the `-c` settings, so without that, `lint` ran in origin, found no `tools/check.sh` there and aborted the push.
+
+For R20, the main checkout's `config` has what nbstripout's and npm-merge-driver's installs write: `filter.nbstripout.clean = python3 -m nbstripout` with `smudge = cat` and `required = true`, and `merge.npm-merge-driver.driver = npx npm-merge-driver merge %A %O %B %P`. It also has a smudge filter of the same shape, `filter.sm.smudge = python3 -m smudger`. `.git/info/attributes` maps `*.ipynb`, `package-lock.json` and `*.dat` to them, and your own `nbstripout` and `smudger` sit outside the repo on `PYTHONPATH`. The worker commits `nbstripout.py`, `smudger.py`, `z.dat` and `node_modules/.bin/npm-merge-driver` (with `add -f`), each logging when it runs, and changes one line of `package-lock.json`. Origin's `main` changes another line of it. Before `status`, the notebook and `z.dat` get an old mtime. "Filters emptied" means `-c filter.<name>.clean= -c filter.<name>.smudge= -c filter.<name>.process= -c filter.<name>.required=false` for both filters. Both gits gave the same results.
 
 | # | Command | Result |
 |---|---|---|
@@ -202,6 +208,16 @@ For R18, the main checkout's `config` sets `core.hooksPath .husky/_` as in R12, 
 | R18 | `<start>` is the worker's head | exit 0. The worker's `post-index-change` and `reference-transaction` hooks ran in the new worktree, and so did your `post-checkout` |
 | R18 | the same, plus `-c core.hooksPath=/dev/null` | exit 0 and nothing ran |
 | R18 | `<start>` is `origin/main`, without the hooks setting | only your hooks ran |
+| R19 | git 2.54.0, kernel-side with the doc flags: `status --porcelain`, `fetch <origin> +refs/heads/main:refs/remotes/origin/main`, `reset --hard HEAD` and `push <origin> HEAD:refs/heads/ak/<n>` | exit 0 each time, and the worker's script ran in each (1, 3, 15 and 1 times) |
+| R19 | git 2.54.0, the same four with the doc flags plus per name | exit 0 and nothing ran, each time |
+| R19 | git 2.56.0, the same four with the doc flags, then with the doc flags plus per name | exit 0 and nothing ran, each time |
+| R20 | kernel-side with the doc flags: `status --porcelain --untracked-files=all --ignore-submodules=dirty` | exit 0, and the worker's `nbstripout.py` ran |
+| R20 | the same, with the filters emptied | exit 0 and nothing ran |
+| R20 | `merge-tree --write-tree origin/main HEAD` | exit 0, and the worker's `npm-merge-driver` ran |
+| R20 | the same, plus `-c "merge.npm-merge-driver.driver=git merge-file %A %O %B"` | exit 0, nothing ran, and the tree matched the next row's |
+| R20 | the same, with the `package-lock.json` line taken out of `info/attributes`, so git's built-in merge runs | exit 0 |
+| R20 | in the main checkout, `worktree add -b ak/rv1 <dir> ak/l1`, as for a review lane | exit 0, and the worker's `smudger.py` ran |
+| R20 | the same with the filters emptied | exit 0, nothing ran, and `z.dat` holds the committed bytes |
 
 The launcher below is the final one, with R11's `socketpair()` rule.
 
