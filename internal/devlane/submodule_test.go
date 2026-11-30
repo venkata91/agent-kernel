@@ -134,7 +134,8 @@ func TestPlantedSubmoduleRunsNothing(t *testing.T) {
 }
 
 // On git 2.54 each hook defined in config is turned off by name, from your
-// config and the shared one, including a name with "=" in it.
+// config and the shared one, including a name with "=" in it. A filter's
+// overrides go in the same count.
 func TestHooksOffByName(t *testing.T) {
 	old := hooksOffByName
 	hooksOffByName = func() bool { return true }
@@ -152,9 +153,11 @@ func TestHooksOffByName(t *testing.T) {
 	global := filepath.Join(f.tmp, "gitconfig")
 	write(t, global, "[hook \"Lint\"]\n\tcommand = "+hook+"\n\tevent = post-index-change\n")
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	must(t, wt, "config", "filter.nb.clean", "nbstripout")
 
-	off := hooksOff(t.Context(), wt)
-	for _, want := range []string{"hook.planted.enabled", "hook.x=y.z.enabled", "hook.Lint.enabled", "GIT_CONFIG_COUNT=3"} {
+	off := configOff(t.Context(), wt)
+	for _, want := range []string{"hook.planted.enabled", "hook.x=y.z.enabled", "hook.Lint.enabled", "filter.nb.clean",
+		"GIT_CONFIG_COUNT=7"} {
 		if !strings.Contains(strings.Join(off, "\n"), want) {
 			t.Errorf("%s missing from %q", want, off)
 		}
