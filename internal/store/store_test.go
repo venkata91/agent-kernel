@@ -247,6 +247,50 @@ func TestTimersFireOnce(t *testing.T) {
 	}
 }
 
+func TestTimerKey(t *testing.T) {
+	s := open(t)
+	ArmTimer(s.DB, 0, NewTimer{FireAt: 10, Type: "idle_check", RunID: 3, DedupKey: "idle:3:9:1"})
+	s.FireDueTimers(10)
+	e, _ := Claim(s.DB, "w", 10, 30)
+	if k, err := TimerKey(s.DB, e.DedupKey); err != nil || k != "idle:3:9:1" {
+		t.Fatalf("key %q, %v", k, err)
+	}
+	if _, err := TimerKey(s.DB, "timer:99"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing timer: %v", err)
+	}
+	if _, err := TimerKey(s.DB, "reviewed:l1"); err == nil {
+		t.Fatal("a non-timer event has no timer key")
+	}
+}
+
+func TestVerdicts(t *testing.T) {
+	s := open(t)
+	v := &Verdict{LaneID: "l1", EventID: 4, Class: "review_done", Tier: "rule", SubjectHead: "abc",
+		SubjectOccurrence: "l1-r1", Action: "fix", Items: []VerdictItem{{Ref: 1, Disposition: "must_fix"}},
+		Reason: "every finding is blocking", Confidence: "high", Status: VerdictShadow, CreatedAt: 5, DecidedAt: 6}
+	if err := InsertVerdict(s.DB, v); err != nil || v.ID == 0 {
+		t.Fatalf("insert: id %d, %v", v.ID, err)
+	}
+	if err := InsertVerdict(s.DB, &Verdict{LaneID: "l2", EventID: 5, Class: "review_done", Tier: "rule",
+		SubjectOccurrence: "l2-r1", Action: "fix", Status: VerdictLate}); err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertVerdict(s.DB, &Verdict{LaneID: "l1", Class: "x", Tier: "rule", Action: "fix", Status: "maybe"}); err == nil {
+		t.Fatal("unknown status stored")
+	}
+	got, err := Verdicts(s.DB, "l1")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("verdicts %+v, %v", got, err)
+	}
+	if g := got[0]; g.ID != v.ID || g.EventID != 4 || g.SubjectHead != "abc" || g.Status != VerdictShadow ||
+		len(g.Items) != 1 || g.Items[0] != v.Items[0] || g.DecidedAt != 6 {
+		t.Fatalf("verdict %+v", g)
+	}
+	if got, _ := Verdicts(s.DB, "l2"); len(got) != 1 || len(got[0].Items) != 0 {
+		t.Fatalf("l2 verdicts %+v", got)
+	}
+}
+
 func TestCancelTimers(t *testing.T) {
 	s := open(t)
 	ArmTimer(s.DB, 0, NewTimer{FireAt: 10, Type: "idle_check", RunID: 3, DedupKey: "i:3"})

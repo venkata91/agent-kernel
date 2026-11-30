@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -504,6 +505,21 @@ func (s *Store) FireDueTimers(now int64) (int, error) {
 func CancelTimers(q Q, now, runID int64) error {
 	_, err := q.Exec(`UPDATE timers SET cancelled_at = ? WHERE run_id = ? AND fired_at = 0 AND cancelled_at = 0`, now, runID)
 	return err
+}
+
+// TimerKey returns the dedup key of the timer that fired the event with
+// eventKey; see FireDueTimers.
+func TimerKey(q Q, eventKey string) (string, error) {
+	id, ok := strings.CutPrefix(eventKey, "timer:")
+	if !ok {
+		return "", fmt.Errorf("event %q did not come from a timer", eventKey)
+	}
+	var key string
+	err := q.QueryRow(`SELECT dedup_key FROM timers WHERE id = ?`, id).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return key, err
 }
 
 type Timer struct {

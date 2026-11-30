@@ -29,14 +29,20 @@ const MaxTimeoutMinutes = 24 * 60
 // RepoConfig is a repo's verification settings. They live in AK_HOME, not in
 // the repo, so a worker's commits never carry or change them.
 type RepoConfig struct {
-	Checks         []string `json:"checks,omitempty"`    // nil: detect them
-	NoChecks       bool     `json:"no_checks,omitempty"` // run none
-	Review         bool     `json:"review,omitempty"`    // review every lane by default
-	TimeoutMinutes int      `json:"timeout_minutes,omitempty"`
+	Checks         []string     `json:"checks,omitempty"`    // nil: detect them
+	NoChecks       bool         `json:"no_checks,omitempty"` // run none
+	Review         bool         `json:"review,omitempty"`    // review every lane by default
+	TimeoutMinutes int          `json:"timeout_minutes,omitempty"`
+	Judge          *JudgeConfig `json:"judge,omitempty"`
 }
 
+// JudgeConfig turns on decisions for the judge lane (docs/design/judge-lane.md).
+// Rollout step 1 has no settings: with the block present, the rule tier
+// judges every decision in shadow and nothing acts on its verdicts.
+type JudgeConfig struct{}
+
 func (c RepoConfig) IsZero() bool {
-	return c.Checks == nil && !c.NoChecks && !c.Review && c.TimeoutMinutes == 0
+	return c.Checks == nil && !c.NoChecks && !c.Review && c.TimeoutMinutes == 0 && c.Judge == nil
 }
 
 // RepoConfigPath is the file holding every repo's RepoConfig, keyed by the

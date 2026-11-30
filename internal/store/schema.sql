@@ -157,6 +157,31 @@ CREATE TABLE IF NOT EXISTS audit (
 );
 CREATE INDEX IF NOT EXISTS audit_lane ON audit(lane_id, id);
 
+-- Answers to kernel.decide events (docs/design/judge-lane.md), written before
+-- anything applies them. judge_lane is empty for the rule tier.
+CREATE TABLE IF NOT EXISTS verdicts (
+  id                 INTEGER PRIMARY KEY,
+  lane_id            TEXT    NOT NULL,
+  event_id           INTEGER NOT NULL,             -- the kernel.decide event
+  judge_lane         TEXT    NOT NULL DEFAULT '',
+  class              TEXT    NOT NULL,
+  tier               TEXT    NOT NULL,             -- rule | cheap | strong
+  adapter            TEXT    NOT NULL DEFAULT '',
+  model              TEXT    NOT NULL DEFAULT '',
+  subject_head       TEXT    NOT NULL DEFAULT '',
+  subject_occurrence TEXT    NOT NULL,
+  action             TEXT    NOT NULL,
+  items              TEXT    NOT NULL DEFAULT '[]', -- [{ref, disposition, note}]
+  reason             TEXT    NOT NULL DEFAULT '',
+  confidence         TEXT    NOT NULL DEFAULT '',  -- high | low
+  status             TEXT    NOT NULL CHECK (status IN
+                       ('applied', 'shadow', 'passed_up', 'refused', 'stale', 'late', 'escalated', 'overridden')),
+  rule               TEXT    NOT NULL DEFAULT '',  -- the hard rule that refused it
+  created_at         INTEGER NOT NULL,             -- when the decision was raised
+  decided_at         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS verdicts_lane ON verdicts(lane_id, id);
+
 -- Captain messages to a lane's worker. A running worker is told to read them;
 -- otherwise they go in the next run's prompt.
 CREATE TABLE IF NOT EXISTS messages (
