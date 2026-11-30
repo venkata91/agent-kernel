@@ -1543,3 +1543,47 @@ func TestOriginPinned(t *testing.T) {
 		t.Fatal("pushed to the new push URL")
 	}
 }
+
+// gitdirGone lets discard delete a directory, so it must say no for a live
+// checkout and for anything it can't read safely.
+func TestGitdirGone(t *testing.T) {
+	live := t.TempDir()
+	must(t, live, "init", "-q")
+	for _, c := range []struct {
+		name string
+		make func(dir string) error
+		want bool
+	}{
+		{"missing", func(string) error { return nil }, true},
+		{"live", func(dir string) error {
+			return os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: "+filepath.Join(live, ".git")+"\n"), 0o644)
+		}, false},
+		{"dangling absolute", func(dir string) error {
+			return os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: "+filepath.Join(live, "gone")+"\n"), 0o644)
+		}, true},
+		{"dangling relative", func(dir string) error {
+			return os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: ../gone\n"), 0o644)
+		}, true},
+		{"directory", func(dir string) error { return os.Mkdir(filepath.Join(dir, ".git"), 0o755) }, false},
+		{"not a gitdir file", func(dir string) error { return os.WriteFile(filepath.Join(dir, ".git"), []byte("x"), 0o644) }, false},
+		{"fifo", func(dir string) error { return syscall.Mkfifo(filepath.Join(dir, ".git"), 0o644) }, false},
+	} {
+		dir := filepath.Join(t.TempDir(), "wt")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.make(dir); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan bool, 1)
+		go func() { done <- gitdirGone(dir) }()
+		select {
+		case got := <-done:
+			if got != c.want {
+				t.Errorf("%s: got %v", c.name, got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: blocked", c.name)
+		}
+	}
+}
