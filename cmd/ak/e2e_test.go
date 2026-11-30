@@ -450,7 +450,7 @@ func TestLoginFailureTmux(t *testing.T) {
 		name, mode, reason string
 		launcher           bool
 	}{
-		{"rejected", "rejected", "worker not logged in: Invalid API key · Fix external API key", false},
+		{"rejected", "rejected", `worker not logged in: the harness reported "Invalid API key · Fix external API key"`, false},
 		{"none", "none", "worker not logged in: claude reports no login (login variables set: ", false},
 		{"launcher-key", "ok", "worker not logged in: Claude Code has no answer on record for the ANTHROPIC_API_KEY workers get", true},
 	} {
