@@ -57,14 +57,22 @@ func TestDriversRunNothing(t *testing.T) {
 		}
 	}
 
+	ran := func(step string) {
+		t.Helper()
+		if b, err := os.ReadFile(log); !os.IsNotExist(err) {
+			t.Fatalf("%s ran drivers:\n%s", step, b)
+		}
+	}
 	if out, err := Dirty(wt); err != nil || out != "" {
 		t.Fatalf("Dirty: %q %v", out, err)
 	}
+	ran("Dirty")
 	// merge-file merges both lines, which origin/main lacks. A driver that
 	// kept origin's side would make it look landed.
 	if l, err := CheckLanded(t.Context(), wt, "origin", "main", "ak/d", DeliverPR, nil); err != nil || l.Landed {
 		t.Fatalf("CheckLanded: %+v %v", l, err)
 	}
+	ran("CheckLanded")
 	review := filepath.Join(f.tmp, "review")
 	if err := EnsureWorktree(f.repo, review, "ak/d-review", "main", head); err != nil {
 		t.Fatal(err)
@@ -72,13 +80,12 @@ func TestDriversRunNothing(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(review, "y.p")); string(b) != "processed\n" {
 		t.Fatalf("review lane y.p %q", b)
 	}
+	ran("EnsureWorktree")
 	write(t, filepath.Join(wt, "x.ipynb"), "edited\n")
 	if _, err := ResetTo(wt, head); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(log); !os.IsNotExist(err) {
-		t.Fatalf("drivers ran:\n%s", b)
-	}
+	ran("ResetTo")
 }
 
 // git-lfs filters still apply, so a lane gets its LFS files, not pointers.
