@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -61,10 +62,15 @@ type Messages struct {
 
 // NewServer returns the worker MCP server for one run. The token comes from
 // the server's environment, not from the model, so every call carries it.
-func NewServer(k Kernel, version string) *mcp.Server {
+func NewServer(k Kernel, version string) (*mcp.Server, error) {
+	// A reviewer gets verdicts in place of complete, and no questions. A
+	// server that can't tell fails rather than offer the wrong tools, but a
+	// stale run's tools each tell the model to stop.
+	review, err := k.Review()
+	if err != nil && !errors.Is(err, ErrStale) {
+		return nil, err
+	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "ak", Version: version}, nil)
-	// A reviewer gets verdicts in place of complete, and no questions.
-	review, _ := k.Review()
 	declare := func(d Declaration, next string) (*mcp.CallToolResult, Ack, error) {
 		id, err := k.Declare(d)
 		if err != nil {
@@ -90,7 +96,7 @@ func NewServer(k Kernel, version string) *mcp.Server {
 			func(_ context.Context, _ *mcp.CallToolRequest, in ReasonIn) (*mcp.CallToolResult, Ack, error) {
 				return declare(Declaration{Kind: Blocked, Note: in.Reason}, endTurn)
 			})
-		return srv
+		return srv, nil
 	}
 	mcp.AddTool(srv, &mcp.Tool{Name: NeedsDecision, Description: "Ask the captain a question you cannot answer yourself. Your session stops and resumes with the answer."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in DecisionIn) (*mcp.CallToolResult, Ack, error) {
@@ -131,10 +137,14 @@ func NewServer(k Kernel, version string) *mcp.Server {
 			}
 			return nil, out, nil
 		})
-	return srv
+	return srv, nil
 }
 
 // Serve runs the worker MCP server on stdin and stdout.
 func Serve(ctx context.Context, k Kernel, version string) error {
-	return NewServer(k, version).Run(ctx, &mcp.StdioTransport{})
+	srv, err := NewServer(k, version)
+	if err != nil {
+		return err
+	}
+	return srv.Run(ctx, &mcp.StdioTransport{})
 }
