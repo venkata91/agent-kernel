@@ -95,7 +95,8 @@ func TestDeadDelivery(t *testing.T) {
 		t.Fatalf("dead %+v", dead[0])
 	}
 	evs := " " + itoa(ev)
-	head := "event" + evs + " kernel.deliver went dead after 1 attempts: "
+	lead := "event" + evs + " kernel.deliver went dead after 1 attempts"
+	head := lead + ": "
 
 	has := func(what, got string, want ...string) {
 		t.Helper()
@@ -110,7 +111,7 @@ func TestDeadDelivery(t *testing.T) {
 	out, _, _ = ak(t, env, "", "show", id)
 	has("show", out, "dead      "+head, "then ak redrive"+evs, "event_dead", "went dead after 1 attempts")
 	out, _, _ = ak(t, env, "", "attention")
-	has("attention", out, head, "lane "+id+"  verifying  \"add hello.txt\"", "then ak redrive"+evs, "-wait -since")
+	has("attention", out, lead+", tool output, quoted below", "lane "+id+"  verifying  \"add hello.txt\"", "then ak redrive"+evs, "-wait -since")
 	if strings.Contains(out, "redrive_event") {
 		t.Fatalf("attention names an MCP tool:\n%s", out)
 	}
@@ -119,9 +120,9 @@ func TestDeadDelivery(t *testing.T) {
 	}
 	svc := &captain.Service{S: sv.S, Home: home}
 	out, _ = svc.Lanes(false)
-	has("list_lanes", out, "next: "+head, "Fix the cause, then redrive_event"+evs+".")
+	has("list_lanes", out, "next: "+lead+"; needs_attention quotes its error.", "Fix the cause, then redrive_event"+evs+".")
 	out, _ = svc.Show(id)
-	has("show_lane", out, "next: "+head, "event_dead")
+	has("show_lane", out, "next: "+lead+"; needs_attention quotes its error.", "event_dead")
 
 	os.Setenv("FAKE_GH_DIR", filepath.Join(tmp, "gh"))
 	if out, stderr, code := ak(t, env, "", "redrive", itoa(ev)); code != 0 {
