@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -698,6 +699,38 @@ func TestDiscardAfterPartialRemoval(t *testing.T) {
 	}
 	if res := e.send(CmdDiscard, id, Command{}); !strings.HasPrefix(res, "worktree and branch discarded") || exists(r.Spec.Worktree) {
 		t.Fatalf("discard: %q", res)
+	}
+}
+
+// A worktree git won't remove and whose .git still looks live won't clear on
+// retry. Discard refuses at once and says what to remove by hand.
+func TestDiscardWontRemove(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submitDelivery("x", devlane.DeliverLocal)
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.want(id, "done")
+	dotgit := filepath.Join(r.Spec.Worktree, ".git")
+	if err := os.Remove(dotgit); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(dotgit, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := e.send(CmdDiscard, id, Command{})
+	if !strings.HasPrefix(res, "rejected: the worktree can't be removed") ||
+		!strings.Contains(res, "remove "+r.Spec.Worktree+" by hand, then discard again") {
+		t.Fatalf("discard: %q", res)
+	}
+	e.want(id, "done")
+	if err := os.RemoveAll(r.Spec.Worktree); err != nil {
+		t.Fatal(err)
+	}
+	if res := e.send(CmdDiscard, id, Command{}); !strings.HasPrefix(res, "worktree and branch discarded") {
+		t.Fatalf("discard after removing it by hand: %q", res)
 	}
 }
 
