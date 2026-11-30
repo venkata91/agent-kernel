@@ -26,4 +26,6 @@ The lane fails at once with `worker not logged in: <why>` (or `worker's account 
 - A worker still at a login prompt when the 120-second launch grace check fires fails with what the screen said.
 - Claude Code fires its hooks even when it only shows `Not logged in`, so a worker can look idle. The idle check reads the last 8 lines of the screen before it nudges, and a login error there fails the lane.
 
+A Bedrock, Vertex or Foundry worker whose credentials don't load sees `API Error: Could not load AWS credentials · ...` (or Google Cloud, or Azure). Claude Code marks that error transient, so the lane doesn't fail: the worker is nudged like any idle one, in case the credentials come back. If that line is still in the last 8 lines of the screen when the nudges run out, the lane parks as stale with `worker's cloud credentials didn't load: ...`, and the captain is told to have the user refresh them, then `resume_lane`.
+
 `submit_task` won't queue a task when it would start a supervisor whose workers can't log in. With a supervisor already running it queues the task and warns about each failing check.
