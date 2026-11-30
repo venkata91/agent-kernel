@@ -6,9 +6,10 @@ Experiment IDs like N1, L6 and R3 refer to [sandbox experiments](sandbox-experim
 
 The recommendation, in short. Linux and macOS come first.
 
-- **Linux:** bubblewrap (`bwrap`) as the main backend. Where `bwrap` can't mount, as on the host this was written on, fall back to Landlock plus user and PID namespaces plus a seccomp filter that keeps the box off the host's Unix sockets. If neither works, a requested mode refuses to launch.
+- **Linux:** bubblewrap (`bwrap`) as the main backend. Where `bwrap` can't mount, as on the host this was written on, fall back to Landlock plus user and PID namespaces plus a seccomp filter that keeps the box off the host's Unix sockets. If neither works, lanes don't launch unless you set `AK_SANDBOX=off`.
 - **macOS:** Seatbelt through `/usr/bin/sandbox-exec`. Unverified, since there was no Mac to test on.
 - **Windows** is out of scope. Native `ak` refuses every mode but `off`, and WSL2 may work through the Linux path (untested).
+- **Strict by default.** Once the sandbox ships, lanes run in `workspace-write` with proxy-only network unless you ask for less. A host where no backend works refuses to launch lanes rather than run them unconfined.
 - **No extra accounts.** One model login, one GitHub account and one set of SSH keys are enough. The kernel pushes and opens PRs from outside the box, and workers log in through a local proxy outside the box, so no token that can push ever enters it (see [one login](#one-model-login-one-github-account)).
 - The whole agent process goes in the box, Claude Code included. That's the big difference from evener, which keeps its model client outside the box.
 - Two changes come first, with or without a sandbox: worker-side `ak` must stop opening `ak.db`, and the kernel's own `git` calls must stop trusting git metadata a worker could have rewritten or planted. https://github.com/venkata91/agent-kernel/pull/120 and https://github.com/venkata91/agent-kernel/pull/188 did most of the second.
@@ -81,15 +82,17 @@ The sandbox needs no extra accounts. One model login (Claude Code through a GitH
 - **Every lane shares the model login and its quota.** Lanes don't get accounts of their own, so ten busy lanes use it up about ten times as fast as one. That's true today too.
 - **The login stays outside the box.** That's decided. The supervisor keeps a local login proxy running outside the box, the way `maigent-claude` points Claude Code at the local maigent proxy today ([worker login](worker-login.md#launchers-such-as-maigent-claude)). The box gets the proxy's address and the launcher's key for it, not the login behind it. This matters most for Copilot. A Copilot login is a GitHub token (https://github.com/venkata91/agent-kernel/issues/192), and a token that can push must never enter the box, or a worker could push and open PRs itself, around checks and review. What maigent's key can do away from the proxy is unverified.
 - **Env-var login is the fallback.** A login with no proxy, such as an API key or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, comes in by environment through the FIFO, as it does today. The worker can read it there, so this fits only a login that can't push.
-- **Proxy-only network gets simpler.** With the login behind a local proxy, a box in its own network namespace needs one way out, a bridge to that proxy (see [network](#network)).
+- **Proxy-only network, the default, gets simpler.** With the login behind a local proxy, the box's own network namespace needs one way out to reach the model, a bridge to that proxy (see [network](#network)).
 
 ## Modes
 
 Three modes, picked with one setting (say `AK_SANDBOX`):
 
-- **`off`**: today's behavior, and the default until the backend has had real use.
+- **`off`**: today's behavior. Once the sandbox ships, you have to ask for it.
 - **`read-only`**: nothing writable except the lane's agent config dir, a private `/tmp` and private caches. The reviewer always runs this way when sandboxing is on, whatever the lane's mode. It doesn't need to write. The kernel runs checks itself, before the review when the lane has any (`internal/supervisor/verify.go:300`), and the reviewer reports through MCP.
 - **`workspace-write`**: the worktree and the git metadata a commit needs are writable. Everything else is read-only or hidden.
+
+The default is strict. Once the sandbox ships on your OS, an unset `AK_SANDBOX` means `workspace-write`, and the network is proxy-only (the captain's call, 2026-11-30). A second setting (say `AK_SANDBOX_NET`) picks `proxy`, the default, or `on` (see [network](#network)). The default gets no softer treatment than a mode you name. If it can't be enforced, lanes don't launch (see [failing closed](#failing-closed)).
 
 Checks run inside the lane's box in `workspace-write`, with the sandbox's environment plus `CI=true` and friends, not the supervisor's environment. They're code the worker wrote, so they get the worker's limits. A bonus: when the box has its own PID namespace, killing it kills everything the checks started, even a daemon that called `setsid`.
 
@@ -97,23 +100,24 @@ Under bwrap, reads outside `$HOME` and `$AK_HOME` stay open in both modes (syste
 
 ## Failing closed
 
-A non-off mode either runs fully or the lane doesn't launch. No silent downgrade, which is evener's rule too ([fail-closed floor](https://github.com/prime-radiant-inc/evener/blob/main/docs/sandboxing.md#the-fail-closed-floor)).
+A non-off mode either runs fully or the lane doesn't launch, and that includes the default. No silent downgrade, which is evener's rule too ([fail-closed floor](https://github.com/prime-radiant-inc/evener/blob/main/docs/sandboxing.md#the-fail-closed-floor)).
 
 - **Probe the real thing.** At start the supervisor runs the backend it will use with a trivial command (`bwrap <profile> -- /bin/true`, or the Landlock helper with `/bin/true`). Checking sysctls isn't enough. This host allows user namespaces (`max_user_namespaces` is 1547587 and `unshare -U true` exits 0) but `bwrap` still fails with `Failed to make / slave: Permission denied`.
 - **Refuse, then say why.** If the probe fails, no lane launches. `check_setup`, `ak doctor` and `needs_attention` show the backend's error.
 - **Fail at launch too.** The launch path checks again. If the Landlock helper can't apply a rule or the seccomp filter, it exits non-zero before it ever execs the agent, and the lane fails with `sandbox: <why>`. A `--resume` relaunch follows the same rule. It never comes back unconfined.
 - **Backend choice.** `auto` tries `bwrap`, then the Landlock stack. Naming a backend uses only that one. Whether `auto` may pick Landlock is an [open question](#open-questions).
-- **Native Windows** ([out of scope](#windows-out-of-scope)) and any host with no backend refuse every mode but `off`.
+- **The network fails closed too.** If proxy-only can't be set up, say the box can't get its own network namespace or the login proxy isn't up, the lane doesn't launch. It never falls back to network on.
+- **A host with no backend.** Where no backend works, the default refuses like any other mode. That's native Windows ([out of scope](#windows-out-of-scope)), and a Linux host where `bwrap` can't mount and the Landlock fallback can't run or isn't allowed. No lane launches, and `check_setup`, `ak doctor` and `needs_attention` say which backend failed and that `AK_SANDBOX=off` runs lanes unconfined, as today. So a lane only runs without a box when you've said so.
 
 ## Network
 
-Evener can turn the network off for tools because its model client runs outside the box. Ours runs inside, so "off" can't mean off. The options:
+Proxy-only is the default, and network on is the opt-in (the captain's call, 2026-11-30). Evener can turn the network off for tools because its model client runs outside the box. Ours runs inside, so "off" can't mean off. The options:
 
-1. **On** (default, like evener). Filesystem limits are the only guarantee, and the worker can send anything it can read to anyone. With `$HOME` and `$AK_HOME` masked, that's the worktree, its own login and whatever outside `$HOME` isn't masked. It also shares the host's network namespace, so it reaches every service on host loopback (this host has seven listeners on 127.0.0.1 and one on 0.0.0.0), cloud metadata endpoints such as 169.254.169.254 (not probed), and, under bwrap, the host's abstract Unix sockets (below).
-2. **Proxy only.** Run the box in its own network namespace and hand it one way out. With the login proxy, that's a bridge to the proxy and nothing else. Under the env-var fallback, it's a socket to an egress proxy the supervisor runs outside the box, which allows only the model API's host. We already pass the proxy variables Claude Code reads (`internal/adapter/claude/env.go:20`). This is roughly what Claude Code's own sandbox runtime does for its Bash tool (unverified). A network namespace also cuts off host loopback (experiment L7), which is why a loopback login proxy needs the bridge.
+1. **Proxy only** (the default). Run the box in its own network namespace and hand it one way out. With the login proxy, that's a bridge to the proxy and nothing else. Under the env-var fallback, it's a socket to an egress proxy the supervisor runs outside the box, which allows only the model API's host. We already pass the proxy variables Claude Code reads (`internal/adapter/claude/env.go:20`). This is roughly what Claude Code's own sandbox runtime does for its Bash tool (unverified). A network namespace also cuts off host loopback (experiment L7), which is why a loopback login proxy needs the bridge.
+2. **On** (opt-in, and evener's default). Filesystem limits are the only guarantee, and the worker can send anything it can read to anyone. With `$HOME` and `$AK_HOME` masked, that's the worktree, its own login and whatever outside `$HOME` isn't masked. It also shares the host's network namespace, so it reaches every service on host loopback (this host has seven listeners on 127.0.0.1 and one on 0.0.0.0), cloud metadata endpoints such as 169.254.169.254 (not probed), and, under bwrap, the host's abstract Unix sockets (below).
 3. **Landlock TCP rules** (ABI 4, Linux 6.7, unverified here since this host has ABI 3) filter by port, not host. That's too coarse to help.
 
-Checks are the awkward part. Go, npm and pip fetch dependencies during tests. I'd give checks the lane's network setting and let the open question below decide the default.
+Checks are the awkward part. Go, npm and pip fetch dependencies during builds and tests, and proxy-only gives them no route to a registry. The worker's own builds hit the same wall. How they should fetch is an [open question](#open-questions).
 
 Unix sockets with a path ignore network namespaces. In experiment L6, `tmux ls` through the tmux socket still worked inside `unshare -n`. So hiding those is a filesystem job (private `/tmp`) or a seccomp job, never a network one.
 
@@ -173,7 +177,7 @@ So the supervisor serves a per-run endpoint, and `ak mcp` and `ak hook` become t
 The transport depends on the backend:
 
 - **Under bwrap**, a Unix socket in the run dir. It's the only pathname socket we mean to expose, though any socket the masks miss stays reachable too. Abstract sockets are a separate problem (see [network](#network)).
-- **Under the Landlock fallback**, the seccomp filter blocks new Unix sockets (that's what keeps the tmux socket out of reach), so use loopback TCP authenticated with the run token. That only works with the network on, so the fallback refuses proxy-only mode at first.
+- **Under the Landlock fallback**, the seccomp filter blocks new Unix sockets (that's what keeps the tmux socket out of reach), so use loopback TCP authenticated with the run token. That needs the host's loopback, so the fallback can't run proxy-only, the default, until phase 5 bridges the broker in.
 
 ## Per OS
 
@@ -184,7 +188,7 @@ The transport depends on the backend:
 ```
 bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try
       --disable-userns --die-with-parent
-      [--unshare-net]                                  # proxy-only mode
+      --unshare-net                                    # proxy-only, the default. Left out for network on
       --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run/user/$UID
       --tmpfs /run/secrets                             # and every other secret dir outside $HOME that exists
       --tmpfs $HOME                                    # then grant back, read-only:
@@ -283,7 +287,7 @@ What we do differently:
 
 ## Plan
 
-Each phase ships on its own and leaves `off` working as it does today.
+Each phase ships on its own and leaves `off` working as it does today. Until phase 6, `off` stays the default.
 
 1. **Groundwork, no sandbox yet.**
    - Done on main: every kernel `git` call turns off hooks, recursion and auto maintenance, with hooks defined in config turned off by name on 2.54 (https://github.com/venkata91/agent-kernel/pull/120). Filters and merge drivers are overridden except git-lfs's (#188). `Dirty` passes `--ignore-submodules=dirty`, the kernel runs `git lfs push` itself, and `push` sends the head that was checked (https://github.com/venkata91/agent-kernel/pull/94).
@@ -302,16 +306,20 @@ Each phase ships on its own and leaves `off` working as it does today.
    - Update the README's Safety section and [known gaps](known-gaps.md).
 3. **The Landlock fallback.** The `ak sandbox-exec` helper and the loopback broker transport. It's a Go version of the launcher in [sandbox experiments](sandbox-experiments.md), with its seccomp filter, the refusal on other architectures and a small init. Run Claude Code under it for real before turning it on.
 4. **macOS Seatbelt.** Needs a Mac to build and test on.
-5. **Proxy-only network.** Each box gets its own network namespace and one way out: a bridge to the login proxy, or under the env-var fallback a per-lane egress proxy outside the box that allows only the model API, bridged in over the broker's channel.
+5. **Proxy-only network.** Each box gets its own network namespace and one way out: a bridge to the login proxy, or under the env-var fallback a per-lane egress proxy outside the box that allows only the model API, bridged in over the broker's channel. The Landlock fallback bridges its broker in the same way. On macOS, the profile allows outbound traffic only to the proxy's port (unverified). Dependency fetches for checks follow the answer to the [open question](#open-questions).
+6. **Strict by default.** On each OS, once its backend and proxy-only network are both in, an unset `AK_SANDBOX` means `workspace-write` with proxy-only network. Where no backend works, lanes refuse until you set `AK_SANDBOX=off`. On Linux that includes a host like this one, where `bwrap` can't mount, unless `auto` may pick the Landlock fallback ([open question](#open-questions)). Update the README's Safety section to match.
 
 ## Open questions
 
-Decided: workers log in through a local proxy outside the box, with env-var login as the fallback (the captain, 2026-11-30, see [one login](#one-model-login-one-github-account)). Windows is out of scope.
+Decided by the captain, 2026-11-30:
+
+- Workers log in through a local proxy outside the box, with env-var login as the fallback (see [one login](#one-model-login-one-github-account)).
+- Once the sandbox ships, the default is `workspace-write` with proxy-only network, and network on is the opt-in (see [modes](#modes) and [network](#network)). A host where no backend works refuses to launch lanes until you set `AK_SANDBOX=off`.
+- Windows is out of scope.
 
 These need the captain's call:
 
-1. **Default.** Once phase 2 lands, should `AK_SANDBOX` default to `off`, or to `workspace-write` when the probe passes? I'd keep `off` until it has had real use, then switch.
-2. **Fallback.** Should `auto` fall back to Landlock when `bwrap` can't run? It's weaker: file existence and other processes' command lines show, and it needs the loopback broker. I'd say yes, with the backend shown in `ak status`.
-3. **`$HOME`.** Allowlist (hide everything, grant back toolchains and `.gitconfig`) or evener's denylist? The allowlist is safer and may break tools installed under `$HOME` until they're granted. I'd take the allowlist plus an `AK_SANDBOX_READ` setting for extra paths.
-4. **Cloud files.** Bedrock and Vertex logins from `~/.aws` or gcloud files: hidden by default, with an opt-in per path?
-5. **Network.** On by default as in evener, with proxy-only as an opt-in? With the login proxy, proxy-only needs just the one bridge to it. And do checks get the network? With it on, the box reaches host loopback services, metadata endpoints and, before ABI 6, abstract sockets (see [network](#network)).
+1. **Fallback.** Should `auto` fall back to Landlock when `bwrap` can't run? It's weaker: file existence and other processes' command lines show, and it needs the loopback broker. I'd say yes, with the backend shown in `ak status`.
+2. **`$HOME`.** Allowlist (hide everything, grant back toolchains and `.gitconfig`) or evener's denylist? The allowlist is safer and may break tools installed under `$HOME` until they're granted. I'd take the allowlist plus an `AK_SANDBOX_READ` setting for extra paths.
+3. **Cloud files.** Bedrock and Vertex logins from `~/.aws` or gcloud files: hidden by default, with an opt-in per path?
+4. **Dependencies under proxy-only.** Go, npm and pip fetch dependencies during checks, and proxy-only gives them no route to a registry. How should they get them? I'd send checks through an egress proxy outside the box that allows a list of registry hosts per repo, kept in `repos.json` next to its checks and empty by default. A check that needs a host that isn't listed fails and names it, so you know what to add. The worker's box would use the same list, since its builds need the same modules. Each listed registry is a way out, though. The Go module proxy fetches whatever public module path it's asked for, so a request could carry data to a host the worker picks (unverified). The other choice, network on for checks, would also reach host loopback services, metadata endpoints and, before ABI 6, abstract sockets (see [network](#network)).
