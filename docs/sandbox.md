@@ -127,11 +127,18 @@ Proxy-only is the default, and network on is the opt-in (the captain's call, 202
 2. **On** (opt-in, and evener's default). Filesystem limits are the only guarantee, and the worker can send anything it can read to anyone. With `$HOME` and `$AK_HOME` masked, that's the worktree, its own login and whatever outside `$HOME` isn't masked. It also shares the host's network namespace, so it reaches every service on host loopback (this host has seven listeners on 127.0.0.1 and one on 0.0.0.0), cloud metadata endpoints such as 169.254.169.254 (not probed), and, under bwrap, the host's abstract Unix sockets (below).
 3. **Landlock TCP rules** (ABI 4, Linux 6.7, unverified here since this host has ABI 3) filter by port, not host. That's too coarse to help.
 
-Checks are the awkward part. Go, npm and pip fetch dependencies during builds and tests, and proxy-only gives them no route to a registry. The worker's own builds hit the same wall. How they should fetch is an [open question](#open-questions).
-
 Unix sockets with a path ignore network namespaces. In experiment L6, `tmux ls` through the tmux socket still worked inside `unshare -n`. So hiding those is a filesystem job (private `/tmp`) or a seccomp job, never a network one.
 
 Abstract Unix sockets are the opposite. Their names start with a NUL byte, they have no path to mask, and they belong to the network namespace (network_namespaces(7)). A bwrap box with the network on reached a host abstract listener, and a new network namespace got `Connection refused` (R4). X11 and some D-Bus buses listen there on a desktop. This host has none. seccomp can't help, because it can't read the address behind `connect()`'s pointer. Proxy-only, the default, cuts them off, since the box gets its own network namespace. With the network on, the launch can add Landlock's `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` (ABI 6, Linux 6.12) where the kernel has it (unverified, since this host has ABI 3). On older kernels it's a residual of network on.
+
+### Dependencies
+
+Go, npm and pip fetch dependencies during builds and tests, and proxy-only alone gives them no route to a registry. Checks and the worker's own builds fetch through an egress proxy outside the box that allows a list of registry hosts per repo (the captain's call, 2026-11-30):
+
+- **The list lives in `repos.json`** next to the repo's checks, where the worker can't edit it, and it's empty by default. The worker's box uses the same list as its checks, since its builds need the same modules.
+- **An unlisted host fails with an error that names it.** A check that reaches for a host that isn't on the list fails and says which host, so you know what to add.
+- **Each listed registry is still a way out.** The Go module proxy fetches whatever public module path it's asked for, so a request could carry data to a host the worker picks (unverified). Keep the list to the registries the repo needs.
+- **A repo can turn the allowlist off.** An explicit per-repo setting in `repos.json` gives that repo's checks and lanes network on instead of the allowlist. It's off by default, and nothing turns it on for you. It's for a repo whose builds need more than a short list of registries. It gives up everything proxy-only buys for that repo: the worker can send what it can read to any host, and it reaches host loopback services, cloud metadata endpoints and, before ABI 6, abstract sockets (option 2 above).
 
 ## Agent login and config dirs
 
@@ -300,20 +307,17 @@ Each phase ships on its own and leaves `off` working as it does today. Until pha
    - Unit tests for the profile builder (its argument list), and live tests that skip when the probe fails, as they would on this host.
    - Update the README's Safety section and [known gaps](known-gaps.md).
 3. **macOS Seatbelt.** Needs a Mac to build and test on.
-4. **Proxy-only network.** Each box gets its own network namespace and one way out: a bridge to the login proxy, or under the env-var fallback a per-lane egress proxy outside the box that allows only the model API, bridged in over the broker's channel. On macOS, the profile allows outbound traffic only to the proxy's port (unverified). Dependency fetches for checks follow the answer to the [open question](#open-questions).
+4. **Proxy-only network.** Each box gets its own network namespace and one way out: a bridge to the login proxy, or under the env-var fallback a per-lane egress proxy outside the box that allows only the model API, bridged in over the broker's channel. On macOS, the profile allows outbound traffic only to the proxy's port (unverified). Checks and builds fetch dependencies through the per-repo registry allowlist, with the per-repo opt-out to network on (see [dependencies](#dependencies)).
 5. **Strict by default.** On each OS, once its backend and proxy-only network are both in, an unset `AK_SANDBOX` means `workspace-write` with proxy-only network. Where no backend works, lanes refuse until you set `AK_SANDBOX=off`. On Linux that includes a host like this one, where `bwrap` can't mount. Update the README's Safety section to match.
 
 ## Open questions
 
-Decided by the captain, 2026-11-30:
+None are left open. Decided by the captain, 2026-11-30:
 
 - Workers log in through a local proxy outside the box, with env-var login as the fallback (see [one login](#one-model-login-one-github-account)).
 - Once [phase 5](#plan) lands on your OS, the default is `workspace-write` with proxy-only network, and network on is the opt-in (see [modes](#modes) and [network](#network)). A host where no backend works refuses to launch lanes until you set `AK_SANDBOX=off`.
 - Bedrock and Vertex credential files (`~/.aws`, gcloud's) are hidden by default, with an explicit opt-in per path (see [agent login](#agent-login-and-config-dirs)).
 - On Linux the backend is `bwrap`, with no Landlock fallback. When `bwrap` can't run, a non-off mode refuses to launch and says to set `AK_SANDBOX=off` (see [considered and rejected](#considered-and-rejected-a-landlock-fallback)).
 - `$HOME` is an allowlist, with three proposals to make setup easier (see [allowlist](#home-is-an-allowlist)).
+- Checks and builds fetch dependencies through a per-repo registry allowlist on an egress proxy outside the box, empty by default. A repo can opt out to network on (see [dependencies](#dependencies)).
 - Windows is out of scope.
-
-This one needs the captain's call:
-
-**Dependencies under proxy-only.** Go, npm and pip fetch dependencies during checks, and proxy-only gives them no route to a registry. How should they get them? I'd send checks through an egress proxy outside the box that allows a list of registry hosts per repo, kept in `repos.json` next to its checks and empty by default. A check that needs a host that isn't listed fails and names it, so you know what to add. The worker's box would use the same list, since its builds need the same modules. Each listed registry is a way out, though. The Go module proxy fetches whatever public module path it's asked for, so a request could carry data to a host the worker picks (unverified). The other choice, network on for checks, would also reach host loopback services, metadata endpoints and, before ABI 6, abstract sockets (see [network](#network)).
