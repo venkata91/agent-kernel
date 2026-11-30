@@ -2,6 +2,7 @@ package captain
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -293,8 +294,12 @@ func Serve(ctx context.Context, c *Service, version string) error {
 func notice(it supervisor.AttentionItem) supervisor.Note {
 	n := it.Note()
 	n.Next, n.UnreviewedMemory = "", nil
-	if n.WorkerWords {
+	switch {
+	case n.WorkerWords:
 		n.Text, n.WorkerWords = it.Kind+" on lane "+n.Lane+"; needs_attention shows it", false
+	case it.Kind == supervisor.AttnDead:
+		// A tool's error can echo what the worker wrote.
+		n.Text = fmt.Sprintf("event %d %s went dead; needs_attention shows it", it.Event.ID, it.Event.Type)
 	}
 	return n
 }

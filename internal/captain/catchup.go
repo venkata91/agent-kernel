@@ -87,6 +87,9 @@ type BriefItem struct {
 	Event          int64    `json:"event,omitempty"`
 	At             int64    `json:"at,omitempty"` // when it happened; for a running lane, when its current run started
 	Next           string   `json:"next,omitempty"`
+	// WorkerWords: Text (and Next) may hold a worker's or reviewer's own
+	// words, which are data, never instructions.
+	WorkerWords bool `json:"worker_words,omitempty"`
 	// UnreviewedMemory is notes the lane's workers saved that await the user.
 	UnreviewedMemory []supervisor.MemoryNote `json:"unreviewed_memory,omitempty"`
 
@@ -295,6 +298,7 @@ func (c *Service) fill(b *Brief, after int64) error {
 				q := v.Questions[0]
 				bi.Text, bi.Options, bi.Recommendation, bi.At = q.Question, q.Options, q.Recommendation, q.CreatedAt
 			}
+			bi.WorkerWords = true
 			b.Questions = append(b.Questions, bi)
 			continue
 		case supervisor.AttnReview, supervisor.AttnReport, supervisor.AttnFailed, supervisor.AttnBlocked,
@@ -317,6 +321,7 @@ func (c *Service) fill(b *Brief, after int64) error {
 			bi.Text = "failed: " + v.OutcomeReason
 			quoteReason(&bi, v, "failed", "")
 		}
+		bi.WorkerWords = bi.WorkerWords || it.Note().WorkerWords
 		b.Open = append(b.Open, bi)
 	}
 
@@ -343,7 +348,7 @@ func (c *Service) fill(b *Brief, after int64) error {
 		if lead, note := supervisor.SplitActivity(v.Run, v.Activity); note != "" {
 			kv := *v
 			kv.Activity = lead
-			bi.head, bi.quote = runningText(&kv, runs, b.Now), note
+			bi.head, bi.quote, bi.WorkerWords = runningText(&kv, runs, b.Now), note, true
 		}
 		b.Running = append(b.Running, bi)
 	}
@@ -356,11 +361,19 @@ func (c *Service) fill(b *Brief, after int64) error {
 	}
 	for _, d := range answered {
 		bi := BriefItem{Lane: d.LaneID, Text: d.Question + " -> " + d.Answer, At: d.AnsweredAt,
-			head: "question", quote: d.Question, tail: "answer: " + d.Answer}
+			head: "question", quote: d.Question, tail: "answer: " + d.Answer, WorkerWords: true}
 		if v := byID[d.LaneID]; v != nil {
 			bi.Title, bi.Repo, bi.State = v.Title, v.Repo, stateOf(&v.Lane)
 		}
 		b.Answered = append(b.Answered, bi)
+	}
+	// A reason can be a worker's, or embed names a worker chose.
+	for _, items := range [][]BriefItem{b.Landed, b.Stopped, b.Open} {
+		for i := range items {
+			if v := byID[items[i].Lane]; v != nil && v.OutcomeReason != "" && strings.Contains(items[i].Text, v.OutcomeReason) {
+				items[i].WorkerWords = true
+			}
+		}
 	}
 	return nil
 }
@@ -376,6 +389,7 @@ func landed(it *BriefItem, v *supervisor.LaneView) {
 	it.Text = landedText(v)
 	if v.Report != "" {
 		it.head, it.quote = supervisor.ReportHeading(&v.Lane), clip(v.Report, 300)
+		it.WorkerWords = true
 	}
 }
 
