@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -420,6 +421,22 @@ func writeQuestion(b *strings.Builder, q store.Decision) {
 }
 
 // guidance says what the captain can do about a lane now.
+// reviewHarness matches the reason the kernel gives when a review lane's
+// harness could not run, and captures why.
+var reviewHarness = regexp.MustCompile(`(?s)^review could not finish: review lane \S+ could not run: (.*)$`)
+
+// harnessFix says what the user must fix before a worker whose harness failed
+// with reason can run, or "" if reason isn't such a failure.
+func harnessFix(reason string) string {
+	switch {
+	case strings.HasPrefix(reason, "worker not logged in"):
+		return "the login is fixed: check_setup says how"
+	case strings.HasPrefix(reason, adapter.AccountUnusable):
+		return "the user fixes the account as the message says"
+	}
+	return ""
+}
+
 func (c *Service) guidance(v supervisor.LaneView) string {
 	g := c.nextStep(v)
 	if len(v.Unread) > 0 && lane.State(v.State) == lane.Done {
@@ -532,11 +549,8 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 		return "ready for review in the PR. The kernel never merges and does not check whether the PR merged; the branch is safe on origin, " +
 			"so cleanup_lane can remove the worktree once the user is done with it."
 	case lane.Failed:
-		if strings.HasPrefix(reason, "worker not logged in") {
-			return fmt.Sprintf("%s. Retrying won't help until the login is fixed: check_setup says how, then retry_lane.", reason)
-		}
-		if strings.HasPrefix(reason, adapter.AccountUnusable) {
-			return fmt.Sprintf("%s. Retrying won't help until the user fixes the account as the message says, then retry_lane.", strings.TrimRight(reason, "."))
+		if fix := harnessFix(reason); fix != "" {
+			return fmt.Sprintf("%s. Retrying won't help until %s, then retry_lane.", strings.TrimRight(reason, "."), fix)
 		}
 		if strings.HasPrefix(reason, adapter.ModelUnavailable) {
 			return fmt.Sprintf("%s. Retrying won't help until the user fixes the model setting workers get "+
@@ -549,6 +563,11 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 		}
 		if strings.HasPrefix(reason, "checks could not run") {
 			return fmt.Sprintf("%s. Fix that (repo_checks or set_lane_checks changes the checks), then retry_lane.", reason)
+		}
+		if m := reviewHarness.FindStringSubmatch(reason); m != nil && harnessFix(m[1]) != "" {
+			return fmt.Sprintf("%s. The worker's change was not judged, and a new reviewer would meet the same error: "+
+				"retry_lane won't help until %s. set_lane_checks with review off skips the review.",
+				strings.TrimRight(reason, "."), harnessFix(m[1]))
 		}
 		if strings.HasPrefix(reason, "review could not finish") {
 			return fmt.Sprintf("%s. The worker's change was not judged. retry_lane runs verification again with a new review; "+

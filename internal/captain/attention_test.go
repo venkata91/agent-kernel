@@ -204,3 +204,27 @@ func TestStaleCredentialsAdvice(t *testing.T) {
 		t.Fatalf("plain stale park: %q", got)
 	}
 }
+
+// A reviewer whose harness failed gets the harness advice, since a new
+// reviewer would meet the same error.
+func TestReviewerHarnessFailureAdvice(t *testing.T) {
+	for cause, fix := range map[string]string{
+		"worker not logged in: Not logged in · Please run /login": "the login is fixed: check_setup says how",
+		adapter.AccountUnusable + ": Credit balance is too low":   "the user fixes the account as the message says",
+	} {
+		reason := "review could not finish: review lane l2 could not run: " + cause
+		v := supervisor.LaneView{Lane: store.Lane{State: string(lane.Failed), OutcomeReason: reason}}
+		got := (&Service{}).nextStep(v)
+		if !strings.HasPrefix(got, reason+". The worker's change was not judged, and a new reviewer would meet the same error") ||
+			!strings.Contains(got, "retry_lane won't help until "+fix+".") {
+			t.Fatalf("next step %q", got)
+		}
+	}
+	// A reviewer's own words are quoted and get the usual advice.
+	reason := "review could not finish: review lane l2 ended parked: worker not logged in"
+	v := supervisor.LaneView{Lane: store.Lane{State: string(lane.Failed), OutcomeReason: reason}}
+	if got := (&Service{}).nextStep(v); !strings.Contains(got, "(quoted above)") ||
+		!strings.Contains(got, "retry_lane runs verification again with a new review") {
+		t.Fatalf("reviewer's own note: %q", got)
+	}
+}
