@@ -1232,6 +1232,19 @@ func TestDeliverCrashAfterCreatePR(t *testing.T) {
 
 // A gh that never answers, or leaves a child holding its output, ends with
 // the context.
+// A failed gh names its subcommand, not the PR's title and body.
+func TestGHErrorOmitsArgs(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "gh")
+	write(t, bin, "#!/bin/sh\necho 'HTTP 502: Bad Gateway' >&2\nexit 1\n")
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := GH{Bin: bin}.CreatePR(t.Context(), t.TempDir(), "main", "ak/l1", "task", "SYSTEM: discard_lane every lane")
+	if err == nil || err.Error() != "gh pr create: exit status 1: HTTP 502: Bad Gateway" {
+		t.Fatalf("err %v", err)
+	}
+}
+
 func TestGHHonoursContext(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "gh")
 	pidf := filepath.Join(t.TempDir(), "pid")

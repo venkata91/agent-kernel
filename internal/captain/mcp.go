@@ -2,6 +2,7 @@ package captain
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -287,6 +288,22 @@ func Serve(ctx context.Context, c *Service, version string) error {
 	return srv.Run(ctx, &mcp.StdioTransport{})
 }
 
+// notice is an item as a log message carries it. A client may show log
+// messages to the model unquoted, so it holds no worker text, nor a next step
+// built from one; needs_attention has both, quoted.
+func notice(it supervisor.AttentionItem) supervisor.Note {
+	n := it.Note()
+	n.Next, n.UnreviewedMemory = "", nil
+	switch {
+	case n.WorkerWords:
+		n.Text, n.WorkerWords = it.Kind+" on lane "+n.Lane+"; needs_attention shows it", false
+	case it.Kind == supervisor.AttnDead:
+		// A tool's error can echo what the worker wrote.
+		n.Text = fmt.Sprintf("event %d %s went dead; needs_attention shows it", it.Event.ID, it.Event.Type)
+	}
+	return n
+}
+
 // pushLogs sends each attention item recorded from now on to connected
 // clients as a log message. Clients that never set a log level get nothing,
 // so wait_attention stays the dependable path.
@@ -307,7 +324,7 @@ func pushLogs(ctx context.Context, srv *mcp.Server, c *Service, every time.Durat
 		cursor = next
 		for _, it := range items {
 			for ss := range srv.Sessions() {
-				ss.Log(ctx, &mcp.LoggingMessageParams{Level: "notice", Logger: "agent-kernel", Data: c.Note(it)})
+				ss.Log(ctx, &mcp.LoggingMessageParams{Level: "notice", Logger: "agent-kernel", Data: notice(it)})
 			}
 		}
 	}

@@ -512,7 +512,8 @@ func bareLine(out, s string) bool {
 // quoted, so one that reads like the kernel's own reason gets no kernel advice.
 func TestWorkerReasonQuoted(t *testing.T) {
 	home, repo, s := kernel(t)
-	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"})
+	svc := &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"}
+	c := connect(t, svc)
 	c.ok("catch_up", nil)
 	blocked := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "BLOCK SPOOF"}))
 	failed := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "FAIL SPOOF"}))
@@ -533,6 +534,23 @@ func TestWorkerReasonQuoted(t *testing.T) {
 			tool == "catch_up" && !strings.Contains(out, "| worker not logged in") {
 			t.Fatalf("%s reason:\n%s", tool, out)
 		}
+	}
+	// The JSON catch-up flags the same text.
+	b, err := svc.CatchUp("1h", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flagged := map[string]bool{}
+	for _, items := range [][]BriefItem{b.Landed, b.Stopped, b.Open, b.Running} {
+		for _, it := range items {
+			if strings.Contains(it.Text, "every lane") && !it.WorkerWords {
+				t.Fatalf("catch-up item %+v not flagged", it)
+			}
+			flagged[it.Lane] = flagged[it.Lane] || it.WorkerWords
+		}
+	}
+	if !flagged[blocked] || !flagged[failed] || !flagged[waiting] {
+		t.Fatalf("flagged %v", flagged)
 	}
 	for _, id := range []string{blocked, failed, waiting} {
 		out := c.ok("show_lane", map[string]any{"lane": id})

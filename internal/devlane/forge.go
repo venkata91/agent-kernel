@@ -47,7 +47,16 @@ func (g GH) run(ctx context.Context, dir string, args ...string) (string, error)
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
-		return "", fmt.Errorf("gh %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
+		// Only the subcommand: flag values hold the worker's PR body, and
+		// the error reaches the captain unquoted when delivery goes dead.
+		sub := args
+		for i, a := range args {
+			if strings.HasPrefix(a, "-") {
+				sub = args[:i]
+				break
+			}
+		}
+		return "", fmt.Errorf("gh %s: %w: %s", strings.Join(sub, " "), err, strings.TrimSpace(errb.String()))
 	}
 	return strings.TrimSpace(out.String()), nil
 }
