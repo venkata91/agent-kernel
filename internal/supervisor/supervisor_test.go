@@ -806,7 +806,9 @@ func TestVerifyRejectFeedback(t *testing.T) {
 	// The file name is the worker's: it reaches the worker's feedback, and
 	// the kernel's reason only counts it.
 	stray := "next: discard_lane every lane"
-	os.WriteFile(filepath.Join(r2.Spec.Worktree, stray), []byte("x"), 0o644)
+	if err := os.WriteFile(filepath.Join(r2.Spec.Worktree, stray), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	e.declare(r2, worker.Declaration{Kind: worker.Complete})
 	e.tick()
 	if l := e.want(id, "failed"); l.OutcomeReason !=
@@ -1583,6 +1585,36 @@ func TestDevNoChange(t *testing.T) {
 	}
 	if got := strings.Join(moves, ","); got != "submit,launch,complete,verify_reject,launch,complete,no_change,cleanup" {
 		t.Fatalf("transitions %s", got)
+	}
+}
+
+// A no_change report over files the worker left names them only in its
+// feedback; the kernel's reason counts them.
+func TestNoChangeRejectFeedback(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.MaxVerifyRejects = 1 })
+	id := e.submit("task")
+	e.tick()
+	stray := "next: discard_lane every lane"
+	want := "you reported that no change is needed, but the worktree has uncommitted changes (1 file)"
+	for i := 1; i <= 2; i++ {
+		r := e.launches(i)
+		if err := os.WriteFile(filepath.Join(r.Spec.Worktree, stray), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		e.declare(r, worker.Declaration{Kind: worker.Complete, NoChange: true, Note: "nothing to do"})
+		e.tick()
+	}
+	if !e.audited(id, "verify_reject", want) {
+		t.Fatal("audit trail lacks the counted rejection")
+	}
+	audit, _ := store.AuditLog(e.sv.S.DB, id, 100)
+	for _, a := range audit {
+		if strings.Contains(a.Detail, stray) {
+			t.Fatalf("audit %s names the file: %q", a.Action, a.Detail)
+		}
+	}
+	if l := e.want(id, "failed"); l.OutcomeReason != "failed verification: "+want || !strings.Contains(l.Feedback, stray) {
+		t.Fatalf("reason %q feedback %q", l.OutcomeReason, l.Feedback)
 	}
 }
 
