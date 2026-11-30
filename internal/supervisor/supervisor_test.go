@@ -550,7 +550,7 @@ func TestCleanupWithSubmodule(t *testing.T) {
 }
 
 // A worktree git won't remove is refused at once, not retried. A lock needs
-// unlocking, since discard can't remove it either.
+// unlocking, since cleanup never forces.
 func TestCleanupLocked(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	id := e.submitDelivery("x", devlane.DeliverLocal)
@@ -570,6 +570,63 @@ func TestCleanupLocked(t *testing.T) {
 	git(t, e.repo, "worktree", "unlock", r.Spec.Worktree)
 	if res := e.send(CmdCleanup, id, Command{}); !strings.Contains(res, "worktree removed") {
 		t.Fatalf("cleanup after unlock: %q", res)
+	}
+}
+
+// Discard removes a locked worktree at once instead of retrying.
+func TestDiscardLocked(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submitDelivery("x", devlane.DeliverLocal)
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.want(id, "done")
+	git(t, e.repo, "worktree", "lock", r.Spec.Worktree)
+	if res := e.send(CmdDiscard, id, Command{}); !strings.HasPrefix(res, "worktree and branch discarded") || exists(r.Spec.Worktree) {
+		t.Fatalf("discard: %q", res)
+	}
+}
+
+// git drops its record of a worktree whose read-only directory it couldn't
+// delete, leaving a .git file that points nowhere. Discard still finishes.
+func TestDiscardAfterPartialRemoval(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submitDelivery("x", devlane.DeliverLocal)
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	l := e.want(id, "done")
+	git(t, e.repo, "merge", "-q", "--no-edit", l.Branch)
+	exclude := filepath.Join(git(t, e.repo, "rev-parse", "--git-common-dir"), "info", "exclude")
+	if !filepath.IsAbs(exclude) {
+		exclude = filepath.Join(e.repo, exclude)
+	}
+	if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exclude, []byte("cache/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ro := filepath.Join(r.Spec.Worktree, "cache", "mod")
+	if err := os.MkdirAll(ro, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ro, "f"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(ro, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(ro, 0o755) })
+	if res := e.send(CmdCleanup, id, Command{}); !strings.HasPrefix(res, "rejected:") {
+		t.Fatalf("cleanup: %q", res)
+	}
+	if res := e.send(CmdDiscard, id, Command{}); !strings.HasPrefix(res, "worktree and branch discarded") || exists(r.Spec.Worktree) {
+		t.Fatalf("discard: %q", res)
 	}
 }
 

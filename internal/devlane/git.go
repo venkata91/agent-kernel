@@ -254,20 +254,24 @@ func EnsureWorktree(repo, path, branch, base, start string) error {
 }
 
 // RemoveWorktree removes the worktree and deletes its local branch. force
-// discards uncommitted and unlanded work, so only an explicit discard sets it.
+// discards uncommitted and unlanded work, and a lock, so only an explicit
+// discard sets it.
 func RemoveWorktree(repo, path, branch string, force bool) error {
 	if _, err := os.Stat(path); err == nil {
 		args := []string{"worktree", "remove", path}
 		if force {
-			args = []string{"worktree", "remove", "--force", path}
+			// Twice, since git keeps a locked worktree from a single --force.
+			args = []string{"worktree", "remove", "--force", "--force", path}
 		}
 		if _, err := git(repo, args...); err != nil {
-			// A removal cut short (a crash, say) can take the .git file first,
-			// and git then refuses to remove the rest.
-			if _, serr := os.Lstat(filepath.Join(path, ".git")); !force || !os.IsNotExist(serr) {
+			// A removal cut short can leave the directory without git's record
+			// of it: a crash can take the .git file first, and git itself drops
+			// the record when it can't delete a read-only directory. git then
+			// refuses to remove the rest.
+			if !force || !gitdirGone(path) {
 				return err
 			}
-			if err := os.RemoveAll(path); err != nil {
+			if err := removeAll(path); err != nil {
 				return err
 			}
 		}
@@ -319,6 +323,36 @@ func Locked(wt string) bool {
 	}
 	_, err = os.Lstat(filepath.Join(gitDir, "locked"))
 	return err == nil
+}
+
+// gitdirGone reports whether path's .git is missing, or is a gitdir file
+// naming a directory that no longer exists.
+func gitdirGone(path string) bool {
+	b, err := os.ReadFile(filepath.Join(path, ".git"))
+	if os.IsNotExist(err) {
+		return true
+	}
+	dir, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
+	if err != nil || !ok {
+		return false
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(path, dir)
+	}
+	_, err = os.Stat(dir)
+	return os.IsNotExist(err)
+}
+
+// removeAll is os.RemoveAll that first makes each directory writable, since
+// a tool's read-only cache (Go's module cache, say) would stop it.
+func removeAll(path string) error {
+	filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			os.Chmod(p, 0o700)
+		}
+		return nil
+	})
+	return os.RemoveAll(path)
 }
 
 // ForgetWorktree drops git's record of a worktree whose directory is gone
