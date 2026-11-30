@@ -74,6 +74,16 @@ func TestNormalizeAndCheckText(t *testing.T) {
 	if got, _ := CheckText("a\u2028b\u2029c\rd\u0085e\vf\fg"); got != "a\nb\nc\nd\ne\nf\ng" {
 		t.Fatalf("line breaks: %q", got)
 	}
+	if got, _ := CheckText("\ufeffrun \u202eexe.txt\u202c, not \u2066a\u2069\u200b\u00adb"); got != "run exe.txt, not ab" {
+		t.Fatalf("format characters kept: %q", got)
+	}
+	// A format character inside a token would hide it from the secret check.
+	for _, s := range []string{"token ghp_\u200b" + strings.Repeat("a", 36), "AKIA\u00adABCDEFGHIJKLMNOP"} {
+		_, err := CheckText(s)
+		refused(t, err, "secret")
+		_, err = CheckUntil(s)
+		refused(t, err, "secret")
+	}
 	_, err := CheckText(" ")
 	refused(t, err, "empty")
 	_, err = CheckText(strings.Repeat("x", MaxText+1))
@@ -99,7 +109,7 @@ func TestNormalizeAndCheckText(t *testing.T) {
 		_, err = CheckText(s)
 		refused(t, err, "secret")
 	}
-	if got, err := CheckUntil(" PR 9\n## lands\x1b "); err != nil || got != "PR 9 ## lands" {
+	if got, err := CheckUntil(" PR 9\n## la\u200bnds\x1b "); err != nil || got != "PR 9 ## lands" {
 		t.Fatalf("until %q %v", got, err)
 	}
 	_, err = CheckUntil(strings.Repeat("y", MaxUntil+1))
