@@ -1145,7 +1145,8 @@ func workerCmd(args []string) error {
 
 // relayWait is how long a worker's report waits for a supervisor that
 // can't be reached, a restart say, before it fails and the worker retries.
-const relayWait = 30 * time.Second
+// Idle and fatal hooks wait as long, and adapters time them from HookWait.
+const relayWait = adapter.HookWait
 
 // relay reaches the supervisor's broker for this run; a worker's ak never
 // opens ak.db.
