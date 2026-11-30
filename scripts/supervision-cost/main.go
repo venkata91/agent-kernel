@@ -12,11 +12,12 @@
 // Sidechain (subagent) calls are counted on their own line and included in
 // the total.
 //
-// Model calls are deduplicated by message id plus requestId, since Claude
-// Code writes one entry per content block. Each call is priced by its own
-// model at the rates in the prices table.
+// Model calls are deduplicated by message id (plus requestId where an entry
+// has one), since Claude Code writes one entry per content block. Each call
+// is priced by its own model at the rates in the prices table. A turn that
+// starts before -since counts with only its calls inside the window.
 //
-//	go run ./scripts/supervision-cost -since 2026-11-12 -until 2026-11-30 -prs 135 DIR...
+//	go run ./scripts/supervision-cost -since 2026-11-12 -until 2026-11-30 -prs 100 -- DIR...
 package main
 
 import (
@@ -413,15 +414,29 @@ func main() {
 		fmt.Fprintln(os.Stderr, "bad -until:", err)
 		os.Exit(2)
 	}
+	if !t1.After(t0) {
+		fmt.Fprintln(os.Stderr, "-until must be after -since")
+		os.Exit(2)
+	}
+	if *as != "classify" && *as != "work" {
+		fmt.Fprintln(os.Stderr, "-as must be classify or work")
+		os.Exit(2)
+	}
 	s := &scanner{since: t0, until: t1, marker: *marker, asWork: *as == "work", seen: map[string]callRef{}, sidechain: &turn{class: "sidechain"}}
 	var files []string
-	for _, dir := range flag.Args() {
+	for i, dir := range flag.Args() {
+		n := len(files)
 		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			if err == nil && !d.IsDir() && strings.HasSuffix(p, ".jsonl") {
 				files = append(files, p)
 			}
 			return nil
 		})
+		if len(files) == n {
+			// Name the argument by position: the output never prints paths.
+			fmt.Fprintf(os.Stderr, "directory argument %d has no .jsonl files\n", i+1)
+			os.Exit(1)
+		}
 	}
 	sort.Strings(files)
 	unreadable := 0
@@ -536,7 +551,7 @@ func report(w io.Writer, s *scanner, hours float64, prs, files, unreadable int) 
 		}
 		row("no caching (own models)", reprice(s.turns, "supervision", "", -2))
 		for _, h := range []float64{0.80, 0.95} {
-			row(fmt.Sprintf("%.0f%% cache reads (own models)", 100*h), reprice(s.turns, "supervision", "", h))
+			row(fmt.Sprintf("%.0f%% reads, rest 5m writes", 100*h), reprice(s.turns, "supervision", "", h))
 		}
 	}
 }

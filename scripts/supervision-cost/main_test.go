@@ -112,3 +112,138 @@ func TestReport(t *testing.T) {
 		}
 	}
 }
+
+// scanLines scans one transcript made of lines, with a window wide enough to
+// hold every timestamp below.
+func scanLines(asWork bool, lines ...string) *scanner {
+	s := &scanner{
+		since: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), until: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
+		marker: "WAKE", asWork: asWork, seen: map[string]callRef{}, sidechain: &turn{class: "sidechain"},
+	}
+	s.file(strings.NewReader(strings.Join(lines, "\n") + "\n"))
+	return s
+}
+
+func prompt(extra, text string) string {
+	return `{"type":"user","timestamp":"2026-11-12T00:00:00Z"` + extra + `,"message":{"content":` + text + `}}`
+}
+
+func reply(id, model, usage string) string {
+	return `{"type":"assistant","timestamp":"2026-11-12T00:00:01Z","message":{"id":"` + id + `","model":"` + model + `","content":[],"usage":` + usage + `}}`
+}
+
+const oneOut = `{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1}`
+
+func classes(s *scanner) string {
+	var c []string
+	for _, t := range s.turns {
+		c = append(c, t.class)
+	}
+	return strings.Join(c, ",")
+}
+
+func TestClassifyEachRule(t *testing.T) {
+	for _, c := range []struct{ name, line, want string }{
+		{"turnOrigin alone", prompt(`,"turnOrigin":"task_notification"`, `"done"`), "supervision"},
+		{"notification prefix alone", prompt("", `"  <task-notification>x</task-notification>"`), "supervision"},
+		{"marker alone", prompt("", `"please WAKE now"`), "supervision"},
+		{"plain prompt", prompt(`,"turnOrigin":"human"`, `"hi"`), "captain"},
+	} {
+		if got := classes(scanLines(false, c.line, reply("m", "claude-opus-5-5", oneOut))); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+	// A compaction summary, by its flag or by its text, continues the turn.
+	for _, compact := range []string{
+		prompt(`,"isCompactSummary":true`, `"summary"`),
+		prompt("", `"This session is being continued from a previous conversation."`),
+	} {
+		s := scanLines(false, prompt("", `"WAKE"`), reply("a", "claude-opus-5-5", oneOut), compact, reply("b", "claude-opus-5-5", oneOut))
+		if got := classes(s); got != "supervision" || len(s.turns[0].calls) != 2 {
+			t.Errorf("compaction: turns %s, %d calls", got, len(s.turns[0].calls))
+		}
+	}
+}
+
+func TestCallsWithoutPrompt(t *testing.T) {
+	// A resumed session can open with calls before any prompt.
+	for asWork, want := range map[bool]string{false: "captain", true: "work"} {
+		if got := classes(scanLines(asWork, reply("a", "claude-opus-5-5", oneOut))); got != want {
+			t.Errorf("asWork=%v: %s, want %s", asWork, got, want)
+		}
+	}
+	if got := classes(scanLines(false, reply("a", "<synthetic>", oneOut))); got != "" {
+		t.Errorf("synthetic call made turns %q", got)
+	}
+}
+
+func TestCacheWriteSplit(t *testing.T) {
+	split := `{"input_tokens":0,"cache_creation_input_tokens":1000,"cache_read_input_tokens":0,"output_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":300,"ephemeral_1h_input_tokens":700}}`
+	odd := `{"input_tokens":0,"cache_creation_input_tokens":1000,"cache_read_input_tokens":0,"output_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":1}}`
+	s := scanLines(false, prompt("", `"hi"`), reply("a", "claude-opus-5-5", split), reply("b", "claude-opus-5-5", odd))
+	if u := s.turns[0].calls[0].u; u.W5m != 300 || u.W1h != 700 {
+		t.Errorf("split: %+v", u)
+	}
+	// A split that doesn't add up counts as 5-minute writes.
+	if u := s.turns[0].calls[1].u; u.W5m != 1000 || u.W1h != 0 {
+		t.Errorf("odd split: %+v", u)
+	}
+}
+
+func TestEveryRate(t *testing.T) {
+	want := map[string][5]float64{
+		"claude-opus-5-5":   {4, 5, 8, 0.20, 20},
+		"claude-sonnet-5-5": {2, 2.50, 4, 0.10, 10},
+		"claude-haiku-5-5":  {0.10, 0.125, 0.20, 0.01, 0.50},
+	}
+	for model, rates := range want {
+		for i, r := range rates {
+			// 100k tokens of one class, at the edge of Haiku's short tier.
+			var u usage
+			class := []*int64{&u.In, &u.W5m, &u.W1h, &u.Read, &u.Out}
+			*class[i] = 100_000
+			got, _ := cost(model, u)
+			if math.Abs(got[i]-r/10) > 1e-12 {
+				t.Errorf("%s class %d: $%v for 100k tokens, want $%v", model, i, got[i], r/10)
+			}
+		}
+	}
+}
+
+func TestTurnUnderFirstModel(t *testing.T) {
+	s := scanLines(false, prompt("", `"hi"`), reply("a", "claude-opus-5-5", oneOut), reply("b", "claude-sonnet-5-5", oneOut))
+	st := newStats()
+	st.addTurn(s.turns[0], true)
+	if st.byModel["claude-opus-5-5"].turns != 1 || st.byModel["claude-sonnet-5-5"].turns != 0 || st.byModel["claude-sonnet-5-5"].calls != 1 {
+		t.Errorf("by model: opus %+v, sonnet %+v", st.byModel["claude-opus-5-5"], st.byModel["claude-sonnet-5-5"])
+	}
+}
+
+func TestQuantile(t *testing.T) {
+	v := []float64{10, 9, 8, 7, 6, 5, 4, 3, 2, 1}
+	if quantile(v, 0.5) != 5 || quantile(v, 0.9) != 9 || quantile(v, 1) != 10 || quantile(nil, 0.5) != 0 {
+		t.Errorf("quantiles %v %v %v", quantile(v, 0.5), quantile(v, 0.9), quantile(v, 1))
+	}
+}
+
+func TestReprice(t *testing.T) {
+	u := `{"input_tokens":0,"cache_creation_input_tokens":1000,"cache_read_input_tokens":9000,"output_tokens":100}`
+	s := scanLines(false, prompt("", `"WAKE"`), reply("a", "claude-opus-5-5", u), prompt("", `"hi"`), reply("b", "claude-opus-5-5", u))
+	for _, c := range []struct {
+		name  string
+		model string
+		hit   float64
+		want  float64
+	}{
+		// Opus 5.5: 1000 writes at $5, 9000 reads at $0.20, 100 output at $20.
+		{"own split", "", -1, 1000*5 + 9000*0.20 + 100*20},
+		{"sonnet", "claude-sonnet-5-5", -1, 1000*2.50 + 9000*0.10 + 100*10},
+		{"no caching", "", -2, 10000*4 + 100*20},
+		{"80% reads", "", 0.8, 2000*5 + 8000*0.20 + 100*20},
+	} {
+		// Only the supervision turn counts.
+		if got := reprice(s.turns, "supervision", c.model, c.hit); math.Abs(got-c.want/1e6) > 1e-12 {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want/1e6)
+		}
+	}
+}

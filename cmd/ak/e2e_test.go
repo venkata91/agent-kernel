@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,13 +21,50 @@ import (
 
 func TestEndToEndTmux(t *testing.T) {
 	needTmux(t)
-	endToEnd(t, nil, func(home string) string { return "(tmux -L " + homeTag(home) + ")" }, func(home string) string {
+	endToEndTmux(t, nil)
+}
+
+func endToEndTmux(t *testing.T, env []string) {
+	endToEnd(t, env, func(home string) string { return "(tmux -L " + homeTag(home) + ")" }, func(home string) string {
 		out, _ := exec.Command("tmux", "-L", homeTag(home), "list-sessions").CombinedOutput()
 		if strings.Contains(string(out), "no server") {
 			return ""
 		}
 		return string(out)
 	}, func(home string) { exec.Command("tmux", "-L", homeTag(home), "kill-server").Run() })
+}
+
+// TestSupervisionSendsNoPrompt runs the end-to-end lane through a claude that
+// logs its arguments. The kernel starts claude only for worker sessions,
+// login checks and version checks. It never sends a prompt itself (-p), so
+// supervision costs no tokens. The README's cost section cites this.
+func TestSupervisionSendsNoPrompt(t *testing.T) {
+	needTmux(t)
+	dir := t.TempDir()
+	fake, _ := filepath.Abs("../../demo/fake-claude")
+	shim, calls := filepath.Join(dir, "claude"), filepath.Join(dir, "calls")
+	// %q keeps each call on one line, a multi-line task included.
+	os.WriteFile(shim, []byte("#!/usr/bin/env bash\nprintf '%q ' \"$@\" >> "+calls+"\necho >> "+calls+"\nexec "+fake+" \"$@\"\n"), 0o755)
+	endToEndTmux(t, []string{"AK_CLAUDE=" + shim})
+	b, _ := os.ReadFile(calls)
+	workers, checks := 0, 0
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		args := strings.Fields(line)
+		switch {
+		case slices.Contains(args, "-p") || slices.Contains(args, "--print"):
+			t.Errorf("the kernel sent a prompt: %s", line)
+		case slices.Equal(args, []string{"--version"}) || len(args) >= 2 && args[0] == "auth" && args[1] == "status":
+			checks++
+		case slices.Contains(args, "--dangerously-skip-permissions"):
+			workers++
+		default:
+			t.Errorf("unexpected claude call: %s", line)
+		}
+	}
+	// The lane's worker ran twice: before the question and after the answer.
+	if workers != 2 || checks == 0 {
+		t.Fatalf("%d worker sessions and %d checks:\n%s", workers, checks, b)
+	}
 }
 
 // TestEndToEndLauncher runs the same lane through a stand-in for
