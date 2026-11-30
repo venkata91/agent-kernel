@@ -89,7 +89,9 @@ const mergeFile = "git merge-file %A %O %B"
 // code they load: nbstripout's `python -m` imports from there first, and npx
 // looks in its node_modules/.bin (#166). An empty filter passes content
 // through. git-lfs filters stay, since a lane needs its LFS files and git-lfs
-// ignores the .lfsconfig keys that run commands.
+// ignores the .lfsconfig keys that run commands. It still follows an lfs.url
+// or lfs.pushurl the worker commits there, and a relative PATH entry can find
+// a git-lfs the worker committed; see docs/known-gaps.md.
 func configOff(ctx context.Context, dir string) []string {
 	re := `filter\..+\.(clean|smudge|process)|merge\..+\.driver`
 	hooks := hooksOffByName()
