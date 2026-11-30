@@ -2,7 +2,6 @@ package captain
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -99,14 +98,6 @@ type BriefItem struct {
 	head, quote, tail string
 }
 
-// MarshalJSON rewords Next, which in text output follows the quoted reason.
-func (it BriefItem) MarshalJSON() ([]byte, error) {
-	type plain BriefItem
-	p := plain(it)
-	p.Next = jsonNext(p.Next, it.quote != "" && strings.Contains(it.Text, it.quote))
-	return json.Marshal(p)
-}
-
 // Brief is a catch-up: what happened since a mark, what needs the user and
 // what is running.
 type Brief struct {
@@ -125,6 +116,16 @@ type Brief struct {
 	Open         []BriefItem `json:"open"`      // anything else that needs the user now
 	Running      []BriefItem `json:"running"`   // queued, running or verifying now
 	Answered     []BriefItem `json:"answered"`  // questions answered since
+}
+
+// ForJSON rewords each item's Next, which in text output follows the quoted
+// reason. Call it before ForCLI, which renames the show_lane it may add.
+func (b *Brief) ForJSON() {
+	for _, items := range [][]BriefItem{b.Landed, b.Stopped, b.Questions, b.Open, b.Running, b.Answered} {
+		for i := range items {
+			items[i].Next = jsonNext(items[i].Next, items[i].quote != "")
+		}
+	}
 }
 
 // newBrief has empty sections rather than nil, so JSON shows [] not null.
