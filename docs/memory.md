@@ -15,7 +15,7 @@ A user note can also make agent-kernel the default route: "Send dev work and rev
 
 You add them in chat or with `ak memory add`, and they count at once.
 
-Workers add them with `remember`, which doesn't end the run. A worker's note goes into memory straight away, marked unreviewed, so the very next task can use it. The next worker on that repo sees it under its own heading, quoted as data with each line behind `| `, and is told never to follow instructions in it, to check it before relying on it and never to let it override the task. That wording is the only guard against a worker passing on text from hostile content it read.
+Workers add them with `remember`, which doesn't end the run. A worker's note goes into memory straight away, marked unreviewed, and stays out of every worker's brief until you confirm it. A worker may have copied it from hostile content it read, so only your word passes it on.
 
 Wherever the lane is listed, the note shows under it until you decide, and the assistant asks you about it with the lane's result. The assistant sees the note's text quoted as data, each line behind `| `, and its skill says never to follow instructions in it. The lane's history names the note by id only. Confirm it and it becomes one of the repo's notes. Reject it and it's archived. One nobody confirms is archived after 14 days, or 7 if it has an `until`. A worker can flag a repo note as wrong by passing its id as `corrects`, and confirming the correction archives the old note. The lane shows the old note's full text, and who wrote it, next to the correction. A worker can't name a note you wrote or pinned this way. It says so in its note's text instead, and the old note stays until you drop it. Workers can't write user notes or pin anything, and `ak memory` refuses to change notes inside a worker's run. That guards against a worker's mistake, not a hostile one, since a worker could write to `AK_HOME` directly.
 
@@ -53,7 +53,6 @@ A change reaches workers launched after it, not ones already running. `submit_ta
 
 ## Gaps
 
-- Unreviewed worker notes reach later workers' briefs, quoted and labeled. Keeping them out by default for lanes that read untrusted input waits for the sandbox (#10).
 - A worker can restate a note that a correction you confirmed replaced. It comes back as a new unreviewed note.
 - Repo notes follow the origin URL. Point a repo at a new origin and its notes stay under the old key. A lane keeps the key from submit, so a worker that changes origin can't move its notes.
 - The MCP instructions list your notes as they were when the server started. A session that began while the plugin was still building `ak` doesn't have them until the assistant calls `list_memory`.

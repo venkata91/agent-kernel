@@ -123,7 +123,7 @@ func NewServer(s *store.Store, token, version string, clock func() int64) *mcp.S
 			return declare(Declaration{Kind: Fail, Note: in.Reason}, endTurn)
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: Remember, Description: "Save a fact about this repo for later tasks: how to build or test it, a gotcha, " +
-		"a convention, a decision the captain made. One fact per call. Never a secret. Later workers see it as unreviewed until the user confirms it."},
+		"a convention, a decision the captain made. One fact per call. Never a secret. Later workers see it only once the user confirms it."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in RememberIn) (*mcp.CallToolResult, Ack, error) {
 			id, err := Propose(s, clock(), token, Learning{Note: in.Note, Until: in.Until, Corrects: in.Corrects})
 			if err != nil {

@@ -20,8 +20,8 @@ func auditDetail(rows []store.AuditRow, action string) string {
 	return ""
 }
 
-// A worker's learning reaches the next worker on the same repo, labeled as
-// unreviewed, and notes a worker relied on count as reinforced.
+// A worker's learning reaches the next worker on the same repo only once the
+// user confirms it, and notes a worker relied on count as reinforced.
 func TestMemoryAcrossLanes(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	u, err := memory.Add(e.sv.S.DB, e.clk.Now(), memory.Note{Scope: memory.User, Text: "Commit subjects in the imperative."})
@@ -73,22 +73,21 @@ func TestMemoryAcrossLanes(t *testing.T) {
 	e.tick()
 	r2 := e.launches(2)
 	p := r2.Spec.Prompt
-	if !strings.Contains(p, "### Unreviewed notes from earlier workers") || strings.Contains(p, "About this repo") ||
-		!strings.Contains(p, "- #2 (lane "+id+", 3 days ago)\n  | Run ./gen.sh before ./test.sh.\n") {
+	if strings.Contains(p, "Unreviewed") || strings.Contains(p, "About this repo") || strings.Contains(p, "gen.sh") {
 		t.Fatalf("second brief:\n%s", p)
 	}
 	audit, _ = store.AuditLog(e.sv.S.DB, id2, 100)
-	if d := auditDetail(audit, "launch"); !strings.HasSuffix(d, ", memory #1 #2") {
+	if d := auditDetail(audit, "launch"); !strings.HasSuffix(d, ", memory #1") {
 		t.Fatalf("launch detail %q", d)
 	}
 
-	// Relying on an unreviewed note doesn't count, but the audit says so.
+	// Naming an unreviewed note doesn't count, but the audit says so.
 	e.commit(r2, "bye.txt")
 	e.declare(r2, worker.Declaration{Kind: worker.Complete, Note: "added", MemoryUsed: []int64{note.ID}})
 	e.tick()
 	e.want(id2, "done")
 	audit, _ = store.AuditLog(e.sv.S.DB, id2, 100)
-	if d := auditDetail(audit, "memory_used"); d != "not counted #2: unreviewed or no longer live" {
+	if d := auditDetail(audit, "memory_used"); d != "ignored #2: not in its brief" {
 		t.Fatalf("memory_used %q", d)
 	}
 
