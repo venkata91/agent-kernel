@@ -1599,6 +1599,29 @@ func TestGitdirGone(t *testing.T) {
 
 // The kernel runs no hooks, so its push uploads the LFS objects that
 // git-lfs's pre-push hook would have.
+// A kernel fetch starts no auto maintenance, which would pack refs here:
+// enough loose refs and no packed-refs file.
+func TestFetchSkipsAutoMaintenance(t *testing.T) {
+	f := newFixture(t)
+	r := filepath.Join(f.tmp, "loose")
+	must(t, f.tmp, "init", "-q", "-b", "main", r)
+	must(t, r, "remote", "add", "origin", f.origin)
+	must(t, r, "fetch", "-q", "origin")
+	must(t, r, "reset", "-q", "--hard", "origin/main")
+	for i := range 14 {
+		must(t, r, "branch", fmt.Sprint("b", i))
+	}
+	// In the foreground, so it has run by the time fetch returns.
+	must(t, r, "config", "maintenance.autoDetach", "false")
+	must(t, r, "config", "gc.autoDetach", "false")
+	commit(t, f.seed, "b.txt", "b\n")
+	must(t, f.seed, "push", "-q", "origin", "HEAD:main")
+	must(t, r, "fetch", "-q", "origin")
+	if _, err := os.Stat(filepath.Join(r, ".git", "packed-refs")); !os.IsNotExist(err) {
+		t.Fatalf("refs were packed: %v", err)
+	}
+}
+
 func TestPushUploadsLFS(t *testing.T) {
 	if _, err := exec.LookPath("git-lfs"); err != nil {
 		t.Skip("git-lfs not installed")

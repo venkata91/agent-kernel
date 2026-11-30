@@ -36,8 +36,10 @@ func git(dir string, args ...string) (string, error) {
 // git recurses into it, and a relative core.hooksPath (husky's .husky/_)
 // finds hooks in the worktree (#100). The user's submodule.recurse would make
 // push recurse into it. git 2.56 runs hooks defined in config too, so each
-// event a kernel call fires is turned off. Older git ignores those keys.
-var safeFlags = []string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+// event a kernel call fires is turned off. Older git ignores those keys. Auto
+// maintenance, which a fetch starts, can run config hooks and pack-refs,
+// which removes the empty refs/heads/ak/ a sandboxed worker commits under.
+var safeFlags = []string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "maintenance.auto=false",
 	"-c", "fetch.recurseSubmodules=false", "-c", "push.recurseSubmodules=no", "-c", "submodule.recurse=false",
 	"-c", "hook.reference-transaction.enabled=false", "-c", "hook.post-index-change.enabled=false",
 	"-c", "hook.post-checkout.enabled=false", "-c", "hook.pre-push.enabled=false", "-c", "hook.pre-auto-gc.enabled=false"}
