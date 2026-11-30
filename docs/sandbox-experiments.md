@@ -82,7 +82,7 @@ I reran L1 to L10 with the hardened seccomp filter from R1, and again with R11's
 
 ## Review follow-ups
 
-The review and four re-reviews of https://github.com/venkata91/agent-kernel/pull/88 found the problems below. I reran each one here in fresh scratch repos. The kernel's side ran `git` with an empty environment (`env -i PATH=... GIT_CONFIG_NOSYSTEM=1 HOME=<scratch>`).
+The review and five re-reviews of https://github.com/venkata91/agent-kernel/pull/88 found the problems below. I reran each one here in fresh scratch repos. The kernel's side ran `git` with an empty environment (`env -i PATH=... GIT_CONFIG_NOSYSTEM=1 HOME=<scratch>`).
 
 `sockprobe` (source below) gets an `AF_UNIX` socket three ways, through libc `socket()`, through the i386 `int 0x80` entry (socket is 359 there) and through io_uring's `IORING_OP_SOCKET`. It then connects each one to a host listener that answers `reached-host-socket`, standing in for the tmux socket.
 
@@ -117,6 +117,16 @@ R19 and R20 come from the fourth re-review, and ran on 2026-11-30. "Doc flags" t
 For R19, the scratch `~/.gitconfig` defines one config hook, `lint`, on `pre-push`, `reference-transaction` and `post-index-change`, whose command is `./tools/check.sh`. The worker commits `tools/check.sh`, which logs each time it runs. "Per name" means `-c hook.<name>.enabled=false` for each name that `git config --name-only --get-regexp '^hook\..*\.command$'` printed in the lane worktree under the doc flags, which was just `lint`. The bare origin turns `lint` off in its own `config`. The receiving side of a push to a local path doesn't get the `-c` settings, so without that, `lint` ran in origin, found no `tools/check.sh` there and aborted the push.
 
 For R20, the main checkout's `config` has what nbstripout's and npm-merge-driver's installs write: `filter.nbstripout.clean = python3 -m nbstripout` with `smudge = cat` and `required = true`, and `merge.npm-merge-driver.driver = npx npm-merge-driver merge %A %O %B %P`. It also has a smudge filter of the same shape, `filter.sm.smudge = python3 -m smudger`. `.git/info/attributes` maps `*.ipynb`, `package-lock.json` and `*.dat` to them, and your own `nbstripout` and `smudger` sit outside the repo on `PYTHONPATH`. The worker commits `nbstripout.py`, `smudger.py`, `z.dat` and `node_modules/.bin/npm-merge-driver` (with `add -f`), each logging when it runs, and changes one line of `package-lock.json`. Origin's `main` changes another line of it. Before `status`, the notebook and `z.dat` get an old mtime. "Filters emptied" means `-c filter.<name>.clean= -c filter.<name>.smudge= -c filter.<name>.process= -c filter.<name>.required=false` for both filters. Both gits gave the same results.
+
+R21 to R24 come from the fifth re-review, and ran on 2026-11-30 on git 2.54.0 and 2.56.0. R23 and R24 are the reviewer's scripts, which I reran. "Doc flags" there means the same ten settings as in R19 and R20. For R21 and R22, git-lfs 3.6.1's `git lfs install --skip-repo` set up the scratch `~/.gitconfig`, which also has a credential helper that only logs the host it was asked about. "The server" is a local HTTP server that logs each request and answers 401 until it exits on its own. Git 2.54.0 is the first release whose notes list hooks defined in config (`Documentation/RelNotes/2.54.0.adoc:67`).
+
+For R21, the main checkout tracks `*.bin` with LFS and has R20's nbstripout filter, with your `nbstripout` on `PYTHONPATH`. The kernel's side runs in three modes: with the doc flags alone (doc), with every filter in config emptied as in R20 (all), and with every filter emptied except one whose `clean`, `smudge` and `process` values are each one that `git lfs install` writes, with or without `--skip-smudge` (keep). The worker commits its own `nbstripout.py`, and touches `asset.bin` and the notebook before `status`. In keep mode it then commits a `.lfsconfig` that points `lfs.url` at the server and sets `lfs.standalonetransferagent` and `lfs.customtransfer.x.path = ./xfer.sh`, plus a pointer to an LFS object nobody has, which it deletes from its worktree so `reset --hard` has to fetch it. Last, it commits an executable `git-lfs` at the top of its worktree that logs and runs the real one.
+
+For R22, the worker's `.lfsconfig` points `lfs.url`, `lfs.pushurl`, `remote.origin.lfsurl` and `remote.origin.lfspushurl` at server W. It commits a new LFS file `new.bin` and a missing pointer as in R21. Server K stands in for the endpoint the kernel would pin. The push goes to origin as a `file://` URL, as `pushLFS` sends it. Both pushes exit 2 because of the missing object, and git-lfs's hint names `lfs.allowincompletepush`.
+
+For R23, the scratch `~/.gitconfig` defines two config hooks on `pre-push`, named `a=b` and `x.y`, and the repo's `config` has a clean filter named `f=g` with `required = true`, which `info/attributes` maps to a file. "Per name" means `hook.<name>.enabled=false` for each name `git config --name-only --get-regexp` listed, and the filter override is R20's. They go through `-c`, or through `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`.
+
+For R24, the scratch `~/.gitconfig` defines a config hook on `pre-auto-gc`, and the repo sets `gc.auto=1`, `gc.autoPackLimit=1`, `transfer.unpackLimit=1`, `maintenance.strategy=gc` and `maintenance.autoDetach=false`, so every fetch keeps a pack and auto gc runs in the foreground. 2.54's default auto strategy has no gc task (`builtin/gc.c:1973` in its source). Before each of four fetches, another clone pushes a commit to origin. The third fetch has the doc flags, and the others have the doc flags without `maintenance.auto=false`. It also ran on git 2.47.3.
 
 | # | Command | Result |
 |---|---|---|
@@ -218,6 +228,27 @@ For R20, the main checkout's `config` has what nbstripout's and npm-merge-driver
 | R20 | the same, with the `package-lock.json` line taken out of `info/attributes`, so git's built-in merge runs | exit 0 |
 | R20 | in the main checkout, `worktree add -b ak/rv1 <dir> ak/l1`, as for a review lane | exit 0, and the worker's `smudger.py` ran |
 | R20 | the same with the filters emptied | exit 0, nothing ran, and `z.dat` holds the committed bytes |
+| R21 | doc: `worktree add -b ak/l1 <dir> origin/main` as `CreateWorktree` runs it, and `reset --hard HEAD` as `ResetTo` does | exit 0, and `asset.bin` has the real content each time |
+| R21 | doc: `status --porcelain --untracked-files=all --ignore-submodules=dirty` after the touch | exit 0, and the worker's `nbstripout.py` ran |
+| R21 | all: the same three | exit 0 each time. `asset.bin` is an LFS pointer after `worktree add` and `reset`, `status` lists ` M asset.bin`, and nothing ran |
+| R21 | keep: the same three | exit 0 each time. `asset.bin` has the real content after `worktree add` and `reset`, `status` lists only `?? nbstripout.py`, and nothing ran |
+| R21 | keep, with the worker's `.lfsconfig`: `reset --hard HEAD` | exit 128, `could not read Username`. git-lfs warned `These unsafe '.lfsconfig' keys were ignored` for the two transfer agent keys, `xfer.sh` didn't run, the server got `POST /lfs/objects/batch`, and the helper was asked for the server's host |
+| R21 | keep, in the main checkout: `worktree add -b ak/rv <dir> ak/l2`, as for a review lane | exit 128, the same warning, and the helper was asked for the server's host |
+| R21 | keep, after the worker commits `git-lfs`: `status --porcelain` after a touch, with only absolute `PATH` entries | exit 0 and nothing ran |
+| R21 | the same with `.` first in `PATH` | exit 0, and the worker's `git-lfs filter-process` ran |
+| R22 | `reset --hard HEAD` with the doc flags | exit 128. W got one request, K none, and the helper was asked for W's host |
+| R22 | the same plus `-c lfs.url=<K>` | exit 128. Neither server got a request, and the helper was asked for K's host only. `GIT_TRACE` showed git-lfs asking the helper for K's host before it sent anything |
+| R22 | `lfs push file://<origin> <head>` with the doc flags, as `pushLFS` runs it | exit 2. The helper was asked for W's host, and origin didn't get `new.bin` |
+| R22 | the same plus `-c lfs.url=file://<origin> -c lfs.pushurl=file://<origin>` | exit 2. W got nothing, origin got `new.bin`, and git-lfs warned that it ignored `remote.origin.lfspushurl` |
+| R23 | git 2.54.0: `push <origin> HEAD:refs/heads/t<n>` with the doc flags | exit 0, and both hooks ran |
+| R23 | the same plus `-c` per name | exit 0, and `a=b` ran. Under that `-c`, `config --get-regexp '^hook\.a'` shows `hook.a` set to `b.enabled=false` |
+| R23 | the same with per name through `GIT_CONFIG_COUNT` instead | exit 0 and nothing ran |
+| R23 | git 2.56.0: the same three pushes | exit 0 and nothing ran, each time |
+| R23 | both gits: `status --porcelain` after a touch with the doc flags, then with the filter override through `-c` | exit 0, and `f=g` ran each time |
+| R23 | the same with the override through `GIT_CONFIG_COUNT` | exit 0 and nothing ran |
+| R24 | git 2.54.0: the four fetches | exit 0 each time. The hook ran twice in fetches 2 and 4, and not in 1 or 3 |
+| R24 | git 2.56.0: the same | exit 0 each time. The hook ran once in fetches 2 and 4, and not in 1 or 3 |
+| R24 | git 2.47.3, which has no config hooks: the same | exit 0 and nothing ran, each time |
 
 The launcher below is the final one, with R11's `socketpair()` rule.
 
