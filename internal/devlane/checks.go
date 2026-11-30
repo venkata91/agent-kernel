@@ -210,7 +210,11 @@ func readSmall(path string, limit int64) string {
 // commands, the files they came from, and notes on stacks skipped because
 // their tool is not on PATH.
 func Detect(dir string) (cmds, found, notes []string) {
-	has := func(name string) bool { _, err := os.Stat(filepath.Join(dir, name)); return err == nil }
+	// A FIFO under a marker's name would hang the command it picks.
+	has := func(name string) bool {
+		fi, err := os.Stat(filepath.Join(dir, name))
+		return err == nil && fi.Mode().IsRegular()
+	}
 	read := func(name string) string { return readSmall(filepath.Join(dir, name), 1<<20) }
 	use := func(file, tool string, c ...string) {
 		if _, err := lookPath(tool); err != nil {
@@ -221,8 +225,12 @@ func Detect(dir string) (cmds, found, notes []string) {
 	}
 
 	for _, mk := range []string{"GNUmakefile", "makefile", "Makefile"} {
-		if !has(mk) {
+		if _, err := os.Stat(filepath.Join(dir, mk)); err != nil {
 			continue
+		}
+		// make reads the first of these that exists, whatever it is.
+		if !has(mk) {
+			break
 		}
 		var c []string
 		for _, m := range makeRule.FindAllStringSubmatch(read(mk), -1) {

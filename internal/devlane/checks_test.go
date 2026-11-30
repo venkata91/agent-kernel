@@ -17,6 +17,56 @@ import (
 	"github.com/venkata91/agent-kernel/internal/proc"
 )
 
+// Only a regular file marks a stack. A FIFO or a directory under a marker's
+// name picks nothing.
+func TestDetectMarkerNotAFile(t *testing.T) {
+	t.Cleanup(func() { lookPath = exec.LookPath })
+	lookPath = func(f string) (string, error) { return f, nil }
+	write := func(p, s string) {
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"go.mod", "pytest.ini", "conftest.py", "ruff.toml", ".ruff.toml", "pnpm-lock.yaml",
+		"GNUmakefile", "makefile"} {
+		for _, kind := range []string{"fifo", "dir"} {
+			dir := t.TempDir()
+			p := filepath.Join(dir, name)
+			var err error
+			if kind == "fifo" {
+				err = syscall.Mkfifo(p, 0o644)
+			} else {
+				err = os.Mkdir(p, 0o755)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []string
+			switch name {
+			case "pnpm-lock.yaml":
+				write(filepath.Join(dir, "package.json"), `{"scripts":{"test":"jest"}}`)
+				want = []string{"npm test"}
+			case "GNUmakefile", "makefile":
+				// make would read this one, not Makefile.
+				write(filepath.Join(dir, "Makefile"), "test:\n\ttrue\n")
+			}
+			if cmds, _, _ := Detect(dir); !slices.Equal(cmds, want) {
+				t.Errorf("%s as a %s: %q, want %q", name, kind, cmds, want)
+			}
+		}
+	}
+	// A symlink to a regular file still counts.
+	dir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "go.mod")
+	write(target, "module x\n")
+	if err := os.Symlink(target, filepath.Join(dir, "go.mod")); err != nil {
+		t.Fatal(err)
+	}
+	if cmds, _, _ := Detect(dir); len(cmds) != 2 {
+		t.Errorf("symlinked go.mod: %q", cmds)
+	}
+}
+
 func TestDetect(t *testing.T) {
 	onPath := func(missing ...string) {
 		t.Cleanup(func() { lookPath = exec.LookPath })
