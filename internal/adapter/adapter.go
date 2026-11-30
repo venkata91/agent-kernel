@@ -97,6 +97,11 @@ const (
 // lane with it instead of nudging.
 const HookFatal = "fatal"
 
+// AccountUnusable leads a HookFatal reason when the harness is signed in but
+// its provider refuses the account. Retrying won't help until the account is
+// fixed.
+const AccountUnusable = "worker's account can't be used"
+
 // Login states a LoginChecker reports.
 const (
 	LoginOK      = "ok"

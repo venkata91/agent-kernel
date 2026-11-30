@@ -54,7 +54,7 @@ If the only agent-kernel tool is `check_setup`, the plugin is still getting its 
 ## Fixing things
 
 - **Paused, blocked or stale lane:** `resume_lane` runs it again. If it has an open question, `answer_question` instead.
-- **Failed or cancelled lane:** `retry_lane` runs it again from its worktree. For "worker not logged in", fix the login first (`check_setup` says how).
+- **Failed or cancelled lane:** `retry_lane` runs it again from its worktree. For "worker not logged in", fix the login first (`check_setup` says how). For "worker's account can't be used", the user has to fix the account as the reason says; retrying won't help until then.
 - **Dead event:** `needs_attention` lists it with an id. Once its cause is fixed (for example gh can open PRs again), `redrive_event` with that id.
 - **Throwing work away:** `discard_lane` deletes the worktree and local branch even if nothing landed. A pushed branch or open PR stays; tell the user it's theirs to close. It works on queued, parked and finished lanes; cancel a running one first. Confirm with the user before you call it.
 - **Watching a worker:** `show_lane` gives the `tmux attach` command for the user to watch it live, plus runs, questions and history.
