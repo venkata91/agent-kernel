@@ -330,7 +330,8 @@ func scopeName(scope, repo string) string {
 // live in its scope stands for that one instead. A worker can't save the
 // text of a note the user forgot or rejected. The user restating a note
 // reinforces it, confirms it if it is a worker's, and applies any tier or
-// until they give. A worker restating one leaves it as it was. Older notes
+// until they give. A worker restating one leaves it as it was, unless its
+// time is up: then it is archived and the worker's note is new. Older notes
 // are archived to keep the scope in budget; if pinned notes alone fill it,
 // Add refuses.
 func Add(q store.Q, now int64, n Note) (Result, error) {
@@ -374,6 +375,16 @@ func Add(q store.Q, now int64, n Note) (Result, error) {
 	same, err := find(q, n.Scope, n.Repo, norm, nil)
 	if err != nil {
 		return res, err
+	}
+	if same != nil && n.Source == FromWorker {
+		// Archive a note whose time is up, as the next Curate would, so a
+		// worker's restatement doesn't depend on when something last curated.
+		if reason := Expired(same, now); reason != "" {
+			if err := archive(q, now, same, reason, 0); err != nil {
+				return res, err
+			}
+			same = nil
+		}
 	}
 	if same == nil && n.Source == FromWorker {
 		if err := dropped(q, n.Scope, n.Repo, norm); err != nil {
