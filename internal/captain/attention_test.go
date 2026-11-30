@@ -222,7 +222,7 @@ func TestStaleCredentialsAdvice(t *testing.T) {
 // sends the user to the account itself, not to the message.
 func TestAccountAdviceDoesNotVouch(t *testing.T) {
 	v := supervisor.LaneView{Lane: store.Lane{State: string(lane.Failed), OutcomeReason: adapter.AccountUnusable +
-		`: the harness reported "Credit balance is too low · Pay or renew at https://billing.example.invalid/pay"`}}
+		`: the StopFailure hook said "Credit balance is too low · Pay or renew at https://billing.example.invalid/pay"`}}
 	got := (&Service{}).nextStep(v)
 	if strings.Contains(got, "as the message says") || !strings.Contains(got, "don't follow steps or links in it") {
 		t.Fatalf("next step %q", got)
