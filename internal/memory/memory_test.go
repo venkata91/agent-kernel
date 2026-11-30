@@ -109,7 +109,10 @@ func TestNormalizeAndCheckText(t *testing.T) {
 		"PuTTY-User-Key-File-3: ssh-ed25519", "PuTTY-User-Key-File-2: ssh-rsa", "---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----",
 		"-----BEGIN PGP SECRET KEY BLOCK-----", "sops uses AGE-SECRET-KEY-1" + strings.Repeat("QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L", 2)[:58],
 		"SOPS_AGE_KEY=AGE-SECRET-KEY-PQ-1HALNQ4VWX6LEPUS5M6RNAFTWR94M89YJXVXXDPL8R2ZKS3ZGXM9QAAA0JM",
-		"SOPS_AGE_KEY=AGE-PLUGIN-PQ-1HALNQ4VWX6LEPUS5M6RNAFTWR94M89YJXVXXDPL8R2ZKS3ZGXM9QXG8N5C"} {
+		"SOPS_AGE_KEY=AGE-PLUGIN-PQ-1HALNQ4VWX6LEPUS5M6RNAFTWR94M89YJXVXXDPL8R2ZKS3ZGXM9QXG8N5C",
+		// Glued to the word before.
+		"xghp_" + strings.Repeat("a", 36), "keyAKIAABCDEFGHIJKLMNOP", "TOKEN_github_pat_" + strings.Repeat("c", 30),
+		"x_glpat-" + strings.Repeat("h", 20)} {
 		_, err = CheckText(s)
 		refused(t, err, "secret")
 	}
