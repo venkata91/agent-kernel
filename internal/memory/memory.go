@@ -168,6 +168,8 @@ var (
 )
 
 func hasSecret(s string) bool {
+	// Stored notes may predate unseen, and Expired checks them as stored.
+	s = unseen(s)
 	if secret.MatchString(s) {
 		return true
 	}
@@ -187,17 +189,31 @@ var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f",
 // Newlines turns every line break in s into "\n".
 func Newlines(s string) string { return lineBreaks.Replace(s) }
 
+// unseen drops characters that don't show: format characters (zero-width,
+// bidi controls, soft hyphen, BOM), variation selectors, and the other
+// default-ignorable ones (the combining grapheme joiner, Hangul fillers).
+// They reorder or hide text in a terminal, and one inside a token hides it
+// from the secret check.
+func unseen(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
 // CheckText trims a note, makes every line break a newline, drops other
-// control characters but tab (notes reach terminals), and refuses an
-// empty, oversized or secret-bearing one. Notes go into every later brief,
-// so a secret in one would spread.
+// control characters but tab (notes reach terminals) and format characters,
+// and refuses an empty, oversized or secret-bearing one. Notes go into every
+// later brief, so a secret in one would spread.
 func CheckText(s string) (string, error) {
 	s = strings.TrimSpace(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) && r != '\n' && r != '\t' {
 			return -1
 		}
 		return r
-	}, lineBreaks.Replace(s)))
+	}, unseen(lineBreaks.Replace(s))))
 	switch {
 	case s == "":
 		return "", refuse("the note is empty")
@@ -210,10 +226,10 @@ func CheckText(s string) (string, error) {
 	return s, nil
 }
 
-// CheckUntil puts an until on one line (it is printed as a tag) and refuses
-// a long or secret-bearing one.
+// CheckUntil puts an until on one line (it is printed as a tag), drops
+// format characters, and refuses a long or secret-bearing one.
 func CheckUntil(s string) (string, error) {
-	s = strings.Join(strings.FieldsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
+	s = strings.Join(strings.FieldsFunc(unseen(s), func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
 	switch {
 	case len(s) > MaxUntil:
 		return "", refuse("until is %d bytes; say when the note stops holding in under %d", len(s), MaxUntil)
