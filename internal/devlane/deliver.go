@@ -60,8 +60,15 @@ type Delivery struct {
 	PRURL  string
 	Head   string
 	Where  string // where the delivered work is: the PR, the pushed branch, or the local branch
-	Reject string
+	Reject Reject
 }
+
+// A Reject is what a worker must fix before its lane can deliver. Feedback,
+// for the worker, may list files the worker made; Reason, which the captain
+// reads as the kernel's own words, only counts them.
+type Reject struct{ Feedback, Reason string }
+
+func plainReject(s string) Reject { return Reject{s, s} }
 
 // Deliver verifies the lane's worktree and delivers it by the lane's mode:
 // for pr and push it pushes the branch, and for pr it finds or creates the
@@ -72,7 +79,7 @@ type Delivery struct {
 // which goes into the PR body.
 func Deliver(ctx context.Context, s *store.Store, now int64, l *store.Lane, forge Forge, summary string) (Delivery, error) {
 	head, reject, err := Precheck(ctx, l)
-	if err != nil || reject != "" {
+	if err != nil || reject.Feedback != "" {
 		return Delivery{Reject: reject}, err
 	}
 	return DeliverHead(ctx, s, now, l, forge, summary, head)
@@ -228,14 +235,15 @@ func kernelPushed(s *store.Store, laneID, kind, sha string) (bool, error) {
 // Precheck checks that a lane's worktree is ready to verify and deliver:
 // nothing uncommitted, and commits beyond origin/<base>. It returns the HEAD
 // commit, or in reject what the worker must fix.
-func Precheck(ctx context.Context, l *store.Lane) (head, reject string, err error) {
+func Precheck(ctx context.Context, l *store.Lane) (head string, reject Reject, err error) {
 	wt := l.Worktree
 	dirty, err := Dirty(wt)
 	if err != nil {
-		return "", "", err
+		return "", Reject{}, err
 	}
 	if dirty != "" {
-		return "", "the worktree has uncommitted changes; commit or remove them:\n" + dirty, nil
+		lead := "the worktree has uncommitted changes; commit or remove them"
+		return "", Reject{lead + ":\n" + dirty, lead + " (" + dirtyCount(dirty) + ")"}, nil
 	}
 	// A local lane counts commits against origin/<base> as last fetched, so it
 	// needs no network.
@@ -243,24 +251,25 @@ func Precheck(ctx context.Context, l *store.Lane) (head, reject string, err erro
 		fetchURL, _ := remotes(l)
 		ref := "refs/heads/" + l.BaseBranch
 		if _, err := gitCtx(ctx, wt, "fetch", fetchURL, "+"+ref+":refs/remotes/origin/"+l.BaseBranch); err != nil {
-			return "", "", err
+			return "", Reject{}, err
 		}
 	}
 	ahead, err := Ahead(wt, l.BaseBranch)
 	if err != nil {
-		return "", "", err
+		return "", Reject{}, err
 	}
 	if ahead == 0 {
-		return "", fmt.Sprintf("branch %s has no commits beyond origin/%s; commit your change, "+
-			"or if the task needs none, report complete with no_change and say why", l.Branch, l.BaseBranch), nil
+		return "", plainReject(fmt.Sprintf("branch %s has no commits beyond origin/%s; commit your change, "+
+			"or if the task needs none, report complete with no_change and say why", l.Branch, l.BaseBranch)), nil
 	}
 	head, err = Head(wt)
-	return head, "", err
+	return head, Reject{}, err
 }
 
 // Changes describes what in worktree wt would be lost if it were removed:
 // uncommitted or untracked files, or commits beyond origin/<base> as last
-// fetched. It returns "" when there is nothing. It does not fetch, so it
+// fetched. It returns "" when there is nothing. It counts files rather than
+// naming them, since the worker chose the names. It does not fetch, so it
 // needs no network.
 func Changes(wt, base string) (string, error) {
 	dirty, err := Dirty(wt)
@@ -268,7 +277,7 @@ func Changes(wt, base string) (string, error) {
 		return "", err
 	}
 	if dirty != "" {
-		return "uncommitted changes:\n" + dirty, nil
+		return "uncommitted changes (" + dirtyCount(dirty) + ")", nil
 	}
 	ahead, err := Ahead(wt, base)
 	if err != nil {
@@ -283,13 +292,18 @@ func Changes(wt, base string) (string, error) {
 // ConfirmNoChange checks a dev lane whose worker reported complete with
 // no_change: the worktree must hold no change at all. A non-empty reject goes
 // back to the worker, like a delivery reject.
-func ConfirmNoChange(l *store.Lane) (reject string, err error) {
+func ConfirmNoChange(l *store.Lane) (Reject, error) {
 	found, err := Changes(l.Worktree, l.BaseBranch)
 	if err != nil || found == "" {
-		return "", err
+		return Reject{}, err
 	}
-	return "you reported that no change is needed, but the worktree has " + found +
-		"\nRemove them and report no_change again, or commit your change and report complete without no_change.", nil
+	lead := "you reported that no change is needed, but the worktree has " + found
+	feedback := lead
+	if dirty, err := Dirty(l.Worktree); err == nil && dirty != "" {
+		feedback += ":\n" + dirty
+	}
+	return Reject{feedback + "\nRemove them and report no_change again, or commit your change and report complete without no_change.",
+		lead}, nil
 }
 
 // Ready says where a delivered lane's work waits: its PR, its pushed branch,

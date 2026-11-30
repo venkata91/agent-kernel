@@ -476,12 +476,12 @@ func TestDeliver(t *testing.T) {
 	l := newLane(t, s, "d", wt)
 
 	d, err := Deliver(t.Context(), s, 1, l, forge, "")
-	if err != nil || !strings.Contains(d.Reject, "no commits") {
+	if err != nil || !strings.Contains(d.Reject.Feedback, "no commits") {
 		t.Fatalf("no commits: %+v %v", d, err)
 	}
 	write(t, filepath.Join(wt, "d.txt"), "d")
 	d, err = Deliver(t.Context(), s, 1, l, forge, "")
-	if err != nil || !strings.Contains(d.Reject, "uncommitted") {
+	if err != nil || !strings.Contains(d.Reject.Feedback, "uncommitted") {
 		t.Fatalf("dirty: %+v %v", d, err)
 	}
 	must(t, wt, "add", ".")
@@ -498,7 +498,7 @@ func TestDeliver(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		d, err = Deliver(t.Context(), s, 3, l, forge, "Added d.txt.\nTests pass.")
-		if err != nil || d.PRURL != "pr/ak/d" || d.Head != head || d.Reject != "" {
+		if err != nil || d.PRURL != "pr/ak/d" || d.Head != head || d.Reject.Feedback != "" {
 			t.Fatalf("deliver %d: %+v %v", i, d, err)
 		}
 	}
@@ -555,7 +555,7 @@ func TestDeliverModes(t *testing.T) {
 	head := commit(t, wtp, "p.txt", "p")
 	for i := 0; i < 2; i++ {
 		d, err := Deliver(t.Context(), s, int64(i), lp, forge, "")
-		if err != nil || d.Reject != "" || d.PRURL != "" || d.Head != head || d.Where != "origin/ak/p" {
+		if err != nil || d.Reject.Feedback != "" || d.PRURL != "" || d.Head != head || d.Where != "origin/ak/p" {
 			t.Fatalf("push %d: %+v %v", i, d, err)
 		}
 	}
@@ -567,11 +567,11 @@ func TestDeliverModes(t *testing.T) {
 	wtl := f.worktree(t, "l")
 	ll := newLane(t, s, "l", wtl)
 	ll.Delivery, ll.Repo = DeliverLocal, f.repo
-	if d, err := Deliver(t.Context(), s, 1, ll, forge, ""); err != nil || !strings.Contains(d.Reject, "no commits") {
+	if d, err := Deliver(t.Context(), s, 1, ll, forge, ""); err != nil || !strings.Contains(d.Reject.Feedback, "no commits") {
 		t.Fatalf("local, no commits: %+v %v", d, err)
 	}
 	write(t, filepath.Join(wtl, "l.txt"), "l")
-	if d, err := Deliver(t.Context(), s, 1, ll, forge, ""); err != nil || !strings.Contains(d.Reject, "uncommitted") {
+	if d, err := Deliver(t.Context(), s, 1, ll, forge, ""); err != nil || !strings.Contains(d.Reject.Feedback, "uncommitted") {
 		t.Fatalf("local, dirty: %+v %v", d, err)
 	}
 	must(t, wtl, "add", ".")
@@ -580,7 +580,7 @@ func TestDeliverModes(t *testing.T) {
 	// No fetch either: a local lane delivers with origin out of reach.
 	must(t, wtl, "remote", "set-url", "origin", filepath.Join(f.tmp, "gone.git"))
 	d, err := Deliver(t.Context(), s, 2, ll, forge, "")
-	if err != nil || d.Reject != "" || d.PRURL != "" || d.Head != head || d.Where != "branch ak/l in "+f.repo {
+	if err != nil || d.Reject.Feedback != "" || d.PRURL != "" || d.Head != head || d.Where != "branch ak/l in "+f.repo {
 		t.Fatalf("local: %+v %v", d, err)
 	}
 	must(t, wtl, "remote", "set-url", "origin", f.origin)
@@ -621,7 +621,7 @@ func TestDeliverNoMistakes(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		d, err := Deliver(t.Context(), s, int64(i), l, forge, "")
-		if err != nil || d.Reject != "" || d.PRURL != "" || d.Head != head || d.Where != "branch ak/n, handed to no-mistakes" {
+		if err != nil || d.Reject.Feedback != "" || d.PRURL != "" || d.Head != head || d.Where != "branch ak/n, handed to no-mistakes" {
 			t.Fatalf("deliver %d: %+v %v", i, d, err)
 		}
 	}
@@ -686,7 +686,7 @@ func TestGHForgeWithFakeGH(t *testing.T) {
 		l := newLane(t, s, id, wt)
 		l.Delivery = mode
 		commit(t, wt, id+".txt", id)
-		if d, err := Deliver(t.Context(), s, 3, l, gh, ""); err != nil || d.Reject != "" || d.PRURL != "" {
+		if d, err := Deliver(t.Context(), s, 3, l, gh, ""); err != nil || d.Reject.Feedback != "" || d.PRURL != "" {
 			t.Fatalf("%s: %+v %v", mode, d, err)
 		}
 		if pr, err := gh.FindPR(t.Context(), wt, "ak/"+id); err != nil || pr != nil {
@@ -789,20 +789,29 @@ func TestChangesAndConfirmNoChange(t *testing.T) {
 	if got, err := Changes(wt, "main"); err != nil || got != "" {
 		t.Fatalf("fresh worktree: %q %v", got, err)
 	}
-	if rej, err := ConfirmNoChange(l); err != nil || rej != "" {
+	if rej, err := ConfirmNoChange(l); err != nil || rej != (Reject{}) {
 		t.Fatalf("fresh worktree: %q %v", rej, err)
 	}
 	write(t, filepath.Join(wt, "scratch.txt"), "x")
-	if got, _ := Changes(wt, "main"); !strings.Contains(got, "uncommitted changes") || !strings.Contains(got, "scratch.txt") {
+	// File names are the worker's: the worker sees them, the reason only
+	// counts them.
+	if got, _ := Changes(wt, "main"); got != "uncommitted changes (1 file)" {
 		t.Fatalf("untracked file: %q", got)
+	}
+	if rej, _ := ConfirmNoChange(l); !strings.Contains(rej.Feedback, "?? scratch.txt") ||
+		rej.Reason != "you reported that no change is needed, but the worktree has uncommitted changes (1 file)" {
+		t.Fatalf("untracked file: %+v", rej)
 	}
 	os.Mkdir(filepath.Join(wt, "gen"), 0o755)
 	for i := range 2 * maxDirty {
 		write(t, filepath.Join(wt, "gen", fmt.Sprint(i)), "x")
 	}
-	if got, _ := Changes(wt, "main"); strings.Count(got, "\n") != maxDirty+1 ||
-		!strings.HasSuffix(got, fmt.Sprintf("and %d more", maxDirty+1)) {
+	if got, _ := Changes(wt, "main"); got != fmt.Sprintf("uncommitted changes (%d files)", 2*maxDirty+1) {
 		t.Fatalf("many untracked files: %q", got)
+	}
+	if rej, _ := ConfirmNoChange(l); strings.Count(rej.Feedback, "\n") != maxDirty+2 ||
+		!strings.Contains(rej.Feedback, fmt.Sprintf("and %d more\n", maxDirty+1)) {
+		t.Fatalf("many untracked files: %q", rej.Feedback)
 	}
 	os.RemoveAll(filepath.Join(wt, "gen"))
 	must(t, wt, "add", ".")
@@ -810,7 +819,7 @@ func TestChangesAndConfirmNoChange(t *testing.T) {
 	if got, _ := Changes(wt, "main"); got != "1 commit(s) beyond origin/main" {
 		t.Fatalf("commit: %q", got)
 	}
-	if rej, err := ConfirmNoChange(l); err != nil || !strings.Contains(rej, "no change is needed, but the worktree has 1 commit") {
+	if rej, err := ConfirmNoChange(l); err != nil || !strings.Contains(rej.Feedback, "no change is needed, but the worktree has 1 commit") {
 		t.Fatalf("commit: %q %v", rej, err)
 	}
 	if _, err := Changes(filepath.Join(f.tmp, "gone"), "main"); err == nil {
@@ -912,7 +921,7 @@ func TestDeliverRewrittenBranch(t *testing.T) {
 	l := newLane(t, s, "w", wt)
 	l.Delivery = DeliverPush
 	commit(t, wt, "w.txt", "w1")
-	if d, err := Deliver(t.Context(), s, 1, l, forge, ""); err != nil || d.Reject != "" {
+	if d, err := Deliver(t.Context(), s, 1, l, forge, ""); err != nil || d.Reject.Feedback != "" {
 		t.Fatalf("first delivery: %+v %v", d, err)
 	}
 
@@ -1019,7 +1028,7 @@ func TestDeliverRewriteOverPendingPush(t *testing.T) {
 	must(t, wt, "push", "-q", "origin", "HEAD:refs/heads/ak/w")
 
 	write(t, filepath.Join(wt, "stray.txt"), "x")
-	if d, err := Deliver(t.Context(), s, 2, l, forge, ""); err != nil || d.Reject == "" {
+	if d, err := Deliver(t.Context(), s, 2, l, forge, ""); err != nil || d.Reject.Feedback == "" {
 		t.Fatalf("dirty retry was not rejected: %+v %v", d, err)
 	}
 	if err := os.Remove(filepath.Join(wt, "stray.txt")); err != nil {

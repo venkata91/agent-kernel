@@ -299,6 +299,20 @@ func Dirty(wt string) (string, error) {
 
 const maxDirty = 20
 
+// dirtyCount says how many files a Dirty listing names.
+func dirtyCount(dirty string) string {
+	lines := strings.Split(dirty, "\n")
+	n := len(lines)
+	var more int
+	if _, err := fmt.Sscanf(lines[n-1], "... and %d more", &more); err == nil {
+		n += more - 1
+	}
+	if n == 1 {
+		return "1 file"
+	}
+	return fmt.Sprintf("%d files", n)
+}
+
 func Head(wt string) (string, error) { return git(wt, "rev-parse", "HEAD") }
 
 // Ahead counts commits on HEAD that origin/<base> does not have.
