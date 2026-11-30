@@ -99,7 +99,7 @@ func TestMCPServer(t *testing.T) {
 	call := func(token, tool string, args map[string]any) *mcp.CallToolResult {
 		t.Helper()
 		ct, st := mcp.NewInMemoryTransports()
-		ss, err := NewServer(s, token, "test", func() int64 { return 10 }).Connect(ctx, st, nil)
+		ss, err := NewServer(Local{s, token, func() int64 { return 10 }}, "test").Connect(ctx, st, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -221,7 +221,7 @@ func TestCompleteSummaries(t *testing.T) {
 	}
 	ct, st := mcp.NewInMemoryTransports()
 	ctx := context.Background()
-	ss, err := NewServer(s, r.Token, "test", func() int64 { return 2 }).Connect(ctx, st, nil)
+	ss, err := NewServer(Local{s, r.Token, func() int64 { return 2 }}, "test").Connect(ctx, st, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestReviewVerdicts(t *testing.T) {
 
 	ct, st := mcp.NewInMemoryTransports()
 	ctx := context.Background()
-	ss, err := NewServer(s, rr.Token, "test", func() int64 { return 3 }).Connect(ctx, st, nil)
+	ss, err := NewServer(Local{s, rr.Token, func() int64 { return 3 }}, "test").Connect(ctx, st, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

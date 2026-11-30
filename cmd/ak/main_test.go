@@ -13,11 +13,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/venkata91/agent-kernel/internal/captain"
 	"github.com/venkata91/agent-kernel/internal/memory"
 	"github.com/venkata91/agent-kernel/internal/session"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
+	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
 func TestMain(m *testing.M) {
@@ -183,16 +186,16 @@ func TestShowAttach(t *testing.T) {
 	}
 }
 
-// A StopFailure hook keeps the error code with the idle hook, for the idle
-// check to read.
-func TestHookKeepsStopError(t *testing.T) {
-	home := t.TempDir()
-	s, err := store.Open(supervisor.DBPath(home))
+// liveRun is a store with a live run whose token is "tok", and a broker for
+// it as the supervisor runs one. It returns the store and the run dir.
+func liveRun(t *testing.T) (*store.Store, string) {
+	t.Helper()
+	s, err := store.Open(supervisor.DBPath(t.TempDir()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
-	l := &store.Lane{ID: "l1", State: "running"}
+	t.Cleanup(func() { s.Close() })
+	l := &store.Lane{ID: "l1", Pack: "dev", Repo: "/r", State: "running"}
 	if err := store.InsertLane(s.DB, l); err != nil {
 		t.Fatal(err)
 	}
@@ -204,8 +207,26 @@ func TestHookKeepsStopError(t *testing.T) {
 	if err := store.SaveLane(s.DB, l, 1); err != nil {
 		t.Fatal(err)
 	}
+	return s, broker(t, s, "tok")
+}
+
+func broker(t *testing.T, s *store.Store, token string) string {
+	t.Helper()
+	dir := t.TempDir()
+	b, err := worker.Listen(dir, s, token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+	return dir
+}
+
+// A StopFailure hook keeps the error code with the idle hook, for the idle
+// check to read.
+func TestHookKeepsStopError(t *testing.T) {
+	s, runDir := liveRun(t)
 	payload := `{"error":"cloud_credential_error","last_assistant_message":"API Error: Could not load AWS credentials"}`
-	if _, stderr, code := ak(t, []string{"AK_HOME=" + home, "AK_TOKEN=tok"}, payload, "hook", "claude", "StopFailure"); code != 0 {
+	if _, stderr, code := ak(t, []string{"AK_RUN_DIR=" + runDir, "AK_TOKEN=tok"}, payload, "hook", "claude", "StopFailure"); code != 0 {
 		t.Fatalf("hook exited %d: %s", code, stderr)
 	}
 	var typ, got string
@@ -217,22 +238,83 @@ func TestHookKeepsStopError(t *testing.T) {
 	}
 }
 
+// ak worker, ak mcp and ak hook reach the kernel only through the run's
+// broker: a worker side whose AK_HOME and HOME hold no ak.db still reports,
+// and none gets made.
+func TestWorkerSideOpensNoDB(t *testing.T) {
+	s, runDir := liveRun(t)
+	home := t.TempDir()
+	env := []string{"HOME=" + home, "AK_HOME=" + filepath.Join(home, "ak"), "AK_TOKEN=tok", "AK_RUN_DIR=" + runDir}
+	for _, args := range [][]string{{"worker", "progress", "-note", "x"}, {"worker", "remember", "-note", "Tests need Docker."},
+		{"worker", "read"}, {"hook", "claude", "UserPromptSubmit"}} {
+		if _, stderr, code := ak(t, env, "", args...); code != 0 {
+			t.Fatalf("%v: code %d, stderr %q", args, code, stderr)
+		}
+	}
+	cmd := exec.Command(os.Args[0], "mcp")
+	cmd.Env = append(append(os.Environ(), "AK_TEST_MAIN=1"), env...)
+	ctx := t.Context()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: worker.Complete, Arguments: map[string]any{"summary": "done"}})
+	if err != nil || res.IsError {
+		t.Fatalf("complete: %v %+v", err, res)
+	}
+	cs.Close()
+
+	var types []string
+	rows, err := s.DB.Query(`SELECT type FROM events ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var typ string
+		rows.Scan(&typ)
+		types = append(types, typ)
+	}
+	rows.Close()
+	if got := strings.Join(types, " "); got != "worker.progress worker.remember hook.busy worker.complete" {
+		t.Fatalf("events: %s", got)
+	}
+	filepath.WalkDir(home, func(p string, _ os.DirEntry, _ error) error {
+		if p != home {
+			t.Errorf("the worker side made %s", p)
+		}
+		return nil
+	})
+}
+
 func TestCLI(t *testing.T) {
 	home := t.TempDir()
 	env := []string{"AK_HOME=" + home}
 
 	// Hooks never fail the harness, whatever the token or environment.
-	if _, _, code := ak(t, append(env, "AK_TOKEN=nope"), `{"x":1}`, "hook", "claude", "Stop"); code != 0 {
+	bs, runDir := liveRun(t)
+	stale := append(env, "AK_TOKEN=nope", "AK_RUN_DIR="+runDir)
+	if _, _, code := ak(t, stale, `{"x":1}`, "hook", "claude", "Stop"); code != 0 {
 		t.Fatalf("hook with a stale token exited %d", code)
+	}
+	if _, _, code := ak(t, []string{"AK_TOKEN=tok", "AK_RUN_DIR=" + t.TempDir()}, "", "hook", "claude", "Stop"); code != 0 {
+		t.Fatalf("hook with no supervisor exited %d", code)
 	}
 	if _, _, code := ak(t, nil, "", "hook", "claude", "Stop"); code != 0 {
 		t.Fatalf("hook without env exited %d", code)
 	}
+	var n int
+	if err := bs.DB.QueryRow(`SELECT count(*) FROM events`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d events %v", n, err)
+	}
 
 	for _, args := range [][]string{{"worker", "progress", "-note", "x"}, {"worker", "read"}} {
-		_, stderr, code := ak(t, append(env, "AK_TOKEN=nope"), "", args...)
+		_, stderr, code := ak(t, stale, "", args...)
 		if code != 3 || !strings.Contains(stderr, "stale token") {
 			t.Fatalf("%v with a stale token: code %d, stderr %q", args, code, stderr)
+		}
+		if _, stderr, code := ak(t, append(env, "AK_TOKEN=tok"), "", args...); code != 1 ||
+			!strings.Contains(stderr, "AK_RUN_DIR is not set") {
+			t.Fatalf("%v without AK_RUN_DIR: code %d, stderr %q", args, code, stderr)
 		}
 	}
 
@@ -717,19 +799,8 @@ func TestCatchUpAndModeCLI(t *testing.T) {
 
 // The memory calls a worker makes without MCP.
 func TestWorkerMemoryCLI(t *testing.T) {
-	home := t.TempDir()
-	s, err := store.Open(supervisor.DBPath(home))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	l := &store.Lane{ID: "l1", Pack: "dev", State: "running"}
-	store.InsertLane(s.DB, l)
-	r := &store.Run{LaneID: "l1", Incarnation: 1, Token: "tok1", Phase: store.PhaseLive}
-	store.InsertRun(s.DB, r)
-	l.CurrentRunID = r.ID
-	store.SaveLane(s.DB, l, 1)
-	env := []string{"AK_HOME=" + home, "AK_TOKEN=tok1"}
+	s, runDir := liveRun(t)
+	env := []string{"AK_RUN_DIR=" + runDir, "AK_TOKEN=tok"}
 
 	out, stderr, code := ak(t, env, "", "worker", "remember", "-note", "Run ./gen.sh first.", "-until", "PR 9 lands",
 		"-corrects", "3")

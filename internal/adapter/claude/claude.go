@@ -129,8 +129,14 @@ var hookEvents = []string{"UserPromptSubmit", "PostToolUse", "Stop", "StopFailur
 func settingsJSON(akBin string) ([]byte, error) {
 	hooks := map[string]any{}
 	for _, ev := range hookEvents {
+		// A StopFailure can be a login failure, whose hook waits up to 30s
+		// for a supervisor that is restarting.
+		timeout := 15
+		if ev == "StopFailure" {
+			timeout = 45
+		}
 		entry := map[string]any{"hooks": []any{map[string]any{
-			"type": "command", "command": shq(akBin) + " hook claude " + ev, "timeout": 15,
+			"type": "command", "command": shq(akBin) + " hook claude " + ev, "timeout": timeout,
 		}}}
 		if ev == "PostToolUse" {
 			entry["matcher"] = "*"
@@ -148,7 +154,7 @@ func settingsJSON(akBin string) ([]byte, error) {
 func mcpJSON(s adapter.LaunchSpec) ([]byte, error) {
 	return json.MarshalIndent(map[string]any{"mcpServers": map[string]any{"ak": map[string]any{
 		"type": "stdio", "command": s.AKBin, "args": []string{"mcp"},
-		"env": map[string]string{"AK_HOME": s.AKHome, "AK_LANE": s.LaneID, "AK_TOKEN": s.Token},
+		"env": map[string]string{"AK_LANE": s.LaneID, "AK_TOKEN": s.Token, "AK_RUN_DIR": s.RunDir},
 	}}}, "", "  ")
 }
 

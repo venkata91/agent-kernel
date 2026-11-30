@@ -62,9 +62,9 @@ flowchart TB
   worker -- "progress,<br/>complete" --> wmcp
   reviewer -- "verdict" --> wmcp
   worker -- "busy, idle" --> hook
-  wmcp -- "events" --> db
-  hook -- "events" --> db
-  db -- "events" --> sup
+  wmcp -- "calls over<br/>ak.sock" --> sup
+  hook -- "reports over<br/>ak.sock" --> sup
+  sup <-- "events" --> db
   sup -- "deliver" --> devlane
   devlane -- "push" --> out
 ```
@@ -118,8 +118,8 @@ flowchart LR
 | Codex, OpenCode, Copilot workers and model profiles | planned | Claude Code (`internal/adapter/claude`) and agy (`internal/adapter/agy`) are the only worker adapters. The adapter interface in `internal/adapter/adapter.go` has no model or profile field. Copilot CLI works only as the captain's chat. |
 | `ak mcp-captain`, `ak` commands | built | `internal/captain`, served over stdio by `mcp.go`, one process per chat. It has no socket to the supervisor. It writes commands into `events`, writes memory notes, presence and catch-up marks directly, and reads the rest from `ak.db`. The same service answers `ak` commands ([cli](cli.md)). |
 | `ak supervise` | built | `internal/supervisor`. One per `AK_HOME`, held by a file lock and a leader epoch (`internal/lock`, the `leader` table). It's the only writer of lane state. The tick is `Supervisor.Tick` in `supervisor.go`: timers, finished deliveries, events, checks, polling runs, launching up to 2, attention. A push or PR runs in the background, and a later tick picks up its result (`verify.go`). The first command that needs a supervisor starts one (`internal/captain/leader.go`). It never calls a model. |
-| Worker MCP | built | `internal/worker`. Each run has its own token. A worker gets `progress`, `needs_decision`, `blocked`, `complete`, `fail`, `remember` and `read_messages`. A reviewer gets `progress`, `approve`, `request_changes` and `blocked`. |
-| Hooks | built | `ak hook`, run by Claude Code hooks, inserts busy, idle, activity, exiting and fatal events (`hook` in `cmd/ak/main.go`, mapped from Claude Code's hook names in `internal/adapter/claude/claude.go`). The agy adapter uses no hooks (it targets agy 1.2.x, and the `.agents/hooks.json` that agy 1.4.x reads is issue #95), so the supervisor reads busy and idle off its status row instead (`pollScreen` in `internal/supervisor/runs.go`). |
+| Worker MCP | built | `internal/worker`. Each run has its own token. `ak mcp` and `ak worker` relay each call to the supervisor over `ak.sock` in the run dir (`relay.go`), and the supervisor writes it (`broker.go`). A worker gets `progress`, `needs_decision`, `blocked`, `complete`, `fail`, `remember` and `read_messages`. A reviewer gets `progress`, `approve`, `request_changes` and `blocked`. |
+| Hooks | built | `ak hook`, run by Claude Code hooks, relays busy, idle, activity, exiting and fatal reports the same way, and the supervisor inserts them as events (`hook` in `cmd/ak/main.go`, mapped from Claude Code's hook names in `internal/adapter/claude/claude.go`). The agy adapter uses no hooks (it targets agy 1.2.x, and the `.agents/hooks.json` that agy 1.4.x reads is issue #95), so the supervisor reads busy and idle off its status row instead (`pollScreen` in `internal/supervisor/runs.go`). |
 | devlane | built | `internal/devlane`. It's compiled into the kernel rather than being a separate app. It makes worktrees, runs the checks, pushes and opens PRs with `gh` (`forge.go`). Side effects are recorded in `effects` so a restart doesn't repeat them. |
 | Notifier | built | `internal/supervisor/notify.go` runs `AK_NOTIFY_CMD` once per new attention item. See [notifications](attention.md#notifications). |
 | Scheduler | partly built | `timers` holds per-run liveness timers only (launch grace and idle checks in `internal/supervisor/runs.go`). Source pollers, digest windows and a nightly refiner don't exist. |

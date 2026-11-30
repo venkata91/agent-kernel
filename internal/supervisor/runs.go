@@ -603,6 +603,9 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	if err := a.Prepare(spec); err != nil {
 		return refuse("prepare: " + err.Error())
 	}
+	if err := sv.listen(spec.Token, spec.RunDir); err != nil {
+		return refuse("worker socket: " + err.Error())
+	}
 
 	r := &store.Run{LaneID: l.ID, Incarnation: inc, Token: spec.Token, Adapter: a.Name(), AdapterVersion: ver,
 		Backend: sv.cfg.Backend, SessionName: spec.SessionName, HarnessSessionID: spec.HarnessSessionID,
@@ -624,6 +627,8 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		}
 		return sv.move(tx, l, lane.Launch, lane.Kernel, 0, r.ID, detail)
 	}); err != nil {
+		// The incarnation isn't recorded, so the next launch reuses the run dir.
+		sv.unlisten(spec.Token)
 		return false, err
 	}
 
@@ -687,6 +692,7 @@ func (sv *Supervisor) poll() error {
 	if err != nil {
 		return err
 	}
+	sv.syncBrokers(runs)
 	now := sv.now()
 	for i := range runs {
 		r := &runs[i]

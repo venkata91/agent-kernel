@@ -2,12 +2,8 @@ package worker
 
 import (
 	"context"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-
-	"github.com/venkata91/agent-kernel/internal/lane"
-	"github.com/venkata91/agent-kernel/internal/store"
 )
 
 type ProgressIn struct {
@@ -65,20 +61,12 @@ type Messages struct {
 
 // NewServer returns the worker MCP server for one run. The token comes from
 // the server's environment, not from the model, so every call carries it.
-func NewServer(s *store.Store, token, version string, clock func() int64) *mcp.Server {
-	if clock == nil {
-		clock = func() int64 { return time.Now().Unix() }
-	}
+func NewServer(k Kernel, version string) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "ak", Version: version}, nil)
 	// A reviewer gets verdicts in place of complete, and no questions.
-	review := false
-	if r, err := CurrentRun(s.DB, token); err == nil {
-		if l, err := store.GetLane(s.DB, r.LaneID); err == nil {
-			review = l.Pack == lane.KindReview
-		}
-	}
+	review, _ := k.Review()
 	declare := func(d Declaration, next string) (*mcp.CallToolResult, Ack, error) {
-		id, err := Declare(s, clock(), token, d)
+		id, err := k.Declare(d)
 		if err != nil {
 			return nil, Ack{}, err
 		}
@@ -125,7 +113,7 @@ func NewServer(s *store.Store, token, version string, clock func() int64) *mcp.S
 	mcp.AddTool(srv, &mcp.Tool{Name: Remember, Description: "Save a fact about this repo for later tasks: how to build or test it, a gotcha, " +
 		"a convention, a decision the captain made. One fact per call. Never a secret. Later workers see it only once the user confirms it."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in RememberIn) (*mcp.CallToolResult, Ack, error) {
-			id, err := Propose(s, clock(), token, Learning{Note: in.Note, Until: in.Until, Corrects: in.Corrects})
+			id, err := k.Propose(Learning{Note: in.Note, Until: in.Until, Corrects: in.Corrects})
 			if err != nil {
 				return nil, Ack{}, err
 			}
@@ -133,14 +121,11 @@ func NewServer(s *store.Store, token, version string, clock func() int64) *mcp.S
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "read_messages", Description: "Read and acknowledge the captain's messages to you. Call it when agent-kernel says the captain sent you a message."},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ NoArgs) (*mcp.CallToolResult, Messages, error) {
-			ms, err := ReadMessages(s, clock(), token)
+			ms, err := k.ReadMessages()
 			if err != nil {
 				return nil, Messages{}, err
 			}
-			out := Messages{Messages: []Message{}, Next: "No new messages. Carry on."}
-			for _, m := range ms {
-				out.Messages = append(out.Messages, Message{Seq: m.Seq, Text: m.Text})
-			}
+			out := Messages{Messages: ms, Next: "No new messages. Carry on."}
 			if len(ms) > 0 {
 				out.Next = "Acknowledged. Follow these instructions from the captain; they take precedence over your task where they conflict."
 			}
@@ -150,6 +135,6 @@ func NewServer(s *store.Store, token, version string, clock func() int64) *mcp.S
 }
 
 // Serve runs the worker MCP server on stdin and stdout.
-func Serve(ctx context.Context, s *store.Store, token, version string) error {
-	return NewServer(s, token, version, nil).Run(ctx, &mcp.StdioTransport{})
+func Serve(ctx context.Context, k Kernel, version string) error {
+	return NewServer(k, version).Run(ctx, &mcp.StdioTransport{})
 }

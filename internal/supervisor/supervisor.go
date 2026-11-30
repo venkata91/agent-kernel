@@ -21,6 +21,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/lock"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
 type Config struct {
@@ -133,6 +134,9 @@ type Supervisor struct {
 	// beforePush, if set, runs in a delivery job just before it pushes; tests
 	// stall it there.
 	beforePush func(ctx context.Context, laneID string)
+
+	brokers      map[string]*worker.Broker // by run token
+	brokerFailed map[string]bool           // runs whose broker failed to start, logged once
 }
 
 func (sv *Supervisor) runCtx() context.Context {
@@ -317,6 +321,7 @@ func (sv *Supervisor) releaseClaims() error {
 // Close releases the lock and leaves sessions running, as a crash would.
 // The next supervisor adopts them.
 func (sv *Supervisor) Close() {
+	sv.closeBrokers()
 	sv.stopDeliveries("")
 	sv.stopAllChecks()
 	if sv.notify != nil {
