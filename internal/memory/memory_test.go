@@ -91,7 +91,9 @@ func TestNormalizeAndCheckText(t *testing.T) {
 		"sk_test_" + strings.Repeat("m", 24), "https://hooks.slack.com/workflows/" + strings.Repeat("N", 24),
 		"https://discordapp.com/api/v10/webhooks/1234/" + strings.Repeat("o", 30), "authorization: bearer abc123" + strings.Repeat("p", 20),
 		"https://deploy:%21Passw0rd@git.example.com/o/r.git", "https://deploy:*Hunter22x@git.example.com/o/r.git",
-		"https://hooks.slack.com/triggers/T00000000/1234567890/" + strings.Repeat("Q", 24)} {
+		"https://hooks.slack.com/triggers/T00000000/1234567890/" + strings.Repeat("Q", 24),
+		"PuTTY-User-Key-File-3: ssh-ed25519", "PuTTY-User-Key-File-2: ssh-rsa", "---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----",
+		"-----BEGIN PGP SECRET KEY BLOCK-----"} {
 		_, err = CheckText(s)
 		refused(t, err, "secret")
 	}
@@ -114,7 +116,8 @@ func TestNormalizeAndCheckText(t *testing.T) {
 		"Open http://localhost:3000?email=a@b.com to prefill the form.",
 		"Use https://ci:<token>@git.example.com or https://ci:{{token}}@git.example.com in templates.",
 		"CI masks it as https://ci-bot:***@git.example.com.",
-		"Open https://app.example.com?next=mailto:bob@example.com to sign in."} {
+		"Open https://app.example.com?next=mailto:bob@example.com to sign in.",
+		"-----BEGIN PUBLIC KEY-----", "---- BEGIN SSH2 PUBLIC KEY ----", "-----BEGIN PGP PUBLIC KEY BLOCK-----"} {
 		if _, err := CheckText(s); err != nil {
 			t.Fatalf("%q refused: %v", s, err)
 		}
