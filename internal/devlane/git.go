@@ -302,6 +302,11 @@ func EnsureWorktree(repo, path, branch, base, start string) error {
 	return nil
 }
 
+// ErrWontRemove is a forced removal that failed in a way a retry is unlikely
+// to fix: git refused a worktree whose .git still looks live, or files
+// couldn't be deleted.
+var ErrWontRemove = errors.New("the worktree can't be removed")
+
 // RemoveWorktree removes the worktree and deletes its local branch. force
 // discards uncommitted and unlanded work, and a lock, so only an explicit
 // discard sets it.
@@ -317,11 +322,14 @@ func RemoveWorktree(repo, path, branch string, force bool) error {
 			// of it: a crash can take the .git file first, and git itself drops
 			// the record when it can't delete a read-only directory. git then
 			// refuses to remove the rest.
-			if !force || !gitdirGone(path) {
+			if !force {
 				return err
 			}
+			if !gitdirGone(path) {
+				return fmt.Errorf("%w: %v", ErrWontRemove, err)
+			}
 			if err := removeAll(path); err != nil {
-				return err
+				return fmt.Errorf("%w: %v", ErrWontRemove, err)
 			}
 		}
 	} else if force {
