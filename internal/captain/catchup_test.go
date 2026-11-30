@@ -481,7 +481,7 @@ func TestAccountFailureAdvice(t *testing.T) {
 			"Retrying won't help until the user fixes the account"}},
 		{"MODEL GONE", "model isn't available", []string{
 			"worker's model isn't available: There's an issue with the selected model (claude-x). Retrying",
-			"Retrying won't help until the user fixes the model setting workers get", "ANTHROPIC_MODEL and related variables", "needs it restarted from the corrected one"}},
+			"Retrying won't help until the user fixes the model setting workers get", "ANTHROPIC_MODEL and related variables", "restarts the front end from a shell with the fix", "reaches only worktrees"}},
 	} {
 		home, repo, s := kernel(t)
 		cl := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"})

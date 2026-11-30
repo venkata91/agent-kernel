@@ -541,8 +541,10 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 		if strings.HasPrefix(reason, adapter.ModelUnavailable) {
 			return fmt.Sprintf("%s. Retrying won't help until the user fixes the model setting workers get "+
 				"(Claude Code's user or project settings, ANTHROPIC_MODEL and related variables, or the provider's model access). "+
-				"A settings fix works on retry_lane. The running supervisor keeps the environment it started with, so a "+
-				"variable fix also needs it restarted from the corrected one (ask the user before stopping it), then retry_lane.",
+				"A fix in the user's Claude Code settings works on retry_lane, but a project-settings fix reaches only worktrees "+
+				"that have it. A variable fix has to reach the supervisor, which keeps the environment it started with. With the "+
+				"plugin that environment is the front end's, so the user restarts the front end from a shell with the fix, then "+
+				"the supervisor is stopped (ask the user first) and the next call starts a new one, then retry_lane.",
 				strings.TrimRight(reason, "."))
 		}
 		if strings.HasPrefix(reason, "checks could not run") {
