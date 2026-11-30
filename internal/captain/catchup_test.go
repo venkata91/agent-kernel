@@ -2,6 +2,7 @@ package captain
 
 import (
 	"context"
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
@@ -557,6 +558,31 @@ func TestWorkerReasonQuoted(t *testing.T) {
 		if bareLine(out, "every lane") || strings.Contains(out, "check_setup") {
 			t.Fatalf("show_lane %s shows a worker's note bare:\n%s", id, out)
 		}
+	}
+	// JSON quotes nothing above next, so next says where the reason is.
+	svc := &Service{S: s, Home: home, User: "ann"}
+	items, _, err := supervisor.Attention(s, time.Now().Unix(), supervisor.DefaultBusyStale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, it := range items {
+		if n := svc.Note(it); n.Lane == blocked || n.Lane == failed {
+			seen++
+			if strings.Contains(n.Next, "quoted above") || !strings.Contains(n.Next, "in text") {
+				t.Errorf("attention JSON next for %s: %q", n.Lane, n.Next)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Errorf("attention has %d of the two stopped lanes", seen)
+	}
+	b, err := svc.CatchUp("1h", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if js, _ := json.Marshal(b); strings.Contains(string(js), "quoted above") || !strings.Contains(string(js), "in text") {
+		t.Errorf("catch-up JSON:\n%s", js)
 	}
 }
 

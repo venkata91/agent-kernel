@@ -644,10 +644,25 @@ func ForCLI(s string) string { return cliNames.Replace(s) }
 func (c *Service) Note(it supervisor.AttentionItem) supervisor.Note {
 	n := it.Note()
 	n.Next = c.next(it)
+	if v := it.Lane; v != nil {
+		_, words := supervisor.SplitWords(v.OutcomeReason, v.ReasonByWorker)
+		n.Next = jsonNext(n.Next, words != "" && strings.Contains(n.Text, words))
+	}
 	if n.Lane != "" {
 		n.UnreviewedMemory = c.laneMemoryNotes(n.Lane)
 	}
 	return n
+}
+
+// jsonNext rewords next for JSON, where nothing is quoted above it: the
+// worker's reason is in text, or else show_lane quotes it.
+func jsonNext(next string, inText bool) string {
+	if inText {
+		return strings.NewReplacer("the reason quoted above", "the reason in text",
+			"(quoted above)", "(in text)").Replace(next)
+	}
+	return strings.NewReplacer("the reason quoted above", "the reason show_lane quotes",
+		"(quoted above)", "(show_lane quotes it)").Replace(next)
 }
 
 // WaitNew waits until an attention item recorded after cursor is open, ctx

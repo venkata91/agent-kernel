@@ -2,6 +2,7 @@ package captain
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -96,6 +97,14 @@ type BriefItem struct {
 	// For FormatBrief, which quotes the worker's part of Text: head, then
 	// quote, then tail.
 	head, quote, tail string
+}
+
+// MarshalJSON rewords Next, which in text output follows the quoted reason.
+func (it BriefItem) MarshalJSON() ([]byte, error) {
+	type plain BriefItem
+	p := plain(it)
+	p.Next = jsonNext(p.Next, it.quote != "" && strings.Contains(it.Text, it.quote))
+	return json.Marshal(p)
 }
 
 // Brief is a catch-up: what happened since a mark, what needs the user and
