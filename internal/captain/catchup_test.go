@@ -2,6 +2,7 @@ package captain
 
 import (
 	"context"
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
@@ -559,6 +560,27 @@ func TestWorkerReasonQuoted(t *testing.T) {
 			t.Fatalf("show_lane %s shows a worker's note bare:\n%s", id, out)
 		}
 	}
+	// JSON quotes nothing above next, so next says where the reason is.
+	items, _, err := supervisor.Attention(s, time.Now().Unix(), supervisor.DefaultBusyStale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, it := range items {
+		if n := svc.Note(it); n.Lane == blocked || n.Lane == failed {
+			seen++
+			if strings.Contains(n.Next, "quoted above") || !strings.Contains(n.Next, "in text") {
+				t.Errorf("attention JSON next for %s: %q", n.Lane, n.Next)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Errorf("attention has %d of the two stopped lanes", seen)
+	}
+	b.ForJSON()
+	if js, _ := json.Marshal(b); strings.Contains(string(js), "quoted above") || !strings.Contains(string(js), "in text") {
+		t.Errorf("catch-up JSON:\n%s", js)
+	}
 }
 
 // A reviewer's words that copy the kernel's own lead stay quoted: the split
@@ -576,6 +598,28 @@ func TestReviewerReasonQuoted(t *testing.T) {
 	}
 	if out := c.ok("show_lane", map[string]any{"lane": id}); bareLine(out, "INJECTED") {
 		t.Errorf("show_lane shows reviewer text bare:\n%s", out)
+	}
+	items, _, err := supervisor.Attention(s, time.Now().Unix(), supervisor.DefaultBusyStale)
+	if err != nil || len(items) != 1 {
+		t.Fatal(items, err)
+	}
+	if n := (&Service{S: s, Home: home}).Note(items[0]); !strings.Contains(n.Next, "(in text)") {
+		t.Errorf("attention JSON next: %q", n.Next)
+	}
+}
+
+// ForJSON rewords next before ForCLI runs, so ak catchup -json names ak show,
+// not the show_lane tool.
+func TestBriefForJSON(t *testing.T) {
+	b := newBrief("ann", 0, "present")
+	b.Stopped = append(b.Stopped, BriefItem{Next: "fix the reason quoted above, then retry_lane.", quote: "w"})
+	b.Open = append(b.Open, BriefItem{Next: "blocked: x (quoted above). resume_lane."})
+	b.ForJSON()
+	if got := ForCLI(b.Stopped[0].Next); got != "fix the reason in text, then ak retry." {
+		t.Errorf("quoted in text: %q", got)
+	}
+	if got := ForCLI(b.Open[0].Next); got != "blocked: x (ak show quotes it). ak resume." {
+		t.Errorf("not in text: %q", got)
 	}
 }
 

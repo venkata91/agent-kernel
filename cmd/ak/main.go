@@ -820,6 +820,7 @@ func catchup(args []string) error {
 	if err != nil {
 		return err
 	}
+	b.ForJSON()
 	for _, items := range [][]captain.BriefItem{b.Landed, b.Stopped, b.Questions, b.Open, b.Running, b.Answered} {
 		for i := range items {
 			items[i].Next = captain.ForCLI(items[i].Next)

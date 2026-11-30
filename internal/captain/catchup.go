@@ -118,6 +118,16 @@ type Brief struct {
 	Answered     []BriefItem `json:"answered"`  // questions answered since
 }
 
+// ForJSON rewords each item's Next, which in text output follows the quoted
+// reason. Call it before ForCLI, which renames the show_lane it may add.
+func (b *Brief) ForJSON() {
+	for _, items := range [][]BriefItem{b.Landed, b.Stopped, b.Questions, b.Open, b.Running, b.Answered} {
+		for i := range items {
+			items[i].Next = jsonNext(items[i].Next, items[i].quote != "")
+		}
+	}
+}
+
 // newBrief has empty sections rather than nil, so JSON shows [] not null.
 func newBrief(user string, now int64, mode string) *Brief {
 	return &Brief{User: user, Now: now, Mode: mode, Landed: []BriefItem{}, Stopped: []BriefItem{},
