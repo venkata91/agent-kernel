@@ -650,6 +650,10 @@ func Curate(q store.Q, now int64) ([]store.Memory, error) {
 func Expired(m *store.Memory, now int64) string {
 	idle := now - m.ReinforcedAt
 	switch {
+	case hasSecret(m.Text) || hasSecret(m.Until):
+		// Saved before the check knew its format. Pinned or not, it would
+		// go into every brief.
+		return "holds a secret (a token or private key)"
 	case m.Tier == Perishable && idle >= PerishableDays*day:
 		return fmt.Sprintf("perishable, not reinforced in %d days", PerishableDays)
 	case m.Status == Unreviewed && idle >= UnreviewedDays*day:

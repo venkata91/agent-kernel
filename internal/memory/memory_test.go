@@ -368,6 +368,35 @@ func TestCurateAgesOut(t *testing.T) {
 	}
 }
 
+// A note saved before the secret check knew its format is archived, pinned
+// or not, so it leaves briefs.
+func TestCurateArchivesSecrets(t *testing.T) {
+	s := open(t)
+	note := func(text, until string) *store.Memory {
+		m := &store.Memory{Scope: Repo, Repo: repo, Text: text, Norm: Normalize(text), Tier: Pinned, Until: until,
+			Status: Active, Source: FromUser}
+		if err := store.InsertMemory(s.DB, m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	key := note("The deploy key starts PuTTY-User-Key-File-3: ssh-ed25519", "")
+	until := note("Deploys use the staging bucket.", "ghp_"+strings.Repeat("a", 36)+" is rotated")
+	clean := note("Run make gen first.", "")
+	got, err := Curate(s.DB, 100)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("curate: %+v %v", got, err)
+	}
+	for _, m := range []*store.Memory{key, until} {
+		if m = get(t, s, m.ID); m.Status != Archived || !strings.Contains(m.ArchiveReason, "holds a secret") {
+			t.Fatalf("%q: %+v", m.Text, m)
+		}
+	}
+	if get(t, s, clean.ID).Status != Active {
+		t.Fatal("a clean note was archived")
+	}
+}
+
 // A worker's note with an until is perishable, so it goes after 7 days, not
 // the 14 an unreviewed note gets.
 func TestUnreviewedWithUntilPerishes(t *testing.T) {
