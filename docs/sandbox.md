@@ -6,7 +6,7 @@ Experiment IDs like N1, L6 and R3 refer to [sandbox experiments](sandbox-experim
 
 The recommendation, in short:
 
-- **Linux:** bubblewrap (`bwrap`) as the main backend. Where `bwrap` can't mount, as on the host this was written on, fall back to Landlock plus user and PID namespaces plus a seccomp filter that blocks new Unix sockets. If neither works, a requested mode refuses to launch.
+- **Linux:** bubblewrap (`bwrap`) as the main backend. Where `bwrap` can't mount, as on the host this was written on, fall back to Landlock plus user and PID namespaces plus a seccomp filter that keeps the box off the host's Unix sockets. If neither works, a requested mode refuses to launch.
 - **macOS:** Seatbelt through `/usr/bin/sandbox-exec`. Unverified, since there was no Mac to test on.
 - **Windows:** `ak` doesn't build for Windows today, so the answer is WSL2, which takes the Linux path. Native AppContainer or restricted-token designs are sketched below and unverified.
 - The whole agent process goes in the box, Claude Code included. That's the big difference from evener, which keeps its model client outside the box.
@@ -18,18 +18,18 @@ Every lane runs the same way. These are the places a sandbox has to wrap or guar
 
 | Process | Launched from | Environment | Touches |
 |---|---|---|---|
-| Worker (Claude Code) | `launch` in `internal/supervisor/runs.go:472` calls `Prepare` (`internal/adapter/claude/claude.go:234`) and `Launch` (`claude.go:272`), which starts `bash <run>/launch.sh` in a tmux or hc session (`internal/session/session.go:65`) | The session server's environment, minus what `launch.sh` unsets, plus the login read from the `env.pipe` FIFO (`claude.go:203`) | Its worktree, `~/.claude`, `~/.claude.json`, the network, and anything else you can reach |
-| `ak mcp` | Claude Code starts it from `mcp.json` (`claude.go:179`) | `AK_HOME`, `AK_LANE`, `AK_TOKEN` | Opens `ak.db` directly (`cmd/ak/main.go:1147`) |
-| `ak hook` | Claude Code runs it from `settings.json` (`claude.go:160`) | The worker's | Opens `ak.db` (`main.go:1221`) and appends `hook-errors.log` in the run dir (`main.go:1228`) |
+| Worker (Claude Code) | `launch` in `internal/supervisor/runs.go:491` calls `Prepare` (`internal/adapter/claude/claude.go:176`) and `Launch` (`claude.go:200`), which starts `bash <run>/launch.sh` in a tmux or hc session (`internal/adapter/term/term.go:141`, `internal/session/session.go:65`) | The session server's environment, minus what `launch.sh` unsets, plus the login read from the `env.pipe` FIFO (`term.go:144`) | Its worktree, `~/.claude`, `~/.claude.json`, the network, and anything else you can reach |
+| `ak mcp` | Claude Code starts it from `mcp.json` (`claude.go:141`) | `AK_HOME`, `AK_LANE`, `AK_TOKEN` | Opens `ak.db` directly (`cmd/ak/main.go:1166`) |
+| `ak hook` | Claude Code runs it from `settings.json` (`claude.go:122`) | The worker's | Opens `ak.db` (`main.go:1239`) and appends `hook-errors.log` in the run dir (`main.go:1246`) |
 | Reviewer | `startReview` (`internal/supervisor/review.go:21`) makes lane `<lane>-r<round>` with its own worktree (`review.go:25`) and launches it the same way | Same as a worker | Same as a worker, plus `approve` and `request_changes` (`internal/worker/mcp.go:97`) |
 | Checks | `runChecks` (`internal/supervisor/verify.go:531`) calls `RunLaneChecks` (`internal/devlane/checks.go:471`), which resets and cleans the worktree and runs each command with `/bin/sh -c` (`checks.go:379`) | The supervisor's own environment plus `CI=true NO_COLOR=1 GIT_TERMINAL_PROMPT=0` (`checks.go:383`) | Everything the supervisor can, and the commands come from the repo the worker just edited |
 | Kernel `git` and `gh` | `gitCtx` (`internal/devlane/git.go:36`), `push` (`git.go:328`), `CreatePR` (`internal/devlane/forge.go:82`, called from `deliver.go:140`) | The supervisor's | The worktree's `.git`, the remote, the `gh` login |
 
 Where state lives:
 
-- `$AK_HOME` defaults to `~/.agent-kernel` (`main.go:184`). It holds `ak.db`, `repos.json` (`checks.go:44`), every lane's worktree at `worktrees/<lane>` (`internal/supervisor/captain.go:544`) and every run dir at `runs/<lane>/<inc>` (`RunDir`, `runs.go:60`).
+- `$AK_HOME` defaults to `~/.agent-kernel` (`main.go:192`). It holds `ak.db`, `repos.json` (`checks.go:44`), every lane's worktree at `worktrees/<lane>` (`internal/supervisor/captain.go:584`) and every run dir at `runs/<lane>/<inc>` (`RunDir`, `runs.go:60`).
 - The run dir holds `launch.sh`, `prompt.md`, `mcp.json`, `settings.json`, `env.pipe` while launching, and `checks.pid` while checks run (`checks.go:331`).
-- `Trust` writes a workspace trust entry for each worktree into `~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json` (`internal/adapter/claude/trust.go:30`, `trust.go:48`).
+- `Trust` writes a workspace trust entry for each worktree into `~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json` (`internal/adapter/claude/trust.go:23`, `trust.go:52`).
 
 ## Threat model
 
@@ -65,12 +65,12 @@ What a worker does need:
 ## What has to be hidden
 
 - **Credentials in `$HOME`.** On this host that's `~/.ssh`, `~/.config/gh`, `~/.config/gh-oss`, `~/.git-credentials`, `~/.npmrc`, `~/.kube`, `~/.azure`, `~/.claude` and `~/.claude.json`. Evener's list adds `~/.aws`, `~/.config/gcloud`, `~/.netrc`, `~/.gnupg` and `~/.docker/config.json`. Note `gh-oss`: it's on nobody's list, and that's why I'd hide all of `$HOME` and grant back what's needed rather than keep a denylist.
-- **Credentials outside `$HOME`.** On this host `AZURE_FEDERATED_TOKEN_FILE` points at `/var/run/secrets/azure/tokens/azure-identity-token`, which you can read (I only checked that). That variable and the other `AZURE_*` ones reach the worker too when the session server has them, since `launch.sh` unsets fixed lists and passes the rest through (`claude.go:213`). The bwrap profile below starts from `--ro-bind / /`, so every such path has to be masked by name: `/var/run/secrets` and `/run/secrets`, `$XDG_RUNTIME_DIR`, and whatever else the host keeps outside `$HOME`.
+- **Credentials outside `$HOME`.** On this host `AZURE_FEDERATED_TOKEN_FILE` points at `/var/run/secrets/azure/tokens/azure-identity-token`, which you can read (I only checked that). That variable and the other `AZURE_*` ones reach the worker too when the session server has them, since `launch.sh` unsets fixed lists and passes the rest through (`claude.go:148`). The bwrap profile below starts from `--ro-bind / /`, so every such path has to be masked by name: `/var/run/secrets` and `/run/secrets`, `$XDG_RUNTIME_DIR`, and whatever else the host keeps outside `$HOME`.
 - **Sockets.** The tmux server socket takes commands, so a worker that reaches it can run anything outside the box (experiment L6). It lives in `$TMUX_TMPDIR`, or `/tmp/tmux-<uid>/` when that's unset. The same goes for the hc socket (`AK_HC_SOCKET`, else `$XDG_RUNTIME_DIR/herdr-core/`, else `~/.local/state/herdr-core/`, `internal/session/hc.go:156`), `SSH_AUTH_SOCK` (here it's under `/tmp`), `/run/user/<uid>` and the docker, podman, containerd and dbus sockets. The profile masks the sockets actually configured, not a fixed list. Abstract sockets have no path to mask (see [network](#network)).
-- **All of `$AK_HOME`** except the lane's worktree and run dir. That covers `ak.db`, `repos.json`, the supervisor's logs, and other lanes' worktrees and run dirs. A writable `checks.pid` would let a worker pick a process group for the supervisor to kill (`checks.go:335`, called at startup from `internal/supervisor/supervisor.go:212`).
+- **All of `$AK_HOME`** except the lane's worktree and run dir. That covers `ak.db`, `repos.json`, the supervisor's logs, and other lanes' worktrees and run dirs. A writable `checks.pid` would let a worker pick a process group for the supervisor to kill (`checks.go:335`, called at startup from `internal/supervisor/supervisor.go:237`).
 - **Other processes.** The supervisor and the session server hold your login in their environment ([worker login](worker-login.md)). Without a PID namespace, `/proc/<pid>/environ` and `/proc/<pid>/root` read straight past any mount mask, and `kill` reaches the supervisor (experiments L4 and L5).
 - **Other lanes' transcripts** in `~/.claude/projects/`.
-- **Every environment variable not on an allowlist.** Before it reads the FIFO, `launch.sh` unsets the pass list, the parent Claude Code session's variables, tmux and hc variables, and git's repo variables (`claude.go:213`). Anything else in the session server's environment, like `GH_TOKEN` or `SSH_AUTH_SOCK`, reaches the worker today. A sandboxed launch starts from an empty environment and adds the pass list back.
+- **Every environment variable not on an allowlist.** Before it reads the FIFO, `launch.sh` unsets the pass list, the parent Claude Code session's variables, tmux and hc variables, and git's repo variables (`claude.go:148`, `internal/adapter/term/env.go:31`). Anything else in the session server's environment, like `GH_TOKEN` or `SSH_AUTH_SOCK`, reaches the worker today. A sandboxed launch starts from an empty environment and adds the pass list back.
 
 ## Modes
 
@@ -99,14 +99,14 @@ A non-off mode either runs fully or the lane doesn't launch. No silent downgrade
 Evener can turn the network off for tools because its model client runs outside the box. Ours runs inside, so "off" can't mean off. The options:
 
 1. **On** (default, like evener). Filesystem limits are the only guarantee, and the worker can send anything it can read to anyone. With `$HOME` and `$AK_HOME` masked, that's the worktree, its own login and whatever outside `$HOME` isn't masked. It also shares the host's network namespace, so it reaches every service on host loopback (this host has seven listeners on 127.0.0.1 and one on 0.0.0.0), cloud metadata endpoints such as 169.254.169.254 (not probed), and, under bwrap, the host's abstract Unix sockets (below).
-2. **Proxy only.** Run the box in its own network namespace and hand it one way out: a socket to an egress proxy the supervisor runs outside the box, which allows only the model API's host (or the local maigent proxy). We already pass the proxy variables Claude Code reads (`internal/adapter/claude/env.go:27`). This is roughly what Claude Code's own sandbox runtime does for its Bash tool (unverified). A network namespace also cuts off host loopback (experiment L7), so a loopback model proxy needs the same bridge.
+2. **Proxy only.** Run the box in its own network namespace and hand it one way out: a socket to an egress proxy the supervisor runs outside the box, which allows only the model API's host (or the local maigent proxy). We already pass the proxy variables Claude Code reads (`internal/adapter/claude/env.go:20`). This is roughly what Claude Code's own sandbox runtime does for its Bash tool (unverified). A network namespace also cuts off host loopback (experiment L7), so a loopback model proxy needs the same bridge.
 3. **Landlock TCP rules** (ABI 4, Linux 6.7, unverified here since this host has ABI 3) filter by port, not host. That's too coarse to help.
 
 Checks are the awkward part. Go, npm and pip fetch dependencies during tests. I'd give checks the lane's network setting and let the open question below decide the default.
 
 Unix sockets with a path ignore network namespaces. In experiment L6, `tmux ls` through the tmux socket still worked inside `unshare -n`. So hiding those is a filesystem job (private `/tmp`) or a seccomp job, never a network one.
 
-Abstract Unix sockets are the opposite. Their names start with a NUL byte, they have no path to mask, and they belong to the network namespace (network_namespaces(7)). A bwrap box with the network on reached a host abstract listener, and a new network namespace got `Connection refused` (R4). X11 and some D-Bus buses listen there on a desktop. This host has none. seccomp can't help, because it can't read the address behind `connect()`'s pointer. The Landlock fallback is covered, since its filter blocks every new Unix socket. Under bwrap, the launch can add Landlock's `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` (ABI 6, Linux 6.12) where the kernel has it (unverified, since this host has ABI 3). On older kernels it's a residual of network on.
+Abstract Unix sockets are the opposite. Their names start with a NUL byte, they have no path to mask, and they belong to the network namespace (network_namespaces(7)). A bwrap box with the network on reached a host abstract listener, and a new network namespace got `Connection refused` (R4). X11 and some D-Bus buses listen there on a desktop. This host has none. seccomp can't help, because it can't read the address behind `connect()`'s pointer. The Landlock fallback is covered: its filter refuses `socket(AF_UNIX, ...)` and every `socketpair()` except stream and seqpacket ones, which come connected to each other and can't reach anything else (R11). Under bwrap, the launch can add Landlock's `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` (ABI 6, Linux 6.12) where the kernel has it (unverified, since this host has ABI 3). On older kernels it's a residual of network on.
 
 ## Agent login and config dirs
 
@@ -114,8 +114,8 @@ Claude Code keeps its state in `~/.claude.json` and `~/.claude/`, both relocated
 
 - **The trust entry and the API key answer.** `Trust` writes into the lane's own `.claude.json` instead of yours. The `customApiKeyResponses` answer the login check needs ([worker login](worker-login.md#when-a-worker-cant-log-in)) is copied in as that one key, not the whole file.
 - **Login.** The login has to arrive by environment through the FIFO, which already works: `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, or the Bedrock and Vertex variables. A login that lives only in Claude Code's stored credentials under `~/.claude` (or the macOS Keychain) doesn't carry over to a fresh config dir. That's an [open question](#open-questions).
-- **`CLAUDE_CONFIG_DIR` is on the pass list** (`env.go:25`), so a user's own value would arrive through the FIFO. A sandboxed `launch.sh` sets the lane's value after it sources the pipe.
-- **The login checks run in the box.** The supervisor runs `claude auth status` with a worker's environment (`checkLogin` in `internal/supervisor/login.go:35` calls `CheckLogin`, `internal/adapter/claude/login.go:74`), and `check_setup` and `ak doctor` can send a one-line prompt (`ProbeLogin`, `login.go:239`). Run outside the box with your config dir, either would pass for a lane that can't log in inside.
+- **`CLAUDE_CONFIG_DIR` is on the pass list** (`env.go:18`), so a user's own value would arrive through the FIFO. A sandboxed `launch.sh` sets the lane's value after it sources the pipe.
+- **The login checks run in the box.** The supervisor runs `claude auth status` with a worker's environment (`checkLogin` in `internal/supervisor/login.go:35` calls `CheckLogin`, `internal/adapter/claude/login.go:87`), and `check_setup` and `ak doctor` can send a one-line prompt (`ProbeLogin`, `login.go:252`). Run outside the box with your config dir, either would pass for a lane that can't log in inside.
 - **Cloud file logins.** Bedrock and Vertex can log in from `~/.aws` or gcloud's files, which the box hides. Same open question.
 - **Resume.** `--resume` needs the transcript in the same config dir, and a per-lane dir keeps it there across incarnations.
 - **Reviewer independence.** The reviewer's config dir has no copy of the worker's transcript, which closes the gap in [known gaps](known-gaps.md).
@@ -126,22 +126,22 @@ Claude Code has its own sandbox setting for its Bash tool. I'd treat it as a bon
 
 ## Git metadata
 
-The kernel runs `git` on a worktree after the worker has had it. `Dirty` (`git.go:289`) runs `git status` from `Precheck` (`deliver.go:221`), `Changes` (`deliver.go:255`), `CheckLanded` (`git.go:360`) and `ResetTo` (`checks.go:489`), which then runs `reset --hard` and `clean -ffd` before checks (`checks.go:494`). Delivery runs `push` with its pre-push hook (`git.go:328`) and `gh pr create`. A worker can make those calls run its code outside the box, or point them at another repo, in four ways:
+The kernel runs `git` on a worktree after the worker has had it. `Dirty` (`git.go:289`) runs `git status` from `Precheck` (`deliver.go:231`), `Changes` (`deliver.go:265`), `CheckLanded` (`git.go:360`) and `ResetTo` (`checks.go:489`), which then runs `reset --hard` and `clean -ffd` before checks (`checks.go:494`). `Precheck` and `CheckLanded` also fetch from origin in the worktree (`deliver.go:245`, `git.go:375`, `git.go:388`). Delivery runs `push` with its pre-push hook (`git.go:328`) and `gh pr create`. A worker can make those calls run its code outside the box, or point them at another repo, in four ways:
 
-- **The common `config` or `hooks/`:** `core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, or a planted hook.
+- **The common `.git`.** In `config` or `hooks/`, that's `core.fsmonitor`, `core.hooksPath`, `core.sshCommand` or a planted hook. Other files there run code too. Once `extensions.worktreeConfig` is on, your checkout's own `config.worktree` takes the same keys, and the kernel's `CreateWorktree` runs `worktree add` in your checkout (`git.go:112`), which ran the `post-checkout` hook from a `core.hooksPath` set there. A submodule's `modules/<name>/config` runs the next time you run `git status` in your checkout (R10).
 - **The pointer files:** the worktree's `.git` file, or `worktrees/<lane>/commondir` or `gitdir`, rewritten to point at a repo the worker made.
 - **`worktrees/<lane>/config.worktree`.** Git reads it once `extensions.worktreeConfig` is on, and `git sparse-checkout init` in your checkout turns that on (experiment R7). It can set the same keys as `config`.
-- **A planted submodule.** Writing only inside its worktree, the worker makes a repo whose config sets `core.fsmonitor`, writes `sub/.git` pointing at it and commits a gitlink at `sub`. The kernel's `git status` recurses into `sub` and runs the script, and so does `git diff` (R3, #100). Nothing outside the worktree changes, so no filesystem rule stops this one.
+- **A planted submodule.** Writing only inside its worktree, the worker makes a repo at `sub` (or elsewhere in the worktree, with `sub/.git` pointing at it) and commits a gitlink at `sub`. The kernel's `git status` recurses into `sub` and runs that repo's `core.fsmonitor`, its `post-index-change` hook and any clean filter its own `info/attributes` names, and so does `git diff` (R3, R9). A `fetch` recurses into `sub` once origin's base gains a commit that changes the gitlink, as it does when the lane's own PR merges, and runs the repo's `core.sshCommand` (R9). Nothing outside the worktree changes, so no filesystem rule stops this one.
 
 How each backend handles the metadata:
 
-- **Under bwrap**, bind the common `.git` writable and put read-only binds over `config`, `hooks/`, `packed-refs`, `refs/` (with `refs/heads/ak/` and `logs/refs/heads/ak/` bound writable again), `worktrees/<lane>/{commondir,gitdir,config.worktree}` and the worktree's `.git` file. Evener does the same for config and hooks, and pre-creates missing files so there's something to bind over ([residuals](https://github.com/prime-radiant-inc/evener/blob/main/docs/sandboxing.md#known-residuals)).
-- **Under Landlock**, rules only add access. There's no read-only hole inside a writable tree. Granting `objects/`, `refs/heads/ak/`, `logs/refs/heads/ak/` and `worktrees/<lane>/` instead of the whole `.git` keeps `config`, `hooks/` and your own branches read-only, and a commit still works (L9 and R6). But `commondir`, `gitdir` and `config.worktree` sit in the writable `worktrees/<lane>/`, and the `.git` file sits in the worktree, so all four stay writable. Git also printed `Unable to create '.../packed-refs.lock': Permission denied` during the commit (git 2.56.0). The commit landed, but a branch delete or `pack-refs` would fail. Per-directory ref grants don't work with the reftable ref backend, which keeps every ref in one store.
+- **Under bwrap**, bind the common `.git` read-only, then bind back writable only what a commit needs: `objects/`, `refs/heads/ak/`, `logs/refs/heads/ak/` and `worktrees/<lane>/`. Then bind `worktrees/<lane>/{commondir,gitdir,config.worktree}` and the worktree's `.git` file read-only again. That leaves `config`, `hooks/`, `modules/`, your checkout's `config.worktree`, `HEAD` and `index`, and your own branches read-only. It's the same set as the Landlock grants, and a commit worked under those (R6). bwrap can't bind a path that doesn't exist, so the kernel creates `refs/heads/ak/`, `logs/refs/heads/ak/` and an empty `worktrees/<lane>/config.worktree` before launch. Evener binds config and hooks read-only the same way and pre-creates missing files so there's something to bind over ([residuals](https://github.com/prime-radiant-inc/evener/blob/main/docs/sandboxing.md#known-residuals)). Untested, since bwrap can't run here.
+- **Under Landlock**, rules only add access. There's no read-only hole inside a writable tree. Granting `objects/`, `refs/heads/ak/`, `logs/refs/heads/ak/` and `worktrees/<lane>/` instead of the whole `.git` keeps `config`, `hooks/`, `modules/`, your checkout's `config.worktree` and your own branches read-only, and a commit still works (L9 and R6). But `commondir`, `gitdir` and `config.worktree` sit in the writable `worktrees/<lane>/`, and the `.git` file sits in the worktree, so all four stay writable. Git also printed `Unable to create '.../packed-refs.lock': Permission denied` during the commit (git 2.56.0). The commit landed, but a branch delete or `pack-refs` would fail. Per-directory ref grants don't work with the reftable ref backend, which keeps every ref in one store.
 - **Shared objects.** Both backends leave the repo's `objects/` writable, and git doesn't check a loose object's hash when it reads one. A worker can swap the content behind a blob on `main` and keep its name. Then `git show`, a checkout, or the next lane's `CreateWorktree` gets the worker's content, and only `git fsck` notices (R5). When you build that, or an unboxed lane's checks run it, it runs outside any box. The fix is a repo per lane that borrows the main object store read-only (`git clone --shared`, which writes `objects/info/alternates`). The box then writes only its own objects and refs, and the kernel fetches the lane's branch back. A fetch checks what it receives: fetching from the tampered repo failed, while a local `git clone`, which hardlinks objects, copied the swapped blob (R8). git-clone(1) warns that a `--shared` clone breaks if the source prunes objects the clone still needs, so the kernel has to keep those reachable. Until then this is a residual.
 - **Shared refs.** With all of `refs/` writable, a worker could move your own branches. For a local lane, `CheckLanded` trusts the local `refs/heads/<base>` before it fetches (`git.go:371`), so a worker that fast-forwards `<base>` to its own head gets its lane reported landed and cleaned up, and your base branch carries commits nobody reviewed. The narrower grants above leave only other lanes' `ak/` branches exposed, and a repo per lane closes that too. A moved `ak/` branch can't run code outside the box. The other lane's delivery reads its head afresh and runs checks and review again on any head they haven't passed (`Precheck`, `verify.go:299`), and since https://github.com/venkata91/agent-kernel/pull/94 `push` sends that checked head rather than the worktree's `HEAD` (`git.go:328`). So a moved branch still gets verified before it ships.
 - **So the kernel checks too.** It already pins origin's URLs at submit and won't deliver if they moved (`OriginMoved`, `git.go:176`). That covers one key in `config`, not `core.hooksPath`, `core.fsmonitor` or a planted hook. Two more checks cost little, work under every backend and protect `off` mode from a worker that does this by accident:
-  - Every kernel `git` call on a lane worktree passes `-c core.fsmonitor=false -c diff.ignoreSubmodules=all`, and `gitCtx` (`git.go:36`) is the one place to add it. Either setting alone stopped the planted submodule, while `submodule.recurse=false` and `status.submoduleSummary=false` didn't (R3). #100 tracks this, with a regression test that plants the gitlink.
-  - Before each `git` call on a lane worktree, the kernel checks that the worktree's `.git` file and `worktrees/<lane>/{commondir,gitdir}` still say what `CreateWorktree` wrote (`git.go:104`), and that `config.worktree` is missing or sets only sparse-checkout keys. If not, it refuses the lane. The `-c` settings don't cover `config.worktree`, since it can also set `core.hooksPath` or `core.sshCommand`.
+  - Every kernel `git` call passes `-c core.fsmonitor=false -c fetch.recurseSubmodules=false`, and `gitCtx` (`git.go:36`) is the one place to add it. Every `status` or `diff` on a lane worktree also passes `--ignore-submodules=all`, and today that's only `Dirty` (`git.go:290`). A `-c` setting can't do that part: a committed `.gitmodules` entry with `ignore = none` overrode `-c diff.ignoreSubmodules=all`, while the `-c` fetch setting held even against `fetchRecurseSubmodules = true` in `.gitmodules` (R9). An uncommitted change inside a submodule then doesn't count as dirty, which is fine, since delivery ships commits. `reset --hard`, `clean -ffd`, `push` and `worktree remove --force` ran nothing (R9). #100 tracks this. Its test should plant a gitlink with `.gitmodules` `ignore = none`, a hook and a filter, and fetch after a squash merge.
+  - Before each `git` call on a lane worktree, the kernel checks that the worktree's `.git` file and `worktrees/<lane>/{commondir,gitdir}` still say what `CreateWorktree` wrote (`git.go:104`), and that `config.worktree` is missing or sets only sparse-checkout keys. If not, it refuses the lane. The `-c` settings don't cover `config.worktree`, since it can also set `core.hooksPath` or `core.sshCommand`. Setting `GIT_DIR`, `GIT_COMMON_DIR` and `GIT_WORK_TREE` on these calls instead would make git skip the pointer files, with no gap between check and use (untested). `config.worktree` still needs the check.
 
 ## The ak.db broker
 
@@ -151,7 +151,7 @@ So the supervisor serves a per-run endpoint, and `ak mcp` and `ak hook` become t
 
 The transport depends on the backend:
 
-- **Under bwrap**, a Unix socket in the run dir. Everything else is masked, so this is the only pathname socket the worker can see. Abstract sockets are a separate problem (see [network](#network)).
+- **Under bwrap**, a Unix socket in the run dir. It's the only pathname socket we mean to expose, though any socket the masks miss stays reachable too. Abstract sockets are a separate problem (see [network](#network)).
 - **Under the Landlock fallback**, the seccomp filter blocks new Unix sockets (that's what keeps the tmux socket out of reach), so use loopback TCP authenticated with the run token. That only works with the network on, so the fallback refuses proxy-only mode at first.
 
 ## Per OS
@@ -165,18 +165,17 @@ bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-
       --disable-userns --die-with-parent
       [--unshare-net]                                  # proxy-only mode
       --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run/user/$UID
-      --tmpfs /run/secrets                             # and every other secret dir outside $HOME
+      --tmpfs /run/secrets                             # and every other secret dir outside $HOME that exists
       --tmpfs $HOME                                    # then grant back, read-only:
       --ro-bind $RUN/gitconfig $HOME/.gitconfig        # a filtered copy, then each toolchain under $HOME
       --tmpfs $AK_HOME
       --bind    $AK_HOME/worktrees/$LANE  $AK_HOME/worktrees/$LANE   # --ro-bind for the reviewer
       --ro-bind $RUN $RUN
       --bind    $AK_HOME/agents/$LANE     $AK_HOME/agents/$LANE
-      --bind    $COMMON $COMMON
-      --ro-bind $COMMON/config $COMMON/config --ro-bind $COMMON/hooks $COMMON/hooks
-      --ro-bind $COMMON/packed-refs ...  --ro-bind $COMMON/refs ...
-      --bind    $COMMON/refs/heads/ak ...  --bind $COMMON/logs/refs/heads/ak ...
-      --ro-bind $COMMON/worktrees $COMMON/worktrees
+      --ro-bind $COMMON $COMMON                        # then bind back what a commit needs:
+      --bind    $COMMON/objects $COMMON/objects
+      --bind    $COMMON/refs/heads/ak $COMMON/refs/heads/ak
+      --bind    $COMMON/logs/refs/heads/ak $COMMON/logs/refs/heads/ak
       --bind    $COMMON/worktrees/$LANE $COMMON/worktrees/$LANE
       --ro-bind $COMMON/worktrees/$LANE/commondir ...  --ro-bind .../gitdir ...  --ro-bind .../config.worktree ...
       --ro-bind $AK_HOME/worktrees/$LANE/.git $AK_HOME/worktrees/$LANE/.git
@@ -190,14 +189,14 @@ bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-
 
 Things to get right:
 
-- **A private `/proc` in a new PID namespace.** It hides other processes' environments, roots and command lines. Today the prompt goes to Claude Code as an argument (`claude.go:223`), so any process that can read `/proc/<pid>/cmdline` can read every worker's prompt (experiment L10).
+- **A private `/proc` in a new PID namespace.** It hides other processes' environments, roots and command lines. Today the prompt goes to Claude Code as an argument (`claude.go:168`), so any process that can read `/proc/<pid>/cmdline` can read every worker's prompt (experiment L10).
 - **`--disable-userns`.** The bwrap manual adds it so the box can't rearrange its filesystem namespace, and it cuts the kernel attack surface a nested user namespace opens. It isn't what keeps the masks in place: mounts a less privileged namespace inherits are locked and can't be unmounted (mount_namespaces(7)).
-- **Paths outside `$HOME`.** `--ro-bind / /` shows everything that isn't masked. That means `/run/secrets` (`/var/run` links to `/run` here), `$XDG_RUNTIME_DIR`, the configured tmux or hc socket dir, and on WSL2 the Windows drives (see [Windows](#windows-unverified)).
+- **Paths outside `$HOME`.** `--ro-bind / /` shows everything that isn't masked. That means `/run/secrets` (`/var/run` links to `/run` here), `$XDG_RUNTIME_DIR`, the configured tmux or hc socket dir, and on WSL2 the Windows drives (see [Windows](#windows-unverified)). As far as I know `--tmpfs` fails on a path that doesn't exist under `--ro-bind / /` (untested), so the profile builder masks only dirs that exist, as it does for daemon sockets.
 - **`.gitconfig`.** It can hold credentials (`http.extraHeader`, a token inside a `url.*.insteadOf`), and git also reads `~/.config/git/config`. So the launch writes a filtered copy into the run dir with only safe keys like `user.name` and `user.email`.
 - **Abstract sockets.** With the network on, the box shares the host's (see [network](#network)). Add `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` inside the box where the kernel has ABI 6.
 - **Caches.** `bwrap` 0.11 and later can serve a shared cache as a private overlay (`--overlay-src` and `--tmp-overlay`), so reads hit the real cache and writes stay private. Otherwise give each run its own `GOCACHE`, `npm_config_cache` and so on. `TMPDIR` has to be writable, or `go build` can't even make its work dir.
 - **The terminal.** `--new-session` stops a `TIOCSTI` keystroke injection into the pane but detaches the controlling terminal, which may break resizing in Claude Code's interface. Kernels from 6.2 have `dev.tty.legacy_tiocsti`, which is 0 here and blocks `TIOCSTI` anyway. So require `legacy_tiocsti=0` or test the interface under `--new-session`. Unverified.
-- **Stopping the lane.** The pane's PID becomes `bwrap`'s. `Exit` sends SIGHUP and then SIGTERM and SIGKILL to the process group (`claude.go:324`), and `--die-with-parent` plus the PID namespace take everything inside down with it. Whether SIGHUP reaches Claude Code in time for it to save its session needs a live test.
+- **Stopping the lane.** The pane's PID becomes `bwrap`'s. `Exit` sends SIGHUP and then SIGTERM and SIGKILL to the process group (`internal/adapter/term/term.go:84`), and `--die-with-parent` plus the PID namespace take everything inside down with it. Whether SIGHUP reaches Claude Code in time for it to save its session needs a live test.
 
 None of this ran here. `bwrap` can't mount on this host (experiments N1, N2, N4 and N5), so the profile above comes from the bwrap manual and evener's design, not from a test.
 
@@ -207,15 +206,15 @@ Containers often block mounts. This one runs under the `cri-containerd.apparmor.
 
 1. `unshare` user and PID namespaces (and network for proxy-only mode). These work here without mounts. Under `unshare -pf` the command is PID 1 in its namespace, so it has to reap zombies and pass on SIGTERM. A small init in the helper does that. How Claude Code behaves as PID 1 is untested.
 2. Apply a Landlock ruleset (ABI 3 here, Linux 6.2 or later): read and execute on system dirs, toolchains and the run dir, full access to the worktree and the git dirs from [git metadata](#git-metadata), nothing anywhere else.
-3. Set `no_new_privs` and a seccomp filter that fails `socket(AF_UNIX, ...)` with `EACCES`, fails `io_uring_setup`, `io_uring_enter` and `io_uring_register` with `ENOSYS`, and kills the process on any i386 or x32 system call. Without the last two, io_uring's `IORING_OP_SOCKET` and the i386 `int 0x80` entry each made a Unix socket that reached the host's (R1). `socketpair()` and inherited sockets still work. The rules are written for x86_64, so the helper refuses to run on any other architecture until it has rules for it.
+3. Set `no_new_privs` and a seccomp filter that fails `socket(AF_UNIX, ...)` with `EACCES`, fails `io_uring_setup`, `io_uring_enter` and `io_uring_register` with `ENOSYS`, and kills the process on any i386 or x32 system call. Without the last two, io_uring's `IORING_OP_SOCKET` and the i386 `int 0x80` entry each made a Unix socket that reached the host's (R1). It also fails `socketpair()` with `EACCES` unless the type is `SOCK_STREAM` or `SOCK_SEQPACKET`. A datagram pair can send to any host datagram socket, and with the network on it can bind an abstract name and get replies (R11). Stream and seqpacket pairs come connected to each other, so `connect()` fails and `sendto()` can't pick another address. Node's child process pipes use stream pairs. Inherited sockets still work. The rules are written for x86_64, so the helper refuses to run on any other architecture until it has rules for it.
 4. Exec the agent.
 
-What it gives, all tested here (experiments L1 to L10, R1 and R2):
+What it gives, all tested here (experiments L1 to L10, R1, R2 and R11):
 
 - Credential dirs and `ak.db` can't be listed or read. Writes outside the worktree fail, including `$HOME` and `/tmp`.
 - `/proc/<pid>/environ` and `/proc/<pid>/root` of outside processes are denied, because Landlock also limits ptrace-style access.
 - In a PID namespace, `kill` can't find outside processes.
-- With the seccomp filter, the tmux socket and any other Unix socket are unreachable, through io_uring and the i386 entry too. `git commit`, HTTPS to github.com and Node 22 file reads still work, Node even with `UV_USE_IO_URING=1`.
+- With the seccomp filter, the box can't get a Unix socket that reaches the tmux socket or any other host socket, whether through `socket()`, a datagram `socketpair()`, io_uring or the i386 entry. `git commit`, HTTPS to github.com, Node 22 file reads and child processes, and Python's `multiprocessing.Pipe` still work, Node file reads even with `UV_USE_IO_URING=1`.
 
 What it doesn't give:
 
@@ -240,7 +239,7 @@ A profile would allow by default, deny `file-write*` except the worktree, the gi
 
 ### Windows (unverified)
 
-`ak` doesn't build for Windows. `GOOS=windows go build ./cmd/ak` fails with `internal/proc/proc.go:61:17: undefined: syscall.Kill`, and the session backends are tmux and hc. So today the only way is WSL2, which takes the Linux path. Whether WSL2's kernel has Landlock turned on is unverified.
+`ak` doesn't build for Windows. `GOOS=windows go build ./cmd/ak` fails with `internal/proc/proc.go:62:17: undefined: syscall.Kill`, and the session backends are tmux and hc. So today the only way is WSL2, which takes the Linux path. Whether WSL2's kernel has Landlock turned on is unverified.
 
 Two WSL2 defaults break the Linux profile's assumptions. Both are documented WSL behavior, and I couldn't test either here:
 
@@ -280,7 +279,7 @@ Each phase ships on its own and leaves `off` working as it does today.
 
 1. **Groundwork, no sandbox yet.**
    - The `ak.db` broker. `ak mcp` and `ak hook` relay to the supervisor, and nothing worker-side opens `ak.db`.
-   - Every kernel `git` call on a lane worktree passes `-c core.fsmonitor=false -c diff.ignoreSubmodules=all`, with a test that plants a submodule (#100).
+   - Every kernel `git` call passes `-c core.fsmonitor=false -c fetch.recurseSubmodules=false`, and every `status` or `diff` on a lane worktree passes `--ignore-submodules=all`, with a test that plants a submodule (#100).
    - The kernel checks a worktree's `.git` file, `commondir`, `gitdir` and `config.worktree` before its own `git` calls.
    - This builds on https://github.com/venkata91/agent-kernel/pull/94 (merged), which made `push` send the head that was checked.
    - An adapter interface for config dirs and login variables.
@@ -288,7 +287,7 @@ Each phase ships on its own and leaves `off` working as it does today.
    - `AK_SANDBOX` with `off`, `read-only` and `workspace-write`, and the reviewer always `read-only`.
    - Checks in the lane's box.
    - Per-lane config dirs, the empty-environment launch and the fail-closed probe, with `ak doctor` and `check_setup` reporting the backend.
-   - Masks for secrets and sockets outside `$HOME`, the filtered `.gitconfig`, the narrower ref binds, and Landlock's abstract socket scope where the kernel has ABI 6.
+   - Masks for secrets and sockets outside `$HOME`, the filtered `.gitconfig`, a read-only common `.git` with only what a commit needs bound writable, and Landlock's abstract socket scope where the kernel has ABI 6.
    - A repo per lane that borrows the main object store, or shared `objects/` written up as a residual.
    - Unit tests for the profile builder (its argument list), and live tests that skip when the probe fails, as they would on this host.
    - Update the README's Safety section and [known gaps](known-gaps.md).

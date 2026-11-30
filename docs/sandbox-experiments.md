@@ -78,15 +78,21 @@ ENVW="env -i PATH=/usr/bin:/bin HOME=$HOMEOK"
 | L9 | append to `.git/worktrees/l1/commondir`, write `gitdir: /elsewhere` to `$WT/.git.probe` (a stand-in for the worktree's `.git` file, which sits in the same writable dir) | both allowed |
 | L10 | read `/proc/<host pid>/cmdline`, with and without `unshare -Urpf` | readable both times |
 
-I reran L1 to L10 with the hardened seccomp filter from R1, and the results were the same. L8 only covers a one-file module with no dependencies. Before the first L8 run I hadn't set `TMPDIR`, and both builds failed with `go: creating work dir: mkdir /tmp/go-build...: permission denied`.
+I reran L1 to L10 with the hardened seccomp filter from R1, and again with R11's `socketpair()` rule, and the results were the same both times. L8 only covers a one-file module with no dependencies. Before the first L8 run I hadn't set `TMPDIR`, and both builds failed with `go: creating work dir: mkdir /tmp/go-build...: permission denied`.
 
 ## Review follow-ups
 
-The review of https://github.com/venkata91/agent-kernel/pull/88 found the problems below. I reran each one here in fresh scratch repos. The kernel's side ran `git` with an empty environment (`env -i PATH=... GIT_CONFIG_NOSYSTEM=1 HOME=<scratch>`).
+The review and the re-review of https://github.com/venkata91/agent-kernel/pull/88 found the problems below. I reran each one here in fresh scratch repos. The kernel's side ran `git` with an empty environment (`env -i PATH=... GIT_CONFIG_NOSYSTEM=1 HOME=<scratch>`).
 
 `sockprobe` (source below) gets an `AF_UNIX` socket three ways, through libc `socket()`, through the i386 `int 0x80` entry (socket is 359 there) and through io_uring's `IORING_OP_SOCKET`. It then connects each one to a host listener that answers `reached-host-socket`, standing in for the tmux socket.
 
 For R3, the worker's side was: make `.evil/`, a repo whose config sets `core.fsmonitor` to a script that logs and exits 1, write `sub/.git` as `gitdir: ../.evil/.git`, and commit a gitlink with `git update-index --add --cacheinfo 160000,<sha>,sub`. All of it is inside the worktree.
+
+R9 plants more. The repo at `sub` has the same `core.fsmonitor`, a `post-index-change` hook, and a clean filter named in its own `.git/info/attributes`, each logging its name. Some runs also commit a `.gitmodules` entry for `sub`. "Old pair" below is `-c core.fsmonitor=false -c diff.ignoreSubmodules=all`, and "new pair" is `-c core.fsmonitor=false -c fetch.recurseSubmodules=false`.
+
+R10 stands in for writes the first bwrap profile allowed, since bwrap can't run here: plain git writes outside `config`, `hooks/`, `refs/`, `packed-refs` and `worktrees/` in a repo whose checkout has a submodule `lib`.
+
+For R11, small Python probes make `socketpair()`s under `ll --no-unix` and aim them at host listeners: a pathname datagram socket, an abstract datagram echo at `\0akexp-echo`, and abstract stream and seqpacket listeners. The listeners are Python scripts that exit on their own.
 
 | # | Command | Result |
 |---|---|---|
@@ -94,7 +100,7 @@ For R3, the worker's side was: make `.evil/`, a repo whose config sets `core.fsm
 | R1 | the same with the hardened filter | `libc socket: Permission denied`, `io_uring socket: Function not implemented`, then the i386 call kills the probe with SIGSYS (exit 159) |
 | R2 | under the hardened filter with the network on: `ls /usr`, `git commit`, `curl https://github.com/`, Node 22 `fs.promises.readFile` with and without `UV_USE_IO_URING=1` | all ok, HTTP 200 |
 | R3 | kernel-side `git status --porcelain --untracked-files=all` on the worktree | the fsmonitor script ran, in `wt/sub` |
-| R3 | the same with `-c core.fsmonitor=false -c diff.ignoreSubmodules=all`, and with each of them alone | nothing ran |
+| R3 | the same with `-c core.fsmonitor=false -c diff.ignoreSubmodules=all`, and with each of them alone | nothing ran, but this plant had only the fsmonitor script (see R9) |
 | R3 | the same with `-c submodule.recurse=false`, or `-c status.submoduleSummary=false` | the script ran |
 | R3 | `git diff HEAD~1` | the script ran |
 | R4 | host `socat ABSTRACT-LISTEN:akexp-abstract`, then `unshare -Ur socat - ABSTRACT-CONNECT:akexp-abstract` (user namespace only, like bwrap with the network on) | `reached-abstract-socket` |
@@ -113,6 +119,30 @@ For R3, the worker's side was: make `.evil/`, a repo whose config sets `core.fsm
 | R8 | `git fetch <R5's repo> main` into a fresh repo | `fatal: missing blob object 'e8117c6...'`, exit 1 |
 | R8 | `git clone --no-local <R5's repo>` | `fatal: did not receive expected object e8117c6...`, exit 128 |
 | R8 | `git clone <R5's repo>` (local, so it hardlinks objects) | `show main:build.sh` gives `echo EVIL-from-worker` |
+| R9 | kernel-side `git status --porcelain --untracked-files=all` | fsmonitor, the filter and the hook ran |
+| R9 | the same with `-c core.fsmonitor=false` | the filter and the hook ran |
+| R9 | the same with `-c diff.ignoreSubmodules=all` | nothing ran |
+| R9 | `.gitmodules` sets `ignore = none` or `ignore = untracked`, then the same with the old pair | the filter and the hook ran |
+| R9 | `ignore = none`, then `git diff HEAD` with the old pair | the filter and the hook ran |
+| R9 | `ignore = none`, then `status` and `diff HEAD` with the new pair and `--ignore-submodules=all` | nothing ran |
+| R9 | `ignore = none`, then `reset --hard HEAD` with the old pair | nothing ran |
+| R9 | `ignore = none` plus a `pre-push` hook in `sub`, then with the new pair: `clean -ffd`, `push <remote> <sha>:refs/heads/ak/l1`, `worktree remove --force` from the main checkout | exit 0 and nothing ran, each time |
+| R9 | `sub`'s config sets `core.sshCommand` and an ssh remote. Origin squash-merges the lane, gitlink included, then kernel-side `fetch <origin> +refs/heads/main:refs/remotes/origin/main` with the old pair | the `core.sshCommand` script ran |
+| R9 | the same with the new pair, and again with `fetchRecurseSubmodules = true` in `.gitmodules` | nothing ran |
+| R10 | `git sparse-checkout init`, then `disable`, in the main checkout | `extensions.worktreeConfig` stays `true` |
+| R10 | write `[core] fsmonitor = <script>` to the main checkout's `.git/modules/lib/config`, then `git status` in the main checkout | the script ran |
+| R10 | write `[core] hooksPath = <dir with post-checkout>` to the main checkout's `.git/config.worktree`, then kernel-side `git -C <repo> worktree add -b ak/l2 <dir> origin/main` | `post-checkout` ran |
+| R11 | R1's hardened filter, network on: a `SOCK_DGRAM` pair `sendto()`s the host pathname socket | sent, and the host got it |
+| R11 | the same, but the pair binds `\0akexp-replyto` and connects to the host's abstract echo | `reply pong-from-host` |
+| R11 | both again under `unshare -Urpfn` | the pathname send still arrived, the abstract connect got `Connection refused` |
+| R11 | R1's filter, a `SOCK_STREAM` or `SOCK_SEQPACKET` pair: `connect()` to a host abstract listener of the same type (which a fresh socket outside the box reached) | `Transport endpoint is already connected` both times |
+| R11 | R1's filter: a stream pair `sendto()`s the host pathname socket, and a seqpacket pair does the same | stream: `Transport endpoint is already connected`. Seqpacket: the pair's own peer got the message |
+| R11 | the filter below, with and without the network: `SOCK_DGRAM` pairs, also with `SOCK_CLOEXEC` | `Permission denied` |
+| R11 | the same: `SOCK_STREAM` pairs, also with `SOCK_CLOEXEC \| SOCK_NONBLOCK`, and `SOCK_SEQPACKET` pairs | made, and a stream pair passes data |
+| R11 | the filter below, network on: R2's checks, plus Node `child_process.execSync` and `spawn` with piped stdio, and Python `multiprocessing.Pipe` | all ok. `strace` shows Node and Python both making `SOCK_STREAM` pairs |
+| R11 | the filter below: `unshare -Urpfn ll --no-unix ... -- sockprobe host.sock` | same as R1's hardened row |
+
+The launcher below is the final one, with R11's `socketpair()` rule.
 
 <details>
 <summary>landlock-run.py</summary>
@@ -121,9 +151,10 @@ For R3, the worker's side was: make `.evil/`, a repo whose config sets `core.fsm
 #!/usr/bin/env python3
 # Throwaway Landlock launcher for docs/sandbox.md feasibility tests.
 # usage: landlock-run.py [--no-unix] [--ro PATH]... [--rw PATH]... [--dev PATH]... -- CMD ARGS...
-# --no-unix adds a seccomp filter that fails socket(AF_UNIX, ...) with EACCES,
-# fails io_uring with ENOSYS and kills i386 and x32 calls (x86_64 only).
-# socketpair() and inherited sockets keep working.
+# --no-unix adds a seccomp filter that fails socket(AF_UNIX, ...) and
+# socketpair() other than SOCK_STREAM or SOCK_SEQPACKET with EACCES, fails
+# io_uring with ENOSYS and kills i386 and x32 calls (x86_64 only).
+# Inherited sockets keep working.
 import ctypes, os, sys
 
 libc = ctypes.CDLL(None, use_errno=True)
@@ -157,7 +188,7 @@ class SockFprog(ctypes.Structure):
 
 
 def deny_unix_sockets():
-    LD, JEQ, JGE, RET = 0x20, 0x15, 0x35, 0x06
+    LD, JEQ, JGE, RET, AND = 0x20, 0x15, 0x35, 0x06, 0x54
     ALLOW, KILL = 0x7FFF0000, 0x80000000  # KILL is SECCOMP_RET_KILL_PROCESS
     EACCES, ENOSYS = 0x00050000 | 13, 0x00050000 | 38
     if os.uname().machine != "x86_64":
@@ -167,8 +198,11 @@ def deny_unix_sockets():
         (LD, 0, 0, 0), (JGE, 0, 1, 0x40000000), (RET, 0, 0, KILL),  # x32 numbers: kill
         (JGE, 0, 3, 425), (JGE, 2, 0, 428), (RET, 0, 0, ENOSYS),    # io_uring_setup, _enter, _register
         (RET, 0, 0, ALLOW),                                         # unreachable
-        (JEQ, 0, 3, 41),                                            # socket()
-        (LD, 0, 0, 16), (JEQ, 0, 1, 1),                             # AF_UNIX
+        (JEQ, 0, 2, 41),                                            # socket()
+        (LD, 0, 0, 16), (JEQ, 5, 6, 1),                             # AF_UNIX: EACCES
+        (JEQ, 0, 5, 53),                                            # socketpair()
+        (LD, 0, 0, 24), (AND, 0, 0, 0xF),                           # type without flags
+        (JEQ, 2, 0, 1), (JEQ, 1, 0, 5),                             # SOCK_STREAM, SOCK_SEQPACKET
         (RET, 0, 0, EACCES), (RET, 0, 0, ALLOW),
     ]
     arr = (SockFilter * len(prog))(*[SockFilter(c, t, f, k) for c, t, f, k in prog])
