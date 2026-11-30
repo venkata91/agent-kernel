@@ -141,7 +141,7 @@ func TestNotifyCommand(t *testing.T) {
 	}
 	var n Note
 	if err := json.Unmarshal([]byte(lines[0]), &n); err != nil || n.Kind != AttnQuestion || n.Lane != a ||
-		n.Text != "Which API?" || n.ID == 0 {
+		n.Text != "Which API?" || !n.WorkerWords || n.ID == 0 {
 		t.Fatalf("note %+v (%v)", n, err)
 	}
 	if !strings.Contains(logs.String(), "signal: killed") || !strings.Contains(logs.String(), "exit status 3") {
@@ -245,7 +245,7 @@ func TestAttentionDeadDelivery(t *testing.T) {
 		t.Fatalf("busy %d, items %s, %v", busy, kinds(items), err)
 	}
 	n := items[0].Note()
-	if items[0].Kind != AttnDead || items[0].Lane == nil || n.Lane != id || n.Title != "task" ||
+	if items[0].Kind != AttnDead || items[0].Lane == nil || n.Lane != id || n.Title != "task" || n.WorkerWords ||
 		!strings.Contains(n.Text, "kernel.deliver went dead after 1 attempts: ") || !strings.Contains(n.Text, "forge down") {
 		t.Fatalf("item %+v", n)
 	}

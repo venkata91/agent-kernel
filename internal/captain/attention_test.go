@@ -116,6 +116,10 @@ func TestPushLogs(t *testing.T) {
 		if !strings.Contains(string(b), `"kind":"question"`) || !strings.Contains(string(b), `"lane":"`+id+`"`) {
 			t.Fatalf("log message %s, want lane %s's question, not %s's", b, id, old)
 		}
+		// A client may show it to the model unquoted, so no worker text.
+		if strings.Contains(string(b), "Which greeting") || !strings.Contains(string(b), "needs_attention shows it") {
+			t.Fatalf("log message carries the worker's question: %s", b)
+		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("no log message for the question")
 	}

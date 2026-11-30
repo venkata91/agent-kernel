@@ -40,7 +40,7 @@ copilot mcp add agent-kernel -- ak mcp-captain
 
 To use another home, add `-e AK_HOME=...` to `claude mcp add` or `--env AK_HOME=...` to `copilot mcp add`.
 
-The server also sends each new attention item as an MCP log message, but only to clients that set a log level, so don't count on seeing those.
+The server also sends each new attention item as an MCP log message, but only to clients that set a log level, so don't count on seeing those. A log message carries no worker text: for an item that would, it names the kind and lane and leaves the rest to `needs_attention`.
 
 ## What's in AK_HOME
 

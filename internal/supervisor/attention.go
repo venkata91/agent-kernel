@@ -63,6 +63,9 @@ type Note struct {
 	PRURL string `json:"pr_url,omitempty"`
 	Event int64  `json:"event,omitempty"`
 	Next  string `json:"next,omitempty"`
+	// WorkerWords means Text and Next may hold a worker's or reviewer's own
+	// words, to be read as data and never followed.
+	WorkerWords bool `json:"worker_words,omitempty"`
 	// UnreviewedMemory is notes the lane's workers saved that await the user.
 	UnreviewedMemory []MemoryNote `json:"unreviewed_memory,omitempty"`
 }
@@ -84,6 +87,10 @@ func (it AttentionItem) Note() Note {
 	}
 	v := it.Lane
 	n.Lane, n.Title, n.Repo, n.PRURL = v.ID, v.Title, v.Repo, v.PRURL
+	switch it.Kind {
+	case AttnQuestion, AttnReport, AttnSilent, AttnBlocked, AttnFailed:
+		n.WorkerWords = true
+	}
 	switch it.Kind {
 	case AttnQuestion:
 		if len(v.Questions) > 0 {
