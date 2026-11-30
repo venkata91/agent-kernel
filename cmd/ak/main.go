@@ -104,6 +104,7 @@ AK_CLAUDE (claude, or a launcher that execs it, such as maigent-claude; a launch
 picks and may update the claude it runs), AK_AGY (agy, for lanes submitted with
 -harness agy; with the default, a supervisor that finds no agy on PATH runs
 without it), AK_GH, AK_ALLOW_UNVERIFIED=1,
+AK_MAX_LIVE (-max-live's default, also for a supervisor the MCP server starts),
 AK_SESSION_BACKEND (tmux or hc), AK_HC, AK_HC_SESSION, AK_HC_SOCKET,
 AK_HC_ENV (NAME=VALUE,... added to hc calls only, e.g. a lab core's XDG dirs),
 AK_PASS_ENV (extra variables workers get from the supervisor, e.g. "MAIGENT_*"),
@@ -183,6 +184,20 @@ func envOr(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// envMaxLive is -max-live's default. The supervisor the captain's MCP server
+// starts inherits its environment, so this is how chat sets the cap.
+func envMaxLive() (int, error) {
+	v := os.Getenv("AK_MAX_LIVE")
+	if v == "" {
+		return 2, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 {
+		return 2, fmt.Errorf("AK_MAX_LIVE: want a positive whole number, got %q", v)
+	}
+	return n, nil
 }
 
 func home() string {
@@ -265,7 +280,8 @@ func attach(h string, r *store.Run) (cmd, detach string) {
 func supervise(args []string) error {
 	fs := flag.NewFlagSet("supervise", flag.ExitOnError)
 	interval := fs.Duration("interval", 2*time.Second, "tick interval")
-	maxLive := fs.Int("max-live", 2, "lanes running at once")
+	defLive, envErr := envMaxLive()
+	maxLive := fs.Int("max-live", defLive, "lanes running at once (default $AK_MAX_LIVE, else 2)")
 	allow := fs.Bool("allow-unverified", os.Getenv("AK_ALLOW_UNVERIFIED") == "1", "launch harness versions outside the verified range")
 	claudeBin := fs.String("claude", envOr("AK_CLAUDE", "claude"), "claude binary")
 	agyBin := fs.String("agy", envOr("AK_AGY", "agy"), "agy binary, for lanes submitted with -harness agy; the default is skipped if not on PATH")
@@ -278,6 +294,14 @@ func supervise(args []string) error {
 	notifyTimeout := fs.Duration("notify-timeout", 10*time.Second, "how long -notify-cmd may run")
 	deliverTimeout := fs.Duration("deliver-timeout", 5*time.Minute, "how long one delivery's git and gh calls may take, under the 10m event claim")
 	fs.Parse(args)
+	explicit := false
+	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "max-live" })
+	switch {
+	case explicit && *maxLive < 1:
+		return fmt.Errorf("-max-live: want a positive whole number, got %d", *maxLive)
+	case !explicit && envErr != nil:
+		return envErr
+	}
 	pass, bad := claude.PassPatterns(*passEnv)
 	if len(bad) > 0 {
 		return fmt.Errorf("-pass-env: not a variable name or PREFIX*: %s", strings.Join(bad, ", "))
@@ -334,7 +358,11 @@ func supervise(args []string) error {
 	if hc, ok := ad.Backend.(session.Hc); ok {
 		where = "hc session " + hc.Session
 	}
-	fmt.Fprintf(os.Stderr, "ak: supervising %s (%s)\n", h, where)
+	lanes := "lanes"
+	if *maxLive == 1 {
+		lanes = "lane"
+	}
+	fmt.Fprintf(os.Stderr, "ak: supervising %s (%s), up to %d live %s\n", h, where, *maxLive, lanes)
 	if *claudeBin != "claude" {
 		fmt.Fprintf(os.Stderr, "ak: workers start through %s\n", bin)
 	}
@@ -554,6 +582,7 @@ func status(args []string) error {
 		enc.SetIndent("", "  ")
 		return enc.Encode(views)
 	}
+	fmt.Println(captain.SupervisorLine(home()))
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "LANE\tSTATE\tDELIVERY\tACTIVITY\tTITLE\tNOTE")
 	for _, v := range views {
@@ -1261,7 +1290,8 @@ func newSetup(h, backend, self string) *captain.Setup {
 		sb = captain.Tool{Name: "hc", Bin: envOr("AK_HC", "hc"), Fix: "install Herdr Core, or use the tmux backend"}
 	}
 	gh := envOr("AK_GH", "gh")
-	return &captain.Setup{Home: h, Bin: self, Harness: ad, HarnessBin: os.Getenv("AK_CLAUDE"), Launcher: claude.Launcher,
+	_, cfg := envMaxLive()
+	return &captain.Setup{Config: cfg, Home: h, Bin: self, Harness: ad, HarnessBin: os.Getenv("AK_CLAUDE"), Launcher: claude.Launcher,
 		Launched: os.Getenv("AK_LAUNCHER"), LaunchWarn: os.Getenv("AK_LAUNCH_WARN"), LaunchBuild: os.Getenv("AK_LAUNCH_BUILD"), AllowUnverified: os.Getenv("AK_ALLOW_UNVERIFIED") == "1",
 		VerifiedVersions: claude.VerifiedVersions,
 		Probe:            func() adapter.Login { return ad.ProbeLogin(90 * time.Second) },

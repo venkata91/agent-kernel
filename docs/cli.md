@@ -8,7 +8,7 @@ bin/ak version                     # ak and Claude Code versions, and whether th
 bin/ak doctor                      # the same checks as check_setup
 bin/ak supervise &                 # the one supervisor per AK_HOME
 bin/ak submit -repo ~/src/app "Fix the flaky retry test in pkg/client"
-bin/ak status                      # lanes, activity, open questions, PR links
+bin/ak status                      # whether the supervisor runs, then lanes, activity, open questions, PR links
 bin/ak show <lane>                 # runs, questions, findings, audit trail, attach command
 bin/ak attention -wait             # block until something new needs you
 bin/ak answer <lane> "use v2"      # answer a worker's question

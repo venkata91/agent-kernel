@@ -346,7 +346,8 @@ func TestReportTmux(t *testing.T) {
 			t.Fatalf("lanes not done:\n%s\n%s", d.run(d.bin, "show", rep), d.run(d.bin, "show", nc))
 		}
 	}
-	if out := d.run(d.bin, "status"); !regexp.MustCompile(rep + ` +done +report .*findings: The README says demo\.`).MatchString(out) {
+	if out := d.run(d.bin, "status"); !regexp.MustCompile(rep+` +done +report .*findings: The README says demo\.`).MatchString(out) ||
+		!strings.HasPrefix(out, "supervisor: running (pid ") {
 		t.Fatalf("status:\n%s", out)
 	}
 	for id, want := range map[string]string{rep: "delivery  none (a report lane)\n",

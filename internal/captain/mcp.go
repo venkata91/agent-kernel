@@ -93,7 +93,7 @@ type EventsArg struct {
 type NoArgs struct{}
 
 type WaitArg struct {
-	TimeoutSeconds int `json:"timeout_seconds,omitempty" jsonschema:"how long to block when nothing is new (default 600, at most 1800)"`
+	TimeoutSeconds int `json:"timeout_seconds,omitempty" jsonschema:"how long to block when nothing is new (default 600, at most 1740)"`
 }
 
 type CatchUpArg struct {
@@ -187,11 +187,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 	mcp.AddTool(srv, &mcp.Tool{Name: "wait_attention", Annotations: change,
 		Description: "Block until something new needs the user (a worker question, a blocked, stale or failed lane, a PR ready for review, a finished report, a silent worker, a steer message the worker never read, or a dead event), or until timeout_seconds pass, and return the new items with what to do next. The first call returns every open item the supervisor has recorded (a paused lane is no news, so only needs_attention lists it); later calls return only items not shown yet. Call it after submitting work when the user waits for results or says they are stepping away. Starts the kernel's supervisor if none is running."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in WaitArg) (*mcp.CallToolResult, any, error) {
-			secs := in.TimeoutSeconds
-			if secs <= 0 {
-				secs = 600
-			}
-			return text(c.WaitAttention(ctx, time.Duration(min(secs, 1800))*time.Second))
+			return text(c.WaitAttention(ctx, waitFor(in.TimeoutSeconds)))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "list_lanes", Annotations: change,
 		Description: "List all lanes (tasks) with state, worker activity, open questions, PR links and the next step for each. Closed lanes are hidden unless all=true. Starts the kernel's supervisor if none is running."},
@@ -327,4 +323,19 @@ func pushLogs(ctx context.Context, srv *mcp.Server, c *Service, every time.Durat
 			}
 		}
 	}
+}
+
+// maxWait stays under Claude Code's default 30-minute idle timeout for a
+// stdio tool call, which a wait that sends nothing would otherwise race.
+const maxWait = 29 * time.Minute
+
+// waitFor is wait_attention's timeout for timeout_seconds secs.
+func waitFor(secs int) time.Duration {
+	switch {
+	case secs <= 0:
+		return 10 * time.Minute
+	case secs >= int(maxWait/time.Second):
+		return maxWait
+	}
+	return time.Duration(secs) * time.Second
 }
