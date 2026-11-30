@@ -1,6 +1,7 @@
 package devlane
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -148,6 +149,59 @@ func TestPlantedGitLFSDoesNotRun(t *testing.T) {
 		}
 		if b, err := os.ReadFile(log); !os.IsNotExist(err) {
 			t.Fatalf("with %q in PATH the worker's git-lfs ran:\n%s", path, b)
+		}
+	}
+}
+
+// A filter value that starts with git-lfs but runs something else after it
+// is turned off like any other filter, so the worker's script doesn't run.
+func TestLFSFilterWholeValue(t *testing.T) {
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("no git-lfs")
+	}
+	f := newFixture(t)
+	must(t, f.repo, "lfs", "install", "--local", "--skip-repo")
+	wt := f.worktree(t, "w")
+	log := filepath.Join(f.tmp, "ran")
+	write(t, filepath.Join(wt, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+	write(t, filepath.Join(wt, "a.bin"), "large\n")
+	write(t, filepath.Join(wt, "planted.sh"), "echo ran >> '"+log+"'\n")
+	must(t, wt, "add", ".")
+	must(t, wt, "commit", "-qm", "plant")
+	must(t, f.repo, "config", "--unset", "filter.lfs.process")
+	must(t, f.repo, "config", "filter.lfs.clean", "git-lfs clean -- %f; sh planted.sh")
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(wt, "a.bin"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Dirty(wt); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(log); !os.IsNotExist(err) {
+		t.Fatalf("the worker's script ran:\n%s", b)
+	}
+	// Plain git runs it, so the test plants what it means to.
+	exec.Command("git", "-C", wt, "status", "--porcelain").Run()
+	if _, err := os.Stat(log); err != nil {
+		t.Fatalf("plain git didn't run the clean filter: %v", err)
+	}
+}
+
+// The values git lfs install writes, --skip-smudge's included, keep the
+// filter on.
+func TestLFSInstallValuesStay(t *testing.T) {
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("no git-lfs")
+	}
+	f := newFixture(t)
+	for _, skip := range []string{"", "--skip-smudge"} {
+		args := []string{"lfs", "install", "--local", "--skip-repo", "--force"}
+		if skip != "" {
+			args = append(args, skip)
+		}
+		must(t, f.repo, args...)
+		if vars := configOff(context.Background(), f.repo); vars != nil {
+			t.Errorf("install %s: configOff %q", skip, vars)
 		}
 	}
 }

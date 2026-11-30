@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -96,6 +97,15 @@ var hooksOffByName = gitenv.HooksOffByName
 // mergeFile is git's own 3-way merge, standing in for a merge driver.
 const mergeFile = "git merge-file %A %O %B"
 
+// lfsValues are the filter commands git lfs install writes, with and without
+// --skip-smudge. Only these whole values count as git-lfs's: a value that
+// starts with git-lfs can still run something else after it.
+var lfsValues = map[string][]string{
+	"clean":   {"git-lfs clean -- %f"},
+	"smudge":  {"git-lfs smudge -- %f", "git-lfs smudge --skip -- %f"},
+	"process": {"git-lfs filter-process", "git-lfs filter-process --skip"},
+}
+
 // configOff overrides, for one call, the commands in the config dir sees that
 // git can run from the worktree.
 //
@@ -106,9 +116,10 @@ const mergeFile = "git merge-file %A %O %B"
 // Filters and merge drivers run in the worktree, where a worker can plant the
 // code they load: nbstripout's `python -m` imports from there first, and npx
 // looks in its node_modules/.bin (#166). An empty filter passes content
-// through. git-lfs filters stay, since a lane needs its LFS files and git-lfs
-// ignores the .lfsconfig keys that run commands. It still follows an lfs.url
-// or lfs.pushurl the worker commits there; see docs/known-gaps.md.
+// through. A filter whose every value is one git lfs install writes stays,
+// since a lane needs its LFS files and git-lfs ignores the .lfsconfig keys
+// that run commands. It still follows an lfs.url or lfs.pushurl the worker
+// commits there; see docs/known-gaps.md.
 func configOff(ctx context.Context, dir string) []string {
 	re := `filter\..+\.(clean|smudge|process)|merge\..+\.driver`
 	hooks := hooksOffByName()
@@ -142,7 +153,7 @@ func configOff(ctx context.Context, dir string) []string {
 		case "merge":
 			pairs = append(pairs, [2]string{key, mergeFile})
 		case "filter":
-			lfs := strings.HasPrefix(val+" ", "git-lfs ")
+			lfs := slices.Contains(lfsValues[rest[i+1:]], val)
 			if was, seen := lfsOnly[name]; !seen {
 				filters = append(filters, name)
 				lfsOnly[name] = lfs
