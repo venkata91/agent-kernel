@@ -230,6 +230,14 @@ func (a *Adapter) LoginScreen(screen string) (string, bool) {
 	return "", false
 }
 
+// StallScreen matches a screen containing "NO CREDENTIALS".
+func (a *Adapter) StallScreen(screen string) (string, bool) {
+	if strings.Contains(screen, "NO CREDENTIALS") {
+		return adapter.CredentialsNotLoaded + ": credentials error on screen", true
+	}
+	return "", false
+}
+
 // Sessions lists sessions whose stand-in process is alive, as a tmux session
 // disappears when its process exits.
 func (a *Adapter) Sessions() ([]string, error) {

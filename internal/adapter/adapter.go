@@ -128,6 +128,16 @@ type LoginScreen interface {
 	LoginScreen(screen string) (reason string, ok bool)
 }
 
+// StallScreen is implemented by adapters that can tell from an idle worker's
+// screen why it stopped, so a stale park names that instead of only the nudges.
+type StallScreen interface {
+	StallScreen(screen string) (reason string, ok bool)
+}
+
+// CredentialsNotLoaded leads the reason of a worker parked because its cloud
+// provider credentials didn't load.
+const CredentialsNotLoaded = "worker's cloud credentials didn't load"
+
 // ScreenLiveness is implemented by adapters whose harness has no hooks but
 // shows on screen whether a turn is running. The kernel reads the screen of
 // each live run and records every change as the matching hook, so the

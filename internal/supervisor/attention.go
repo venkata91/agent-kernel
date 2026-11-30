@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -106,6 +107,9 @@ func (it AttentionItem) Note() Note {
 		n.Text = v.Activity
 	case AttnStale:
 		n.Text = "the worker went quiet, so the kernel stopped it"
+		if strings.HasPrefix(v.OutcomeReason, adapter.CredentialsNotLoaded) {
+			n.Text = v.OutcomeReason
+		}
 	case AttnPaused:
 		n.Text = "paused by the captain"
 	default:

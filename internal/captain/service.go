@@ -441,6 +441,9 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 		case lane.ReasonBlocked:
 			return fmt.Sprintf("the worker is blocked: %s. Once that is fixed, resume_lane; or cancel_lane.", reason)
 		case lane.ReasonStale:
+			if strings.HasPrefix(reason, adapter.CredentialsNotLoaded) {
+				return fmt.Sprintf("%s. Ask the user to check or refresh those credentials where the supervisor runs, then resume_lane.", reason)
+			}
 			return "the worker went quiet without reporting, so the kernel stopped it. show_lane shows its last screen; resume_lane relaunches it."
 		case lane.ReasonPaused:
 			return "paused by the captain. resume_lane continues it."

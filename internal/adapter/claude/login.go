@@ -208,6 +208,24 @@ func (a *Adapter) LoginScreen(screen string) (string, bool) {
 	return "", false
 }
 
+// StallScreen recognizes the error Claude Code 2.1 shows when a Bedrock, Vertex
+// or Foundry worker's credentials don't load: "API Error: Could not load AWS
+// credentials · <why>. Check or refresh your AWS credentials and try again."
+// Claude Code marks that error transient, so the worker is nudged, not failed.
+func (a *Adapter) StallScreen(screen string) (string, bool) {
+	for _, line := range strings.Split(screen, "\n") {
+		t := strings.Trim(line, " \t⎿❯>│")
+		for _, p := range cloudProviders {
+			if strings.HasPrefix(t, "API Error: Could not load "+p+" credentials · ") {
+				return adapter.CredentialsNotLoaded + ": the screen says " + strconv.Quote("Could not load "+p+" credentials"), true
+			}
+		}
+	}
+	return "", false
+}
+
+var cloudProviders = []string{"AWS", "Google Cloud", "Azure"}
+
 // loginErrors are what LoginScreen names, most specific first.
 var loginErrors = []string{"Invalid API key", "OAuth token has expired", "Token expired", "Not logged in", "run /login"}
 

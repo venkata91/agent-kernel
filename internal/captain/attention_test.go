@@ -10,6 +10,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
@@ -183,5 +185,22 @@ func TestReadOnlyToolsStartNothing(t *testing.T) {
 	}
 	if evs, _ := store.ListEvents(s.DB, "", "", 5); len(evs) != 0 {
 		t.Fatalf("queued %+v", evs)
+	}
+}
+
+// A lane parked because its cloud credentials didn't load says to fix them.
+func TestStaleCredentialsAdvice(t *testing.T) {
+	reason := adapter.CredentialsNotLoaded + `: the screen says "Could not load AWS credentials" (idle after 2 nudges)`
+	v := supervisor.LaneView{Lane: store.Lane{State: string(lane.Parked), ParkedReason: lane.ReasonStale, OutcomeReason: reason}}
+	got := (&Service{}).nextStep(v)
+	if !strings.HasPrefix(got, reason+". Ask the user to check or refresh those credentials") || !strings.HasSuffix(got, "resume_lane.") {
+		t.Fatalf("next step %q", got)
+	}
+	if got := parkedText(&v); got != "stale: "+reason {
+		t.Fatalf("brief text %q", got)
+	}
+	v.OutcomeReason = "idle without reporting after 2 nudges"
+	if got := (&Service{}).nextStep(v); !strings.HasPrefix(got, "the worker went quiet") {
+		t.Fatalf("plain stale park: %q", got)
 	}
 }

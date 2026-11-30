@@ -691,6 +691,33 @@ func TestIdleLoginScreenFails(t *testing.T) {
 	}
 }
 
+// A worker whose cloud credentials never load is nudged like any idle worker,
+// since Claude Code marks the error transient, but parks under that reason.
+func TestIdleCredentialsScreenParks(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.ad.Screen = "NO CREDENTIALS"
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	for range 3 {
+		e.hook(r1, adapter.HookBusy)
+		e.hook(r1, adapter.HookIdle)
+		e.tick()
+		e.clk.Add(61)
+		e.tick()
+	}
+	l := e.want(id, "parked/stale")
+	want := adapter.CredentialsNotLoaded + ": credentials error on screen (idle after 2 nudges)"
+	if l.OutcomeReason != want || alive(r1) || len(r1.Sent()) != 2 {
+		t.Fatalf("lane %+v alive=%v sent %q", l, alive(r1), r1.Sent())
+	}
+	// The notify command gets the credentials reason, not "went quiet".
+	items, _, err := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale)
+	if err != nil || len(items) != 1 || items[0].Note().Kind != AttnStale || items[0].Note().Text != want {
+		t.Fatalf("attention %+v %v", items, err)
+	}
+}
+
 // Login text above the screen's foot is the worker's own output, not an error.
 func TestIdleLoginTextHigherUpNudges(t *testing.T) {
 	e := newEnv(t, hooked, nil)
