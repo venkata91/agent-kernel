@@ -542,9 +542,12 @@ func TestCheckLandedOldGitCrissCross(t *testing.T) {
 
 // On a git that ignores GIT_NO_LAZY_FETCH, a worker process still running at
 // cleanup can turn a plain history into a criss-cross one after the guard
-// looks and before merge-tree runs: by moving the lane branch, adding a
-// replace ref or writing a grafts file. merge-tree must still see the history
-// the guard checked.
+// looks and before merge-tree runs. Moving the lane branch, adding a replace
+// ref or writing a grafts file doesn't reach merge-tree, which reads the
+// commits the guard checked. Cutting history with the shallow file or
+// overwriting a loose commit does, but merge-tree can't fetch. A replace ref
+// or graft already there when cleanup starts must not hide a criss-cross
+// history from the guard either.
 func TestCheckLandedOldGitRace(t *testing.T) {
 	if !gitenv.MergeTreeWriteTree() {
 		t.Skip("needs git 2.38 or later")
@@ -554,36 +557,72 @@ func TestCheckLandedOldGitRace(t *testing.T) {
 		t.Fatal(err)
 	}
 	oid := func(c string) string { return strings.Repeat(c, 40) }
-	for _, how := range []string{"ref", "replace", "graft"} {
-		f := newFixture(t)
-		r := f.repo
-		write(t, filepath.Join(r, ".gitignore"), "/sub/\n")
-		must(t, r, "add", ".gitignore")
-		must(t, r, "commit", "-qm", "ignore sub")
-		must(t, r, "push", "-q", "origin", "HEAD:main")
-		wt := f.worktree(t, "g")
-		d0 := mkSub(t, r, []string{must(t, r, "rev-parse", "HEAD")}, oid("a"), "d0")
-		p1, p2 := mkSub(t, r, []string{d0}, oid("b"), "p1"), mkSub(t, r, []string{d0}, oid("c"), "p2")
-		main := mkSub(t, r, []string{p1, p2}, "", "main")
-		cross := mkSub(t, r, []string{p1, p2}, "", "cross")
-		must(t, r, "update-ref", "refs/heads/main", main)
-		// The lane is a plain commit on main, so the guard finds one merge
-		// base and no submodule.
-		must(t, wt, "reset", "-q", "--hard", main)
-		commit(t, wt, "lane.txt", "x\n")
-		head := must(t, wt, "rev-parse", "HEAD")
-		race := map[string]string{
-			"ref":     real + " -C " + wt + " update-ref refs/heads/ak/g " + cross,
-			"replace": real + " -C " + wt + " replace -f " + head + " " + cross,
-			"graft":   "echo '" + head + " " + p1 + " " + p2 + "' >> " + filepath.Join(r, ".git", "info", "grafts"),
-		}[how]
-		runs := plantFetch(t, f, wt)
-		func() {
+	for _, how := range []string{"ref", "replace", "graft", "shallow", "object", "static replace", "static graft"} {
+		t.Run(how, func(t *testing.T) {
+			f := newFixture(t)
+			r := f.repo
+			write(t, filepath.Join(r, ".gitignore"), "/sub/\n")
+			must(t, r, "add", ".gitignore")
+			must(t, r, "commit", "-qm", "ignore sub")
+			must(t, r, "push", "-q", "origin", "HEAD:main")
+			wt := f.worktree(t, "g")
+			d0 := mkSub(t, r, []string{must(t, r, "rev-parse", "HEAD")}, oid("a"), "d0")
+			p1, p2 := mkSub(t, r, []string{d0}, oid("b"), "p1"), mkSub(t, r, []string{d0}, oid("c"), "p2")
+			main := mkSub(t, r, []string{p1, p2}, "", "main")
+			cross := mkSub(t, r, []string{p1, p2}, "", "cross")
+			must(t, r, "update-ref", "refs/heads/main", main)
+			loose := func(id string) string { return filepath.Join(r, ".git", "objects", id[:2], id[2:]) }
+			// Unless static, the lane starts as plain commits on main, so the
+			// guard finds one merge base and no submodule.
+			must(t, wt, "reset", "-q", "--hard", main)
+			// The ref, replace and graft cases drop GIT_ALLOW_PROTOCOL, so they
+			// test the pinning on its own.
+			var race, unset string
+			switch how {
+			case "ref", "replace", "graft":
+				head := commit(t, wt, "lane.txt", "x\n")
+				unset = "unset GIT_ALLOW_PROTOCOL\n"
+				race = map[string]string{
+					"ref":     real + " -C " + wt + " update-ref refs/heads/ak/g " + cross,
+					"replace": real + " -C " + wt + " replace -f " + head + " " + cross,
+					"graft":   "echo '" + head + " " + p1 + " " + p2 + "' >> " + filepath.Join(r, ".git", "info", "grafts"),
+				}[how]
+			case "shallow":
+				// main is a merge base only through l, so cutting l's parents
+				// leaves p1 and p2.
+				l := commit(t, wt, "lane.txt", "x\n")
+				z := mkSub(t, r, []string{p1, p2}, "", "z")
+				must(t, wt, "reset", "-q", "--hard", must(t, wt, "commit-tree", l+"^{tree}", "-p", l, "-p", z, "-m", "h"))
+				race = "echo " + l + " >> " + filepath.Join(r, ".git", "shallow")
+			case "object":
+				l := commit(t, wt, "lane.txt", "x\n")
+				commit(t, wt, "lane2.txt", "y\n")
+				race = "rm -f " + loose(l) + " && cp " + loose(cross) + " " + loose(l)
+			default:
+				must(t, wt, "reset", "-q", "--hard", cross)
+				h := commit(t, wt, "lane.txt", "x\n")
+				must(t, wt, "reset", "-q", "--hard", main)
+				plain := commit(t, wt, "lane.txt", "x\n")
+				must(t, wt, "reset", "-q", "--hard", h)
+				if how == "static replace" {
+					must(t, wt, "replace", "-f", h, plain)
+				} else {
+					write(t, filepath.Join(r, ".git", "info", "grafts"), h+" "+main+"\n")
+				}
+			}
+			runs := plantFetch(t, f, wt)
 			oldGit(t)
+			if race == "" {
+				ok, err := contains(wt, "refs/heads/main")
+				if ok || !errors.Is(err, ErrInconclusive) || !strings.Contains(err.Error(), "more than one merge base") || runs() != 0 {
+					t.Fatalf("contains %v %v, the planted fetch ran %d time(s)", ok, err, runs())
+				}
+				return
+			}
 			armed := filepath.Join(f.tmp, "armed")
 			write(t, armed, "")
 			bin := t.TempDir()
-			write(t, filepath.Join(bin, "git"), "#!/bin/sh\nunset GIT_NO_LAZY_FETCH\n"+
+			write(t, filepath.Join(bin, "git"), "#!/bin/sh\nunset GIT_NO_LAZY_FETCH\n"+unset+
 				"for a; do [ \"$a\" = merge-tree ] && [ -e "+armed+" ] && { rm "+armed+"; "+race+"; }; done\n"+
 				"exec "+real+" \"$@\"\n")
 			if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
@@ -592,12 +631,12 @@ func TestCheckLandedOldGitRace(t *testing.T) {
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			ok, err := contains(wt, "refs/heads/main")
 			if _, gone := os.Stat(armed); gone == nil {
-				t.Fatalf("%s: merge-tree never ran: %v %v", how, ok, err)
+				t.Fatalf("merge-tree never ran: %v %v", ok, err)
 			}
 			if n := runs(); ok || err != nil || n != 0 {
-				t.Errorf("%s: contains %v %v, the planted fetch ran %d time(s)", how, ok, err, n)
+				t.Errorf("contains %v %v, the planted fetch ran %d time(s)", ok, err, n)
 			}
-		}()
+		})
 	}
 }
 

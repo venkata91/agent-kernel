@@ -688,7 +688,9 @@ func contains(wt, ref string) (bool, error) {
 	}
 	// A worker process can outlive its run and move a ref, add a replace ref
 	// or write a grafts file while this runs, so every step reads the same
-	// commits, with replace refs and grafts off.
+	// commit IDs, with replace refs and grafts off. It can still change what
+	// those commits' history reads as, through the shallow file or a loose
+	// object git doesn't hash-check, which GIT_ALLOW_PROTOCOL below covers.
 	head, err := run(nil, "rev-parse", "--verify", "-q", "HEAD^{commit}")
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", ErrInconclusive, err)
@@ -707,7 +709,10 @@ func contains(wt, ref string) (bool, error) {
 	// merge-ort opens the repo checked out at a submodule path, also while
 	// merging merge bases, and a worker can make that a partial clone whose
 	// lazy fetch runs a command it chose. GIT_NO_LAZY_FETCH stops every lazy
-	// fetch in the process; a missing commit then reads as not landed.
+	// fetch in the process; a missing commit then reads as not landed. Older
+	// git ignores it, so the guard refuses such histories there, and
+	// GIT_ALLOW_PROTOCOL stops the fetch if the history changes after the
+	// guard looks.
 	if !gitenv.NoLazyFetch() {
 		if may, err := mayOpenSubmodule(wt, head, other); err != nil {
 			return false, fmt.Errorf("%w: %v", ErrInconclusive, err)
@@ -716,7 +721,7 @@ func contains(wt, ref string) (bool, error) {
 				"needs git 2.45 or later; check by hand that the work landed", ErrInconclusive)
 		}
 	}
-	out, err := run([]string{"GIT_NO_LAZY_FETCH=1"}, "merge-tree", "--write-tree", other, head)
+	out, err := run([]string{"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none"}, "merge-tree", "--write-tree", other, head)
 	var ee *exec.ExitError
 	if errors.As(err, &ee) && ee.ExitCode() == 1 {
 		return false, nil // conflicts: not landed
