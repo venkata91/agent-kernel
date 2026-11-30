@@ -214,8 +214,9 @@ func (a *Adapter) LoginScreen(screen string) (string, bool) {
 // Claude Code marks that error transient, so the worker is nudged, not failed.
 func (a *Adapter) StallScreen(screen string) (string, bool) {
 	for _, line := range strings.Split(screen, "\n") {
+		t := strings.Trim(line, " \t⎿❯>│")
 		for _, p := range cloudProviders {
-			if strings.Contains(line, "Could not load "+p+" credentials · ") {
+			if strings.HasPrefix(t, "API Error: Could not load "+p+" credentials · ") {
 				return adapter.CredentialsNotLoaded + ": the screen says " + strconv.Quote("Could not load "+p+" credentials"), true
 			}
 		}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -385,6 +386,9 @@ func parkedText(v *supervisor.LaneView) string {
 	case lane.ReasonBlocked:
 		return "blocked: " + v.OutcomeReason
 	case lane.ReasonStale:
+		if strings.HasPrefix(v.OutcomeReason, adapter.CredentialsNotLoaded) {
+			return "stale: " + v.OutcomeReason
+		}
 		return "stale: the worker went quiet, so the kernel stopped it"
 	case lane.ReasonPaused:
 		return "paused"

@@ -196,6 +196,9 @@ func TestStaleCredentialsAdvice(t *testing.T) {
 	if !strings.HasPrefix(got, reason+". Ask the user to check or refresh those credentials") || !strings.HasSuffix(got, "resume_lane.") {
 		t.Fatalf("next step %q", got)
 	}
+	if got := parkedText(&v); got != "stale: "+reason {
+		t.Fatalf("brief text %q", got)
+	}
 	v.OutcomeReason = "idle without reporting after 2 nudges"
 	if got := (&Service{}).nextStep(v); !strings.HasPrefix(got, "the worker went quiet") {
 		t.Fatalf("plain stale park: %q", got)

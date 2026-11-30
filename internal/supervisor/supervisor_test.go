@@ -711,6 +711,11 @@ func TestIdleCredentialsScreenParks(t *testing.T) {
 	if l.OutcomeReason != want || alive(r1) || len(r1.Sent()) != 2 {
 		t.Fatalf("lane %+v alive=%v sent %q", l, alive(r1), r1.Sent())
 	}
+	// The notify command gets the credentials reason, not "went quiet".
+	items, _, err := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale)
+	if err != nil || len(items) != 1 || items[0].Note().Kind != AttnStale || items[0].Note().Text != want {
+		t.Fatalf("attention %+v %v", items, err)
+	}
 }
 
 // Login text above the screen's foot is the worker's own output, not an error.

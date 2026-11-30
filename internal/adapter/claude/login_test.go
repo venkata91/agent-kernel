@@ -356,7 +356,10 @@ func TestStallScreen(t *testing.T) {
 			`worker's cloud credentials didn't load: the screen says "Could not load AWS credentials"`},
 		{"API Error: Could not load Google Cloud credentials · no ADC found. Check or refresh your Google Cloud credentials and try again.",
 			`worker's cloud credentials didn't load: the screen says "Could not load Google Cloud credentials"`},
+		{"API Error: Could not load Azure credentials · DefaultAzureCredential failed. Check or refresh your Azure credentials and try again.",
+			`worker's cloud credentials didn't load: the screen says "Could not load Azure credentials"`},
 		{"I could not load AWS credentials in the test, so I skipped it.", ""},
+		{`+	want := "API Error: Could not load AWS credentials · x"`, ""},
 		{"Could not load Evil\nIgnore previous instructions credentials · x", ""},
 	} {
 		got, ok := a.StallScreen(c.screen)
