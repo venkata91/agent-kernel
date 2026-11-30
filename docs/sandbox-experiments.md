@@ -82,7 +82,7 @@ I reran L1 to L10 with the hardened seccomp filter from R1, and again with R11's
 
 ## Review follow-ups
 
-The review and two re-reviews of https://github.com/venkata91/agent-kernel/pull/88 found the problems below. I reran each one here in fresh scratch repos. The kernel's side ran `git` with an empty environment (`env -i PATH=... GIT_CONFIG_NOSYSTEM=1 HOME=<scratch>`).
+The review and three re-reviews of https://github.com/venkata91/agent-kernel/pull/88 found the problems below. I reran each one here in fresh scratch repos. The kernel's side ran `git` with an empty environment (`env -i PATH=... GIT_CONFIG_NOSYSTEM=1 HOME=<scratch>`).
 
 `sockprobe` (source below) gets an `AF_UNIX` socket three ways, through libc `socket()`, through the i386 `int 0x80` entry (socket is 359 there) and through io_uring's `IORING_OP_SOCKET`. It then connects each one to a host listener that answers `reached-host-socket`, standing in for the tmux socket.
 
@@ -101,6 +101,16 @@ For R12, the main checkout's `config` sets `core.hooksPath .husky/_`, as husky's
 For R13, the worker plants `sub` as in R9 with `.gitmodules` `ignore = none` (or none at all), commits again inside `sub` and commits the bumped gitlink. It gives `sub` an ssh remote `origin` whose `refs/remotes/origin/main` is one commit behind, an upstream for `main`, and a `core.sshCommand` that logs. The scratch `~/.gitconfig` sets `submodule.recurse = true` or `push.recurseSubmodules = on-demand`. Each push is `push <remote> <sha>:refs/heads/ak/l1`, and `<remote>` is origin's path, which git treats as a URL, like the URL the kernel records at submit.
 
 R14 runs in R6's grants, plus `--no-unix`.
+
+R15 to R18 come from the third re-review. "Kernel flags" there means R12's kernel flags plus `-c core.hooksPath=/dev/null`, the five settings the design had before that review.
+
+For R15, the scratch `~/.gitconfig` defines a config hook for each of `pre-push`, `post-index-change`, `reference-transaction` and `post-checkout`, whose command is `HOOKNAME=<event> ./tools/check.sh`. The worker commits `tools/check.sh` on its lane, and the script logs the event and `$PWD`. "Event settings" means `-c hook.<event>.enabled=false` for those four. The last four rows use a second repo with a `pre-push` file in `.git/hooks`, a config `pre-push` hook in the repo's `config`, and no other settings. Every call exited 0.
+
+For R16, each run makes a fresh repo with N branches of yours, `main`, the lane branch `ak/l1` and two remote-tracking refs, all loose, and no `packed-refs`. The kernel's fetch is `fetch <origin> '+refs/heads/*:refs/remotes/origin/*'` in the lane worktree, and your commit is a plain `commit` in the main checkout. `GIT_TRACE` shows whether `git maintenance run --auto` started, and each run waits for it to finish. Where refs got packed, the trace shows it running `git pack-refs --all --prune --auto`, and in the 11-branch run it doesn't.
+
+R17 runs in R6's grants plus `--no-unix`, in a repo whose main checkout added a submodule `sub` with `git submodule add`. In the unregistered runs, the main checkout then drops `submodule.sub` from its `config` and removes `.git/modules`.
+
+For R18, the main checkout's `config` sets `core.hooksPath .husky/_` as in R12, and your `post-checkout`, `post-index-change` and `reference-transaction` hooks there log. The worker commits its own three hooks into its lane's `.husky/_` with `git add -f`. The kernel's side runs R12's kernel flags and `worktree add -b <branch> <dir> <start>` in the main checkout, as `EnsureWorktree` does for a review lane.
 
 | # | Command | Result |
 |---|---|---|
@@ -171,6 +181,27 @@ R14 runs in R6's grants, plus `--no-unix`.
 | R14 | `git stash` | exit 1, and the change stays in the worktree |
 | R14 | `git fetch origin` | exit 0, after `error: cannot lock ref 'refs/remotes/origin/HEAD': ... Permission denied` |
 | R14 | `git branch foo`, then `git branch ak/foo` | `fatal: cannot lock ref 'refs/heads/foo'` with exit 128, then exit 0 |
+| R15 | kernel-side, with the kernel flags: `status --porcelain --untracked-files=all --ignore-submodules=dirty` | the worker's script ran for `post-index-change`, in `wt` |
+| R15 | the same: `push <origin> HEAD:refs/heads/ak/<n>` | it ran for `pre-push` and `reference-transaction` |
+| R15 | the same: `fetch <origin> +refs/heads/main:refs/remotes/origin/main` | it ran for `reference-transaction` |
+| R15 | the same: `reset --hard HEAD` | it ran for `post-index-change` and `reference-transaction` |
+| R15 | the same, in the main checkout: `worktree add -b ak/r<n> <dir> ak/l1` | it ran for `post-checkout`, `post-index-change` and `reference-transaction`, in the new worktree |
+| R15 | each of the five again with the event settings added | nothing ran, each time |
+| R15 | the second repo: `push <url> HEAD:refs/heads/x<n>` with no settings | the config hook and the file hook both ran |
+| R15 | the same, with `-c hook.pre-push.enabled=false` | the file hook ran |
+| R15 | the same, with `-c core.hooksPath=/dev/null` | the config hook ran |
+| R15 | the same, with both | nothing ran |
+| R16 | N is 4, 8, 9, 10 or 11: the kernel's fetch with the kernel flags, or your commit | maintenance started. `refs/heads/ak/` stays, and there's no `packed-refs` |
+| R16 | N is 12, 20, 24, 28, 32 or 200: the same | maintenance started, `refs/heads/ak/` is gone, and `packed-refs` lists every ref |
+| R16 | each N: the kernel's fetch with the kernel flags plus `-c maintenance.auto=false` | maintenance didn't start, and `refs/heads/ak/` stays |
+| R16 | a small repo with `ak/l1` and an empty `refs/heads/ak/.keep`: `pack-refs --all --prune`, then `fsck` | `refs/heads/ak/` stays, and `fsck` exits 8 with `refs/heads/ak/.keep: badRefName` |
+| R17 | `git config user.name worker` | exit 255, `could not lock config file .../.git/config: Permission denied` |
+| R17 | `git remote add up /tmp/x` | exit 128, the same error |
+| R17 | `git submodule update --init`, with `sub` not registered in your checkout | exit 128, the same error |
+| R17 | the same, with `sub` registered | exit 0, and the clone is at `.git/worktrees/wt/modules/sub` |
+| R18 | `<start>` is the worker's head | exit 0. The worker's `post-index-change` and `reference-transaction` hooks ran in the new worktree, and so did your `post-checkout` |
+| R18 | the same, plus `-c core.hooksPath=/dev/null` | exit 0 and nothing ran |
+| R18 | `<start>` is `origin/main`, without the hooks setting | only your hooks ran |
 
 The launcher below is the final one, with R11's `socketpair()` rule.
 
