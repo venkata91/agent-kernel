@@ -17,6 +17,7 @@
 - A daemon a worker happens to start, such as gpg-agent for a signed commit or a Gradle or Bazel server, carries the run's token and is killed when the run ends, even if something else uses it by then.
 - A lane doesn't relaunch while any process works in its worktree, including your own shell there, or a server a check left running after it detached. It waits with no limit. The captain sees the processes in the lane's activity, and after 2 minutes gets a `silent` item naming them.
 - `busy-stale` only reports. Nothing stops or nudges a worker that is busy but silent.
+- A worker reaches the kernel only through the supervisor's socket. While no supervisor runs, `ak worker` and the MCP tools fail after 30 seconds, and the worker can try again. An idle hook waits the same 30 seconds, then is dropped, and nothing replays it. So a worker that ends a turn during a longer outage, such as the restart after an upgrade, stays busy with no nudge until it reads `busy-stale` 30 minutes later.
 - If the kernel can't kill a session, the supervisor won't start. That covers a session left by a failed launch and one no run owns. The captain sees `supervisor: NOT running and could not start one`, and every queued command waits until someone kills the session by hand.
 - If a repo's `CLAUDE.md` imports files from outside it, Claude Code asks for approval and nobody answers. The launch grace check should stop the run. Not tested live.
 - The idle login check matches the screen captured from a logged-out Claude Code 2.1.332, but hasn't run against a live one.
