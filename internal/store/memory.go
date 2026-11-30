@@ -49,8 +49,8 @@ func InsertMemory(q Q, m *Memory) error {
 		m.ReinforcedAt, m.Reinforced, m.ArchivedAt, m.ArchiveReason, m.ReplacedBy).Scan(&m.ID)
 }
 
-// SaveMemory writes every mutable column. A note's text never changes: a
-// correction is a new note that replaces it.
+// SaveMemory writes every mutable column. A note's text never changes, beyond
+// CleanMemory's cleaning: a correction is a new note that replaces it.
 func SaveMemory(q Q, m *Memory) error {
 	_, err := q.Exec(`UPDATE memory SET tier = ?, until_cond = ?, status = ?, corrects = ?, reinforced_at = ?,
 		reinforced = ?, archived_at = ?, archive_reason = ?, replaced_by = ? WHERE id = ?`,

@@ -237,6 +237,9 @@ func replaces(old *store.Memory, indent string) string {
 // liveNote is the note id names if it is live and hasn't aged out, or nil.
 func liveNote(q store.Q, id, now int64) *store.Memory {
 	m, err := store.GetMemory(q, id)
+	if err == nil {
+		memory.Clean(m) // it reads without curating, as laneMemory does
+	}
 	if err != nil || m.Status == memory.Archived || memory.Expired(m, now) != "" {
 		return nil
 	}
