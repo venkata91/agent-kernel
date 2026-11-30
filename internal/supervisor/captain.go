@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
@@ -489,7 +490,10 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 			return outcome{}, err
 		}
 		if err := devlane.RemoveWorktree(l.Repo, l.Worktree, l.Branch, true); errors.Is(err, devlane.ErrWontRemove) {
-			return outcome{}, reject("%v; remove %s by hand, then discard again", err, l.Worktree)
+			// The detail can name a file the worker made.
+			detail := strings.TrimPrefix(err.Error(), devlane.ErrWontRemove.Error()+": ")
+			return outcome{}, reject("%v (%s); remove %s by hand, then discard again",
+				devlane.ErrWontRemove, strconv.Quote(detail), l.Worktree)
 		} else if err != nil {
 			return outcome{}, err
 		}

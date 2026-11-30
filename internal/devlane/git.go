@@ -302,9 +302,9 @@ func EnsureWorktree(repo, path, branch, base, start string) error {
 	return nil
 }
 
-// ErrWontRemove is a forced removal that failed in a way a retry won't fix:
-// git refused a worktree whose .git still looks live, or files couldn't be
-// deleted.
+// ErrWontRemove is a forced removal that failed in a way a retry is unlikely
+// to fix: git refused a worktree whose .git still looks live, or files
+// couldn't be deleted.
 var ErrWontRemove = errors.New("the worktree can't be removed")
 
 // RemoveWorktree removes the worktree and deletes its local branch. force

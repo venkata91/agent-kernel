@@ -721,7 +721,7 @@ func TestDiscardWontRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := e.send(CmdDiscard, id, Command{})
-	if !strings.HasPrefix(res, "rejected: the worktree can't be removed") ||
+	if !strings.HasPrefix(res, `rejected: the worktree can't be removed ("`) ||
 		!strings.Contains(res, "remove "+r.Spec.Worktree+" by hand, then discard again") {
 		t.Fatalf("discard: %q", res)
 	}
@@ -732,6 +732,33 @@ func TestDiscardWontRemove(t *testing.T) {
 	if res := e.send(CmdDiscard, id, Command{}); !strings.HasPrefix(res, "worktree and branch discarded") {
 		t.Fatalf("discard after removing it by hand: %q", res)
 	}
+}
+
+// Files git and removeAll can't delete won't clear on retry either. Here the
+// worktree's parent is read-only, so git empties the worktree and drops its
+// record, and the directory itself stays.
+func TestDiscardWontRemoveFiles(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the read-only directory")
+	}
+	e := newEnv(t, hooked, nil)
+	id := e.submitDelivery("x", devlane.DeliverLocal)
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.want(id, "done")
+	parent := filepath.Dir(r.Spec.Worktree)
+	if err := os.Chmod(parent, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(parent, 0o755) })
+	if res := e.send(CmdDiscard, id, Command{}); !strings.HasPrefix(res, `rejected: the worktree can't be removed ("`) ||
+		!strings.Contains(res, "permission denied") {
+		t.Fatalf("discard: %q", res)
+	}
+	e.want(id, "done")
 }
 
 // A local lane pushes nothing. Cleanup waits until the branch is merged into
