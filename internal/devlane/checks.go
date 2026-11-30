@@ -188,6 +188,22 @@ var lookPath = exec.LookPath
 // (:=, ::=).
 var makeRule = regexp.MustCompile(`(?m)^([A-Za-z0-9_.-]+(?:[ \t]+[A-Za-z0-9_.-]+)*)[ \t]*::?(?:[^=:]|$)`)
 
+// readSmall returns up to max bytes of the regular file at path, or "". A
+// worker can leave a FIFO where a file is expected, and a plain open of one
+// blocks until something writes to it.
+func readSmall(path string, limit int64) string {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	b, _ := io.ReadAll(io.LimitReader(f, limit))
+	return string(b)
+}
+
 // Detect finds test and lint commands for common stacks at the top of dir. A
 // Makefile with a test or lint target wins, since it is how the repo says to
 // run them; otherwise Go, Node and Python are each checked. It returns the
@@ -195,7 +211,7 @@ var makeRule = regexp.MustCompile(`(?m)^([A-Za-z0-9_.-]+(?:[ \t]+[A-Za-z0-9_.-]+
 // their tool is not on PATH.
 func Detect(dir string) (cmds, found, notes []string) {
 	has := func(name string) bool { _, err := os.Stat(filepath.Join(dir, name)); return err == nil }
-	read := func(name string) string { b, _ := os.ReadFile(filepath.Join(dir, name)); return string(b) }
+	read := func(name string) string { return readSmall(filepath.Join(dir, name), 1<<20) }
 	use := func(file, tool string, c ...string) {
 		if _, err := lookPath(tool); err != nil {
 			notes = append(notes, fmt.Sprintf("%s found but %s is not on PATH, so it is not checked", file, tool))
