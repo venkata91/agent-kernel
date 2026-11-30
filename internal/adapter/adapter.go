@@ -102,6 +102,11 @@ const HookFatal = "fatal"
 // fixed.
 const AccountUnusable = "worker's account can't be used"
 
+// ModelUnavailable leads a HookFatal reason when the provider refuses the
+// model the harness is set to use. Retrying won't help until the setting is
+// fixed.
+const ModelUnavailable = "worker's model isn't available"
+
 // Login states a LoginChecker reports.
 const (
 	LoginOK      = "ok"

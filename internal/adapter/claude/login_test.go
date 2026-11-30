@@ -43,6 +43,13 @@ func TestLoginFailure(t *testing.T) {
 		{"StopFailure", `{"error":"verification_required","last_assistant_message":"API Error: Verify your account to keep using Claude Code"}`,
 			"worker's account can't be used: API Error: Verify your account to keep using Claude Code"},
 		{"StopFailure", `{"error":"verification_required"}`, "worker's account can't be used: verification_required"},
+		{"StopFailure", `{"error":"model_not_found","last_assistant_message":"There's an issue with the selected model (claude-x). It may not exist or you may not have access to it. Run /model to pick a different model."}`,
+			"worker's model isn't available: There's an issue with the selected model (claude-x). It may not exist or you may not have access to it. Run /model to pick a different model."},
+		{"StopFailure", `{"error":"model_not_found","last_assistant_message":"The model claude-x is not available on your bedrock deployment. Try switching to claude-y, or ask your admin to enable this model."}`,
+			"worker's model isn't available: The model claude-x is not available on your bedrock deployment. Try switching to claude-y, or ask your admin to enable this model."},
+		{"StopFailure", `{"error":"model_not_found","last_assistant_message":"API Error (claude-x): The provided model identifier is invalid. Run /model to pick a different model."}`,
+			"worker's model isn't available: API Error (claude-x): The provided model identifier is invalid. Run /model to pick a different model."},
+		{"StopFailure", `{"error":"model_not_found"}`, "worker's model isn't available: model_not_found"},
 		// Claude Code marks this one transient, so the kernel's nudges retry it.
 		{"StopFailure", `{"error":"cloud_credential_error","last_assistant_message":"API Error: Could not load AWS credentials · token expired. Check or refresh your AWS credentials and try again."}`, ""},
 		{"StopFailure", `{"error":"rate_limit","last_assistant_message":"API Error: 429"}`, ""},

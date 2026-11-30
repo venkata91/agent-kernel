@@ -538,6 +538,13 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 		if strings.HasPrefix(reason, adapter.AccountUnusable) {
 			return fmt.Sprintf("%s. Retrying won't help until the user fixes the account as the message says, then retry_lane.", strings.TrimRight(reason, "."))
 		}
+		if strings.HasPrefix(reason, adapter.ModelUnavailable) {
+			return fmt.Sprintf("%s. Retrying won't help until the user fixes the model setting workers get "+
+				"(Claude Code's user or project settings, ANTHROPIC_MODEL and related variables, or the provider's model access). "+
+				"A settings fix works on retry_lane. The running supervisor keeps the environment it started with, so a "+
+				"variable fix also needs it restarted from the corrected one (ask the user before stopping it), then retry_lane.",
+				strings.TrimRight(reason, "."))
+		}
 		if strings.HasPrefix(reason, "checks could not run") {
 			return fmt.Sprintf("%s. Fix that (repo_checks or set_lane_checks changes the checks), then retry_lane.", reason)
 		}

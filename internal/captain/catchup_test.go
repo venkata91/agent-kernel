@@ -469,21 +469,32 @@ func TestWorkerTextQuoted(t *testing.T) {
 	}
 }
 
-// An account failure points the captain at the account, not at retrying or
-// discarding the work.
+// An account or model failure points the captain at the setting to fix, not
+// at retrying or discarding the work.
 func TestAccountFailureAdvice(t *testing.T) {
-	home, repo, s := kernel(t)
-	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"})
-	laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "ACCOUNT HOLD"}))
-	att := c.until("needs_attention", nil, "account can't be used")
-	for _, w := range []string{"worker's account can't be used: Your account is on hold and can't use Claude Code. Retrying",
-		"Retrying won't help until the user fixes the account"} {
-		if !strings.Contains(att, w) {
-			t.Fatalf("needs_attention missing %q:\n%s", w, att)
+	for _, c := range []struct {
+		task, wait string
+		want       []string
+	}{
+		{"ACCOUNT HOLD", "account can't be used", []string{
+			"worker's account can't be used: Your account is on hold and can't use Claude Code. Retrying",
+			"Retrying won't help until the user fixes the account"}},
+		{"MODEL GONE", "model isn't available", []string{
+			"worker's model isn't available: There's an issue with the selected model (claude-x). Retrying",
+			"Retrying won't help until the user fixes the model setting workers get", "ANTHROPIC_MODEL and related variables", "needs it restarted from the corrected one"}},
+	} {
+		home, repo, s := kernel(t)
+		cl := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"})
+		laneID(t, cl.ok("submit_task", map[string]any{"repo": repo, "task": c.task}))
+		att := cl.until("needs_attention", nil, c.wait)
+		for _, w := range c.want {
+			if !strings.Contains(att, w) {
+				t.Fatalf("needs_attention missing %q:\n%s", w, att)
+			}
 		}
-	}
-	if strings.Contains(att, "discard_lane") {
-		t.Fatalf("account failure suggests discarding:\n%s", att)
+		if strings.Contains(att, "discard_lane") {
+			t.Fatalf("%s suggests discarding:\n%s", c.task, att)
+		}
 	}
 }
 
