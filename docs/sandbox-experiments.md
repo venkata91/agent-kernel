@@ -82,7 +82,7 @@ I reran L1 to L10 with the hardened seccomp filter from R1, and again with R11's
 
 ## Review follow-ups
 
-The review and the re-review of https://github.com/venkata91/agent-kernel/pull/88 found the problems below. I reran each one here in fresh scratch repos. The kernel's side ran `git` with an empty environment (`env -i PATH=... GIT_CONFIG_NOSYSTEM=1 HOME=<scratch>`).
+The review and two re-reviews of https://github.com/venkata91/agent-kernel/pull/88 found the problems below. I reran each one here in fresh scratch repos. The kernel's side ran `git` with an empty environment (`env -i PATH=... GIT_CONFIG_NOSYSTEM=1 HOME=<scratch>`).
 
 `sockprobe` (source below) gets an `AF_UNIX` socket three ways, through libc `socket()`, through the i386 `int 0x80` entry (socket is 359 there) and through io_uring's `IORING_OP_SOCKET`. It then connects each one to a host listener that answers `reached-host-socket`, standing in for the tmux socket.
 
@@ -93,6 +93,14 @@ R9 plants more. The repo at `sub` has the same `core.fsmonitor`, a `post-index-c
 R10 stands in for writes the first bwrap profile allowed, since bwrap can't run here: plain git writes outside `config`, `hooks/`, `refs/`, `packed-refs` and `worktrees/` in a repo whose checkout has a submodule `lib`.
 
 For R11, small Python probes make `socketpair()`s under `ll --no-unix` and aim them at host listeners: a pathname datagram socket, an abstract datagram echo at `\0akexp-echo`, and abstract stream and seqpacket listeners. The listeners are Python scripts that exit on their own.
+
+R12 to R14 come from the second re-review. "Kernel flags" there means the new pair plus `-c push.recurseSubmodules=no -c submodule.recurse=false`.
+
+For R12, the main checkout's `config` sets `core.hooksPath .husky/_`, as husky's install does. On the worker's side, untracked `pre-push`, `post-index-change`, `reference-transaction` and `post-checkout` hooks in the lane worktree's `.husky/_` each log their name and `$PWD`. The lane has one commit, and a file with an old mtime so `status` refreshes the index.
+
+For R13, the worker plants `sub` as in R9 with `.gitmodules` `ignore = none` (or none at all), commits again inside `sub` and commits the bumped gitlink. It gives `sub` an ssh remote `origin` whose `refs/remotes/origin/main` is one commit behind, an upstream for `main`, and a `core.sshCommand` that logs. The scratch `~/.gitconfig` sets `submodule.recurse = true` or `push.recurseSubmodules = on-demand`. Each push is `push <remote> <sha>:refs/heads/ak/l1`, and `<remote>` is origin's path, which git treats as a URL, like the URL the kernel records at submit.
+
+R14 runs in R6's grants, plus `--no-unix`.
 
 | # | Command | Result |
 |---|---|---|
@@ -129,7 +137,7 @@ For R11, small Python probes make `socketpair()`s under `ll --no-unix` and aim t
 | R9 | `ignore = none` and a commit inside `sub` that moves its `HEAD` past the gitlink, then `status` with the new pair and `--ignore-submodules=dirty` | nothing ran, and it printed ` M sub` |
 | R9 | the same with `--ignore-submodules=all` | nothing ran, and it printed nothing |
 | R9 | `ignore = none`, then `reset --hard HEAD` with the old pair | nothing ran |
-| R9 | `ignore = none` plus a `pre-push` hook in `sub`, then with the new pair: `clean -ffd`, `push <remote> <sha>:refs/heads/ak/l1`, `worktree remove --force` from the main checkout | exit 0 and nothing ran, each time |
+| R9 | `ignore = none` plus a `pre-push` hook in `sub`, then with the new pair and an empty `~/.gitconfig`: `clean -ffd`, `push <remote> <sha>:refs/heads/ak/l1`, `worktree remove --force` from the main checkout | exit 0 and nothing ran, each time. Your `~/.gitconfig` can change this for `push` (R13) |
 | R9 | `sub`'s config sets `core.sshCommand` and an ssh remote. Origin squash-merges the lane, gitlink included, then kernel-side `fetch <origin> +refs/heads/main:refs/remotes/origin/main` with the old pair | the `core.sshCommand` script ran |
 | R9 | the same with the new pair, and again with `fetchRecurseSubmodules = true` in `.gitmodules` | nothing ran |
 | R10 | `git sparse-checkout init`, then `disable`, in the main checkout | `extensions.worktreeConfig` stays `true` |
@@ -144,6 +152,25 @@ For R11, small Python probes make `socketpair()`s under `ll --no-unix` and aim t
 | R11 | the same: `SOCK_STREAM` pairs, also with `SOCK_CLOEXEC \| SOCK_NONBLOCK`, and `SOCK_SEQPACKET` pairs | made, and a stream pair passes data |
 | R11 | the filter below, network on: R2's checks, plus Node `child_process.execSync` and `spawn` with piped stdio, and Python `multiprocessing.Pipe` | all ok. `strace` shows Node and Python both making `SOCK_STREAM` pairs |
 | R11 | the filter below: `unshare -Urpfn ll --no-unix ... -- sockprobe host.sock` | same as R1's hardened row |
+| R12 | kernel-side, with the kernel flags: `status --porcelain --untracked-files=all --ignore-submodules=dirty` | `post-index-change` ran, in `wt` |
+| R12 | the same: `push <origin> HEAD:refs/heads/ak/l1` | `pre-push` and `reference-transaction` ran, in `wt` |
+| R12 | the same: `fetch <origin> +refs/heads/main:refs/remotes/origin/main` | `reference-transaction` ran |
+| R12 | the same: `reset --hard HEAD~1` | `post-index-change` and `reference-transaction` ran |
+| R12 | the same: `clean -ffd` | nothing ran |
+| R12 | each of the five again with `-c core.hooksPath=/dev/null` added | exit 0 and nothing ran, each time |
+| R12 | `push --no-verify` with the kernel flags | `reference-transaction` ran |
+| R13 | empty `~/.gitconfig`, push with the new pair | exit 0 and nothing ran |
+| R13 | `submodule.recurse = true`, push with the new pair, with and without `.gitmodules` | exit 128, and the `core.sshCommand` script ran both times |
+| R13 | `push.recurseSubmodules = on-demand`, push with the new pair | exit 128, and the `core.sshCommand` script ran |
+| R13 | either setting, push with the new pair plus `-c submodule.recurse=false`, `-c push.recurseSubmodules=no`, or both | exit 0 and nothing ran, each time |
+| R13 | `submodule.recurse = true`, push with the new pair to the name `origin` instead of a URL | exit 128 and nothing ran |
+| R13 | `submodule.recurse = true`, `reset --hard HEAD` with the new pair | exit 0 and nothing ran |
+| R14 | inside, commit on `ak/l1`. Outside, `git pack-refs --all --prune`. Inside the same box, commit again | `refs/heads/ak/` is gone, then `fatal: cannot lock ref 'HEAD': unable to create directory for .../refs/heads/ak/l1`, and `ak/l1` stays at the first commit |
+| R14 | the same, but outside also runs `mkdir -p refs/heads/ak` before the second commit | the new directory has a new inode, and the second commit fails with `fatal: cannot lock ref 'HEAD': Unable to create '.../refs/heads/ak/l1.lock': Permission denied` |
+| R14 | after `mkdir -p refs/heads/ak`, commit in a new box | ok |
+| R14 | `git stash` | exit 1, and the change stays in the worktree |
+| R14 | `git fetch origin` | exit 0, after `error: cannot lock ref 'refs/remotes/origin/HEAD': ... Permission denied` |
+| R14 | `git branch foo`, then `git branch ak/foo` | `fatal: cannot lock ref 'refs/heads/foo'` with exit 128, then exit 0 |
 
 The launcher below is the final one, with R11's `socketpair()` rule.
 
