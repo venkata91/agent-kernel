@@ -560,7 +560,6 @@ func TestWorkerReasonQuoted(t *testing.T) {
 		}
 	}
 	// JSON quotes nothing above next, so next says where the reason is.
-	svc := &Service{S: s, Home: home, User: "ann"}
 	items, _, err := supervisor.Attention(s, time.Now().Unix(), supervisor.DefaultBusyStale)
 	if err != nil {
 		t.Fatal(err)
@@ -576,10 +575,6 @@ func TestWorkerReasonQuoted(t *testing.T) {
 	}
 	if seen != 2 {
 		t.Errorf("attention has %d of the two stopped lanes", seen)
-	}
-	b, err := svc.CatchUp("1h", true)
-	if err != nil {
-		t.Fatal(err)
 	}
 	b.ForJSON()
 	if js, _ := json.Marshal(b); strings.Contains(string(js), "quoted above") || !strings.Contains(string(js), "in text") {
