@@ -34,9 +34,14 @@ func git(dir string, args ...string) (string, error) {
 // ls-remote cannot hold up a delivery, or a landed check in the supervisor's
 // tick, past its deadline.
 func gitCtx(ctx context.Context, dir string, args ...string) (string, error) {
+	return gitEnvCtx(ctx, dir, nil, args...)
+}
+
+// gitEnvCtx is gitCtx with extra environment variables.
+func gitEnvCtx(ctx context.Context, dir string, extra []string, args ...string) (string, error) {
 	cmd := command(ctx, "git", append([]string{"-C", dir}, args...)...)
 	// Never let git block on a credential prompt or an editor.
-	cmd.Env = env("GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true")
+	cmd.Env = env(append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, extra...)...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := runCmd(ctx, cmd); err != nil {
@@ -468,6 +473,33 @@ func CheckLanded(ctx context.Context, wt, remote, base, branch, mode string, for
 	return Landed{false, fmt.Sprintf("%d commit(s) not on origin and not merged", len(strings.Fields(unpushed)))}, nil
 }
 
+// mayOpenSubmodule reports whether merge-tree of HEAD and ref could open a
+// submodule: either side has one, or they have more than one merge base, so
+// merge-ort merges the bases too and their history counts.
+func mayOpenSubmodule(wt, ref string) (bool, error) {
+	bases, err := git(wt, "merge-base", "--all", "HEAD", ref)
+	var ee *exec.ExitError
+	if err != nil && !(errors.As(err, &ee) && ee.ExitCode() == 1) {
+		return false, err
+	}
+	// No merge base (exit 1): merge-tree refuses unrelated histories.
+	if len(strings.Fields(bases)) > 1 {
+		return true, nil
+	}
+	for _, side := range []string{"HEAD", ref} {
+		out, err := git(wt, "ls-tree", "-r", "-z", side)
+		if err != nil {
+			return false, err
+		}
+		for _, e := range strings.Split(out, "\x00") {
+			if strings.HasPrefix(e, "160000 ") {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // contains reports whether ref already has HEAD's work: HEAD is its ancestor,
 // or merging HEAD into it changes nothing (a squash or rebase merge). It
 // returns ErrInconclusive when merge-tree cannot answer.
@@ -479,13 +511,28 @@ func contains(wt, ref string) (bool, error) {
 	if err != nil {
 		return false, nil // no such ref holds anything
 	}
-	out, err := git(wt, "merge-tree", "--write-tree", ref, "HEAD")
+	// merge-ort opens the repo checked out at a submodule path, also while
+	// merging merge bases, and a worker can make that a partial clone whose
+	// lazy fetch runs a command it chose. GIT_NO_LAZY_FETCH stops every lazy
+	// fetch in the process; a missing commit then reads as not landed.
+	if !gitenv.NoLazyFetch() {
+		if may, err := mayOpenSubmodule(wt, ref); err != nil {
+			return false, fmt.Errorf("%w: %v", ErrInconclusive, err)
+		} else if may {
+			return false, fmt.Errorf("%w: squash-merge detection in a repo with submodules or more than one merge base "+
+				"needs git 2.45 or later; check by hand that the work landed", ErrInconclusive)
+		}
+	}
+	out, err := gitEnvCtx(context.Background(), wt, []string{"GIT_NO_LAZY_FETCH=1"}, "merge-tree", "--write-tree", ref, "HEAD")
 	var ee *exec.ExitError
 	if errors.As(err, &ee) && ee.ExitCode() == 1 {
 		return false, nil // conflicts: not landed
 	}
-	if err != nil {
+	if err != nil && !gitenv.MergeTreeWriteTree() {
 		return false, fmt.Errorf("%w: squash-merge detection needs git 2.38 or later: %v", ErrInconclusive, err)
+	}
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", ErrInconclusive, err)
 	}
 	return strings.SplitN(out, "\n", 2)[0] == tree, nil
 }
