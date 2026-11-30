@@ -473,8 +473,19 @@ func CheckLanded(ctx context.Context, wt, remote, base, branch, mode string, for
 	return Landed{false, fmt.Sprintf("%d commit(s) not on origin and not merged", len(strings.Fields(unpushed)))}, nil
 }
 
-// hasGitlink reports whether HEAD or ref has a submodule.
-func hasGitlink(wt, ref string) (bool, error) {
+// mayOpenSubmodule reports whether merge-tree of HEAD and ref could open a
+// submodule: either side has one, or they have more than one merge base, so
+// merge-ort merges the bases too and their history counts.
+func mayOpenSubmodule(wt, ref string) (bool, error) {
+	bases, err := git(wt, "merge-base", "--all", "HEAD", ref)
+	var ee *exec.ExitError
+	if err != nil && !(errors.As(err, &ee) && ee.ExitCode() == 1) {
+		return false, err
+	}
+	// No merge base (exit 1): merge-tree refuses unrelated histories.
+	if len(strings.Fields(bases)) > 1 {
+		return true, nil
+	}
 	for _, side := range []string{"HEAD", ref} {
 		out, err := git(wt, "ls-tree", "-r", "-z", side)
 		if err != nil {
@@ -505,9 +516,11 @@ func contains(wt, ref string) (bool, error) {
 	// lazy fetch runs a command it chose. GIT_NO_LAZY_FETCH stops every lazy
 	// fetch in the process; a missing commit then reads as not landed.
 	if !gitenv.NoLazyFetch() {
-		if link, err := hasGitlink(wt, ref); err != nil || link {
-			return false, fmt.Errorf("%w: squash-merge detection in a repo with submodules needs git 2.45 or later; "+
-				"check by hand that the work landed", ErrInconclusive)
+		if may, err := mayOpenSubmodule(wt, ref); err != nil {
+			return false, fmt.Errorf("%w: %v", ErrInconclusive, err)
+		} else if may {
+			return false, fmt.Errorf("%w: squash-merge detection in a repo with submodules or more than one merge base "+
+				"needs git 2.45 or later; check by hand that the work landed", ErrInconclusive)
 		}
 	}
 	out, err := gitEnvCtx(context.Background(), wt, []string{"GIT_NO_LAZY_FETCH=1"}, "merge-tree", "--write-tree", ref, "HEAD")

@@ -431,38 +431,8 @@ func TestCheckLandedNoLazyFetch(t *testing.T) {
 		must(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+id+",sub")
 		must(t, dir, "commit", "-qm", "sub at "+id[:7])
 	}
-	// plant makes wt/sub a partial clone whose lazy fetch runs a script, and
-	// returns a count of the script's runs. uploadpack runs whatever
-	// GIT_SSH_COMMAND says.
-	plant := func(f *fixture, wt string) func() int {
-		t.Helper()
-		marker := filepath.Join(f.tmp, "ran")
-		script := filepath.Join(f.tmp, "up.sh")
-		write(t, script, "#!/bin/sh\necho ran >> "+marker+"\nexit 1\n")
-		if err := os.Chmod(script, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		sub := filepath.Join(wt, "sub")
-		must(t, f.tmp, "init", "-q", sub)
-		for _, kv := range [][2]string{{"core.repositoryformatversion", "1"}, {"extensions.partialClone", "origin"},
-			{"remote.origin.url", f.origin}, {"remote.origin.promisor", "true"}, {"remote.origin.uploadpack", script}} {
-			must(t, sub, "config", kv[0], kv[1])
-		}
-		return func() int {
-			b, _ := os.ReadFile(marker)
-			return strings.Count(string(b), "ran")
-		}
-	}
-	// mk commits a tree with sub at id onto parents, without moving a branch.
-	mk := func(r string, parents []string, id, msg string) string {
-		must(t, r, "read-tree", parents[0])
-		must(t, r, "update-index", "--add", "--cacheinfo", "160000,"+id+",sub")
-		args := []string{"commit-tree", must(t, r, "write-tree"), "-m", msg}
-		for _, p := range parents {
-			args = append(args, "-p", p)
-		}
-		return must(t, r, args...)
-	}
+	plant := func(f *fixture, wt string) func() int { return plantFetch(t, f, wt) }
+	mk := func(r string, parents []string, id, msg string) string { return mkSub(t, r, parents, id, msg) }
 	check := func(name string, f *fixture, wt string, runs func() int) {
 		t.Helper()
 		if ok, err := contains(wt, "refs/heads/main"); ok || err != nil && !errors.Is(err, ErrInconclusive) {
@@ -526,12 +496,105 @@ func TestCheckLandedNoLazyFetch(t *testing.T) {
 
 	// A git that ignores GIT_NO_LAZY_FETCH doesn't run merge-tree on a repo
 	// with submodules.
+	oldGit(t)
+	if ok, err := contains(wt, "refs/heads/main"); ok || !errors.Is(err, ErrInconclusive) || !strings.Contains(err.Error(), "2.45") || runs() != 0 {
+		t.Fatalf("old git: %v %v, %d run(s)", ok, err, runs())
+	}
+}
+
+// On a git that ignores GIT_NO_LAZY_FETCH, a criss-cross history makes
+// merge-ort merge the merge bases, and that opens a submodule where they
+// disagree even when neither tip has one.
+func TestCheckLandedOldGitCrissCross(t *testing.T) {
+	if !gitenv.MergeTreeWriteTree() {
+		t.Skip("needs git 2.38 or later")
+	}
+	oid := func(c string) string { return strings.Repeat(c, 40) }
+	for _, deep := range []bool{false, true} {
+		f := newFixture(t)
+		r := f.repo
+		// The planted repo must not make the worktree dirty.
+		write(t, filepath.Join(r, ".gitignore"), "/sub/\n")
+		must(t, r, "add", ".gitignore")
+		must(t, r, "commit", "-qm", "ignore sub")
+		must(t, r, "push", "-q", "origin", "HEAD:main")
+		wt := f.worktree(t, "g")
+		d0 := mkSub(t, r, []string{must(t, r, "rev-parse", "HEAD")}, oid("a"), "d0")
+		p1, p2 := mkSub(t, r, []string{d0}, oid("b"), "p1"), mkSub(t, r, []string{d0}, oid("c"), "p2")
+		b1, b2 := p1, p2
+		if deep {
+			b1, b2 = mkSub(t, r, []string{p1, p2}, "", "b1"), mkSub(t, r, []string{p1, p2}, "", "b2")
+		}
+		must(t, r, "update-ref", "refs/heads/main", mkSub(t, r, []string{b1, b2}, "", "main"))
+		must(t, wt, "reset", "-q", "--hard", mkSub(t, r, []string{b1, b2}, "", "head"))
+		commit(t, wt, "lane.txt", "x\n")
+		runs := plantFetch(t, f, wt)
+		func() {
+			oldGit(t)
+			l, err := CheckLanded(t.Context(), wt, "origin", "main", "ak/g", DeliverLocal, nil)
+			if l.Landed || !errors.Is(err, ErrInconclusive) || !strings.Contains(err.Error(), "more than one merge base") || runs() != 0 {
+				t.Errorf("deep %v: %+v %v, the planted fetch ran %d time(s)", deep, l, err, runs())
+			}
+		}()
+	}
+}
+
+// plantFetch makes wt/sub a partial clone whose lazy fetch runs a script, and
+// returns a count of the script's runs. uploadpack runs no matter what
+// GIT_SSH_COMMAND is set to.
+func plantFetch(t *testing.T, f *fixture, wt string) func() int {
+	t.Helper()
+	marker := filepath.Join(f.tmp, "ran")
+	script := filepath.Join(f.tmp, "up.sh")
+	write(t, script, "#!/bin/sh\necho ran >> "+marker+"\nexit 1\n")
+	if err := os.Chmod(script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(wt, "sub")
+	must(t, f.tmp, "init", "-q", sub)
+	for _, kv := range [][2]string{{"core.repositoryformatversion", "1"}, {"extensions.partialClone", "origin"},
+		{"remote.origin.url", f.origin}, {"remote.origin.promisor", "true"}, {"remote.origin.uploadpack", script}} {
+		must(t, sub, "config", kv[0], kv[1])
+	}
+	return func() int {
+		b, _ := os.ReadFile(marker)
+		return strings.Count(string(b), "ran")
+	}
+}
+
+// mkSub commits onto parents the tree of parents[0] with sub at id, or
+// without sub when id is "", without moving a branch.
+func mkSub(t *testing.T, r string, parents []string, id, msg string) string {
+	t.Helper()
+	must(t, r, "read-tree", parents[0])
+	if id == "" {
+		must(t, r, "update-index", "--force-remove", "sub")
+	} else {
+		must(t, r, "update-index", "--add", "--cacheinfo", "160000,"+id+",sub")
+	}
+	args := []string{"commit-tree", must(t, r, "write-tree"), "-m", msg}
+	for _, p := range parents {
+		args = append(args, "-p", p)
+	}
+	return must(t, r, args...)
+}
+
+// oldGit puts a git on PATH that drops GIT_NO_LAZY_FETCH, as an unpatched
+// git before 2.45 ignores it, and makes gitenv say so.
+func oldGit(t *testing.T) {
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, "git"), "#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec "+real+" \"$@\"\n")
+	if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	old := gitenv.NoLazyFetch
 	gitenv.NoLazyFetch = func() bool { return false }
-	defer func() { gitenv.NoLazyFetch = old }()
-	if ok, err := contains(wt, "refs/heads/main"); ok || !errors.Is(err, ErrInconclusive) || !strings.Contains(err.Error(), "2.45") {
-		t.Fatalf("old git: %v %v", ok, err)
-	}
+	t.Cleanup(func() { gitenv.NoLazyFetch = old })
 }
 
 // A merge-tree failure on a new enough git says what git said, not that git
