@@ -449,7 +449,8 @@ var reviewerCredentials = regexp.MustCompile(`^review could not finish: review l
 func (c *Service) nextStep(v supervisor.LaneView) string {
 	if len(v.Dead) > 0 {
 		e := &v.Dead[0]
-		return fmt.Sprintf("%s. Fix the cause, then redrive_event %d.", supervisor.DeadText(e), e.ID)
+		return fmt.Sprintf("%s; needs_attention quotes its error. Fix the cause, then redrive_event %d.",
+			supervisor.DeadLead(e), e.ID)
 	}
 	if len(v.Unread) > 0 && lane.State(v.State) == lane.Running {
 		return "the worker has not read your message after several doorbells. show_lane gives a command to watch it; " +
@@ -610,7 +611,7 @@ func (c *Service) attention(note string) (string, error) {
 
 func (c *Service) writeItem(b *strings.Builder, it supervisor.AttentionItem) {
 	if e := it.Event; e != nil {
-		fmt.Fprintf(b, "\n%s", supervisor.DeadText(e))
+		fmt.Fprintf(b, "\n%s", deadText(e, "  "))
 		if v := it.Lane; v != nil {
 			fmt.Fprintf(b, "\n  lane %s  %s  %q  (%s)", v.ID, stateOf(&v.Lane), v.Title, filepath.Base(v.Repo))
 		}

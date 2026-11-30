@@ -96,6 +96,7 @@ type BriefItem struct {
 	// For FormatBrief, which quotes the worker's part of Text: head, then
 	// quote, then tail.
 	head, quote, tail string
+	tool              bool // quote is a tool's output, not the worker's own
 }
 
 // Brief is a catch-up: what happened since a mark, what needs the user and
@@ -291,8 +292,9 @@ func (c *Service) fill(b *Brief, after int64) error {
 	}
 	for _, it := range items {
 		if it.Event != nil {
-			bi := BriefItem{Kind: it.Kind, Event: it.Event.ID, Text: supervisor.DeadText(it.Event), At: it.Event.DoneAt,
-				Next: c.next(it)}
+			e := it.Event
+			bi := BriefItem{Kind: it.Kind, Event: e.ID, Text: supervisor.DeadText(e), At: e.DoneAt, Next: c.next(it),
+				WorkerWords: it.Note().WorkerWords, head: supervisor.DeadLead(e), quote: e.LastError, tool: true}
 			if v := it.Lane; v != nil {
 				bi.Lane, bi.Title, bi.Repo, bi.State = v.ID, v.Title, v.Repo, stateOf(&v.Lane)
 			}
@@ -526,7 +528,11 @@ func (c *Service) FormatBrief(b *Brief) string {
 		if it.quote == "" {
 			return []string{it.Text + when}
 		}
-		lines := []string{it.head + when + ", " + quoted(it.quote, "  ")}
+		q := quoted
+		if it.tool {
+			q = toolOutput
+		}
+		lines := []string{it.head + when + ", " + q(it.quote, "  ")}
 		if it.tail != "" {
 			lines = append(lines, it.tail)
 		}

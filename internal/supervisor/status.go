@@ -74,9 +74,13 @@ func SplitActivity(r *store.Run, activity string) (lead, note string) {
 	return activity, ""
 }
 
-// DeadText says what went wrong with a dead event.
-func DeadText(e *store.Event) string {
-	return fmt.Sprintf("event %d %s went dead after %d attempts: %s", e.ID, e.Type, e.Attempts, e.LastError)
+// DeadText says what went wrong with a dead event. Its error can echo a
+// worker's text: a push rejection can name the worker's files.
+func DeadText(e *store.Event) string { return DeadLead(e) + ": " + e.LastError }
+
+// DeadLead is the kernel's part of DeadText.
+func DeadLead(e *store.Event) string {
+	return fmt.Sprintf("event %d %s went dead after %d attempts", e.ID, e.Type, e.Attempts)
 }
 
 // Status is a read-only view for the CLI. It needs no leader lock.

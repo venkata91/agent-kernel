@@ -79,7 +79,7 @@ type MemoryNote struct {
 func (it AttentionItem) Note() Note {
 	n := Note{ID: it.ID, Kind: it.Kind}
 	if e := it.Event; e != nil {
-		n.Lane, n.Event, n.Text = e.LaneID, e.ID, DeadText(e)
+		n.Lane, n.Event, n.Text, n.WorkerWords = e.LaneID, e.ID, DeadText(e), e.LastError != ""
 		if v := it.Lane; v != nil {
 			n.Title, n.Repo = v.Title, v.Repo
 		}
