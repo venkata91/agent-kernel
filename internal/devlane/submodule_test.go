@@ -2,6 +2,7 @@ package devlane
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -64,18 +65,23 @@ func TestPlantedSubmoduleRunsNothing(t *testing.T) {
 	// Husky's relative core.hooksPath there finds hooks the worker committed.
 	must(t, wt, "config", "core.fsmonitor", script("fsmonitor-common"))
 	must(t, wt, "config", "core.hooksPath", ".husky/_")
-	// git 2.56 also runs hooks defined in config. Older git ignores them.
-	must(t, wt, "config", "hook.planted.command", script("config-hook"))
-	for _, e := range []string{"pre-push", "post-index-change", "reference-transaction", "post-checkout"} {
-		must(t, wt, "config", "--add", "hook.planted.event", e)
+	// git 2.54 and later also run hooks defined in config. Older git ignores
+	// them. On 2.54 they are turned off by name, and a name can hold "=".
+	for _, name := range []string{"planted", "x=y.z"} {
+		must(t, wt, "config", "hook."+name+".command", script("config-hook-"+name))
+		for _, e := range []string{"pre-push", "post-index-change", "reference-transaction", "post-checkout"} {
+			must(t, wt, "config", "--add", "hook."+name+".event", e)
+		}
 	}
 	// The lane's commit reaches origin's main, so the next fetch sees the
 	// gitlink change. A fast-forward stands in for a squash merge here:
 	// fetchRecurseSubmodules = true recurses on any fetch.
 	must(t, f.origin, "update-ref", "refs/heads/main", head)
-	// The user's own config can make push recurse into submodules.
+	// The user's own config can make push recurse into submodules, and can
+	// define a hook, whose command could run a script the worker committed.
 	global := filepath.Join(f.tmp, "gitconfig")
-	write(t, global, "[submodule]\n\trecurse = true\n")
+	write(t, global, "[submodule]\n\trecurse = true\n[hook \"lint\"]\n\tcommand = "+script("user-hook")+
+		"\n\tevent = pre-push\n")
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	// A stat change, so status rewrites the index.
 	write(t, filepath.Join(wt, ".gitmodules"), "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n"+
@@ -124,5 +130,52 @@ func TestPlantedSubmoduleRunsNothing(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(ran); len(b) > 0 {
 		t.Errorf("planted config ran: %s", strings.Fields(string(b)))
+	}
+}
+
+// On git 2.54 each hook defined in config is turned off by name, from your
+// config and the shared one, including a name with "=" in it.
+func TestHooksOffByName(t *testing.T) {
+	old := hooksOffByName
+	hooksOffByName = func() bool { return true }
+	t.Cleanup(func() { hooksOffByName = old })
+	f := newFixture(t)
+	wt := f.worktree(t, "h")
+	ran := filepath.Join(f.tmp, "ran")
+	hook := filepath.Join(f.tmp, "hook")
+	write(t, hook, "#!/bin/sh\necho ran >> '"+ran+"'\n")
+	os.Chmod(hook, 0o755)
+	for _, name := range []string{"planted", "x=y.z"} {
+		must(t, wt, "config", "hook."+name+".command", hook)
+		must(t, wt, "config", "hook."+name+".event", "post-index-change")
+	}
+	global := filepath.Join(f.tmp, "gitconfig")
+	write(t, global, "[hook \"Lint\"]\n\tcommand = "+hook+"\n\tevent = post-index-change\n")
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+
+	off := hooksOff(t.Context(), wt)
+	for _, want := range []string{"hook.planted.enabled", "hook.x=y.z.enabled", "hook.Lint.enabled", "GIT_CONFIG_COUNT=3"} {
+		if !strings.Contains(strings.Join(off, "\n"), want) {
+			t.Errorf("%s missing from %q", want, off)
+		}
+	}
+	// Without the event switches, the names alone keep git add from running
+	// the hooks.
+	add := func(content string, vars ...string) int {
+		write(t, filepath.Join(wt, "f.txt"), content)
+		cmd := exec.Command("git", "-C", wt, "add", "f.txt")
+		cmd.Env = env(vars...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		b, _ := os.ReadFile(ran)
+		os.Remove(ran)
+		return strings.Count(string(b), "ran")
+	}
+	if add("x\n") != 3 {
+		t.Skip("this git doesn't run hooks defined in config")
+	}
+	if n := add("y\n", off...); n > 0 {
+		t.Errorf("hooks ran %d times", n)
 	}
 }

@@ -1628,13 +1628,51 @@ func TestPushUploadsLFS(t *testing.T) {
 	if _, err := exec.LookPath("git-lfs"); err != nil {
 		t.Skip("git-lfs not installed")
 	}
-	for name, scheme := range map[string]string{"url": "file://", "path": ""} {
-		t.Run(name, func(t *testing.T) { pushLFSTo(t, scheme) })
+	t.Run("url", func(t *testing.T) { pushLFSTo(t, "file://", "") })
+	t.Run("path", func(t *testing.T) { pushLFSTo(t, "", "") })
+	t.Run("odd path", func(t *testing.T) { pushLFSTo(t, "", "a#b?c%41") })
+}
+
+// A worker can store an LFS object with a git-lfs the supervisor's PATH
+// lacks. Then the push fails rather than going out without the object, unless
+// git config never set LFS up.
+func TestPushLFSWithoutGitLFS(t *testing.T) {
+	t.Cleanup(func() { lookPath = exec.LookPath })
+	lookPath = func(f string) (string, error) {
+		if f == "git-lfs" {
+			return "", errors.New("not found")
+		}
+		return exec.LookPath(f)
+	}
+	for _, setUp := range []bool{true, false} {
+		f := newFixture(t)
+		wt := f.worktree(t, "p")
+		write(t, filepath.Join(wt, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+		write(t, filepath.Join(wt, "big.bin"), "a pointer, say\n")
+		must(t, wt, "add", ".")
+		must(t, wt, "commit", "-qm", "lfs")
+		if setUp {
+			must(t, f.repo, "config", "filter.lfs.clean", "git-lfs clean -- %f")
+		}
+		err := push(t.Context(), wt, f.origin, "ak/p", must(t, wt, "rev-parse", "HEAD"), "")
+		pushed := gitOK(f.origin, "rev-parse", "-q", "--verify", "refs/heads/ak/p")
+		if setUp && (err == nil || !strings.Contains(err.Error(), "isn't on the supervisor's PATH") || pushed) {
+			t.Errorf("LFS set up: err %v, pushed %v", err, pushed)
+		}
+		if !setUp && (err != nil || !pushed) {
+			t.Errorf("LFS never set up: err %v, pushed %v", err, pushed)
+		}
 	}
 }
 
-func pushLFSTo(t *testing.T, scheme string) {
+// pushLFSTo pushes to origin, or to a new bare repo in a directory named dir.
+func pushLFSTo(t *testing.T, scheme, dir string) {
 	f := newFixture(t)
+	origin := f.origin
+	if dir != "" {
+		origin = filepath.Join(f.tmp, dir, "origin.git")
+		must(t, f.tmp, "init", "-q", "--bare", origin)
+	}
 	// Without must's flags, so the hook goes in, as it does for a user.
 	if out, err := exec.Command("git", "-C", f.repo, "lfs", "install", "--local").CombinedOutput(); err != nil {
 		t.Fatalf("git lfs install: %v %s", err, out)
@@ -1645,11 +1683,11 @@ func pushLFSTo(t *testing.T, scheme string) {
 	write(t, filepath.Join(wt, "big.bin"), big)
 	must(t, wt, "add", ".")
 	must(t, wt, "commit", "-qm", "lfs")
-	if err := push(t.Context(), wt, scheme+f.origin, "ak/p", must(t, wt, "rev-parse", "HEAD"), ""); err != nil {
+	if err := push(t.Context(), wt, scheme+origin, "ak/p", must(t, wt, "rev-parse", "HEAD"), ""); err != nil {
 		t.Fatal(err)
 	}
 	oid := fmt.Sprintf("%x", sha256.Sum256([]byte(big)))
-	if _, err := os.Stat(filepath.Join(f.origin, "lfs", "objects", oid[:2], oid[2:4], oid)); err != nil {
+	if _, err := os.Stat(filepath.Join(origin, "lfs", "objects", oid[:2], oid[2:4], oid)); err != nil {
 		t.Fatalf("the LFS object is not on origin: %v", err)
 	}
 }

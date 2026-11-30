@@ -135,13 +135,17 @@ func (c *Service) verdict(id int64) (res string, done bool, err error) {
 	case "rejected":
 		return "", false, errors.New("refused by the kernel: " + v.Result)
 	case "dead":
-		return "", false, fmt.Errorf("event %d failed for good: %s (redrive_event %d retries it)", id, v.LastError, id)
+		ev, err := store.GetEvent(c.S.DB, id)
+		if err != nil {
+			return "", false, err
+		}
+		return "", false, fmt.Errorf("%s\nFix the cause, then redrive_event %d.", deadText(ev, "  "), id)
 	}
-	msg := fmt.Sprintf("event %d is still %s after %s", id, v.Status, c.wait())
+	msg := fmt.Sprintf("event %d is still %s after %s. Check recent_events later.", id, v.Status, c.wait())
 	if v.LastError != "" {
-		msg += "; last error: " + v.LastError
+		msg += " Its last error is " + toolOutput(v.LastError, "  ")
 	}
-	return msg + ". Check recent_events later.", false, nil
+	return msg, false, nil
 }
 
 // Submit queues a lane from the submit fields of cmd: title, task, repo,
@@ -959,8 +963,11 @@ func (c *Service) Events(status, laneID string, n int) (string, error) {
 	for _, e := range evs {
 		fmt.Fprintf(&b, "%d %s %s lane=%s tries=%d %s", e.ID, time.Unix(e.CreatedAt, 0).Format("15:04:05"), e.Type,
 			firstOf(e.LaneID, "-"), e.Attempts, e.Status)
-		if r := firstOf(e.Result, e.LastError); r != "" {
-			fmt.Fprintf(&b, ": %s", clip(r, 120))
+		switch {
+		case e.Result != "":
+			fmt.Fprintf(&b, ": %s", clip(e.Result, 120))
+		case e.LastError != "":
+			fmt.Fprintf(&b, ", %s", toolOutput(clip(e.LastError, 120), "  "))
 		}
 		b.WriteString("\n")
 	}
