@@ -249,7 +249,7 @@ func TestReviewerHarnessFailed(t *testing.T) {
 	if want := "review could not finish: review lane " + rv.ID + " could not run: " + why; l.OutcomeReason != want {
 		t.Fatalf("reason %q, want %q", l.OutcomeReason, want)
 	}
-	if lead, words := SplitWords(l.OutcomeReason, false); lead != l.OutcomeReason || words != "" {
+	if lead, words := SplitWords(l.OutcomeReason, false); lead != "review could not finish: review lane "+rv.ID+" could not run" || words != why {
 		t.Fatalf("split %q %q", lead, words)
 	}
 

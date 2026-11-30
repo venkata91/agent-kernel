@@ -38,18 +38,13 @@ func ReasonByWorker(q store.Q, l *store.Lane) (bool, error) {
 	return actor == string(lane.Worker), err
 }
 
-// HarnessFailed reports whether a kernel reason says a worker's harness
-// can't run until the user fixes its login or account.
-func HarnessFailed(reason string) bool {
-	return strings.HasPrefix(reason, "worker not logged in") || strings.HasPrefix(reason, adapter.AccountUnusable)
-}
-
 // reviewerWords match kernel lines that end in a reviewer's own words: its
 // findings, or why its lane ended. See reviewed. Each lead is the kernel's
 // exact prefix, so a copy of it inside the reviewer's words stays quoted.
 var reviewerWords = []*regexp.Regexp{
 	regexp.MustCompile(`(?s)^((?:failed verification: )?review by lane \S+ asked for changes): (.*)$`),
 	regexp.MustCompile(`(?s)^(review could not finish: review lane \S+ ended \S+): (.*)$`),
+	regexp.MustCompile(`(?s)^(review could not finish: review lane \S+ could not run): (.*)$`),
 	regexp.MustCompile(`(?s)^(lane \S+ approved \S+): (.*)$`),
 }
 

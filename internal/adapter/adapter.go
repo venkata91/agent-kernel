@@ -5,6 +5,7 @@ package adapter
 
 import (
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -106,6 +107,25 @@ const AccountUnusable = "worker's account can't be used"
 // model the harness is set to use. Retrying won't help until the setting is
 // fixed.
 const ModelUnavailable = "worker's model isn't available"
+
+// HarnessFix says what the user must fix before a worker whose harness failed
+// with reason can run, or "" if reason isn't such a failure.
+func HarnessFix(reason string) string {
+	switch {
+	case strings.HasPrefix(reason, "worker not logged in"):
+		return "the login is fixed: check_setup says how"
+	case strings.HasPrefix(reason, AccountUnusable):
+		return "the user fixes the account as the message says"
+	case strings.HasPrefix(reason, ModelUnavailable):
+		return "the user fixes the model setting workers get " +
+			"(Claude Code's user or project settings, ANTHROPIC_MODEL and related variables, or the provider's model access). " +
+			"A fix in the user's Claude Code settings works on retry_lane, but a project-settings fix reaches only worktrees " +
+			"that have it. A variable fix has to reach the supervisor, which keeps the environment it started with. With the " +
+			"plugin that environment is the front end's, so the user restarts the front end from a shell with the fix, then " +
+			"the supervisor is stopped (ask the user first) and the next call starts a new one"
+	}
+	return ""
+}
 
 // Login states a LoginChecker reports.
 const (

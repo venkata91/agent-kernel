@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -117,8 +118,9 @@ func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
 	}
 	reason := fmt.Sprintf("review could not finish: review lane %s ended %s", c.ID, state)
 	switch {
-	case !byWorker && HarnessFailed(why):
-		// The kernel's own reason, which a new reviewer would meet again.
+	case !byWorker && adapter.HarnessFix(why) != "":
+		// A harness failure a new reviewer would meet again. Its detail can
+		// come from the reviewer's hook, so it stays quoted; see reviewerWords.
 		reason = fmt.Sprintf("review could not finish: review lane %s could not run: %s", c.ID, why)
 	case why != "":
 		reason += ": " + why
