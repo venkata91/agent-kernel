@@ -200,8 +200,8 @@ func TestLFSInstallValuesStay(t *testing.T) {
 			args = append(args, skip)
 		}
 		must(t, f.repo, args...)
-		if vars := configOff(context.Background(), f.repo); vars != nil {
-			t.Errorf("install %s: configOff %q", skip, vars)
+		if pairs, lfs := configOff(context.Background(), f.repo); pairs != nil || !lfs {
+			t.Errorf("install %s: configOff %q, %v", skip, pairs, lfs)
 		}
 	}
 }

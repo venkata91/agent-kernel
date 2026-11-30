@@ -14,8 +14,8 @@ import (
 )
 
 // Worktree is a lane's worktree and the checkout it was made from. Every
-// kernel git call in Dir goes through it, which checks Dir's git pointers
-// against Repo first.
+// kernel git call in Dir goes through it: it checks Dir's git pointers
+// against Repo first, and leaves LFS downloads to Repo.
 type Worktree struct {
 	Repo, Dir string
 }
@@ -23,11 +23,17 @@ type Worktree struct {
 // LaneWorktree is l's worktree.
 func LaneWorktree(l *store.Lane) Worktree { return Worktree{l.Repo, l.Worktree} }
 
+// noLFSDownloads points git-lfs at a file:// endpoint that doesn't exist, so
+// git-lfs in a lane worktree uses only local objects and never follows an
+// lfs.url in the worker's .lfsconfig, since git config beats .lfsconfig.
+// fetchLFS downloads from your checkout first.
+var noLFSDownloads = [2]string{"lfs.url", "file:///dev/null/ak-no-lfs-downloads"}
+
 func (w Worktree) gitEnvCtx(ctx context.Context, extra []string, args ...string) (string, error) {
 	if err := w.check(ctx); err != nil {
 		return "", err
 	}
-	return gitEnvCtx(ctx, w.Dir, extra, args...)
+	return runGit(ctx, w.Dir, [][2]string{noLFSDownloads}, extra, args...)
 }
 
 func (w Worktree) gitCtx(ctx context.Context, args ...string) (string, error) {
@@ -166,4 +172,19 @@ func worktreeConfig(ctx context.Context, file string) ([]string, error) {
 		}
 	}
 	return keys, nil
+}
+
+// fetchLFS downloads into the shared LFS store, from your checkout repo and
+// under its config, the objects a checkout of commit needs. A lane worktree's
+// own git-lfs then finds them locally (see noLFSDownloads). It does nothing
+// when repo's config keeps no git-lfs filter or commit doesn't use LFS.
+func fetchLFS(ctx context.Context, repo, commit string) error {
+	if _, lfs := configOff(ctx, repo); !lfs {
+		return nil
+	}
+	if uses, err := usesLFS(ctx, repo, commit); err != nil || !uses {
+		return err
+	}
+	_, err := gitCtx(ctx, repo, "lfs", "fetch", "origin", commit)
+	return err
 }

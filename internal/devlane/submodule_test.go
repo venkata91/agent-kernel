@@ -155,7 +155,8 @@ func TestHooksOffByName(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	must(t, wt, "config", "filter.nb.clean", "nbstripout")
 
-	off := configOff(t.Context(), wt)
+	pairs, _ := configOff(t.Context(), wt)
+	off := configEnv(pairs)
 	for _, want := range []string{"hook.planted.enabled", "hook.x=y.z.enabled", "hook.Lint.enabled", "filter.nb.clean",
 		"GIT_CONFIG_COUNT=7"} {
 		if !strings.Contains(strings.Join(off, "\n"), want) {

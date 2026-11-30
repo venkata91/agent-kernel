@@ -521,6 +521,9 @@ func ResetTo(w Worktree, head string) (string, error) {
 	if derr != nil || herr != nil || (left == "" && cur == head) {
 		return "", errors.Join(derr, herr)
 	}
+	if err := fetchLFS(context.Background(), w.Repo, head); err != nil {
+		return "", err
+	}
 	if _, err := w.git("reset", "--hard", head); err != nil {
 		return "", err
 	}

@@ -77,9 +77,16 @@ func gitCtx(ctx context.Context, dir string, args ...string) (string, error) {
 
 // gitEnvCtx is gitCtx with extra environment variables.
 func gitEnvCtx(ctx context.Context, dir string, extra []string, args ...string) (string, error) {
+	return runGit(ctx, dir, nil, extra, args...)
+}
+
+// runGit is gitEnvCtx that also sets each config key in set for the call.
+func runGit(ctx context.Context, dir string, set [][2]string, extra []string, args ...string) (string, error) {
 	cmd := command(ctx, "git", append(append(safeFlags[:len(safeFlags):len(safeFlags)], "-C", dir), args...)...)
+	off, _ := configOff(ctx, dir)
 	// Never let git block on a credential prompt or an editor.
-	cmd.Env = env(append(append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, extra...), configOff(ctx, dir)...)...)
+	cmd.Env = env(append(append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, extra...),
+		configEnv(append(off, set...))...)...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := runCmd(ctx, cmd); err != nil {
@@ -106,8 +113,9 @@ var lfsValues = map[string][]string{
 	"process": {"git-lfs filter-process", "git-lfs filter-process --skip"},
 }
 
-// configOff overrides, for one call, the commands in the config dir sees that
-// git can run from the worktree.
+// configOff returns the config that overrides, for one call, the commands in
+// the config dir sees that git can run from the worktree, and whether it
+// keeps a git-lfs filter.
 //
 // On a git that has no hook.<event>.enabled, each hook defined in config is
 // turned off by name. A hook a worker defines between this list and the call
@@ -118,9 +126,10 @@ var lfsValues = map[string][]string{
 // looks in its node_modules/.bin (#166). An empty filter passes content
 // through. A filter whose every value is one git lfs install writes stays,
 // since a lane needs its LFS files and git-lfs ignores the .lfsconfig keys
-// that run commands. It still follows an lfs.url or lfs.pushurl the worker
-// commits there; see docs/known-gaps.md.
-func configOff(ctx context.Context, dir string) []string {
+// that run commands. It still follows an lfs.url the worker commits there, so
+// the kernel's calls that check out files in a lane pin it (noLFSDownloads),
+// and its own LFS downloads and pushes run in your checkout.
+func configOff(ctx context.Context, dir string) (pairs [][2]string, lfs bool) {
 	re := `filter\..+\.(clean|smudge|process)|merge\..+\.driver`
 	hooks := hooksOffByName()
 	if hooks {
@@ -132,7 +141,6 @@ func configOff(ctx context.Context, dir string) []string {
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	runCmd(ctx, cmd) // exit 1 is none set; any other failure shows on the call itself
-	var pairs [][2]string
 	var filters []string
 	lfsOnly := map[string]bool{}
 	hookSeen := map[string]bool{}
@@ -153,24 +161,26 @@ func configOff(ctx context.Context, dir string) []string {
 		case "merge":
 			pairs = append(pairs, [2]string{key, mergeFile})
 		case "filter":
-			lfs := slices.Contains(lfsValues[rest[i+1:]], val)
+			kept := slices.Contains(lfsValues[rest[i+1:]], val)
 			if was, seen := lfsOnly[name]; !seen {
 				filters = append(filters, name)
-				lfsOnly[name] = lfs
+				lfsOnly[name] = kept
 			} else {
-				lfsOnly[name] = was && lfs
+				lfsOnly[name] = was && kept
 			}
 		}
 	}
 	for _, name := range filters {
-		if !lfsOnly[name] {
-			for _, k := range []string{"clean", "smudge", "process"} {
-				pairs = append(pairs, [2]string{"filter." + name + "." + k, ""})
-			}
-			pairs = append(pairs, [2]string{"filter." + name + ".required", "false"})
+		if lfsOnly[name] {
+			lfs = true
+			continue
 		}
+		for _, k := range []string{"clean", "smudge", "process"} {
+			pairs = append(pairs, [2]string{"filter." + name + "." + k, ""})
+		}
+		pairs = append(pairs, [2]string{"filter." + name + ".required", "false"})
 	}
-	return configEnv(pairs)
+	return pairs, lfs
 }
 
 // configEnv sets each key to its value for one git call. The environment
@@ -244,10 +254,19 @@ func CreateWorktree(repo, path, branch, base string) error {
 		return err
 	}
 	if gitOK(repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch) {
-		_, err := git(repo, "worktree", "add", path, branch)
+		return addWorktree(repo, branch, path, branch)
+	}
+	return addWorktree(repo, "origin/"+base, "-b", branch, path, "origin/"+base)
+}
+
+// addWorktree runs git worktree add with args in repo, which checks out
+// commit.
+func addWorktree(repo, commit string, args ...string) error {
+	ctx := context.Background()
+	if err := fetchLFS(ctx, repo, commit); err != nil {
 		return err
 	}
-	_, err := git(repo, "worktree", "add", "-b", branch, path, "origin/"+base)
+	_, err := runGit(ctx, repo, [][2]string{noLFSDownloads}, nil, append([]string{"worktree", "add"}, args...)...)
 	return err
 }
 
@@ -364,11 +383,9 @@ func remotes(l *store.Lane) (fetch, push string) {
 func EnsureWorktree(repo, path, branch, base, start string) error {
 	if _, err := os.Stat(path); err != nil && start != "" {
 		if gitOK(repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch) {
-			_, err := git(repo, "worktree", "add", path, branch)
-			return err
+			return addWorktree(repo, branch, path, branch)
 		}
-		_, err := git(repo, "worktree", "add", "-b", branch, path, start)
-		return err
+		return addWorktree(repo, start, "-b", branch, path, start)
 	} else if err != nil {
 		return CreateWorktree(repo, path, branch, base)
 	}
@@ -620,7 +637,7 @@ func remoteSHA(ctx context.Context, w Worktree, remote, branch string) (string, 
 // only while remote still has branch at lease. It takes sha, not HEAD, since
 // the worker may have committed past the head that was checked.
 func push(ctx context.Context, w Worktree, remote, branch, sha, lease string) error {
-	if err := pushLFS(ctx, w, remote, sha); err != nil {
+	if err := pushLFS(ctx, w.Repo, remote, sha); err != nil {
 		return err
 	}
 	args := []string{"push"}
@@ -632,20 +649,17 @@ func push(ctx context.Context, w Worktree, remote, branch, sha, lease string) er
 }
 
 // pushLFS uploads the Git LFS objects sha needs, which git-lfs's pre-push
-// hook would do if the kernel ran hooks. The worker's PATH can have git-lfs
-// when the supervisor's doesn't, so a missing git-lfs fails the push if git
-// config sets LFS up, which git lfs install does and storing an object needs.
-func pushLFS(ctx context.Context, w Worktree, remote, sha string) error {
-	_, err := w.gitCtx(ctx, "grep", "-q", "-F", "filter=lfs", sha, "--", ":(glob)**/.gitattributes")
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 {
-		return nil // no match
-	}
-	if err != nil {
+// hook would do if the kernel ran hooks. It runs in your checkout repo, so
+// git-lfs reads your .lfsconfig, not the worker's. The objects are in the
+// LFS store the lane shares. The worker's PATH can have git-lfs when the
+// supervisor's doesn't, so a missing git-lfs fails the push if git config
+// sets LFS up, which git lfs install does and storing an object needs.
+func pushLFS(ctx context.Context, repo, remote, sha string) error {
+	if uses, err := usesLFS(ctx, repo, sha); err != nil || !uses {
 		return err
 	}
 	if _, err := lookPath("git-lfs"); err != nil {
-		if _, err := w.gitCtx(ctx, "config", "--get-regexp", `^filter\.lfs\.`); err == nil {
+		if _, err := gitCtx(ctx, repo, "config", "--get-regexp", `^filter\.lfs\.`); err == nil {
 			return errors.New("the commit uses Git LFS and git-lfs is set up in git config, " +
 				"but it isn't on the supervisor's PATH, so its objects can't be pushed")
 		}
@@ -656,8 +670,18 @@ func pushLFS(ctx context.Context, w Worktree, remote, sha string) error {
 		// URL escapes "#", "?" and "%" in it.
 		remote = (&url.URL{Scheme: "file", Path: remote}).String()
 	}
-	_, err = w.gitCtx(ctx, "lfs", "push", remote, sha)
+	_, err := gitCtx(ctx, repo, "lfs", "push", remote, sha)
 	return err
+}
+
+// usesLFS reports whether a .gitattributes in commit mentions filter=lfs.
+func usesLFS(ctx context.Context, repo, commit string) (bool, error) {
+	_, err := gitCtx(ctx, repo, "grep", "-q", "-F", "filter=lfs", commit, "--", ":(glob)**/.gitattributes")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Landed is the result of the landed check.
