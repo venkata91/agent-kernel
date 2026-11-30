@@ -37,6 +37,12 @@ func TestLoginFailure(t *testing.T) {
 		{"StopFailure", `{"error":"oauth_org_not_allowed","last_assistant_message":"Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing"}`,
 			"worker's account can't be used: Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing"},
 		{"StopFailure", `{"error":"account_on_hold"}`, "worker's account can't be used: account_on_hold"},
+		{"StopFailure", `{"error":"billing_error","last_assistant_message":"Credit balance is too low"}`,
+			"worker's account can't be used: Credit balance is too low"},
+		// Claude Code shows the server's own text after "API Error: "; this one is made up.
+		{"StopFailure", `{"error":"verification_required","last_assistant_message":"API Error: Verify your account to keep using Claude Code"}`,
+			"worker's account can't be used: API Error: Verify your account to keep using Claude Code"},
+		{"StopFailure", `{"error":"verification_required"}`, "worker's account can't be used: verification_required"},
 		// Claude Code marks this one transient, so the kernel's nudges retry it.
 		{"StopFailure", `{"error":"cloud_credential_error","last_assistant_message":"API Error: Could not load AWS credentials · token expired. Check or refresh your AWS credentials and try again."}`, ""},
 		{"StopFailure", `{"error":"rate_limit","last_assistant_message":"API Error: 429"}`, ""},
