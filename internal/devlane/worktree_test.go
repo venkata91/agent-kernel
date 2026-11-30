@@ -85,13 +85,29 @@ func TestPointersChecked(t *testing.T) {
 		{"commondir names another repo", func(t *testing.T, _, admin string) {
 			write(t, filepath.Join(admin, "commondir"), filepath.Join(evil, ".git")+"\n")
 		}, true},
-		// git drops the \r and opens fake, which names evil. The same line
-		// read with the \r names the real dir.
+		// git drops the \r and opens fake, which names evil. fake\r is a real
+		// dir with the lane's admin files, so only the \r refusal catches it.
 		{".git names a path ending in CR", func(t *testing.T, wt, admin string) {
-			symlink(t, admin, filepath.Join(wt, "fake\r"))
-			symlink(t, filepath.Join(evil, ".git"), filepath.Join(wt, "fake"))
-			write(t, filepath.Join(wt, ".git"), "gitdir: "+filepath.Join(wt, "fake")+"\r\n")
+			fake := filepath.Join(filepath.Dir(admin), "fake")
+			if err := os.Mkdir(fake+"\r", 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"gitdir", "commondir", "HEAD"} {
+				b, err := os.ReadFile(filepath.Join(admin, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(t, filepath.Join(fake+"\r", name), string(b))
+			}
+			symlink(t, filepath.Join(evil, ".git"), fake)
+			t.Cleanup(func() {
+				os.RemoveAll(fake + "\r")
+				os.Remove(fake)
+			})
+			write(t, filepath.Join(wt, ".git"), "gitdir: "+fake+"\r\n")
 		}, true},
+		// commondir must resolve to the common dir itself, so only symlinks
+		// build this one, and the symlink refusal catches it too.
 		{"commondir names a path ending in CR", func(t *testing.T, wt, admin string) {
 			symlink(t, filepath.Join(f.repo, ".git"), filepath.Join(wt, "fake\r"))
 			symlink(t, filepath.Join(evil, ".git"), filepath.Join(wt, "fake"))
@@ -125,6 +141,7 @@ func TestPointersChecked(t *testing.T) {
 			write(t, filepath.Join(admin, "commondir"), "L/../../..\n")
 		}, true},
 		// git reads all of it, and the first 4096 bytes name the real dir.
+		// The padding isn't clean, so the clean refusal catches it too.
 		{"commondir is over 4096 bytes", func(t *testing.T, _, admin string) {
 			common := filepath.Dir(filepath.Dir(admin))
 			up := strings.Repeat("../", strings.Count(common, "/"))
@@ -147,6 +164,12 @@ func TestPointersChecked(t *testing.T) {
 			// git in your checkout reads it too, from another cwd, and fails.
 			t.Cleanup(func() { write(t, filepath.Join(admin, "commondir"), "../..\n") })
 		}, true},
+		// From /, the kernel's .. parts stop at / and cancel /proc/self/cwd,
+		// while for git they climb from the worktree to a dir with no admin dir.
+		{".git climbs out of procfs", func(t *testing.T, wt, admin string) {
+			procCwd(t, "/")
+			write(t, filepath.Join(wt, ".git"), "gitdir: /proc/self/cwd/../../.."+admin+"\n")
+		}, false},
 		{"config.worktree sets core.sshCommand", func(t *testing.T, _, admin string) {
 			write(t, filepath.Join(admin, "config.worktree"), "[core]\n\tsparseCheckout = true\n\tsshCommand = \""+ssh+
 				"\"\n[url \"ssh://example.invalid/\"]\n\tinsteadOf = "+f.origin+"\n")
@@ -199,7 +222,7 @@ func TestPointersChecked(t *testing.T) {
 }
 
 // What git itself writes to the pointers passes: sparse checkout settings,
-// relative paths, and paths through a symlink.
+// relative paths, and a repo and worktree reached through a symlink.
 func TestPointersAllowed(t *testing.T) {
 	f := newFixture(t)
 	wt := f.worktree(t, "s")
@@ -223,5 +246,10 @@ func TestPointersAllowed(t *testing.T) {
 	w := Worktree{filepath.Join(link, "repo"), filepath.Join(link, "wt-s")}
 	if _, err := Head(w); err != nil {
 		t.Fatalf("through a symlink: %v", err)
+	}
+	// git writes resolved paths for a worktree it makes through one.
+	must(t, w.Repo, "worktree", "add", "-q", "-b", "ak/l", filepath.Join(link, "wt-l"), "origin/main")
+	if _, err := Head(Worktree{w.Repo, filepath.Join(link, "wt-l")}); err != nil {
+		t.Fatalf("made through a symlink: %v", err)
 	}
 }

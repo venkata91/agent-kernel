@@ -121,9 +121,9 @@ func commonDir(ctx context.Context, repo string) (string, error) {
 }
 
 // pointer reads the path a git pointer file names after prefix, resolved
-// against the file's directory. It refuses a path through a symlink, which git
-// doesn't write, since the kernel and git can resolve one differently:
-// /proc/self/cwd is each reader's own cwd.
+// against the file's directory. It refuses a path that isn't clean or goes
+// through a symlink, which git doesn't write, since the kernel and git can
+// resolve one differently: /proc/self/cwd is each reader's own cwd.
 func pointer(file, prefix string) (string, error) {
 	// A worker could leave a FIFO here, whose open never returns.
 	if fi, err := os.Lstat(file); err != nil {
@@ -149,9 +149,14 @@ func pointer(file, prefix string) (string, error) {
 	if !ok || p == "" || strings.ContainsAny(p, "\r\n\x00") {
 		return "", fmt.Errorf("%s doesn't name a path", file)
 	}
+	// In an unclean path a .. that stops at / can cancel a symlink before the
+	// check below sees it: /proc/self/cwd/../../../x.
+	if filepath.Clean(p) != p {
+		return "", fmt.Errorf("%s doesn't name a clean path", file)
+	}
 	if !filepath.IsAbs(p) {
-		// Not filepath.Join, which drops L/.., so the check below would
-		// never see the symlink L.
+		// Not filepath.Join, whose clean would let a leading .. cancel a
+		// symlink at the end of file's dir before the check below.
 		p = filepath.Dir(file) + string(filepath.Separator) + p
 	}
 	resolved, err := filepath.EvalSymlinks(p)
