@@ -648,11 +648,11 @@ func CheckLanded(ctx context.Context, wt, remote, base, branch, mode string, for
 	return Landed{false, fmt.Sprintf("%d commit(s) not on origin and not merged", len(strings.Fields(unpushed)))}, nil
 }
 
-// mayOpenSubmodule reports whether merge-tree of HEAD and ref could open a
-// submodule: either side has one, or they have more than one merge base, so
-// merge-ort merges the bases too and their history counts.
-func mayOpenSubmodule(wt, ref string) (bool, error) {
-	bases, err := git(wt, "merge-base", "--all", "HEAD", ref)
+// mayOpenSubmodule reports whether merge-tree of commits head and other
+// could open a submodule: either side has one, or they have more than one
+// merge base, so merge-ort merges the bases too and their history counts.
+func mayOpenSubmodule(wt, head, other string) (bool, error) {
+	bases, err := gitEnvCtx(context.Background(), wt, pinned, "merge-base", "--all", head, other)
 	var ee *exec.ExitError
 	if err != nil && !(errors.As(err, &ee) && ee.ExitCode() == 1) {
 		return false, err
@@ -661,8 +661,8 @@ func mayOpenSubmodule(wt, ref string) (bool, error) {
 	if len(strings.Fields(bases)) > 1 {
 		return true, nil
 	}
-	for _, side := range []string{"HEAD", ref} {
-		out, err := git(wt, "ls-tree", "-r", "-z", side)
+	for _, side := range []string{head, other} {
+		out, err := gitEnvCtx(context.Background(), wt, pinned, "ls-tree", "-r", "-z", side)
 		if err != nil {
 			return false, err
 		}
@@ -675,30 +675,48 @@ func mayOpenSubmodule(wt, ref string) (bool, error) {
 	return false, nil
 }
 
+// pinned turns off replace refs and grafts. Grafts have no command-line
+// switch, so both go in the environment.
+var pinned = []string{"GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE=/dev/null"}
+
 // contains reports whether ref already has HEAD's work: HEAD is its ancestor,
 // or merging HEAD into it changes nothing (a squash or rebase merge). It
 // returns ErrInconclusive when merge-tree cannot answer.
 func contains(wt, ref string) (bool, error) {
-	if gitOK(wt, "merge-base", "--is-ancestor", "HEAD", ref) {
-		return true, nil
+	run := func(extra []string, args ...string) (string, error) {
+		return gitEnvCtx(context.Background(), wt, append(extra, pinned...), args...)
 	}
-	tree, err := git(wt, "rev-parse", "--verify", "-q", ref+"^{tree}")
+	// A worker process can outlive its run and move a ref, add a replace ref
+	// or write a grafts file while this runs, so every step reads the same
+	// commits, with replace refs and grafts off.
+	head, err := run(nil, "rev-parse", "--verify", "-q", "HEAD^{commit}")
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", ErrInconclusive, err)
+	}
+	other, err := run(nil, "rev-parse", "--verify", "-q", ref+"^{commit}")
 	if err != nil {
 		return false, nil // no such ref holds anything
+	}
+	if _, err := run(nil, "merge-base", "--is-ancestor", head, other); err == nil {
+		return true, nil
+	}
+	tree, err := run(nil, "rev-parse", "--verify", "-q", other+"^{tree}")
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", ErrInconclusive, err)
 	}
 	// merge-ort opens the repo checked out at a submodule path, also while
 	// merging merge bases, and a worker can make that a partial clone whose
 	// lazy fetch runs a command it chose. GIT_NO_LAZY_FETCH stops every lazy
 	// fetch in the process; a missing commit then reads as not landed.
 	if !gitenv.NoLazyFetch() {
-		if may, err := mayOpenSubmodule(wt, ref); err != nil {
+		if may, err := mayOpenSubmodule(wt, head, other); err != nil {
 			return false, fmt.Errorf("%w: %v", ErrInconclusive, err)
 		} else if may {
 			return false, fmt.Errorf("%w: squash-merge detection in a repo with submodules or more than one merge base "+
 				"needs git 2.45 or later; check by hand that the work landed", ErrInconclusive)
 		}
 	}
-	out, err := gitEnvCtx(context.Background(), wt, []string{"GIT_NO_LAZY_FETCH=1"}, "merge-tree", "--write-tree", ref, "HEAD")
+	out, err := run([]string{"GIT_NO_LAZY_FETCH=1"}, "merge-tree", "--write-tree", other, head)
 	var ee *exec.ExitError
 	if errors.As(err, &ee) && ee.ExitCode() == 1 {
 		return false, nil // conflicts: not landed
