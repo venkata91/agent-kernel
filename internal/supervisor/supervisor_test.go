@@ -562,7 +562,8 @@ func TestCleanupLocked(t *testing.T) {
 	l := e.want(id, "done")
 	git(t, e.repo, "merge", "-q", "--no-edit", l.Branch)
 	git(t, e.repo, "worktree", "lock", r.Spec.Worktree)
-	want := "rejected: the worktree is locked; unlock it with git worktree unlock " + r.Spec.Worktree + ", then clean up again"
+	want := "rejected: the worktree is locked; unlock it with git worktree unlock " + r.Spec.Worktree + ", then clean up again, " +
+		"or discard the lane to remove it anyway"
 	if res := e.send(CmdCleanup, id, Command{}); res != want {
 		t.Fatalf("cleanup: %q", res)
 	}
@@ -589,9 +590,35 @@ func TestDiscardLocked(t *testing.T) {
 	}
 }
 
+// A lock keeps git's record of a worktree whose directory is gone, and with
+// it the branch. Discard still finishes.
+func TestDiscardLockedAndGone(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submitDelivery("x", devlane.DeliverLocal)
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	l := e.want(id, "done")
+	git(t, e.repo, "worktree", "lock", r.Spec.Worktree)
+	if err := os.RemoveAll(r.Spec.Worktree); err != nil {
+		t.Fatal(err)
+	}
+	if res := e.send(CmdDiscard, id, Command{}); !strings.HasPrefix(res, "worktree and branch discarded") {
+		t.Fatalf("discard: %q", res)
+	}
+	if out := git(t, e.repo, "branch", "--list", l.Branch); out != "" {
+		t.Fatalf("branch left: %q", out)
+	}
+}
+
 // git drops its record of a worktree whose read-only directory it couldn't
 // delete, leaving a .git file that points nowhere. Discard still finishes.
 func TestDiscardAfterPartialRemoval(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the read-only directory")
+	}
 	e := newEnv(t, hooked, nil)
 	id := e.submitDelivery("x", devlane.DeliverLocal)
 	e.tick()

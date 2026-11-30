@@ -665,8 +665,8 @@ func removeChecked(l *store.Lane) error {
 	}
 	if err := devlane.RemoveWorktree(l.Repo, l.Worktree, l.Branch, false); err != nil {
 		if devlane.Locked(l.Worktree) {
-			// Discard can't remove it either.
-			return reject("the worktree is locked; unlock it with git worktree unlock %s, then clean up again", l.Worktree)
+			return reject("the worktree is locked; unlock it with git worktree unlock %s, then clean up again, "+
+				"or discard the lane to remove it anyway", l.Worktree)
 		}
 		return reject("%v; discard the lane to remove it anyway", err)
 	}

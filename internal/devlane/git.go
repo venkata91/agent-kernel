@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -275,6 +276,9 @@ func RemoveWorktree(repo, path, branch string, force bool) error {
 				return err
 			}
 		}
+	} else if force {
+		// Prune keeps a locked worktree's record, which keeps its branch.
+		git(repo, "worktree", "unlock", path)
 	}
 	git(repo, "worktree", "prune")
 	if gitOK(repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch) {
@@ -328,10 +332,21 @@ func Locked(wt string) bool {
 // gitdirGone reports whether path's .git is missing, or is a gitdir file
 // naming a directory that no longer exists.
 func gitdirGone(path string) bool {
-	b, err := os.ReadFile(filepath.Join(path, ".git"))
+	dotgit := filepath.Join(path, ".git")
+	fi, err := os.Lstat(dotgit)
 	if os.IsNotExist(err) {
 		return true
 	}
+	// A worker could leave a FIFO here, whose open never returns.
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	f, err := os.Open(dotgit)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 4096))
 	dir, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
 	if err != nil || !ok {
 		return false
