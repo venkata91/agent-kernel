@@ -477,6 +477,10 @@ func pushLFS(ctx context.Context, wt, remote, sha string) error {
 	if err != nil {
 		return err
 	}
+	if filepath.IsAbs(remote) {
+		// git lfs push refuses a plain path, which a no-mistakes gate is.
+		remote = "file://" + remote
+	}
 	_, err = gitCtx(ctx, wt, "lfs", "push", remote, sha)
 	return err
 }

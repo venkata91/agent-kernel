@@ -1597,10 +1597,9 @@ func TestGitdirGone(t *testing.T) {
 	}
 }
 
-// The kernel runs no hooks, so its push uploads the LFS objects that
-// git-lfs's pre-push hook would have.
 // A kernel fetch starts no auto maintenance, which would pack refs here:
-// enough loose refs and no packed-refs file.
+// enough loose refs and no packed-refs file. git 2.47 doesn't pack this few
+// refs (2.56 does), so there it passes either way.
 func TestFetchSkipsAutoMaintenance(t *testing.T) {
 	f := newFixture(t)
 	r := filepath.Join(f.tmp, "loose")
@@ -1622,10 +1621,19 @@ func TestFetchSkipsAutoMaintenance(t *testing.T) {
 	}
 }
 
+// The kernel runs no hooks, so its push uploads the LFS objects that
+// git-lfs's pre-push hook would have, to a URL or a plain path (a no-mistakes
+// gate).
 func TestPushUploadsLFS(t *testing.T) {
 	if _, err := exec.LookPath("git-lfs"); err != nil {
 		t.Skip("git-lfs not installed")
 	}
+	for name, scheme := range map[string]string{"url": "file://", "path": ""} {
+		t.Run(name, func(t *testing.T) { pushLFSTo(t, scheme) })
+	}
+}
+
+func pushLFSTo(t *testing.T, scheme string) {
 	f := newFixture(t)
 	// Without must's flags, so the hook goes in, as it does for a user.
 	if out, err := exec.Command("git", "-C", f.repo, "lfs", "install", "--local").CombinedOutput(); err != nil {
@@ -1637,7 +1645,7 @@ func TestPushUploadsLFS(t *testing.T) {
 	write(t, filepath.Join(wt, "big.bin"), big)
 	must(t, wt, "add", ".")
 	must(t, wt, "commit", "-qm", "lfs")
-	if err := push(t.Context(), wt, "file://"+f.origin, "ak/p", must(t, wt, "rev-parse", "HEAD"), ""); err != nil {
+	if err := push(t.Context(), wt, scheme+f.origin, "ak/p", must(t, wt, "rev-parse", "HEAD"), ""); err != nil {
 		t.Fatal(err)
 	}
 	oid := fmt.Sprintf("%x", sha256.Sum256([]byte(big)))

@@ -119,8 +119,8 @@ func TestPlantedSubmoduleRunsNothing(t *testing.T) {
 		t.Errorf("dirty after moving sub's HEAD: %q %v", d, err)
 	}
 	if _, reject, err := Precheck(t.Context(), &store.Lane{Worktree: wt, BaseBranch: "main", Branch: "ak/p"}); err != nil ||
-		!strings.Contains(reject, "M sub") {
-		t.Errorf("precheck after moving sub's HEAD: %q %v", reject, err)
+		!strings.Contains(reject.Feedback, "M sub") {
+		t.Errorf("precheck after moving sub's HEAD: %+v %v", reject, err)
 	}
 	if b, _ := os.ReadFile(ran); len(b) > 0 {
 		t.Errorf("planted config ran: %s", strings.Fields(string(b)))
