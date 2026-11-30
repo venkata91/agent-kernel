@@ -118,3 +118,36 @@ func TestLFSFilterStays(t *testing.T) {
 		t.Fatalf("Dirty: %q %v", out, err)
 	}
 }
+
+// Git finds git-lfs through PATH from the lane worktree, so "." or an empty
+// entry would run a git-lfs the worker committed there (R21).
+func TestPlantedGitLFSDoesNotRun(t *testing.T) {
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("no git-lfs")
+	}
+	f := newFixture(t)
+	must(t, f.repo, "lfs", "install", "--local", "--skip-repo")
+	wt := f.worktree(t, "p")
+	log := filepath.Join(f.tmp, "ran")
+	write(t, filepath.Join(wt, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+	write(t, filepath.Join(wt, "a.bin"), "large\n")
+	write(t, filepath.Join(wt, "git-lfs"), "#!/bin/sh\necho git-lfs \"$@\" >> '"+log+"'\nexit 1\n")
+	if err := os.Chmod(filepath.Join(wt, "git-lfs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	must(t, wt, "add", ".")
+	must(t, wt, "commit", "-qm", "plant")
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(wt, "a.bin"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{".", ""} {
+		t.Setenv("PATH", path+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if out, err := Dirty(wt); err != nil || out != "" {
+			t.Fatalf("Dirty with %q in PATH: %q %v", path, out, err)
+		}
+		if b, err := os.ReadFile(log); !os.IsNotExist(err) {
+			t.Fatalf("with %q in PATH the worker's git-lfs ran:\n%s", path, b)
+		}
+	}
+}

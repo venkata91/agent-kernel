@@ -23,9 +23,27 @@ import (
 )
 
 // env is this process's environment without the variables that override -C,
-// plus extra.
+// plus extra. PATH keeps only its absolute entries: git runs filters such as
+// git-lfs in the worktree, where "." or an empty entry finds a program the
+// worker committed.
 func env(extra ...string) []string {
-	return append(gitenv.Without(os.Environ(), gitenv.RepoVars()), extra...)
+	e := gitenv.Without(os.Environ(), gitenv.RepoVars())
+	for i, kv := range e {
+		if path, ok := strings.CutPrefix(kv, "PATH="); ok {
+			e[i] = "PATH=" + absPath(path)
+		}
+	}
+	return append(e, extra...)
+}
+
+func absPath(path string) string {
+	var keep []string
+	for _, dir := range filepath.SplitList(path) {
+		if filepath.IsAbs(dir) {
+			keep = append(keep, dir)
+		}
+	}
+	return strings.Join(keep, string(filepath.ListSeparator))
 }
 
 // git runs git in dir and returns trimmed stdout.
@@ -90,8 +108,7 @@ const mergeFile = "git merge-file %A %O %B"
 // looks in its node_modules/.bin (#166). An empty filter passes content
 // through. git-lfs filters stay, since a lane needs its LFS files and git-lfs
 // ignores the .lfsconfig keys that run commands. It still follows an lfs.url
-// or lfs.pushurl the worker commits there, and a relative PATH entry can find
-// a git-lfs the worker committed; see docs/known-gaps.md.
+// or lfs.pushurl the worker commits there; see docs/known-gaps.md.
 func configOff(ctx context.Context, dir string) []string {
 	re := `filter\..+\.(clean|smudge|process)|merge\..+\.driver`
 	hooks := hooksOffByName()
