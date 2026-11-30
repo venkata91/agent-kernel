@@ -150,7 +150,7 @@ func Normalize(s string) string {
 // in repo notes.
 var (
 	// These prefixes are distinctive enough to match glued to a word.
-	secret = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|` +
+	secret = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|A(?:KIA|SIA)[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|` +
 		`\b(xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50,}|` +
 		`AIza[0-9A-Za-z_-]{35}|[rs]k_(?:live|test)_[A-Za-z0-9]{20,}|AGE-(?:SECRET-KEY-(?:PQ-)?|PLUGIN-PQ-)1[02-9AC-HJ-NP-Z]{58}|` + // age: bech32, PQ- and PLUGIN-PQ- since age 1.3
 		`eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})|` +
