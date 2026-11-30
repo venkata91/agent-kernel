@@ -295,8 +295,15 @@ func (c *Service) ListMemory(repo string, archived bool) (string, error) {
 		writeNotes(&b, fmt.Sprintf("unreviewed notes from workers on %s (%d of %d bytes; archived after %d days (%d for "+
 			"a note with an until) unless confirmed)", key, memory.Size(set.Unreviewed), memory.UnreviewedBudget,
 			memory.UnreviewedDays, memory.PerishableDays), set.Unreviewed, now, lookup)
-		if set.Count() > 0 {
-			fmt.Fprintf(&b, "\nevery worker on %s gets these notes in its brief, so a task there needn't repeat them.\n", key)
+		if len(set.User)+len(set.Approved) > 0 {
+			except := ""
+			if len(set.Unreviewed) > 0 {
+				except = ", except the unreviewed ones"
+			}
+			fmt.Fprintf(&b, "\nevery worker on %s gets these notes in its brief%s, so a task there needn't repeat them.\n", key, except)
+		}
+		if len(set.Unreviewed) > 0 {
+			b.WriteString("no worker sees an unreviewed note until the user confirms it, so a task that needs one has to say it.\n")
 		}
 	} else {
 		writeRepos(&b, all)
