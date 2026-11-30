@@ -51,10 +51,12 @@ func LoginFailure(event string, payload []byte) (string, bool) {
 }
 
 // accountErrors are the other StopFailure errors Claude Code 2.1.332 stops on
-// as auth failures, so a nudge would meet them again. It marks
+// as auth, billing or verification failures, so a nudge would meet them
+// again. It marks
 // cloud_credential_error transient and tells the user to resend, so that one
 // is left to the nudges.
-var accountErrors = map[string]bool{"oauth_org_not_allowed": true, "account_on_hold": true}
+var accountErrors = map[string]bool{"oauth_org_not_allowed": true, "account_on_hold": true,
+	"billing_error": true, "verification_required": true}
 
 var loginMarks = []string{"Not logged in", "Invalid API key", "Please run /login", "OAuth token has expired"}
 
