@@ -899,6 +899,8 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 		return sv.checked(ev)
 	case "kernel.reviewed":
 		return sv.reviewed(ev)
+	case "kernel.decide":
+		return sv.decide(ev)
 	}
 	return outcome{}, reject("unknown kernel event %q", ev.Type)
 }
@@ -963,11 +965,21 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 			}
 			return sv.loginFailed(l, r, ev.ID, reason, path), nil
 		}
+		// Looked up before the nudge goes out, so an error retries the check
+		// without sending a second one.
+		var stuck func(*sql.Tx) error
+		if sv.judging(l) {
+			key, err := store.TimerKey(sv.S.DB, ev.DedupKey)
+			if err != nil {
+				return outcome{}, err
+			}
+			stuck = func(tx *sql.Tx) error { return sv.raiseDecision(tx, l, r.ID, ClassWorkerStuck, "", key) }
+		}
 		if r.Nudges < sv.cfg.MaxNudges {
 			if err := a.Send(h, nudgeText(l)); err != nil {
 				return outcome{}, err
 			}
-			return outcome{"nudged", func(tx *sql.Tx) error {
+			return outcome{"nudged", then(func(tx *sql.Tx) error {
 				r.Nudges++
 				if err := store.SaveRun(tx, r); err != nil {
 					return err
@@ -976,7 +988,7 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 					return err
 				}
 				return sv.audit(tx, l, r.ID, ev.ID, "nudge", fmt.Sprintf("%d of %d", r.Nudges, sv.cfg.MaxNudges))
-			}}, nil
+			}, stuck)}, nil
 		}
 		path := sv.keepChecked(r, ExitCapture, screen, saved)
 		if err := a.Exit(h, sv.cfg.ExitTimeout); err != nil {
@@ -986,13 +998,13 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 		if reason, ok := stallScreen(a, ScreenTail(screen, 8), sv.stopError(p.HookEvent)); ok {
 			cause = fmt.Sprintf("%s (idle after %d nudges)", reason, r.Nudges)
 		}
-		return outcome{"parked: " + cause, func(tx *sql.Tx) error {
+		return outcome{"parked: " + cause, then(func(tx *sql.Tx) error {
 			if err := sv.endRun(tx, r, cause); err != nil {
 				return err
 			}
 			l.OutcomeReason = cause
 			return sv.move(tx, l, lane.StalePark, lane.Kernel, ev.ID, r.ID, cause+"; "+savedTo(path))
-		}}, nil
+		}, stuck)}, nil
 	}
 	return outcome{}, reject("unknown timer %q", ev.Type)
 }

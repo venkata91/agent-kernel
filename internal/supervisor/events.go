@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
@@ -99,6 +100,7 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 	if kind == worker.Complete && len(d.MemoryUsed) > 0 {
 		key = sv.repoKey(l)
 	}
+	judge := kind == worker.NeedsDecision && sv.judging(l)
 	// Every other declaration ends the run. Stop the session first; the
 	// worktree stays.
 	if err := sv.adapterOf(r).Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
@@ -117,9 +119,15 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 		switch kind {
 		case worker.NeedsDecision:
 			detail = d.Question
-			if err := store.InsertDecision(tx, &store.Decision{LaneID: l.ID, RunID: r.ID, Question: d.Question,
-				Options: d.Options, Recommendation: d.Recommendation, CreatedAt: sv.now()}); err != nil {
+			q := &store.Decision{LaneID: l.ID, RunID: r.ID, Question: d.Question, Options: d.Options,
+				Recommendation: d.Recommendation, CreatedAt: sv.now()}
+			if err := store.InsertDecision(tx, q); err != nil {
 				return err
+			}
+			if judge {
+				if err := sv.raiseDecision(tx, l, r.ID, ClassWorkerQuestion, "", strconv.FormatInt(q.ID, 10)); err != nil {
+					return err
+				}
 			}
 		case worker.Blocked, worker.Fail:
 			l.OutcomeReason = d.Note
