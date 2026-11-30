@@ -34,9 +34,14 @@ func git(dir string, args ...string) (string, error) {
 // ls-remote cannot hold up a delivery, or a landed check in the supervisor's
 // tick, past its deadline.
 func gitCtx(ctx context.Context, dir string, args ...string) (string, error) {
+	return gitEnvCtx(ctx, dir, nil, args...)
+}
+
+// gitEnvCtx is gitCtx with extra environment variables.
+func gitEnvCtx(ctx context.Context, dir string, extra []string, args ...string) (string, error) {
 	cmd := command(ctx, "git", append([]string{"-C", dir}, args...)...)
 	// Never let git block on a credential prompt or an editor.
-	cmd.Env = env("GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true")
+	cmd.Env = env(append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, extra...)...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := runCmd(ctx, cmd); err != nil {
@@ -468,65 +473,20 @@ func CheckLanded(ctx context.Context, wt, remote, base, branch, mode string, for
 	return Landed{false, fmt.Sprintf("%d commit(s) not on origin and not merged", len(strings.Fields(unpushed)))}, nil
 }
 
-// sharedGitlink returns a submodule path that both ref and HEAD change from a
-// merge base, or "". Without a merge base any gitlink on both sides counts.
-func sharedGitlink(wt, ref string) (string, error) {
-	bases, err := git(wt, "merge-base", "--all", ref, "HEAD")
-	var ee *exec.ExitError
-	if err != nil && !(errors.As(err, &ee) && ee.ExitCode() == 1) {
-		return "", err
-	}
-	links := func(base, side string) (map[string]bool, error) {
-		args := []string{"ls-tree", "-r", "-z", side}
-		if base != "" {
-			args = []string{"diff-tree", "-r", "-z", base, side}
-		}
-		out, err := git(wt, args...)
+// hasGitlink reports whether HEAD or ref has a submodule.
+func hasGitlink(wt, ref string) (bool, error) {
+	for _, side := range []string{"HEAD", ref} {
+		out, err := git(wt, "ls-tree", "-r", "-z", side)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
-		got := map[string]bool{}
-		f := strings.Split(out, "\x00")
-		for i := 0; i < len(f); i++ {
-			meta := f[i]
-			if base != "" {
-				// diff-tree -z: ":<mode> <mode> <oid> <oid> <status>" NUL path NUL
-				if i+1 >= len(f) {
-					break
-				}
-				i++
-				if strings.Contains(meta, "160000 ") {
-					got[f[i]] = true
-				}
-				continue
-			}
-			// ls-tree -z: "<mode> <type> <oid>\t<path>" NUL
-			if m, path, ok := strings.Cut(meta, "\t"); ok && strings.HasPrefix(m, "160000 ") {
-				got[path] = true
-			}
-		}
-		return got, nil
-	}
-	bs := strings.Fields(bases)
-	if len(bs) == 0 {
-		bs = []string{""}
-	}
-	for _, base := range bs {
-		ours, err := links(base, "HEAD")
-		if err != nil {
-			return "", err
-		}
-		theirs, err := links(base, ref)
-		if err != nil {
-			return "", err
-		}
-		for path := range ours {
-			if theirs[path] {
-				return path, nil
+		for _, e := range strings.Split(out, "\x00") {
+			if strings.HasPrefix(e, "160000 ") {
+				return true, nil
 			}
 		}
 	}
-	return "", nil
+	return false, nil
 }
 
 // contains reports whether ref already has HEAD's work: HEAD is its ancestor,
@@ -540,22 +500,26 @@ func contains(wt, ref string) (bool, error) {
 	if err != nil {
 		return false, nil // no such ref holds anything
 	}
-	// merge-ort opens the repo checked out at a gitlink both sides changed,
-	// and a worker can make that a partial clone whose lazy fetch runs a
-	// command it chose.
-	if path, err := sharedGitlink(wt, ref); err != nil {
-		return false, fmt.Errorf("%w: %v", ErrInconclusive, err)
-	} else if path != "" {
-		return false, fmt.Errorf("%w: HEAD and %s both change submodule %s, so squash-merge detection is skipped; "+
-			"check by hand that the work landed", ErrInconclusive, ref, path)
+	// merge-ort opens the repo checked out at a submodule path, also while
+	// merging merge bases, and a worker can make that a partial clone whose
+	// lazy fetch runs a command it chose. GIT_NO_LAZY_FETCH stops every lazy
+	// fetch in the process; a missing commit then reads as not landed.
+	if !gitenv.NoLazyFetch() {
+		if link, err := hasGitlink(wt, ref); err != nil || link {
+			return false, fmt.Errorf("%w: squash-merge detection in a repo with submodules needs git 2.45 or later; "+
+				"check by hand that the work landed", ErrInconclusive)
+		}
 	}
-	out, err := git(wt, "merge-tree", "--write-tree", ref, "HEAD")
+	out, err := gitEnvCtx(context.Background(), wt, []string{"GIT_NO_LAZY_FETCH=1"}, "merge-tree", "--write-tree", ref, "HEAD")
 	var ee *exec.ExitError
 	if errors.As(err, &ee) && ee.ExitCode() == 1 {
 		return false, nil // conflicts: not landed
 	}
-	if err != nil {
+	if err != nil && !gitenv.MergeTreeWriteTree() {
 		return false, fmt.Errorf("%w: squash-merge detection needs git 2.38 or later: %v", ErrInconclusive, err)
+	}
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", ErrInconclusive, err)
 	}
 	return strings.SplitN(out, "\n", 2)[0] == tree, nil
 }

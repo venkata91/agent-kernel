@@ -52,7 +52,13 @@ func Without(environ, vars []string) []string {
 
 // MergeTreeWriteTree reports whether the installed git has
 // `merge-tree --write-tree` (git 2.38), which squash-merge detection needs.
-var MergeTreeWriteTree = sync.OnceValue(func() bool {
+var MergeTreeWriteTree = sync.OnceValue(func() bool { return atLeast(2, 38) })
+
+// NoLazyFetch reports whether the installed git honours GIT_NO_LAZY_FETCH
+// (git 2.45).
+var NoLazyFetch = sync.OnceValue(func() bool { return atLeast(2, 45) })
+
+func atLeast(wantMajor, wantMinor int) bool {
 	out, err := exec.Command("git", "version").Output()
 	if err != nil {
 		return false
@@ -61,5 +67,5 @@ var MergeTreeWriteTree = sync.OnceValue(func() bool {
 	if _, err := fmt.Sscanf(string(out), "git version %d.%d", &major, &minor); err != nil {
 		return false
 	}
-	return major > 2 || major == 2 && minor >= 38
-})
+	return major > wantMajor || major == wantMajor && minor >= wantMinor
+}
