@@ -168,6 +168,8 @@ var (
 )
 
 func hasSecret(s string) bool {
+	// Stored notes may predate unseen, and Expired checks them as stored.
+	s = unseen(s)
 	if secret.MatchString(s) {
 		return true
 	}
@@ -187,12 +189,14 @@ var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f",
 // Newlines turns every line break in s into "\n".
 func Newlines(s string) string { return lineBreaks.Replace(s) }
 
-// unseen drops format characters (zero-width, bidi controls, soft hyphen,
-// BOM). They reorder or hide text in a terminal, and one inside a token
-// hides it from the secret check.
+// unseen drops characters that don't show: format characters (zero-width,
+// bidi controls, soft hyphen, BOM), variation selectors, and the other
+// default-ignorable ones (the combining grapheme joiner, Hangul fillers).
+// They reorder or hide text in a terminal, and one inside a token hides it
+// from the secret check.
 func unseen(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.Is(unicode.Cf, r) {
+		if unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
 			return -1
 		}
 		return r

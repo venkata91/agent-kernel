@@ -77,8 +77,12 @@ func TestNormalizeAndCheckText(t *testing.T) {
 	if got, _ := CheckText("\ufeffrun \u202eexe.txt\u202c, not \u2066a\u2069\u200b\u00adb"); got != "run exe.txt, not ab" {
 		t.Fatalf("format characters kept: %q", got)
 	}
-	// A format character inside a token would hide it from the secret check.
-	for _, s := range []string{"token ghp_\u200b" + strings.Repeat("a", 36), "AKIA\u00adABCDEFGHIJKLMNOP"} {
+	if got, _ := CheckText("a\ufe0fb\U000e0100c\u034fd\u180be\u3164f\uffa0g\u115fh"); got != "abcdefgh" {
+		t.Fatalf("invisible characters kept: %q", got)
+	}
+	// An invisible character inside a token would hide it from the secret check.
+	for _, s := range []string{"token ghp_\u200b" + strings.Repeat("a", 36), "AKIA\u00adABCDEFGHIJKLMNOP",
+		"token ghp_\ufe0f" + strings.Repeat("a", 36), "AKIA\u3164ABCDEFGHIJKLMNOP"} {
 		_, err := CheckText(s)
 		refused(t, err, "secret")
 		_, err = CheckUntil(s)
@@ -395,12 +399,14 @@ func TestCurateArchivesSecrets(t *testing.T) {
 	}
 	key := note("The deploy key starts PuTTY-User-Key-File-3: ssh-ed25519", "")
 	until := note("Deploys use the staging bucket.", "ghp_"+strings.Repeat("a", 36)+" is rotated")
+	// Saved before format characters were dropped.
+	hidden := note("Deploy token ghp_\u200b"+strings.Repeat("a", 36), "")
 	clean := note("Run make gen first.", "")
 	got, err := Curate(s.DB, 100)
-	if err != nil || len(got) != 2 {
+	if err != nil || len(got) != 3 {
 		t.Fatalf("curate: %+v %v", got, err)
 	}
-	for _, m := range []*store.Memory{key, until} {
+	for _, m := range []*store.Memory{key, until, hidden} {
 		if m = get(t, s, m.ID); m.Status != Archived || !strings.Contains(m.ArchiveReason, "holds a secret") {
 			t.Fatalf("%q: %+v", m.Text, m)
 		}
