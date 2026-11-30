@@ -27,7 +27,7 @@ func TestPointersChecked(t *testing.T) {
 	write(t, included, "[core]\n\tsshCommand = \""+ssh+"\"\n[url \"ssh://example.invalid/\"]\n\tinsteadOf = "+f.origin+"\n")
 	must(t, f.repo, "config", "extensions.worktreeConfig", "true")
 	other := f.worktree(t, "q")
-	symlink := func(target, link string) {
+	symlink := func(t *testing.T, target, link string) {
 		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -35,23 +35,30 @@ func TestPointersChecked(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// procCwd makes dir the test's cwd, which is the kernel's /proc/self/cwd.
+	procCwd := func(t *testing.T, dir string) {
+		if _, err := os.Stat("/proc/self/cwd"); err != nil {
+			t.Skip("no /proc/self/cwd")
+		}
+		t.Chdir(dir)
+	}
 
 	for _, c := range []struct {
 		name   string
-		tamper func(wt, admin string)
+		tamper func(t *testing.T, wt, admin string)
 		runs   bool // whether plain git fetch runs the worker's command
 	}{
-		{".git names another repo", func(wt, _ string) {
+		{".git names another repo", func(t *testing.T, wt, _ string) {
 			write(t, filepath.Join(wt, ".git"), "gitdir: "+filepath.Join(evil, ".git")+"\n")
 		}, true},
-		{".git names another lane's admin dir", func(wt, _ string) {
+		{".git names another lane's admin dir", func(t *testing.T, wt, _ string) {
 			b, err := os.ReadFile(filepath.Join(other, ".git"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			write(t, filepath.Join(wt, ".git"), string(b))
 		}, false},
-		{".git is a repo", func(wt, _ string) {
+		{".git is a repo", func(t *testing.T, wt, _ string) {
 			if err := os.Remove(filepath.Join(wt, ".git")); err != nil {
 				t.Fatal(err)
 			}
@@ -59,12 +66,12 @@ func TestPointersChecked(t *testing.T) {
 			must(t, wt, "config", "core.sshCommand", ssh)
 			must(t, wt, "config", "remote.origin.url", "ssh://example.invalid/r.git")
 		}, true},
-		{".git is missing", func(wt, _ string) {
+		{".git is missing", func(t *testing.T, wt, _ string) {
 			if err := os.Remove(filepath.Join(wt, ".git")); err != nil {
 				t.Fatal(err)
 			}
 		}, false},
-		{".git is a fifo", func(wt, _ string) {
+		{".git is a fifo", func(t *testing.T, wt, _ string) {
 			if err := os.Remove(filepath.Join(wt, ".git")); err != nil {
 				t.Fatal(err)
 			}
@@ -72,27 +79,27 @@ func TestPointersChecked(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, false},
-		{"gitdir names another worktree", func(_, admin string) {
+		{"gitdir names another worktree", func(t *testing.T, _, admin string) {
 			write(t, filepath.Join(admin, "gitdir"), filepath.Join(other, ".git")+"\n")
 		}, false},
-		{"commondir names another repo", func(_, admin string) {
+		{"commondir names another repo", func(t *testing.T, _, admin string) {
 			write(t, filepath.Join(admin, "commondir"), filepath.Join(evil, ".git")+"\n")
 		}, true},
 		// git drops the \r and opens fake, which names evil. The same line
 		// read with the \r names the real dir.
-		{".git names a path ending in CR", func(wt, admin string) {
-			symlink(admin, filepath.Join(wt, "fake\r"))
-			symlink(filepath.Join(evil, ".git"), filepath.Join(wt, "fake"))
+		{".git names a path ending in CR", func(t *testing.T, wt, admin string) {
+			symlink(t, admin, filepath.Join(wt, "fake\r"))
+			symlink(t, filepath.Join(evil, ".git"), filepath.Join(wt, "fake"))
 			write(t, filepath.Join(wt, ".git"), "gitdir: "+filepath.Join(wt, "fake")+"\r\n")
 		}, true},
-		{"commondir names a path ending in CR", func(wt, admin string) {
-			symlink(filepath.Join(f.repo, ".git"), filepath.Join(wt, "fake\r"))
-			symlink(filepath.Join(evil, ".git"), filepath.Join(wt, "fake"))
+		{"commondir names a path ending in CR", func(t *testing.T, wt, admin string) {
+			symlink(t, filepath.Join(f.repo, ".git"), filepath.Join(wt, "fake\r"))
+			symlink(t, filepath.Join(evil, ".git"), filepath.Join(wt, "fake"))
 			write(t, filepath.Join(admin, "commondir"), filepath.Join(wt, "fake")+"\r\n")
 		}, true},
 		// git resolves L before the .. after it, so it lands under L's target,
 		// and a lexical clean of L/.. lands on the real dir.
-		{".git climbs out of a symlink", func(wt, admin string) {
+		{".git climbs out of a symlink", func(t *testing.T, wt, admin string) {
 			dir, err := filepath.EvalSymlinks(wt)
 			if err != nil {
 				t.Fatal(err)
@@ -101,27 +108,50 @@ func TestPointersChecked(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			symlink(filepath.Join(wt, "x", "x"), filepath.Join(wt, "L"))
+			symlink(t, filepath.Join(wt, "x", "x"), filepath.Join(wt, "L"))
 			if err := os.MkdirAll(filepath.Join(wt, "x", "x"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			symlink(filepath.Join(evil, ".git"), filepath.Join(wt, "x", rel))
+			symlink(t, filepath.Join(evil, ".git"), filepath.Join(wt, "x", rel))
 			write(t, filepath.Join(wt, ".git"), "gitdir: L/../"+rel+"\n")
 		}, true},
-		{"commondir climbs out of a symlink", func(_, admin string) {
+		{"commondir climbs out of a symlink", func(t *testing.T, _, admin string) {
 			// admin is <common>/worktrees/<name>, so ../.. is the common dir.
 			d := filepath.Join(evil, ".git", "d", "d", "d")
 			if err := os.MkdirAll(d, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			symlink(d, filepath.Join(admin, "L"))
+			symlink(t, d, filepath.Join(admin, "L"))
 			write(t, filepath.Join(admin, "commondir"), "L/../../..\n")
 		}, true},
-		{"config.worktree sets core.sshCommand", func(_, admin string) {
+		// git reads all of it, and the first 4096 bytes name the real dir.
+		{"commondir is over 4096 bytes", func(t *testing.T, _, admin string) {
+			common := filepath.Dir(filepath.Dir(admin))
+			up := strings.Repeat("../", strings.Count(common, "/"))
+			write(t, filepath.Join(admin, "commondir"), common+strings.Repeat("/", 4096-len(common))+up+
+				strings.TrimPrefix(filepath.Join(evil, ".git"), "/")+"\n")
+		}, true},
+		// The kernel's /proc/self/cwd is the worktree's parent, as for a
+		// supervisor started in AK_HOME, and git's is the worktree.
+		{".git names a path through procfs", func(t *testing.T, wt, admin string) {
+			procCwd(t, filepath.Dir(wt))
+			symlink(t, admin, filepath.Join(wt, "L"))
+			symlink(t, filepath.Join(evil, ".git"), filepath.Join(wt, filepath.Base(wt), "L"))
+			write(t, filepath.Join(wt, ".git"), "gitdir: /proc/self/cwd/"+filepath.Base(wt)+"/L\n")
+		}, true},
+		{"commondir names a path through procfs", func(t *testing.T, wt, admin string) {
+			procCwd(t, filepath.Dir(wt))
+			symlink(t, filepath.Dir(filepath.Dir(admin)), filepath.Join(wt, "L"))
+			symlink(t, filepath.Join(evil, ".git"), filepath.Join(wt, filepath.Base(wt), "L"))
+			write(t, filepath.Join(admin, "commondir"), "/proc/self/cwd/"+filepath.Base(wt)+"/L\n")
+			// git in your checkout reads it too, from another cwd, and fails.
+			t.Cleanup(func() { write(t, filepath.Join(admin, "commondir"), "../..\n") })
+		}, true},
+		{"config.worktree sets core.sshCommand", func(t *testing.T, _, admin string) {
 			write(t, filepath.Join(admin, "config.worktree"), "[core]\n\tsparseCheckout = true\n\tsshCommand = \""+ssh+
 				"\"\n[url \"ssh://example.invalid/\"]\n\tinsteadOf = "+f.origin+"\n")
 		}, true},
-		{"config.worktree includes a file", func(_, admin string) {
+		{"config.worktree includes a file", func(t *testing.T, _, admin string) {
 			write(t, filepath.Join(admin, "config.worktree"), "[include]\n\tpath = "+included+"\n")
 		}, true},
 	} {
@@ -132,7 +162,7 @@ func TestPointersChecked(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c.tamper(wt, strings.TrimSpace(strings.TrimPrefix(string(b), "gitdir: ")))
+			c.tamper(t, wt, strings.TrimSpace(strings.TrimPrefix(string(b), "gitdir: ")))
 			os.Remove(log)
 			if c.runs {
 				// The tamper works: plain git fetch runs the command.

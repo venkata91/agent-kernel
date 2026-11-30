@@ -121,7 +121,9 @@ func commonDir(ctx context.Context, repo string) (string, error) {
 }
 
 // pointer reads the path a git pointer file names after prefix, resolved
-// against the file's directory and through symlinks.
+// against the file's directory. It refuses a path through a symlink, which git
+// doesn't write, since the kernel and git can resolve one differently:
+// /proc/self/cwd is each reader's own cwd.
 func pointer(file, prefix string) (string, error) {
 	// A worker could leave a FIFO here, whose open never returns.
 	if fi, err := os.Lstat(file); err != nil {
@@ -134,9 +136,13 @@ func pointer(file, prefix string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 4096))
+	b, err := io.ReadAll(io.LimitReader(f, 4097))
 	if err != nil {
 		return "", err
+	}
+	// git reads the whole file, so a cut-off one names another path to git.
+	if len(b) > 4096 {
+		return "", fmt.Errorf("%s is too long", file)
 	}
 	p, ok := strings.CutPrefix(strings.TrimSuffix(string(b), "\n"), prefix)
 	// git drops a trailing \r, so a path with one names another file to git.
@@ -144,11 +150,18 @@ func pointer(file, prefix string) (string, error) {
 		return "", fmt.Errorf("%s doesn't name a path", file)
 	}
 	if !filepath.IsAbs(p) {
-		// Not filepath.Join, which drops L/.. before L's symlink is
-		// resolved; git resolves it first.
+		// Not filepath.Join, which drops L/.., so the check below would
+		// never see the symlink L.
 		p = filepath.Dir(file) + string(filepath.Separator) + p
 	}
-	return filepath.EvalSymlinks(p)
+	resolved, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return "", err
+	}
+	if resolved != filepath.Clean(p) {
+		return "", fmt.Errorf("%s names a path through a symlink", file)
+	}
+	return resolved, nil
 }
 
 // sparseKeys are what git sparse-checkout writes to config.worktree.
