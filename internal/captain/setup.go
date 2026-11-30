@@ -50,6 +50,9 @@ type Setup struct {
 	GHAuth func() error
 	// VerifiedVersions names the verified harness versions in the fix.
 	VerifiedVersions []string
+	// Config is an environment setting a supervisor started from here would
+	// exit on, such as a bad AK_MAX_LIVE.
+	Config error
 }
 
 // Tool is a binary lanes need. Scope is a Check scope.
@@ -135,6 +138,9 @@ func (s *Setup) run(live, pr bool) []Check {
 		add("home", Fail, s.Home+" is not a directory", "set AK_HOME to a writable directory")
 	default:
 		add("home", Pass, s.Home, "")
+	}
+	if s.Config != nil {
+		add("config", Fail, s.Config.Error(), "fix it where you start the assistant, then restart the assistant")
 	}
 
 	for _, t := range s.Tools {

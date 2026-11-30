@@ -2,7 +2,7 @@
 
 ## What needs you
 
-`needs_attention` lists everything open, a paused lane included. `wait_attention` blocks until a worker asks something, a lane blocks, goes stale, goes silent or fails, a message goes unread, an event goes dead, or work is ready. Its first call returns every open item the supervisor has recorded, and later calls only items this chat session hasn't been shown. It gives up after `timeout_seconds` (default 600, at most 1800).
+`needs_attention` lists everything open, a paused lane included. `wait_attention` blocks until a worker asks something, a lane blocks, goes stale, goes silent or fails, a message goes unread, an event goes dead, or work is ready. Its first call returns every open item the supervisor has recorded, and later calls only items this chat session hasn't been shown. It gives up after `timeout_seconds` (default 600, at most 1740, which keeps it under Claude Code's 30-minute idle timeout for a tool call).
 
 A result that describes an open lane ends with a `next:` line saying what can be done about it now. `redrive_event` retries an event that failed 5 times, once you've fixed the cause (say `gh` can open PRs again).
 

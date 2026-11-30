@@ -195,7 +195,7 @@ func envMaxLive() (int, error) {
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 1 {
-		return 0, fmt.Errorf("AK_MAX_LIVE: want a positive whole number, got %q", v)
+		return 2, fmt.Errorf("AK_MAX_LIVE: want a positive whole number, got %q", v)
 	}
 	return n, nil
 }
@@ -280,10 +280,7 @@ func attach(h string, r *store.Run) (cmd, detach string) {
 func supervise(args []string) error {
 	fs := flag.NewFlagSet("supervise", flag.ExitOnError)
 	interval := fs.Duration("interval", 2*time.Second, "tick interval")
-	defLive, err := envMaxLive()
-	if err != nil {
-		return err
-	}
+	defLive, envErr := envMaxLive()
 	maxLive := fs.Int("max-live", defLive, "lanes running at once (default $AK_MAX_LIVE, else 2)")
 	allow := fs.Bool("allow-unverified", os.Getenv("AK_ALLOW_UNVERIFIED") == "1", "launch harness versions outside the verified range")
 	claudeBin := fs.String("claude", envOr("AK_CLAUDE", "claude"), "claude binary")
@@ -297,6 +294,14 @@ func supervise(args []string) error {
 	notifyTimeout := fs.Duration("notify-timeout", 10*time.Second, "how long -notify-cmd may run")
 	deliverTimeout := fs.Duration("deliver-timeout", 5*time.Minute, "how long one delivery's git and gh calls may take, under the 10m event claim")
 	fs.Parse(args)
+	explicit := false
+	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "max-live" })
+	switch {
+	case explicit && *maxLive < 1:
+		return fmt.Errorf("-max-live: want a positive whole number, got %d", *maxLive)
+	case !explicit && envErr != nil:
+		return envErr
+	}
 	pass, bad := claude.PassPatterns(*passEnv)
 	if len(bad) > 0 {
 		return fmt.Errorf("-pass-env: not a variable name or PREFIX*: %s", strings.Join(bad, ", "))
@@ -353,7 +358,11 @@ func supervise(args []string) error {
 	if hc, ok := ad.Backend.(session.Hc); ok {
 		where = "hc session " + hc.Session
 	}
-	fmt.Fprintf(os.Stderr, "ak: supervising %s (%s), up to %d live lanes\n", h, where, *maxLive)
+	lanes := "lanes"
+	if *maxLive == 1 {
+		lanes = "lane"
+	}
+	fmt.Fprintf(os.Stderr, "ak: supervising %s (%s), up to %d live %s\n", h, where, *maxLive, lanes)
 	if *claudeBin != "claude" {
 		fmt.Fprintf(os.Stderr, "ak: workers start through %s\n", bin)
 	}
@@ -1281,7 +1290,8 @@ func newSetup(h, backend, self string) *captain.Setup {
 		sb = captain.Tool{Name: "hc", Bin: envOr("AK_HC", "hc"), Fix: "install Herdr Core, or use the tmux backend"}
 	}
 	gh := envOr("AK_GH", "gh")
-	return &captain.Setup{Home: h, Bin: self, Harness: ad, HarnessBin: os.Getenv("AK_CLAUDE"), Launcher: claude.Launcher,
+	_, cfg := envMaxLive()
+	return &captain.Setup{Config: cfg, Home: h, Bin: self, Harness: ad, HarnessBin: os.Getenv("AK_CLAUDE"), Launcher: claude.Launcher,
 		Launched: os.Getenv("AK_LAUNCHER"), LaunchWarn: os.Getenv("AK_LAUNCH_WARN"), LaunchBuild: os.Getenv("AK_LAUNCH_BUILD"), AllowUnverified: os.Getenv("AK_ALLOW_UNVERIFIED") == "1",
 		VerifiedVersions: claude.VerifiedVersions,
 		Probe:            func() adapter.Login { return ad.ProbeLogin(90 * time.Second) },

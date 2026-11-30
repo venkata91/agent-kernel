@@ -134,6 +134,19 @@ func TestSetupBinAndHome(t *testing.T) {
 	}
 }
 
+// A setting the supervisor would exit on fails setup.
+func TestSetupConfig(t *testing.T) {
+	s := &Setup{Home: t.TempDir(), Bin: os.Args[0], Harness: &harness{ver: "2.1.332", login: loggedIn}}
+	if c := status(s.Run(false), "config"); c.Name != "" {
+		t.Fatalf("no config error: %+v", c)
+	}
+	s.Config = errors.New("AK_MAX_LIVE: bad")
+	cs := s.Run(false)
+	if c := status(cs, "config"); c.Status != Fail || c.Detail != "AK_MAX_LIVE: bad" || Healthy(cs) {
+		t.Fatalf("%+v", c)
+	}
+}
+
 // A launcher on PATH is suggested until AK_CLAUDE picks a harness.
 func TestSetupLauncher(t *testing.T) {
 	dir := t.TempDir()

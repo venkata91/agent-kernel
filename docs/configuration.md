@@ -11,7 +11,7 @@ State lives in `AK_HOME` (default `~/.agent-kernel`). With the plugin, the super
 | `AK_GH` | the `gh` binary |
 | `AK_PASS_ENV` | extra variable names to pass to workers, comma separated, names ending in `*` match a prefix |
 | `AK_NOTIFY_CMD` | a command to run for each new attention item ([notifications](attention.md#notifications)) |
-| `AK_MAX_LIVE` | how many lanes run at once, default 2. A review lane takes one of these. It's `ak supervise`'s default for `-max-live`, and the way to raise the cap when the plugin starts the supervisor. A value that isn't a positive whole number stops the supervisor from starting |
+| `AK_MAX_LIVE` | how many lanes run at once, default 2. A review lane takes one of these. It's `ak supervise`'s default for `-max-live`, and the way to raise the cap when the plugin starts the supervisor. A value that isn't a positive whole number fails `check_setup`, so the plugin starts no supervisor. An explicit `-max-live` overrides it |
 | `AK_SESSION_BACKEND` | `tmux` (default) or `hc` ([Herdr Core](hc-backend.md)) |
 | `AK_BIN`, `AK_SRC`, `AK_GO`, `AK_LAUNCH_WAIT` | the plugin's launcher ([setup](setup.md)) |
 

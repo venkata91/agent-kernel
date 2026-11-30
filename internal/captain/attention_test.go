@@ -16,6 +16,16 @@ import (
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
 
+// wait_attention returns before Claude Code's 30-minute stdio idle abort.
+func TestWaitFor(t *testing.T) {
+	for secs, want := range map[int]time.Duration{0: 10 * time.Minute, -5: 10 * time.Minute, 1: time.Second,
+		1740: 29 * time.Minute, 1800: 29 * time.Minute, 1 << 62: 29 * time.Minute} {
+		if got := waitFor(secs); got != want {
+			t.Errorf("waitFor(%d) = %s, want %s", secs, got, want)
+		}
+	}
+}
+
 func TestWaitAttention(t *testing.T) {
 	home, repo, s := kernel(t)
 	svc := &Service{S: s, Home: home, Wait: 10 * time.Second, Poll: 20 * time.Millisecond}

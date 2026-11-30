@@ -460,8 +460,22 @@ func TestSuperviseMaxLiveEnv(t *testing.T) {
 			t.Fatalf("AK_MAX_LIVE=%s: exit %d, stderr %q", v, code, stderr)
 		}
 	}
-	if _, stderr, _ := ak(t, append(env, "AK_MAX_LIVE=3"), "", "supervise"); strings.Contains(stderr, "AK_MAX_LIVE") {
-		t.Fatalf("AK_MAX_LIVE=3 refused: %q", stderr)
+	for _, v := range []string{"0", "-1"} {
+		_, stderr, code := ak(t, env, "", "supervise", "-max-live", v)
+		if code == 0 || !strings.Contains(stderr, "-max-live: want a positive whole number, got "+v) {
+			t.Fatalf("-max-live %s: exit %d, stderr %q", v, code, stderr)
+		}
+	}
+	// Both fail at the missing claude instead.
+	for _, args := range [][]string{{"AK_MAX_LIVE=3"}, {"AK_MAX_LIVE=two", "-max-live", "3"}} {
+		_, stderr, _ := ak(t, append(env, args[0]), "", append([]string{"supervise"}, args[1:]...)...)
+		if strings.Contains(stderr, "max-live") || strings.Contains(stderr, "MAX_LIVE") || !strings.Contains(stderr, "claude binary") {
+			t.Fatalf("%v: %q", args, stderr)
+		}
+	}
+	// A bad value fails setup, so the MCP server won't start a supervisor that exits at once.
+	if out, _, code := ak(t, append(env, "AK_MAX_LIVE=two"), "", "doctor"); code == 0 || !strings.Contains(out, `AK_MAX_LIVE: want a positive whole number, got "two"`) {
+		t.Fatalf("doctor: code %d\n%s", code, out)
 	}
 }
 
