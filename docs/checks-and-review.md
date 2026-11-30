@@ -32,6 +32,16 @@ Two failures aren't the worker's to fix, so they fail the lane at once without c
 
 `set_lane_checks` (`ak lane-checks`) changes a lane's checks or review until the lane is done. Checks running at that moment start again with the new setting, and turning review off stops a running review. A delivery running at that moment starts over with the new setting, unless it has begun pushing; then it finishes under the old one.
 
+## Judge verdicts in shadow
+
+A repo whose `repos.json` entry has `"judge": {}` runs step 1 of the [judge lane](design/judge-lane.md). There's no tool for it yet, so add it by hand. `repo_checks` keeps it when it saves other settings.
+
+```json
+"/path/to/repo": {"review": true, "judge": {}}
+```
+
+When a review asks for changes, an idle check nudges or parks a worker, or a worker asks a question, the kernel raises a decision and runs the rule tier on it. A review's request for changes gets `fix`, stored as `shadow`, or `late` if it came after the 2-minute deadline. The rule tier has no rule for the other two, so they get a `judge_fallback` row naming what the kernel does instead. `show_lane` and `ak show` list both with the lane's other moves. Nothing acts on a verdict, and the lane goes where it would without the block.
+
 ## Handing off to no-mistakes
 
 `delivery: no-mistakes` (`ak submit -deliver no-mistakes`) is for a repo already set up with `no-mistakes init`. The kernel's checks and review run as usual. Then, instead of pushing to origin, the kernel pushes the lane's branch to the URL the repo's `no-mistakes` remote had at submit and the lane is done. The no-mistakes pipeline takes it from there.
