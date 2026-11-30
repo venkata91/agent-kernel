@@ -541,7 +541,7 @@ func (c *Service) noteLines(ms []supervisor.MemoryNote) []string {
 			out = append(out, "  "+replaces(old, "  "))
 		}
 	}
-	return append(out, fmt.Sprintf("  later workers on this repo already get it, marked unreviewed. Ask the user: %s "+
+	return append(out, fmt.Sprintf("  later workers on this repo get it only once the user confirms it. Ask the user: %s "+
 		"makes it one of the repo's notes, %s drops it.", c.tool("confirm_memory"), c.tool("forget_memory")))
 }
 
@@ -585,8 +585,8 @@ func (c *Service) laneNotes(b *strings.Builder, laneID string) error {
 		}
 	}
 	if unreviewed {
-		fmt.Fprintf(b, "  later workers on this repo get an unreviewed note, marked as such, until %s makes it one of "+
-			"the repo's notes or %s drops it.\n",
+		fmt.Fprintf(b, "  later workers on this repo don't see an unreviewed note until %s makes it one of "+
+			"the repo's notes; %s drops it.\n",
 			c.tool("confirm_memory"), c.tool("forget_memory"))
 	}
 	return nil
@@ -613,12 +613,17 @@ func (c *Service) briefNotes(repo string) string {
 		return ""
 	}
 	apply := "apply"
-	if set.Count() == 1 {
+	if len(set.User)+len(set.Approved) == 1 {
 		apply = "applies"
 	}
-	return fmt.Sprintf("\nmemory: %s %s now (%d from the user, %d about this repo, %d unreviewed). The worker's brief "+
-		"carries the ones that still hold when it launches.",
-		plural(set.Count(), "note"), apply, len(set.User), len(set.Approved), len(set.Unreviewed))
+	waiting := ""
+	if n := len(set.Unreviewed); n > 0 {
+		waiting = fmt.Sprintf(" It won't see %s from earlier workers until the user confirms them.",
+			plural(n, "unreviewed note"))
+	}
+	return fmt.Sprintf("\nmemory: %s %s now (%d from the user, %d about this repo). The worker's brief "+
+		"carries the ones that still hold when it launches.%s",
+		plural(len(set.User)+len(set.Approved), "note"), apply, len(set.User), len(set.Approved), waiting)
 }
 
 func plural(n int, word string) string {
