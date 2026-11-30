@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,20 @@ func git(dir string, args ...string) (string, error) {
 	return gitCtx(context.Background(), dir, args...)
 }
 
+// safeFlags go on every kernel git call. A worker can plant a submodule in
+// its worktree whose config runs code (core.fsmonitor, core.sshCommand) when
+// git recurses into it, and a relative core.hooksPath (husky's .husky/_)
+// finds hooks in the worktree (#100). The user's submodule.recurse would make
+// push recurse into it. git 2.54 and later run hooks defined in config too, so
+// each event a kernel call fires is turned off (2.54 needs hooksOff). Older
+// git ignores those keys. Auto maintenance, which a fetch starts, can run
+// config hooks and pack-refs, which removes the empty refs/heads/ak/ a
+// sandboxed worker commits under.
+var safeFlags = []string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "maintenance.auto=false",
+	"-c", "fetch.recurseSubmodules=false", "-c", "push.recurseSubmodules=no", "-c", "submodule.recurse=false",
+	"-c", "hook.reference-transaction.enabled=false", "-c", "hook.post-index-change.enabled=false",
+	"-c", "hook.post-checkout.enabled=false", "-c", "hook.pre-push.enabled=false", "-c", "hook.pre-auto-gc.enabled=false"}
+
 // gitCtx is git, stopped when ctx ends, so a stalled fetch, push or
 // ls-remote cannot hold up a delivery, or a landed check in the supervisor's
 // tick, past its deadline.
@@ -40,9 +55,9 @@ func gitCtx(ctx context.Context, dir string, args ...string) (string, error) {
 
 // gitEnvCtx is gitCtx with extra environment variables.
 func gitEnvCtx(ctx context.Context, dir string, extra []string, args ...string) (string, error) {
-	cmd := command(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd := command(ctx, "git", append(append(safeFlags[:len(safeFlags):len(safeFlags)], "-C", dir), args...)...)
 	// Never let git block on a credential prompt or an editor.
-	cmd.Env = env(append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, extra...)...)
+	cmd.Env = env(append(append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, extra...), hooksOff(ctx, dir)...)...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := runCmd(ctx, cmd); err != nil {
@@ -53,6 +68,38 @@ func gitEnvCtx(ctx context.Context, dir string, extra []string, args ...string) 
 			strings.TrimSpace(errb.String()))
 	}
 	return strings.TrimSpace(out.String()), nil
+}
+
+var hooksOffByName = gitenv.HooksOffByName
+
+// hooksOff turns off, by name, each hook defined in the config dir sees, on a
+// git that has no hook.<event>.enabled. The names go in the environment
+// because a name can hold "=", which -c would split on. A hook a worker
+// defines between this list and the call still runs; git 2.55 closes that.
+func hooksOff(ctx context.Context, dir string) []string {
+	if !hooksOffByName() {
+		return nil
+	}
+	cmd := command(ctx, "git", append(safeFlags[:len(safeFlags):len(safeFlags)], "-C", dir,
+		"config", "--name-only", "-z", "--get-regexp", `^hook\..+\.(command|event)$`)...)
+	cmd.Env = env("GIT_TERMINAL_PROMPT=0")
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	runCmd(ctx, cmd) // exit 1 is no hooks; any other failure shows on the call itself
+	seen := map[string]bool{}
+	var vars []string
+	for _, key := range strings.Split(out.String(), "\x00") {
+		name, ok := strings.CutPrefix(key, "hook.")
+		if i := strings.LastIndexByte(name, '.'); ok && i > 0 && !seen[name[:i]] {
+			seen[name[:i]] = true
+			n := strconv.Itoa(len(seen) - 1)
+			vars = append(vars, "GIT_CONFIG_KEY_"+n+"=hook."+name[:i]+".enabled", "GIT_CONFIG_VALUE_"+n+"=false")
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	return append(vars, "GIT_CONFIG_COUNT="+strconv.Itoa(len(seen)))
 }
 
 // command is exec.Command, except that when ctx ends it signals the
@@ -381,7 +428,11 @@ func ForgetWorktree(repo, branch string) (branchLeft bool, err error) {
 
 // Dirty returns `git status --porcelain` output including untracked files.
 func Dirty(wt string) (string, error) {
-	out, err := git(wt, "status", "--porcelain", "--untracked-files=all")
+	// A committed .gitmodules "ignore = none" overrides -c diff.ignoreSubmodules,
+	// but not this flag. Only content changes inside a submodule are ignored,
+	// since finding them runs git inside it. A submodule HEAD that differs from
+	// the recorded gitlink is still dirty: delivery wouldn't ship it.
+	out, err := git(wt, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty")
 	// The listing reaches the worker's next brief, an argv string the kernel
 	// caps at 128 KiB; a worktree with thousands of untracked files would
 	// make that launch fail.
@@ -434,11 +485,43 @@ func remoteSHA(ctx context.Context, wt, remote, branch string) (string, error) {
 // only while remote still has branch at lease. It takes sha, not HEAD, since
 // the worker may have committed past the head that was checked.
 func push(ctx context.Context, wt, remote, branch, sha, lease string) error {
+	if err := pushLFS(ctx, wt, remote, sha); err != nil {
+		return err
+	}
 	args := []string{"push"}
 	if lease != "" {
 		args = append(args, "--force-with-lease=refs/heads/"+branch+":"+lease)
 	}
 	_, err := gitCtx(ctx, wt, append(args, remote, sha+":refs/heads/"+branch)...)
+	return err
+}
+
+// pushLFS uploads the Git LFS objects sha needs, which git-lfs's pre-push
+// hook would do if the kernel ran hooks. The worker's PATH can have git-lfs
+// when the supervisor's doesn't, so a missing git-lfs fails the push if git
+// config sets LFS up, which git lfs install does and storing an object needs.
+func pushLFS(ctx context.Context, wt, remote, sha string) error {
+	_, err := gitCtx(ctx, wt, "grep", "-q", "-F", "filter=lfs", sha, "--", ":(glob)**/.gitattributes")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return nil // no match
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := lookPath("git-lfs"); err != nil {
+		if _, err := gitCtx(ctx, wt, "config", "--get-regexp", `^filter\.lfs\.`); err == nil {
+			return errors.New("the commit uses Git LFS and git-lfs is set up in git config, " +
+				"but it isn't on the supervisor's PATH, so its objects can't be pushed")
+		}
+		return nil
+	}
+	if filepath.IsAbs(remote) {
+		// git lfs push refuses a plain path, which a no-mistakes gate is. The
+		// URL escapes "#", "?" and "%" in it.
+		remote = (&url.URL{Scheme: "file", Path: remote}).String()
+	}
+	_, err = gitCtx(ctx, wt, "lfs", "push", remote, sha)
 	return err
 }
 

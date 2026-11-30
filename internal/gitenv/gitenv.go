@@ -58,14 +58,29 @@ var MergeTreeWriteTree = sync.OnceValue(func() bool { return atLeast(2, 38) })
 // (git 2.45).
 var NoLazyFetch = sync.OnceValue(func() bool { return atLeast(2, 45) })
 
+// HooksOffByName reports whether hooks defined in config can only be turned
+// off one name at a time: git 2.54 runs them, and hook.<event>.enabled came
+// in 2.55. An unreadable version counts.
+func HooksOffByName() bool {
+	major, minor := version()
+	return major == 0 || major == 2 && minor == 54
+}
+
 func atLeast(wantMajor, wantMinor int) bool {
+	major, minor := version()
+	return major > wantMajor || major == wantMajor && minor >= wantMinor
+}
+
+// version is the installed git's major and minor version, or 0, 0 when
+// `git version` can't be read.
+var version = sync.OnceValues(func() (int, int) {
 	out, err := exec.Command("git", "version").Output()
 	if err != nil {
-		return false
+		return 0, 0
 	}
 	var major, minor int
 	if _, err := fmt.Sscanf(string(out), "git version %d.%d", &major, &minor); err != nil {
-		return false
+		return 0, 0
 	}
-	return major > wantMajor || major == wantMajor && minor >= wantMinor
-}
+	return major, minor
+})

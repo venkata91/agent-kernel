@@ -2019,13 +2019,21 @@ func TestCancelBeforeLaunch(t *testing.T) {
 	}
 }
 
-// git can make the worktree and still fail (here a post-checkout hook). The
+// git can make the worktree and still fail (as a post-checkout hook would,
+// but the kernel turns hooks off, so here a git on PATH fails after it). The
 // lane fails without recording it, and cleanup must still check and remove it.
 func TestCleanupOfUnrecordedWorktree(t *testing.T) {
 	e := newEnv(t, hooked, nil)
-	if err := os.WriteFile(filepath.Join(e.repo, ".git", "hooks", "post-checkout"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+	real, err := exec.LookPath("git")
+	if err != nil {
 		t.Fatal(err)
 	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n"+real+" \"$@\" || exit\n"+
+		"case \" $* \" in *\" worktree add \"*) exit 1;; esac\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	id := e.submit("x")
 	e.tick()
 	l := e.want(id, "failed")

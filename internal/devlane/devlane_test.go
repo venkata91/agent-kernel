@@ -2,6 +2,7 @@ package devlane
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -632,7 +633,7 @@ func TestCheckLandedOldGit(t *testing.T) {
 	bin := t.TempDir()
 	// git 2.34 reads --write-tree as the merge base: "fatal: unknown rev".
 	write(t, filepath.Join(bin, "git"), "#!/bin/sh\n"+
-		"[ \"$3\" = merge-tree ] && { echo 'fatal: unknown rev --write-tree' >&2; exit 128; }\n"+
+		"case \" $* \" in *\" merge-tree \"*) echo 'fatal: unknown rev --write-tree' >&2; exit 128;; esac\n"+
 		"exec "+real+" \"$@\"\n")
 	os.Chmod(filepath.Join(bin, "git"), 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1483,15 +1484,23 @@ func TestDeadlineLeavesNoRefLock(t *testing.T) {
 	f := newFixture(t)
 	commit(t, f.seed, "n.txt", "n")
 	must(t, f.seed, "push", "-q", "origin", "HEAD:main")
-	hooks := must(t, f.repo, "rev-parse", "--git-path", "hooks")
-	if !filepath.IsAbs(hooks) {
-		hooks = filepath.Join(f.repo, hooks)
-	}
+	hooks := t.TempDir()
 	hook := filepath.Join(hooks, "reference-transaction")
 	write(t, hook, "#!/bin/sh\n[ \"$1\" = prepared ] && sleep 20\nexit 0\n")
 	if err := os.Chmod(hook, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The kernel turns hooks off, so a git on PATH points them here.
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, "git"), "#!/bin/sh\nfor a; do shift\n"+
+		"[ \"$a\" = core.hooksPath=/dev/null ] && a=core.hooksPath='"+hooks+"'\nset -- \"$@\" \"$a\"\ndone\n"+
+		"exec "+real+" \"$@\"\n")
+	os.Chmod(filepath.Join(bin, "git"), 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
 	if _, err := gitCtx(ctx, f.repo, "fetch", "origin", "main"); !errors.Is(err, context.DeadlineExceeded) {
@@ -1585,5 +1594,100 @@ func TestGitdirGone(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("%s: blocked", c.name)
 		}
+	}
+}
+
+// A kernel fetch starts no auto maintenance, which would pack refs here:
+// enough loose refs and no packed-refs file. git 2.47 doesn't pack this few
+// refs (2.56 does), so there it passes either way.
+func TestFetchSkipsAutoMaintenance(t *testing.T) {
+	f := newFixture(t)
+	r := filepath.Join(f.tmp, "loose")
+	must(t, f.tmp, "init", "-q", "-b", "main", r)
+	must(t, r, "remote", "add", "origin", f.origin)
+	must(t, r, "fetch", "-q", "origin")
+	must(t, r, "reset", "-q", "--hard", "origin/main")
+	for i := range 14 {
+		must(t, r, "branch", fmt.Sprint("b", i))
+	}
+	// In the foreground, so it has run by the time fetch returns.
+	must(t, r, "config", "maintenance.autoDetach", "false")
+	must(t, r, "config", "gc.autoDetach", "false")
+	commit(t, f.seed, "b.txt", "b\n")
+	must(t, f.seed, "push", "-q", "origin", "HEAD:main")
+	must(t, r, "fetch", "-q", "origin")
+	if _, err := os.Stat(filepath.Join(r, ".git", "packed-refs")); !os.IsNotExist(err) {
+		t.Fatalf("refs were packed: %v", err)
+	}
+}
+
+// The kernel runs no hooks, so its push uploads the LFS objects that
+// git-lfs's pre-push hook would have, to a URL or a plain path (a no-mistakes
+// gate).
+func TestPushUploadsLFS(t *testing.T) {
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("git-lfs not installed")
+	}
+	t.Run("url", func(t *testing.T) { pushLFSTo(t, "file://", "") })
+	t.Run("path", func(t *testing.T) { pushLFSTo(t, "", "") })
+	t.Run("odd path", func(t *testing.T) { pushLFSTo(t, "", "a#b?c%41") })
+}
+
+// A worker can store an LFS object with a git-lfs the supervisor's PATH
+// lacks. Then the push fails rather than going out without the object, unless
+// git config never set LFS up.
+func TestPushLFSWithoutGitLFS(t *testing.T) {
+	t.Cleanup(func() { lookPath = exec.LookPath })
+	lookPath = func(f string) (string, error) {
+		if f == "git-lfs" {
+			return "", errors.New("not found")
+		}
+		return exec.LookPath(f)
+	}
+	for _, setUp := range []bool{true, false} {
+		f := newFixture(t)
+		wt := f.worktree(t, "p")
+		write(t, filepath.Join(wt, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+		write(t, filepath.Join(wt, "big.bin"), "a pointer, say\n")
+		must(t, wt, "add", ".")
+		must(t, wt, "commit", "-qm", "lfs")
+		if setUp {
+			must(t, f.repo, "config", "filter.lfs.clean", "git-lfs clean -- %f")
+		}
+		err := push(t.Context(), wt, f.origin, "ak/p", must(t, wt, "rev-parse", "HEAD"), "")
+		pushed := gitOK(f.origin, "rev-parse", "-q", "--verify", "refs/heads/ak/p")
+		if setUp && (err == nil || !strings.Contains(err.Error(), "isn't on the supervisor's PATH") || pushed) {
+			t.Errorf("LFS set up: err %v, pushed %v", err, pushed)
+		}
+		if !setUp && (err != nil || !pushed) {
+			t.Errorf("LFS never set up: err %v, pushed %v", err, pushed)
+		}
+	}
+}
+
+// pushLFSTo pushes to origin, or to a new bare repo in a directory named dir.
+func pushLFSTo(t *testing.T, scheme, dir string) {
+	f := newFixture(t)
+	origin := f.origin
+	if dir != "" {
+		origin = filepath.Join(f.tmp, dir, "origin.git")
+		must(t, f.tmp, "init", "-q", "--bare", origin)
+	}
+	// Without must's flags, so the hook goes in, as it does for a user.
+	if out, err := exec.Command("git", "-C", f.repo, "lfs", "install", "--local").CombinedOutput(); err != nil {
+		t.Fatalf("git lfs install: %v %s", err, out)
+	}
+	wt := f.worktree(t, "p")
+	must(t, wt, "lfs", "track", "*.bin")
+	const big = "a large file\n"
+	write(t, filepath.Join(wt, "big.bin"), big)
+	must(t, wt, "add", ".")
+	must(t, wt, "commit", "-qm", "lfs")
+	if err := push(t.Context(), wt, scheme+origin, "ak/p", must(t, wt, "rev-parse", "HEAD"), ""); err != nil {
+		t.Fatal(err)
+	}
+	oid := fmt.Sprintf("%x", sha256.Sum256([]byte(big)))
+	if _, err := os.Stat(filepath.Join(origin, "lfs", "objects", oid[:2], oid[2:4], oid)); err != nil {
+		t.Fatalf("the LFS object is not on origin: %v", err)
 	}
 }
