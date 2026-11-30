@@ -329,6 +329,10 @@ func (c *Service) view(l *store.Lane) (supervisor.LaneView, error) {
 	return v, err
 }
 
+// deadDetail splits an event_dead audit row into the kernel's lead and the
+// event's error, which can echo a worker's text.
+var deadDetail = regexp.MustCompile(`(?s)^(event \d+ \S+ went dead(?: after \d+ attempts)?): (.*)$`)
+
 // withQuote joins the kernel's lead and a worker's words, quoting the words.
 func withQuote(lead, words, indent string) string {
 	switch {
@@ -885,7 +889,9 @@ func (c *Service) Show(laneID string) (string, error) {
 			move = a.Before + " -> " + a.After
 		}
 		fmt.Fprintf(&b, "  %s %s %s %s", time.Unix(a.At, 0).Format("15:04:05"), a.Actor, a.Action, move)
-		if lead, words := supervisor.SplitWords(clip(a.Detail, 300), a.Actor == string(lane.Worker)); words != "" {
+		if m := deadDetail.FindStringSubmatch(a.Detail); a.Action == "event_dead" && m != nil {
+			fmt.Fprintf(&b, ": %s, %s", m[1], toolOutput(clip(m[2], 300), "    "))
+		} else if lead, words := supervisor.SplitWords(clip(a.Detail, 300), a.Actor == string(lane.Worker)); words != "" {
 			if lead != "" {
 				lead = ": " + lead
 			}
