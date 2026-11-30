@@ -168,7 +168,7 @@ func TestReviewerCredentialsNotLoaded(t *testing.T) {
 	e.ad.Screen = "NO CREDENTIALS"
 	for range 3 {
 		e.hook(rr, adapter.HookBusy)
-		e.hook(rr, adapter.HookIdle)
+		e.stop(rr, "credentials")
 		e.tick()
 		e.clk.Add(61)
 		e.tick()

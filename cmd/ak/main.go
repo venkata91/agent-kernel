@@ -1233,7 +1233,7 @@ func hook(args []string) {
 	if !ok {
 		return
 	}
-	detail := ""
+	detail := claude.StopError(args[1], payload)
 	if why, bad := claude.LoginFailure(args[1], payload); bad {
 		kind, detail = adapter.HookFatal, why
 	}

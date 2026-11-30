@@ -183,6 +183,40 @@ func TestShowAttach(t *testing.T) {
 	}
 }
 
+// A StopFailure hook keeps the error code with the idle hook, for the idle
+// check to read.
+func TestHookKeepsStopError(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(supervisor.DBPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	l := &store.Lane{ID: "l1", State: "running"}
+	if err := store.InsertLane(s.DB, l); err != nil {
+		t.Fatal(err)
+	}
+	r := &store.Run{LaneID: "l1", Incarnation: 1, Token: "tok", Phase: store.PhaseLive}
+	if err := store.InsertRun(s.DB, r); err != nil {
+		t.Fatal(err)
+	}
+	l.CurrentRunID = r.ID
+	if err := store.SaveLane(s.DB, l, 1); err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"error":"cloud_credential_error","last_assistant_message":"API Error: Could not load AWS credentials"}`
+	if _, stderr, code := ak(t, []string{"AK_HOME=" + home, "AK_TOKEN=tok"}, payload, "hook", "claude", "StopFailure"); code != 0 {
+		t.Fatalf("hook exited %d: %s", code, stderr)
+	}
+	var typ, got string
+	if err := s.DB.QueryRow(`SELECT type, payload FROM events WHERE source = 'hook'`).Scan(&typ, &got); err != nil {
+		t.Fatal(err)
+	}
+	if typ != "hook.idle" || got != `{"detail":"cloud_credential_error","event":"StopFailure"}` {
+		t.Fatalf("event %s %s", typ, got)
+	}
+}
+
 func TestCLI(t *testing.T) {
 	home := t.TempDir()
 	env := []string{"AK_HOME=" + home}
