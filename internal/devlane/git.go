@@ -41,11 +41,13 @@ func git(dir string, args ...string) (string, error) {
 // each event a kernel call fires is turned off (2.54 needs hooksOff). Older
 // git ignores those keys. Auto maintenance, which a fetch starts, can run
 // config hooks and pack-refs, which removes the empty refs/heads/ak/ a
-// sandboxed worker commits under.
+// sandboxed worker commits under. pinned's GIT_GRAFT_FILE would otherwise add
+// git's grafts deprecation hint to every error contains returns.
 var safeFlags = []string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "maintenance.auto=false",
 	"-c", "fetch.recurseSubmodules=false", "-c", "push.recurseSubmodules=no", "-c", "submodule.recurse=false",
 	"-c", "hook.reference-transaction.enabled=false", "-c", "hook.post-index-change.enabled=false",
-	"-c", "hook.post-checkout.enabled=false", "-c", "hook.pre-push.enabled=false", "-c", "hook.pre-auto-gc.enabled=false"}
+	"-c", "hook.post-checkout.enabled=false", "-c", "hook.pre-push.enabled=false", "-c", "hook.pre-auto-gc.enabled=false",
+	"-c", "advice.graftFileDeprecated=false"}
 
 // gitCtx is git, stopped when ctx ends, so a stalled fetch, push or
 // ls-remote cannot hold up a delivery, or a landed check in the supervisor's

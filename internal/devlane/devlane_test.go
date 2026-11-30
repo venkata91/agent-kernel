@@ -619,19 +619,19 @@ func TestCheckLandedOldGitRace(t *testing.T) {
 				}
 				return
 			}
-			armed := filepath.Join(f.tmp, "armed")
+			armed, fired := filepath.Join(f.tmp, "armed"), filepath.Join(f.tmp, "fired")
 			write(t, armed, "")
 			bin := t.TempDir()
 			write(t, filepath.Join(bin, "git"), "#!/bin/sh\nunset GIT_NO_LAZY_FETCH\n"+unset+
-				"for a; do [ \"$a\" = merge-tree ] && [ -e "+armed+" ] && { rm "+armed+"; "+race+"; }; done\n"+
+				"for a; do [ \"$a\" = merge-tree ] && [ -e "+armed+" ] && { rm "+armed+"; "+race+" && touch "+fired+"; }; done\n"+
 				"exec "+real+" \"$@\"\n")
 			if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			ok, err := contains(wt, "refs/heads/main")
-			if _, gone := os.Stat(armed); gone == nil {
-				t.Fatalf("merge-tree never ran: %v %v", ok, err)
+			if _, err := os.Stat(fired); err != nil {
+				t.Fatalf("the race never took effect: %v", err)
 			}
 			if n := runs(); ok || err != nil || n != 0 {
 				t.Errorf("contains %v %v, the planted fetch ran %d time(s)", ok, err, n)
@@ -711,7 +711,7 @@ func TestCheckLandedMergeTreeError(t *testing.T) {
 	must(t, wt, "update-ref", "refs/heads/unrelated", orphan)
 	ok, err := contains(wt, "refs/heads/unrelated")
 	if ok || !errors.Is(err, ErrInconclusive) || strings.Contains(err.Error(), "2.38") ||
-		!strings.Contains(err.Error(), "unrelated histories") {
+		!strings.Contains(err.Error(), "unrelated histories") || strings.Contains(err.Error(), "graft") {
 		t.Fatalf("%v %v", ok, err)
 	}
 }
