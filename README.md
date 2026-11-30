@@ -16,13 +16,13 @@ It's built as a kernel with applications on top. The kernel runs workers and tra
 
 | compared with | agent-kernel adds |
 |---|---|
-| firstmate | A supervisor that is a Go program, not a model session, so watching workers costs no tokens (see below). One static binary and one SQLite database, driven from the Claude Code or Copilot CLI chat you already use. |
-| plain Claude Code | Work that outlives your chat. Each task is a lane with its own worktree and branch, stored in SQLite. A supervisor outside the chat relaunches dead workers, nudges idle ones and adopts running workers after a restart ([internals](docs/internals.md#liveness)). Before delivery the kernel runs the repo's tests and lint, then pushes and opens the PR ([checks](docs/checks-and-review.md)). Worker questions and finished work show up in your chat ([attention](docs/attention.md)). Out of the box, Claude Code's subagents and background tasks belong to the session that started them, and nothing restarts one that dies. |
-| Copilot CLI subagents | The same lanes, supervisor and checks, driven from Copilot CLI chat. Copilot CLI's subagents run inside the session that started them and report back to it. |
+| firstmate | A supervisor that is a Go program, not a model session. firstmate's watcher costs nothing while it waits, but each wake is a model turn (see below). agent-kernel decides those events in code. One static binary and one SQLite database, driven from the Claude Code or Copilot CLI chat you already use. |
+| plain Claude Code | Claude Code's background sessions (`claude agents`) also keep running after you close the terminal, and its supervisor can restart one that exits. agent-kernel adds a lane per task with its state in SQLite, nudges for idle workers and parking of stale ones, adoption of live workers after a supervisor restart ([internals](docs/internals.md#liveness)), and tests and lint that the kernel runs itself before it pushes and opens the PR ([checks](docs/checks-and-review.md)). |
+| Copilot CLI | Copilot CLI's subagents run inside the session that started them and report back to it. Its `/delegate` hands a task to GitHub's cloud agent, which opens a PR. agent-kernel keeps the work on your machine, with your tools, and runs the repo's checks before the PR. |
 
 Where it's weaker:
 
-- It stops at the PR. It doesn't iterate on review comments.
+- It stops at the PR. It doesn't iterate on review comments, which Claude Code's `/ship` and Copilot CLI's `/pr auto` do.
 - Rules, not judgment. A case the rules don't cover goes to you, where firstmate's model would decide ([#187](https://github.com/venkata91/agent-kernel/issues/187) plans a judge lane).
 - Claude-first. Workers are Claude Code (the `agy` adapter has only run against a fake), and Copilot CLI works only as the chat ([#192](https://github.com/venkata91/agent-kernel/issues/192)).
 - No credential boundary yet (see [Safety](#safety)).
@@ -34,7 +34,7 @@ firstmate's supervisor is a model session, so each supervision event costs a mod
 | | supervision turns | supervision dollars | share of fleet spend |
 |---|---:|---:|---:|
 | firstmate | 4,284 | $575 | 15% of $3,745 |
-| agent-kernel | 0 | $0 | 0% |
+| agent-kernel (by design, no model calls) | 0 | $0 | 0% |
 
 Workers, review and your own chat cost tokens either way. The trade-off is judgment: firstmate's model decides odd cases, agent-kernel's rules send them to you until the [#187](https://github.com/venkata91/agent-kernel/issues/187) judge lane lands. [docs/cost.md](docs/cost.md) has the per-model and per-PR numbers, the full spend breakdown, the token paths agent-kernel still has, and how to reproduce the measurement.
 
