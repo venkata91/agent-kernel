@@ -40,7 +40,10 @@ func gitCtx(ctx context.Context, dir string, args ...string) (string, error) {
 
 // gitEnvCtx is gitCtx with extra environment variables.
 func gitEnvCtx(ctx context.Context, dir string, extra []string, args ...string) (string, error) {
-	cmd := command(ctx, "git", append([]string{"-C", dir}, args...)...)
+	// A worker can plant a submodule in its worktree whose config runs code
+	// (core.fsmonitor, core.sshCommand) when git recurses into it (#100).
+	cmd := command(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-c", "fetch.recurseSubmodules=false",
+		"-C", dir}, args...)...)
 	// Never let git block on a credential prompt or an editor.
 	cmd.Env = env(append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, extra...)...)
 	var out, errb bytes.Buffer
@@ -381,7 +384,10 @@ func ForgetWorktree(repo, branch string) (branchLeft bool, err error) {
 
 // Dirty returns `git status --porcelain` output including untracked files.
 func Dirty(wt string) (string, error) {
-	out, err := git(wt, "status", "--porcelain", "--untracked-files=all")
+	// A committed .gitmodules "ignore = none" overrides -c diff.ignoreSubmodules,
+	// but not this flag. A change inside a submodule then isn't dirty, which
+	// is fine: delivery ships commits.
+	out, err := git(wt, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all")
 	// The listing reaches the worker's next brief, an argv string the kernel
 	// caps at 128 KiB; a worktree with thousands of untracked files would
 	// make that launch fail.

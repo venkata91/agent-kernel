@@ -632,7 +632,7 @@ func TestCheckLandedOldGit(t *testing.T) {
 	bin := t.TempDir()
 	// git 2.34 reads --write-tree as the merge base: "fatal: unknown rev".
 	write(t, filepath.Join(bin, "git"), "#!/bin/sh\n"+
-		"[ \"$3\" = merge-tree ] && { echo 'fatal: unknown rev --write-tree' >&2; exit 128; }\n"+
+		"case \" $* \" in *\" merge-tree \"*) echo 'fatal: unknown rev --write-tree' >&2; exit 128;; esac\n"+
 		"exec "+real+" \"$@\"\n")
 	os.Chmod(filepath.Join(bin, "git"), 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
