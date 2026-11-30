@@ -59,6 +59,13 @@ func SaveMemory(q Q, m *Memory) error {
 	return err
 }
 
+// CleanMemory rewrites a note's text, norm and until with what a check added
+// since it was saved leaves of them. It changes no meaning.
+func CleanMemory(q Q, m *Memory) error {
+	_, err := q.Exec(`UPDATE memory SET text = ?, norm = ?, until_cond = ? WHERE id = ?`, m.Text, m.Norm, m.Until, m.ID)
+	return err
+}
+
 func GetMemory(q Q, id int64) (*Memory, error) {
 	return scanMemory(q.QueryRow(`SELECT `+memoryCols+` FROM memory WHERE id = ?`, id))
 }

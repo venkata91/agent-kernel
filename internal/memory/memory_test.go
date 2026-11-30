@@ -416,6 +416,51 @@ func TestCurateArchivesSecrets(t *testing.T) {
 	}
 }
 
+// Notes saved before invisible characters were dropped are cleaned where they
+// are stored, so briefs show them clean and a restatement matches them.
+func TestCurateCleansOldNotes(t *testing.T) {
+	s := open(t)
+	note := func(text, until, tier, status, reason string) *store.Memory {
+		m := &store.Memory{Scope: Repo, Repo: repo, Text: text, Norm: Normalize(text), Tier: tier, Until: until,
+			Status: status, Source: FromUser, ArchiveReason: reason}
+		if err := store.InsertMemory(s.DB, m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	old := note("Run \u202emake gen\u202c first.\u200b", "", Pinned, Active, "")
+	until := note("CI is red.", "PR\u200b 9\ufe0f lands", Perishable, Active, "")
+	gone := note("Use the \ufeffv1 API.", "", Aging, Archived, forgotten)
+	blank := note("\u200b\u2060", "", Pinned, Active, "")
+	got, err := Curate(s.DB, 100)
+	if err != nil || len(got) != 1 || got[0].ID != blank.ID || got[0].ArchiveReason != "holds no visible text" {
+		t.Fatalf("curate: %+v %v", got, err)
+	}
+	if m := get(t, s, old.ID); m.Text != "Run make gen first." || m.Norm != Normalize(m.Text) || m.Status != Active {
+		t.Fatalf("old note %+v", m)
+	}
+	if m := get(t, s, until.ID); m.Until != "PR 9 lands" || m.Status != Active {
+		t.Fatalf("until %+v", m)
+	}
+	if m := get(t, s, gone.ID); m.Text != "Use the v1 API." || m.Status != Archived {
+		t.Fatalf("archived note %+v", m)
+	}
+	set, err := Load(s.DB, repo)
+	if text, _, _ := set.Section(100); err != nil || !strings.Contains(text, "Run make gen first.\n") ||
+		!strings.Contains(text, "holds until: PR 9 lands") {
+		t.Fatalf("brief %q %v", text, err)
+	}
+	if res := add(t, s, 200, Note{Scope: Repo, Repo: repo, Text: "Run make gen first"}); !res.Existing || res.Note.ID != old.ID {
+		t.Fatalf("restated: %+v", res)
+	}
+	if _, err := Add(s.DB, 200, Note{Scope: Repo, Repo: repo, Text: "use the v1 API", Source: FromWorker}); !IsRefused(err) {
+		t.Fatalf("a worker restated a dropped note: %v", err)
+	}
+	if again, err := Curate(s.DB, 300); err != nil || len(again) != 0 {
+		t.Fatalf("second curate: %+v %v", again, err)
+	}
+}
+
 // A worker's note with an until is perishable, so it goes after 7 days, not
 // the 14 an unreviewed note gets.
 func TestUnreviewedWithUntilPerishes(t *testing.T) {

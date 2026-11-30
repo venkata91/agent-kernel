@@ -496,12 +496,13 @@ func (c *Service) ReviseMemory(ids []int64, text, tier, until string) (string, e
 	return b.String(), nil
 }
 
-// laneMemory is the notes a lane's workers saved, those that have aged out
-// shown as archived, as the next memory call would leave them.
+// laneMemory is the notes a lane's workers saved, cleaned and with those that
+// have aged out shown as archived, as the next memory call would leave them.
 func (c *Service) laneMemory(laneID string) ([]store.Memory, error) {
 	ms, err := store.ListMemory(c.S.DB, store.MemoryFilter{LaneID: laneID})
 	now := c.now()
 	for i := range ms {
+		memory.Clean(&ms[i])
 		if m := &ms[i]; m.Status != memory.Archived {
 			if why := memory.Expired(m, now); why != "" {
 				m.Status, m.ArchiveReason = memory.Archived, why

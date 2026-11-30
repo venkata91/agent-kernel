@@ -208,12 +208,7 @@ func unseen(s string) string {
 // and refuses an empty, oversized or secret-bearing one. Notes go into every
 // later brief, so a secret in one would spread.
 func CheckText(s string) (string, error) {
-	s = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
-			return -1
-		}
-		return r
-	}, unseen(lineBreaks.Replace(s))))
+	s = cleanText(s)
 	switch {
 	case s == "":
 		return "", refuse("the note is empty")
@@ -226,10 +221,35 @@ func CheckText(s string) (string, error) {
 	return s, nil
 }
 
+func cleanText(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, unseen(lineBreaks.Replace(s))))
+}
+
+func cleanUntil(s string) string {
+	return strings.Join(strings.FieldsFunc(unseen(s), func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
+}
+
+// Clean gives m's text and until as CheckText and CheckUntil would leave
+// them, so a note saved before a check existed reads and matches as a new
+// one would. It reports whether m changed.
+func Clean(m *store.Memory) bool {
+	text, until := cleanText(m.Text), cleanUntil(m.Until)
+	if text == m.Text && until == m.Until {
+		return false
+	}
+	m.Text, m.Until, m.Norm = text, until, Normalize(text)
+	return true
+}
+
 // CheckUntil puts an until on one line (it is printed as a tag), drops
 // format characters, and refuses a long or secret-bearing one.
 func CheckUntil(s string) (string, error) {
-	s = strings.Join(strings.FieldsFunc(unseen(s), func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
+	s = cleanUntil(s)
 	switch {
 	case len(s) > MaxUntil:
 		return "", refuse("until is %d bytes; say when the note stops holding in under %d", len(s), MaxUntil)
@@ -622,11 +642,12 @@ func trim(q store.Q, now int64, scope, repo, status string, keep []int64) ([]sto
 	return out, max(over, 0), kept, nil
 }
 
-// Curate archives notes that aged out, then keeps every scope within its
-// budget. It is idempotent and cheap, so it runs before every read that
-// matters. Pinned notes alone over a budget are left for the user.
+// Curate cleans notes saved before a text check existed, archives notes that
+// aged out, then keeps every scope within its budget. It is idempotent and
+// cheap, so it runs before every read that matters. Pinned notes alone over a
+// budget are left for the user.
 func Curate(q store.Q, now int64) ([]store.Memory, error) {
-	ms, err := store.ListMemory(q, store.MemoryFilter{Statuses: live})
+	ms, err := store.ListMemory(q, store.MemoryFilter{})
 	if err != nil {
 		return nil, err
 	}
@@ -634,6 +655,16 @@ func Curate(q store.Q, now int64) ([]store.Memory, error) {
 	scopes := map[[2]string]bool{}
 	for i := range ms {
 		m := &ms[i]
+		// Archived notes too, since list_memory shows them and a dropped
+		// one is matched by its norm.
+		if Clean(m) {
+			if err := store.CleanMemory(q, m); err != nil {
+				return nil, err
+			}
+		}
+		if !slices.Contains(live, m.Status) {
+			continue
+		}
 		scopes[[2]string{m.Scope, m.Repo}] = true
 		if reason := Expired(m, now); reason != "" {
 			if err := archive(q, now, m, reason, 0); err != nil {
@@ -666,6 +697,9 @@ func Curate(q store.Q, now int64) ([]store.Memory, error) {
 func Expired(m *store.Memory, now int64) string {
 	idle := now - m.ReinforcedAt
 	switch {
+	case strings.TrimSpace(m.Text) == "":
+		// Saved before invisible characters were dropped, it held only those.
+		return "holds no visible text"
 	case hasSecret(m.Text) || hasSecret(m.Until):
 		// Saved before the check knew its format. Pinned or not, it would
 		// go into every brief.
