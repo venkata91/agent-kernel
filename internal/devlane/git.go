@@ -38,7 +38,7 @@ func git(dir string, args ...string) (string, error) {
 // git recurses into it, and a relative core.hooksPath (husky's .husky/_)
 // finds hooks in the worktree (#100). The user's submodule.recurse would make
 // push recurse into it. git 2.54 and later run hooks defined in config too, so
-// each event a kernel call fires is turned off (2.54 needs hooksOff). Older
+// each event a kernel call fires is turned off (2.54 needs configOff). Older
 // git ignores those keys. Auto maintenance, which a fetch starts, can run
 // config hooks and pack-refs, which removes the empty refs/heads/ak/ a
 // sandboxed worker commits under. pinned's GIT_GRAFT_FILE would otherwise add
@@ -60,7 +60,7 @@ func gitCtx(ctx context.Context, dir string, args ...string) (string, error) {
 func gitEnvCtx(ctx context.Context, dir string, extra []string, args ...string) (string, error) {
 	cmd := command(ctx, "git", append(append(safeFlags[:len(safeFlags):len(safeFlags)], "-C", dir), args...)...)
 	// Never let git block on a credential prompt or an editor.
-	cmd.Env = env(append(append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, extra...), hooksOff(ctx, dir)...)...)
+	cmd.Env = env(append(append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, extra...), configOff(ctx, dir)...)...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := runCmd(ctx, cmd); err != nil {
@@ -75,34 +75,86 @@ func gitEnvCtx(ctx context.Context, dir string, extra []string, args ...string) 
 
 var hooksOffByName = gitenv.HooksOffByName
 
-// hooksOff turns off, by name, each hook defined in the config dir sees, on a
-// git that has no hook.<event>.enabled. The names go in the environment
-// because a name can hold "=", which -c would split on. A hook a worker
-// defines between this list and the call still runs; git 2.55 closes that.
-func hooksOff(ctx context.Context, dir string) []string {
-	if !hooksOffByName() {
-		return nil
+// mergeFile is git's own 3-way merge, standing in for a merge driver.
+const mergeFile = "git merge-file %A %O %B"
+
+// configOff overrides, for one call, the commands in the config dir sees that
+// git can run from the worktree.
+//
+// On a git that has no hook.<event>.enabled, each hook defined in config is
+// turned off by name. A hook a worker defines between this list and the call
+// still runs; git 2.55 closes that.
+//
+// Filters and merge drivers run in the worktree, where a worker can plant the
+// code they load: nbstripout's `python -m` imports from there first, and npx
+// looks in its node_modules/.bin (#166). An empty filter passes content
+// through. git-lfs filters stay, since a lane needs its LFS files and git-lfs
+// ignores the .lfsconfig keys that run commands.
+func configOff(ctx context.Context, dir string) []string {
+	re := `filter\..+\.(clean|smudge|process)|merge\..+\.driver`
+	hooks := hooksOffByName()
+	if hooks {
+		re += `|hook\..+\.(command|event)`
 	}
 	cmd := command(ctx, "git", append(safeFlags[:len(safeFlags):len(safeFlags)], "-C", dir,
-		"config", "--name-only", "-z", "--get-regexp", `^hook\..+\.(command|event)$`)...)
+		"config", "-z", "--get-regexp", "^("+re+")$")...)
 	cmd.Env = env("GIT_TERMINAL_PROMPT=0")
 	var out bytes.Buffer
 	cmd.Stdout = &out
-	runCmd(ctx, cmd) // exit 1 is no hooks; any other failure shows on the call itself
-	seen := map[string]bool{}
-	var vars []string
-	for _, key := range strings.Split(out.String(), "\x00") {
-		name, ok := strings.CutPrefix(key, "hook.")
-		if i := strings.LastIndexByte(name, '.'); ok && i > 0 && !seen[name[:i]] {
-			seen[name[:i]] = true
-			n := strconv.Itoa(len(seen) - 1)
-			vars = append(vars, "GIT_CONFIG_KEY_"+n+"=hook."+name[:i]+".enabled", "GIT_CONFIG_VALUE_"+n+"=false")
+	runCmd(ctx, cmd) // exit 1 is none set; any other failure shows on the call itself
+	var pairs [][2]string
+	var filters []string
+	lfsOnly := map[string]bool{}
+	hookSeen := map[string]bool{}
+	for _, entry := range strings.Split(out.String(), "\x00") {
+		key, val, _ := strings.Cut(entry, "\n")
+		section, rest, _ := strings.Cut(key, ".")
+		i := strings.LastIndexByte(rest, '.')
+		if i <= 0 {
+			continue
+		}
+		name := rest[:i]
+		switch section {
+		case "hook":
+			if hooks && !hookSeen[name] {
+				hookSeen[name] = true
+				pairs = append(pairs, [2]string{"hook." + name + ".enabled", "false"})
+			}
+		case "merge":
+			pairs = append(pairs, [2]string{key, mergeFile})
+		case "filter":
+			lfs := strings.HasPrefix(val+" ", "git-lfs ")
+			if was, seen := lfsOnly[name]; !seen {
+				filters = append(filters, name)
+				lfsOnly[name] = lfs
+			} else {
+				lfsOnly[name] = was && lfs
+			}
 		}
 	}
-	if len(seen) == 0 {
+	for _, name := range filters {
+		if !lfsOnly[name] {
+			for _, k := range []string{"clean", "smudge", "process"} {
+				pairs = append(pairs, [2]string{"filter." + name + "." + k, ""})
+			}
+			pairs = append(pairs, [2]string{"filter." + name + ".required", "false"})
+		}
+	}
+	return configEnv(pairs)
+}
+
+// configEnv sets each key to its value for one git call. The environment
+// takes any name, where -c splits on the first "=".
+func configEnv(pairs [][2]string) []string {
+	if len(pairs) == 0 {
 		return nil
 	}
-	return append(vars, "GIT_CONFIG_COUNT="+strconv.Itoa(len(seen)))
+	var vars []string
+	for i, p := range pairs {
+		n := strconv.Itoa(i)
+		vars = append(vars, "GIT_CONFIG_KEY_"+n+"="+p[0], "GIT_CONFIG_VALUE_"+n+"="+p[1])
+	}
+	return append(vars, "GIT_CONFIG_COUNT="+strconv.Itoa(len(pairs)))
 }
 
 // command is exec.Command, except that when ctx ends it signals the

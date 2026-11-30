@@ -153,7 +153,7 @@ func TestHooksOffByName(t *testing.T) {
 	write(t, global, "[hook \"Lint\"]\n\tcommand = "+hook+"\n\tevent = post-index-change\n")
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
 
-	off := hooksOff(t.Context(), wt)
+	off := configOff(t.Context(), wt)
 	for _, want := range []string{"hook.planted.enabled", "hook.x=y.z.enabled", "hook.Lint.enabled", "GIT_CONFIG_COUNT=3"} {
 		if !strings.Contains(strings.Join(off, "\n"), want) {
 			t.Errorf("%s missing from %q", want, off)
