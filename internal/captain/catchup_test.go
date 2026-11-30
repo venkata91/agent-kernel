@@ -468,3 +468,21 @@ func TestWorkerTextQuoted(t *testing.T) {
 		t.Fatalf("not quoted line by line:\n%s", out)
 	}
 }
+
+// An account failure points the captain at the account, not at retrying or
+// discarding the work.
+func TestAccountFailureAdvice(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"})
+	laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "ACCOUNT HOLD"}))
+	att := c.until("needs_attention", nil, "account can't be used")
+	for _, w := range []string{"worker's account can't be used: Your account is on hold and can't use Claude Code. Retrying",
+		"Retrying won't help until the user fixes the account"} {
+		if !strings.Contains(att, w) {
+			t.Fatalf("needs_attention missing %q:\n%s", w, att)
+		}
+	}
+	if strings.Contains(att, "discard_lane") {
+		t.Fatalf("account failure suggests discarding:\n%s", att)
+	}
+}

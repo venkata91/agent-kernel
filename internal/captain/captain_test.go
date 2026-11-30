@@ -107,6 +107,10 @@ func kernelAd(t *testing.T) (home, repo string, s *store.Store, ad *stub.Adapter
 			worker.Hook(sv.S, time.Now().Unix(), r.Spec.Token, adapter.HookFatal, "StopFailure",
 				"worker not logged in: Not logged in · Please run /login")
 			return
+		case strings.Contains(p, "ACCOUNT HOLD"):
+			worker.Hook(sv.S, time.Now().Unix(), r.Spec.Token, adapter.HookFatal, "StopFailure",
+				adapter.AccountUnusable+": Your account is on hold and can't use Claude Code.")
+			return
 		case strings.Contains(p, "asked for findings rather than a change"):
 			worker.Declare(sv.S, time.Now().Unix(), r.Spec.Token, worker.Declaration{Kind: worker.Complete,
 				Note: "The cache key includes a timestamp.\nEvidence: cache.go:12."})

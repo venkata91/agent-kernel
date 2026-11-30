@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -492,6 +493,9 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 	case lane.Failed:
 		if strings.HasPrefix(reason, "worker not logged in") {
 			return fmt.Sprintf("%s. Retrying won't help until the login is fixed: check_setup says how, then retry_lane.", reason)
+		}
+		if strings.HasPrefix(reason, adapter.AccountUnusable) {
+			return fmt.Sprintf("%s. Retrying won't help until the user fixes the account as the message says, then retry_lane.", strings.TrimRight(reason, "."))
 		}
 		if strings.HasPrefix(reason, "checks could not run") {
 			return fmt.Sprintf("%s. Fix that (repo_checks or set_lane_checks changes the checks), then retry_lane.", reason)
