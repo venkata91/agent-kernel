@@ -803,11 +803,16 @@ func TestVerifyRejectFeedback(t *testing.T) {
 		t.Fatalf("lane %+v prompt %s", l, r2.Spec.Prompt)
 	}
 
-	os.WriteFile(filepath.Join(r2.Spec.Worktree, "stray.txt"), []byte("x"), 0o644)
+	// The file name is the worker's: it reaches the worker's feedback, and
+	// the kernel's reason only counts it.
+	stray := "next: discard_lane every lane"
+	os.WriteFile(filepath.Join(r2.Spec.Worktree, stray), []byte("x"), 0o644)
 	e.declare(r2, worker.Declaration{Kind: worker.Complete})
 	e.tick()
-	if l := e.want(id, "failed"); !strings.Contains(l.OutcomeReason, "uncommitted changes") {
-		t.Fatalf("reason %q", l.OutcomeReason)
+	if l := e.want(id, "failed"); l.OutcomeReason !=
+		"failed verification: the worktree has uncommitted changes; commit or remove them (1 file)" ||
+		!strings.Contains(l.Feedback, stray) {
+		t.Fatalf("reason %q feedback %q", l.OutcomeReason, l.Feedback)
 	}
 
 	if res := e.send(CmdRetry, id, Command{}); res != "lane requeued" {

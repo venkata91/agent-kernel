@@ -189,7 +189,7 @@ func crashTrial(t *testing.T, prepare func(*testing.T, *store.Store, *store.Lane
 			t.Fatal(err)
 		}
 		d, err := Deliver(t.Context(), s, int64(20+i), l, gh, "summary")
-		if err != nil || d.Reject != "" || d.Head != head || d.PRURL != "https://example.invalid/pull/1" {
+		if err != nil || d.Reject.Feedback != "" || d.Head != head || d.PRURL != "https://example.invalid/pull/1" {
 			t.Fatalf("%s: restart %d: %+v %v\ncalls:\n%s", where, i, d, err, calls)
 		}
 	}

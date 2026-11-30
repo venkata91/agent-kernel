@@ -874,8 +874,8 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 		if err != nil {
 			return outcome{}, err
 		}
-		if rej != "" {
-			return sv.verifyReject(ev, l, rej, rej)
+		if rej.Feedback != "" {
+			return sv.verifyReject(ev, l, rej.Feedback, rej.Reason)
 		}
 		return outcome{"no change needed", func(tx *sql.Tx) error {
 			l.Report, l.Feedback = p.Summary, ""

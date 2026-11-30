@@ -202,8 +202,8 @@ func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (o
 		// Infrastructure errors (a timeout, say) fail the event to be retried.
 		return outcome{}, res.err
 	}
-	if res.reject != "" {
-		return sv.verifyReject(ev, l, res.reject, res.reject)
+	if res.reject.Feedback != "" {
+		return sv.verifyReject(ev, l, res.reject.Feedback, res.reject.Reason)
 	}
 	head, p := res.head, res.plan
 	switch res.step {
@@ -220,8 +220,8 @@ func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (o
 		return sv.startReview(ev, l, head)
 	}
 	d := res.delivery
-	if d.Reject != "" {
-		return sv.verifyReject(ev, l, d.Reject, d.Reject)
+	if d.Reject.Feedback != "" {
+		return sv.verifyReject(ev, l, d.Reject.Feedback, d.Reject.Reason)
 	}
 	return outcome{"delivered " + d.Where, func(tx *sql.Tx) error {
 		if len(p.Checks) == 0 {
@@ -268,11 +268,12 @@ func (j *deliverJob) ended() bool {
 // deliverResult is what a deliverJob found: a reject for the worker, the next
 // verification step, or the delivery.
 type deliverResult struct {
-	head, reject string
-	plan         devlane.Plan
-	step         string // StepChecks or StepReview when one comes first
-	delivery     devlane.Delivery
-	err          error
+	head     string
+	reject   devlane.Reject
+	plan     devlane.Plan
+	step     string // StepChecks or StepReview when one comes first
+	delivery devlane.Delivery
+	err      error
 }
 
 // startDelivery runs event evID's delivery of l in the background, under one
@@ -290,7 +291,7 @@ func (sv *Supervisor) startDelivery(evID int64, l store.Lane, summary string) {
 }
 
 func (sv *Supervisor) deliver(ctx context.Context, job *deliverJob, l *store.Lane, summary string) (r deliverResult) {
-	if r.head, r.reject, r.err = devlane.Precheck(ctx, l); r.err != nil || r.reject != "" {
+	if r.head, r.reject, r.err = devlane.Precheck(ctx, l); r.err != nil || r.reject.Feedback != "" {
 		return r
 	}
 	if r.plan, r.err = sv.plan(l); r.err != nil {
