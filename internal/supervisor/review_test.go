@@ -141,7 +141,7 @@ func TestReviewCouldNotFinish(t *testing.T) {
 	e.tick()
 	e.tick()
 	l := e.want(id, "failed")
-	if !strings.Contains(l.OutcomeReason, "review could not finish: review lane "+rv.ID+" ended parked") ||
+	if !strings.Contains(l.OutcomeReason, "review could not finish: review lane "+rv.ID+" ended parked/blocked") ||
 		!strings.Contains(l.OutcomeReason, "cannot fetch origin") || l.VerifyAttempts != 0 {
 		t.Fatalf("lane %+v", l)
 	}
@@ -155,6 +155,30 @@ func TestReviewCouldNotFinish(t *testing.T) {
 	e.tick()
 	if l := e.want(id, "verifying"); l.VerifyStep != StepReview || l.ReviewLane == rv.ID {
 		t.Fatalf("lane %+v", l)
+	}
+}
+
+// A reviewer parked because its cloud credentials didn't load says so in the
+// lane's reason, apart from a reviewer that reports blocked.
+func TestReviewerCredentialsNotLoaded(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submitReviewed("x")
+	e.tick()
+	rv, rr := e.finish(id, e.launches(1), "a.txt")
+	e.ad.Screen = "NO CREDENTIALS"
+	for range 3 {
+		e.hook(rr, adapter.HookBusy)
+		e.hook(rr, adapter.HookIdle)
+		e.tick()
+		e.clk.Add(61)
+		e.tick()
+	}
+	e.tick()
+	l := e.want(id, "failed")
+	want := "review could not finish: review lane " + rv.ID + " ended parked/stale: " +
+		adapter.CredentialsNotLoaded + ": credentials error on screen (idle after 2 nudges)"
+	if l.OutcomeReason != want {
+		t.Fatalf("reason %q", l.OutcomeReason)
 	}
 }
 
@@ -260,7 +284,7 @@ func TestReviewerHarnessFailed(t *testing.T) {
 	e.tick()
 	e.tick()
 	l2 := e.want(id2, "failed")
-	if want := "review could not finish: review lane " + rv2.ID + " ended parked: " + why; l2.OutcomeReason != want {
+	if want := "review could not finish: review lane " + rv2.ID + " ended parked/blocked: " + why; l2.OutcomeReason != want {
 		t.Fatalf("reviewer's own note: %q", l2.OutcomeReason)
 	}
 }

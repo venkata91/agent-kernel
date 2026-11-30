@@ -225,10 +225,27 @@ func TestReviewerHarnessFailureAdvice(t *testing.T) {
 		}
 	}
 	// A reviewer's own words are quoted and get the usual advice.
-	reason := "review could not finish: review lane l2 ended parked: worker not logged in"
+	reason := "review could not finish: review lane l2 ended parked/blocked: worker not logged in"
 	v := supervisor.LaneView{Lane: store.Lane{State: string(lane.Failed), OutcomeReason: reason}}
 	if got := (&Service{}).nextStep(v); !strings.Contains(got, "(quoted above)") ||
 		!strings.Contains(got, "retry_lane runs verification again with a new review") {
 		t.Fatalf("reviewer's own note: %q", got)
+	}
+}
+
+// A review that ended on the reviewer's credentials says to fix them before a
+// retry, but a reviewer's own blocked report in the same words does not.
+func TestReviewerCredentialsAdvice(t *testing.T) {
+	why := adapter.CredentialsNotLoaded + ": credentials error on screen (idle after 2 nudges)"
+	v := supervisor.LaneView{Lane: store.Lane{State: string(lane.Failed),
+		OutcomeReason: "review could not finish: review lane l2 ended parked/stale: " + why}}
+	got := (&Service{}).nextStep(v)
+	if !strings.HasPrefix(got, "review could not finish: review lane l2 ended parked/stale (quoted above). "+
+		"The reviewer's cloud credentials didn't load") || !strings.Contains(got, "refresh those credentials where the supervisor runs, then retry_lane.") {
+		t.Fatalf("next step %q", got)
+	}
+	v.OutcomeReason = "review could not finish: review lane l2 ended parked/blocked: " + why
+	if got := (&Service{}).nextStep(v); !strings.Contains(got, "retry_lane runs verification again with a new review") {
+		t.Fatalf("blocked reviewer: %q", got)
 	}
 }

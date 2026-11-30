@@ -116,7 +116,13 @@ func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
 		out.apply = then(drop, out.apply)
 		return out, err
 	}
-	reason := fmt.Sprintf("review could not finish: review lane %s ended %s", c.ID, state)
+	ended := string(state)
+	if state == lane.Parked {
+		// The park reason tells a kernel stale park from a reviewer's own
+		// blocked report, which could copy a stale park's words.
+		ended += "/" + c.ParkedReason
+	}
+	reason := fmt.Sprintf("review could not finish: review lane %s ended %s", c.ID, ended)
 	switch {
 	case !byWorker && adapter.HarnessFix(why) != "":
 		// A harness failure a new reviewer would meet again. Its detail can

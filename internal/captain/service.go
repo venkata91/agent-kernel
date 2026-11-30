@@ -439,6 +439,12 @@ func (c *Service) guidance(v supervisor.LaneView) string {
 	return g
 }
 
+// reviewerCredentials matches a review that ended because the reviewer's cloud
+// credentials didn't load, which the next reviewer would meet too. Only the
+// kernel parks a lane stale, so the lead of the words after it is the kernel's.
+var reviewerCredentials = regexp.MustCompile(`^review could not finish: review lane \S+ ended parked/` +
+	lane.ReasonStale + `: ` + regexp.QuoteMeta(adapter.CredentialsNotLoaded))
+
 func (c *Service) nextStep(v supervisor.LaneView) string {
 	if len(v.Dead) > 0 {
 		e := &v.Dead[0]
@@ -549,6 +555,11 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 			return fmt.Sprintf("%s. The worker's change was not judged, and a new reviewer would meet the same error: "+
 				"retry_lane won't help until %s. set_lane_checks with review off skips the review.",
 				reason, adapter.HarnessFix(m[1]))
+		}
+		if reviewerCredentials.MatchString(v.OutcomeReason) {
+			return fmt.Sprintf("%s. The reviewer's cloud credentials didn't load, so the worker's change was not judged, "+
+				"and a new reviewer would meet the same error: ask the user to check or refresh those credentials where "+
+				"the supervisor runs, then retry_lane. set_lane_checks with review off skips the review.", reason)
 		}
 		if strings.HasPrefix(reason, "review could not finish") {
 			return fmt.Sprintf("%s. The worker's change was not judged. retry_lane runs verification again with a new review; "+
