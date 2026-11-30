@@ -114,6 +114,11 @@ func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
 		out, err := sv.verifyReject(ev, l, reviewFeedback(findings),
 			fmt.Sprintf("review by lane %s asked for changes: %s", c.ID, clipLine(findings, 200)))
 		out.apply = then(drop, out.apply)
+		if sv.judging(l) {
+			out.apply = then(out.apply, func(tx *sql.Tx) error {
+				return sv.raiseDecision(tx, l, ev.RunID, ClassReviewDone, c.StartAt, c.ID)
+			})
+		}
 		return out, err
 	}
 	ended := string(state)

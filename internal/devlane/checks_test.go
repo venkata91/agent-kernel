@@ -174,6 +174,28 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+// A judge block alone keeps the repo's entry, and changing checks keeps it.
+func TestRepoConfigJudge(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	os.MkdirAll(home, 0o700)
+	os.WriteFile(RepoConfigPath(home), []byte(`{"/r": {"judge": {}}}`), 0o600)
+	if c, err := LoadRepoConfig(home, "/r"); err != nil || c.Judge == nil || c.IsZero() {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if _, err := UpdateRepoConfig(home, "/r", func(rc *RepoConfig) { rc.NoChecks = true }); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := LoadRepoConfig(home, "/r"); c.Judge == nil || !c.NoChecks {
+		t.Fatalf("judge block lost: %+v", c)
+	}
+	if _, err := UpdateRepoConfig(home, "/r", func(rc *RepoConfig) { rc.NoChecks = false }); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := RepoConfigs(home); m["/r"].Judge == nil {
+		t.Fatalf("judge-only entry removed: %+v", m)
+	}
+}
+
 func TestRepoConfigRoundTrip(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	if c, err := LoadRepoConfig(home, "/r"); err != nil || !c.IsZero() {
