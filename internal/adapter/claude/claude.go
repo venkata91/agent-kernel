@@ -22,7 +22,14 @@ import (
 // (flags, hook names, trust store layout). Others need AK_ALLOW_UNVERIFIED=1.
 var VerifiedVersions = []string{"2.1.332"}
 
-var _ adapter.Adapter = (*Adapter)(nil)
+// The supervisor finds the optional interfaces by type assertion, and its
+// tests run on the stub, so only these catch a changed signature.
+var (
+	_ adapter.Adapter      = (*Adapter)(nil)
+	_ adapter.LoginChecker = (*Adapter)(nil)
+	_ adapter.LoginScreen  = (*Adapter)(nil)
+	_ adapter.StallScreen  = (*Adapter)(nil)
+)
 
 type Adapter struct {
 	Backend session.Backend // new runs start here
