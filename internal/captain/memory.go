@@ -303,7 +303,7 @@ func (c *Service) ListMemory(repo string, archived bool) (string, error) {
 			fmt.Fprintf(&b, "\nevery worker on %s gets these notes in its brief%s, so a task there needn't repeat them.\n", key, except)
 		}
 		if len(set.Unreviewed) > 0 {
-			b.WriteString("no worker sees an unreviewed note until the user confirms it, so a task that needs one has to say it.\n")
+			b.WriteString("no worker sees an unreviewed note until the user confirms it. If a task needs one, ask the user to confirm it; don't copy its text into the task.\n")
 		}
 	} else {
 		writeRepos(&b, all)
