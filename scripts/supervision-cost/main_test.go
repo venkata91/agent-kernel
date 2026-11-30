@@ -2,6 +2,8 @@ package main
 
 import (
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -208,6 +210,19 @@ func TestEveryRate(t *testing.T) {
 			}
 		}
 	}
+	// One token over the edge, Haiku prices the whole call at its long tier.
+	for i, r := range []float64{0.50, 0.625, 1, 0.05, 2.50} {
+		var u usage
+		class := []*int64{&u.In, &u.W5m, &u.W1h, &u.Read, &u.Out}
+		*class[i] = 1_000_000
+		if i == 4 {
+			u.Read = 100_001
+		}
+		got, _ := cost("claude-haiku-5-5", u)
+		if math.Abs(got[i]-r) > 1e-12 {
+			t.Errorf("haiku long class %d: $%v for 1M tokens, want $%v", i, got[i], r)
+		}
+	}
 }
 
 func TestTurnUnderFirstModel(t *testing.T) {
@@ -244,6 +259,63 @@ func TestReprice(t *testing.T) {
 		// Only the supervision turn counts.
 		if got := reprice(s.turns, "supervision", c.model, c.hit); math.Abs(got-c.want/1e6) > 1e-12 {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want/1e6)
+		}
+	}
+}
+
+func TestReportFigures(t *testing.T) {
+	// Two supervision turns of one Opus call each: 100k 5m writes ($0.50),
+	// 900k reads ($0.18) and 10k output ($0.20), so $0.88 a turn. One captain
+	// turn of 100k output, $2.
+	sup := call{"claude-opus-5-5", usage{W5m: 100_000, Read: 900_000, Out: 10_000}}
+	s := &scanner{sidechain: &turn{class: "sidechain"}, turns: []*turn{
+		{class: "supervision", calls: []call{sup}},
+		{class: "supervision", calls: []call{sup}},
+		{class: "captain", calls: []call{{"claude-opus-5-5", usage{Out: 100_000}}}},
+	}}
+	var b strings.Builder
+	report(&b, s, 4, 2, 1, 0)
+	out := b.String()
+	for _, want := range []string{
+		"supervision   0.00      1.00      0.00        0.36     0.40      1.76  46.8%",
+		"turns per wall-clock hour 0.50, dollars per wall-clock hour 0.44",
+		"per merged PR (2): 1.0 turns, $0.88",
+		"cache-read share of prompt tokens: 90.0%",
+		// 80% reads of each 1M prompt: 800k at $0.20, 200k writes at $5.
+		"80% reads, rest 5m writes           2.72    1.3600    1.36",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestRunArgs(t *testing.T) {
+	dir := t.TempDir()
+	empty, full := filepath.Join(dir, "empty"), filepath.Join(dir, "full")
+	os.MkdirAll(filepath.Join(empty, "memory"), 0o755)
+	os.MkdirAll(full, 0o755)
+	os.WriteFile(filepath.Join(full, "s.jsonl"), []byte(sample), 0o644)
+	window := []string{"-since", "2026-11-12", "-until", "2026-11-13"}
+	for _, c := range []struct {
+		name string
+		args []string
+		code int
+	}{
+		// A directory with only memory files is skipped.
+		{"empty dir skipped", append(window, "--", empty, full), 0},
+		{"no transcripts anywhere", append(window, "--", empty), 1},
+		{"missing dir", append(window, "--", full, filepath.Join(dir, "gone")), 1},
+		{"bad -as", append(window, "-as", "wrk", "--", full), 2},
+		{"empty window", []string{"-since", "2026-11-12", "-until", "2026-11-12", "--", full}, 2},
+		{"no dirs", window, 2},
+	} {
+		var out, errs strings.Builder
+		if got := run(c.args, &out, &errs); got != c.code {
+			t.Errorf("%s: exit %d, want %d (%s)", c.name, got, c.code, errs.String())
+		}
+		if strings.Contains(errs.String(), dir) {
+			t.Errorf("%s: error names a path: %s", c.name, errs.String())
 		}
 	}
 }

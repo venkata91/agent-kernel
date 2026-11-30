@@ -26,7 +26,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
+	iofs "io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -393,50 +393,60 @@ func parseTime(s string) (time.Time, error) {
 	return time.Parse("2006-01-02", s)
 }
 
-func main() {
-	since := flag.String("since", "", "window start, UTC, RFC 3339 or YYYY-MM-DD (inclusive)")
-	until := flag.String("until", "", "window end, UTC, RFC 3339 or YYYY-MM-DD (exclusive)")
-	marker := flag.String("marker", "FIRSTMATE SUPERVISION WAKE", "text that marks a supervision prompt")
-	as := flag.String("as", "classify", "classify: split supervision and captain turns. work: count every turn as work")
-	prs := flag.Int("prs", 0, "PRs merged in the window, for per-PR figures")
-	flag.Parse()
-	if *since == "" || *until == "" || flag.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "usage: supervision-cost -since T -until T [-as work] [-prs N] DIR...")
-		os.Exit(2)
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+
+func run(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("supervision-cost", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	since := fs.String("since", "", "window start, UTC, RFC 3339 or YYYY-MM-DD (inclusive)")
+	until := fs.String("until", "", "window end, UTC, RFC 3339 or YYYY-MM-DD (exclusive)")
+	marker := fs.String("marker", "FIRSTMATE SUPERVISION WAKE", "text that marks a supervision prompt")
+	as := fs.String("as", "classify", "classify: split supervision and captain turns. work: count every turn as work")
+	prs := fs.Int("prs", 0, "PRs merged in the window, for per-PR figures")
+	if fs.Parse(args) != nil {
+		return 2
+	}
+	if *since == "" || *until == "" || fs.NArg() == 0 {
+		fmt.Fprintln(stderr, "usage: supervision-cost -since T -until T [-as work] [-prs N] DIR...")
+		return 2
 	}
 	t0, err := parseTime(*since)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "bad -since:", err)
-		os.Exit(2)
+		fmt.Fprintln(stderr, "bad -since:", err)
+		return 2
 	}
 	t1, err := parseTime(*until)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "bad -until:", err)
-		os.Exit(2)
+		fmt.Fprintln(stderr, "bad -until:", err)
+		return 2
 	}
 	if !t1.After(t0) {
-		fmt.Fprintln(os.Stderr, "-until must be after -since")
-		os.Exit(2)
+		fmt.Fprintln(stderr, "-until must be after -since")
+		return 2
 	}
 	if *as != "classify" && *as != "work" {
-		fmt.Fprintln(os.Stderr, "-as must be classify or work")
-		os.Exit(2)
+		fmt.Fprintln(stderr, "-as must be classify or work")
+		return 2
 	}
 	s := &scanner{since: t0, until: t1, marker: *marker, asWork: *as == "work", seen: map[string]callRef{}, sidechain: &turn{class: "sidechain"}}
 	var files []string
-	for i, dir := range flag.Args() {
-		n := len(files)
-		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	for i, dir := range fs.Args() {
+		if _, err := os.Stat(dir); err != nil {
+			// Name the argument by position: the output never prints paths.
+			fmt.Fprintf(stderr, "directory argument %d can't be read\n", i+1)
+			return 1
+		}
+		// A project directory can hold only memory files. Skip it.
+		_ = filepath.WalkDir(dir, func(p string, d iofs.DirEntry, err error) error {
 			if err == nil && !d.IsDir() && strings.HasSuffix(p, ".jsonl") {
 				files = append(files, p)
 			}
 			return nil
 		})
-		if len(files) == n {
-			// Name the argument by position: the output never prints paths.
-			fmt.Fprintf(os.Stderr, "directory argument %d has no .jsonl files\n", i+1)
-			os.Exit(1)
-		}
+	}
+	if len(files) == 0 {
+		fmt.Fprintln(stderr, "no .jsonl files under the directories given")
+		return 1
 	}
 	sort.Strings(files)
 	unreadable := 0
@@ -449,7 +459,8 @@ func main() {
 		s.file(f)
 		f.Close()
 	}
-	report(os.Stdout, s, t1.Sub(t0).Hours(), *prs, len(files), unreadable)
+	report(stdout, s, t1.Sub(t0).Hours(), *prs, len(files), unreadable)
+	return 0
 }
 
 func report(w io.Writer, s *scanner, hours float64, prs, files, unreadable int) {
