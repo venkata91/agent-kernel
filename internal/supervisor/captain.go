@@ -663,6 +663,14 @@ func removeChecked(l *store.Lane) error {
 		return reject("the worktree has submodules (%s), whose work the kernel doesn't check; "+
 			"once the user has checked nothing in them is needed, discard the lane to remove it", subs)
 	}
+	repos, err := devlane.IgnoredRepos(l.Worktree)
+	if err != nil {
+		return reject("%v; fix that, or discard the lane to remove it anyway", err)
+	}
+	if repos != "" {
+		return reject("ignored paths in the worktree hold git repos (%s), whose work the kernel doesn't check; "+
+			"once the user has checked nothing in them is needed, discard the lane to remove it", repos)
+	}
 	if err := devlane.RemoveWorktree(l.Repo, l.Worktree, l.Branch, false); err != nil {
 		if devlane.Locked(l.Worktree) {
 			return reject("the worktree is locked; unlock it with git worktree unlock %s, then clean up again, "+

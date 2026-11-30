@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
@@ -361,6 +362,40 @@ func Submodules(wt string) (string, error) {
 	}
 	if _, err := os.Lstat(filepath.Join(gitDir, "modules")); err == nil {
 		names = append(names, "the submodule repos in "+filepath.Join(gitDir, "modules"))
+	}
+	return strings.Join(names, ", "), nil
+}
+
+// IgnoredRepos names the git repos inside wt's ignored paths, such as a
+// dependency cloned into a gitignored directory. Neither Dirty nor git's own
+// removal check looks there, so removing wt would delete their commits.
+func IgnoredRepos(wt string) (string, error) {
+	out, err := git(wt, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+	if err != nil {
+		return "", err
+	}
+	var names []string
+	for _, e := range strings.Split(out, "\x00") {
+		if !strings.HasSuffix(e, "/") {
+			continue
+		}
+		err := filepath.WalkDir(filepath.Join(wt, e), func(p string, d fs.DirEntry, err error) error {
+			if err != nil || !d.IsDir() {
+				return err
+			}
+			if _, err := os.Lstat(filepath.Join(p, ".git")); err == nil {
+				rel, _ := filepath.Rel(wt, p)
+				names = append(names, strconv.Quote(rel))
+				return filepath.SkipDir
+			}
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+	}
+	if len(names) > 5 {
+		names = append(names[:5], fmt.Sprintf("and %d more", len(names)-5))
 	}
 	return strings.Join(names, ", "), nil
 }
