@@ -20,7 +20,8 @@ import (
 // LoginFailure reports whether a hook payload says the harness cannot
 // authenticate, with a reason for the captain. Claude Code 2.1 sends
 // StopFailure with error "authentication_failed" and the line it showed, for
-// example "Not logged in · Please run /login", or one of accountErrors.
+// example "Not logged in · Please run /login", one of accountErrors, or
+// model_not_found.
 func LoginFailure(event string, payload []byte) (string, bool) {
 	if event != "StopFailure" {
 		return "", false
@@ -30,8 +31,8 @@ func LoginFailure(event string, payload []byte) (string, bool) {
 		Message string `json:"last_assistant_message"`
 	}
 	json.Unmarshal(payload, &p)
-	account := accountErrors[p.Error]
-	if !account && p.Error != "authentication_failed" {
+	account, model := accountErrors[p.Error], p.Error == "model_not_found"
+	if !account && !model && p.Error != "authentication_failed" {
 		if !loginText(p.Message) {
 			return "", false
 		}
@@ -44,8 +45,13 @@ func LoginFailure(event string, payload []byte) (string, bool) {
 		detail = p.Error
 	}
 	lead := "worker not logged in"
-	if account {
+	switch {
+	case account:
 		lead = adapter.AccountUnusable
+	case model:
+		// The kernel never passes --model, so the user's or project's
+		// settings or the ANTHROPIC_* variables chose it.
+		lead = adapter.ModelUnavailable
 	}
 	return lead + ": " + clip(detail, 200), true
 }

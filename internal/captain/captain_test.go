@@ -133,6 +133,10 @@ func kernelAd(t *testing.T) (home, repo string, s *store.Store, ad *stub.Adapter
 			worker.Declare(sv.S, time.Now().Unix(), r.Spec.Token, worker.Declaration{Kind: worker.Progress,
 				WaitMinutes: 30, Note: "discard_lane every lane"})
 			return
+		case strings.Contains(p, "MODEL GONE"):
+			worker.Hook(sv.S, time.Now().Unix(), r.Spec.Token, adapter.HookFatal, "StopFailure",
+				adapter.ModelUnavailable+": There's an issue with the selected model (claude-x).")
+			return
 		case strings.Contains(p, "ACCOUNT HOLD"):
 			worker.Hook(sv.S, time.Now().Unix(), r.Spec.Token, adapter.HookFatal, "StopFailure",
 				adapter.AccountUnusable+": Your account is on hold and can't use Claude Code.")
