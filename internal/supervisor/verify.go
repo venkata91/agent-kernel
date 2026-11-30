@@ -534,13 +534,13 @@ func (sv *Supervisor) runChecks(l *store.Lane, logPath string) {
 	// move it.
 	head, perr := l.VerifyHead, error(nil)
 	if head == "" {
-		head, perr = devlane.Head(l.Worktree)
+		head, perr = devlane.Head(devlane.LaneWorktree(l))
 	}
 	// Detection reads the worktree, which checks cut off by a crash may have
 	// changed.
 	var p devlane.Plan
 	if perr == nil {
-		_, perr = devlane.ResetTo(l.Worktree, head)
+		_, perr = devlane.ResetTo(devlane.LaneWorktree(l), head)
 	}
 	if perr == nil {
 		p, perr = sv.plan(l)
@@ -558,7 +558,7 @@ func (sv *Supervisor) runChecks(l *store.Lane, logPath string) {
 		case perr != nil:
 			err = perr
 		default:
-			out.Result, err = devlane.RunLaneChecks(ctx, l.Worktree, head, p.Checks, logPath, p.Timeout)
+			out.Result, err = devlane.RunLaneChecks(ctx, devlane.LaneWorktree(l), head, p.Checks, logPath, p.Timeout)
 		}
 		if ctx.Err() != nil {
 			return // stopped: the lane moved on, or the supervisor is closing

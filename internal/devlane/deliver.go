@@ -89,8 +89,9 @@ func Deliver(ctx context.Context, s *store.Store, now int64, l *store.Lane, forg
 // not fetch again. It refuses if HEAD has moved since: that commit was not
 // the one checked.
 func DeliverHead(ctx context.Context, s *store.Store, now int64, l *store.Lane, forge Forge, summary, head string) (Delivery, error) {
-	wt := l.Worktree
-	if got, err := Head(wt); err != nil {
+	w := LaneWorktree(l)
+	wt := w.Dir
+	if got, err := Head(w); err != nil {
 		return Delivery{}, err
 	} else if got != head {
 		return Delivery{}, fmt.Errorf("HEAD moved from %s to %s during delivery", head, got)
@@ -137,7 +138,7 @@ func DeliverHead(ctx context.Context, s *store.Store, now int64, l *store.Lane, 
 		// A PR opens at origin's branch head, so that must be HEAD. A done
 		// push effect skips the push, and the branch may have moved since
 		// (a reviewer's commit on a since-merged PR, say).
-		got, err := remoteSHA(ctx, wt, fetchURL, l.Branch)
+		got, err := remoteSHA(ctx, w, fetchURL, l.Branch)
 		if err != nil {
 			return Delivery{}, err
 		}
@@ -174,13 +175,14 @@ func pushOnce(ctx context.Context, s *store.Store, now int64, l *store.Lane, kin
 	if err != nil || eff.Status == "done" {
 		return err
 	}
-	got, err := remoteSHA(ctx, l.Worktree, remote, l.Branch)
+	w := LaneWorktree(l)
+	got, err := remoteSHA(ctx, w, remote, l.Branch)
 	if err != nil {
 		return err
 	}
 	if got != head {
 		lease := ""
-		if got != "" && !gitOK(l.Worktree, "merge-base", "--is-ancestor", got, head) {
+		if got != "" && !w.gitOK("merge-base", "--is-ancestor", got, head) {
 			// HEAD rewrote what is there (an amend or a rebase). Replace it
 			// only if it is one of the kernel's own pushes to the lane's own
 			// branch.
@@ -199,10 +201,10 @@ func pushOnce(ctx context.Context, s *store.Store, now int64, l *store.Lane, kin
 			}
 			lease = got
 		}
-		if err := push(ctx, l.Worktree, remote, l.Branch, head, lease); err != nil {
+		if err := push(ctx, w, remote, l.Branch, head, lease); err != nil {
 			return err
 		}
-		if got, err = remoteSHA(ctx, l.Worktree, remote, l.Branch); err != nil {
+		if got, err = remoteSHA(ctx, w, remote, l.Branch); err != nil {
 			return err
 		}
 	}
@@ -236,8 +238,8 @@ func kernelPushed(s *store.Store, laneID, kind, sha string) (bool, error) {
 // nothing uncommitted, and commits beyond origin/<base>. It returns the HEAD
 // commit, or in reject what the worker must fix.
 func Precheck(ctx context.Context, l *store.Lane) (head string, reject Reject, err error) {
-	wt := l.Worktree
-	dirty, err := Dirty(wt)
+	w := LaneWorktree(l)
+	dirty, err := Dirty(w)
 	if err != nil {
 		return "", Reject{}, err
 	}
@@ -250,11 +252,11 @@ func Precheck(ctx context.Context, l *store.Lane) (head string, reject Reject, e
 	if modeOf(l) != DeliverLocal {
 		fetchURL, _ := remotes(l)
 		ref := "refs/heads/" + l.BaseBranch
-		if _, err := gitCtx(ctx, wt, "fetch", fetchURL, "+"+ref+":refs/remotes/origin/"+l.BaseBranch); err != nil {
+		if _, err := w.gitCtx(ctx, "fetch", fetchURL, "+"+ref+":refs/remotes/origin/"+l.BaseBranch); err != nil {
 			return "", Reject{}, err
 		}
 	}
-	ahead, err := Ahead(wt, l.BaseBranch)
+	ahead, err := Ahead(w, l.BaseBranch)
 	if err != nil {
 		return "", Reject{}, err
 	}
@@ -262,24 +264,24 @@ func Precheck(ctx context.Context, l *store.Lane) (head string, reject Reject, e
 		return "", plainReject(fmt.Sprintf("branch %s has no commits beyond origin/%s; commit your change, "+
 			"or if the task needs none, report complete with no_change and say why", l.Branch, l.BaseBranch)), nil
 	}
-	head, err = Head(wt)
+	head, err = Head(w)
 	return head, Reject{}, err
 }
 
-// Changes describes what in worktree wt would be lost if it were removed:
+// Changes describes what in worktree w would be lost if it were removed:
 // uncommitted or untracked files, or commits beyond origin/<base> as last
 // fetched. It returns "" when there is nothing. It counts files rather than
 // naming them, since the worker chose the names. It does not fetch, so it
 // needs no network.
-func Changes(wt, base string) (string, error) {
-	dirty, err := Dirty(wt)
+func Changes(w Worktree, base string) (string, error) {
+	dirty, err := Dirty(w)
 	if err != nil {
 		return "", err
 	}
 	if dirty != "" {
 		return "uncommitted changes (" + dirtyCount(dirty) + ")", nil
 	}
-	ahead, err := Ahead(wt, base)
+	ahead, err := Ahead(w, base)
 	if err != nil {
 		return "", err
 	}
@@ -293,13 +295,13 @@ func Changes(wt, base string) (string, error) {
 // no_change: the worktree must hold no change at all. A non-empty reject goes
 // back to the worker, like a delivery reject.
 func ConfirmNoChange(l *store.Lane) (Reject, error) {
-	found, err := Changes(l.Worktree, l.BaseBranch)
+	found, err := Changes(LaneWorktree(l), l.BaseBranch)
 	if err != nil || found == "" {
 		return Reject{}, err
 	}
 	lead := "you reported that no change is needed, but the worktree has " + found
 	feedback := lead
-	if dirty, err := Dirty(l.Worktree); err == nil && dirty != "" {
+	if dirty, err := Dirty(LaneWorktree(l)); err == nil && dirty != "" {
 		feedback += ":\n" + dirty
 	}
 	return Reject{feedback + "\nRemove them and report no_change again, or commit your change and report complete without no_change.",

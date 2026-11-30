@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/adapter/term"
 )
 
@@ -17,20 +18,25 @@ import (
 // in trustedWorkspaces in its settings, so Trust lists the worktree there
 // before launch; Launch answers the dialog if it renders anyway.
 
-// StorePath is agy's settings file holding trustedWorkspaces.
-func StorePath() (string, error) {
-	home := os.Getenv("HOME")
+// Profile is ~/.gemini/antigravity-cli, with settings.json the trust store.
+// Where in ~/.gemini agy keeps its login is unverified, and no variable is
+// known to move it.
+func (a *Adapter) Profile(env []string) (adapter.Profile, error) {
+	p := adapter.Profile{LoginVars: a.patterns()}
+	home := adapter.Getenv(env, "HOME")
 	if home == "" {
-		return "", errors.New("HOME is not set")
+		return p, errors.New("HOME is not set")
 	}
-	return filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"), nil
+	dir := filepath.Join(home, ".gemini", "antigravity-cli")
+	p.ConfigPaths, p.TrustStore = []string{dir}, filepath.Join(dir, "settings.json")
+	return p, nil
 }
 
 // Trust adds worktree, which must be the top of a linked git worktree, to
-// trustedWorkspaces. agy compares the logical working directory, so both the
-// path as given and its resolved form are listed. Other keys and entries are
-// kept as they are.
-func Trust(worktree string) error {
+// trustedWorkspaces in store, a Profile's TrustStore. agy compares the
+// logical working directory, so both the path as given and its resolved form
+// are listed. Other keys and entries are kept as they are.
+func Trust(store, worktree string) error {
 	real, err := term.LinkedWorktree(worktree)
 	if err != nil {
 		return err
@@ -42,10 +48,6 @@ func Trust(worktree string) error {
 	want := []string{real}
 	if logical != real {
 		want = append(want, logical)
-	}
-	store, err := StorePath()
-	if err != nil {
-		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(store), 0o700); err != nil {
 		return err

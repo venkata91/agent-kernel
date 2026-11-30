@@ -1131,12 +1131,11 @@ func workerCmd(args []string) error {
 		}
 		d.MemoryUsed = ids
 	}
-	s, err := openStore()
+	k, err := relay(relayWait)
 	if err != nil {
 		return err
 	}
-	defer s.Close()
-	id, err := worker.Declare(s, now(), os.Getenv("AK_TOKEN"), d)
+	id, err := k.Declare(d)
 	if err != nil {
 		return err
 	}
@@ -1144,13 +1143,27 @@ func workerCmd(args []string) error {
 	return nil
 }
 
+// relayWait is how long a worker's report waits for a supervisor that
+// can't be reached, a restart say, before it fails and the worker retries.
+// Idle and fatal hooks wait as long, and adapters time them from HookWait.
+const relayWait = adapter.HookWait
+
+// relay reaches the supervisor's broker for this run; a worker's ak never
+// opens ak.db.
+func relay(wait time.Duration) (worker.Relay, error) {
+	dir := os.Getenv("AK_RUN_DIR")
+	if dir == "" {
+		return worker.Relay{}, errors.New("AK_RUN_DIR is not set: this runs in a worker session agent-kernel started")
+	}
+	return worker.Relay{RunDir: dir, Token: os.Getenv("AK_TOKEN"), Wait: wait}, nil
+}
+
 func remember(note, until string, corrects int64) error {
-	s, err := openStore()
+	k, err := relay(relayWait)
 	if err != nil {
 		return err
 	}
-	defer s.Close()
-	id, err := worker.Propose(s, now(), os.Getenv("AK_TOKEN"), worker.Learning{Note: note, Until: until, Corrects: corrects})
+	id, err := k.Propose(worker.Learning{Note: note, Until: until, Corrects: corrects})
 	if err != nil {
 		return err
 	}
@@ -1174,12 +1187,11 @@ func parseIDs(s string) ([]int64, error) {
 }
 
 func readMessages() error {
-	s, err := openStore()
+	k, err := relay(relayWait)
 	if err != nil {
 		return err
 	}
-	defer s.Close()
-	ms, err := worker.ReadMessages(s, now(), os.Getenv("AK_TOKEN"))
+	ms, err := k.ReadMessages()
 	if err != nil {
 		return err
 	}
@@ -1193,14 +1205,13 @@ func readMessages() error {
 }
 
 func mcpCmd() error {
-	s, err := openStore()
+	k, err := relay(relayWait)
 	if err != nil {
 		return err
 	}
-	defer s.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return worker.Serve(ctx, s, os.Getenv("AK_TOKEN"), version)
+	return worker.Serve(ctx, k, version)
 }
 
 // mcpCaptain serves the captain tools to a chat assistant. It needs no token:
@@ -1249,13 +1260,14 @@ func mcpCaptain(args []string) error {
 }
 
 // hook records a harness hook. It always exits 0 so a kernel problem never
-// blocks the harness; errors other than a stale token go to the run dir.
+// blocks the harness; the broker logs errors other than a stale token in the
+// run dir.
 func hook(args []string) {
 	// The harness writes the hook payload here; read all of it so it never
 	// blocks on a full pipe.
 	payload, _ := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
 	io.Copy(io.Discard, os.Stdin)
-	if len(args) != 2 || args[0] != "claude" || os.Getenv("AK_TOKEN") == "" || os.Getenv("AK_HOME") == "" {
+	if len(args) != 2 || args[0] != "claude" || os.Getenv("AK_TOKEN") == "" || os.Getenv("AK_RUN_DIR") == "" {
 		return
 	}
 	kind, ok := claude.HookKind(args[1])
@@ -1266,19 +1278,14 @@ func hook(args []string) {
 	if why, bad := claude.LoginFailure(args[1], payload); bad {
 		kind, detail = adapter.HookFatal, why
 	}
-	s, err := openStore()
-	if err == nil {
-		err = worker.Hook(s, now(), os.Getenv("AK_TOKEN"), kind, args[1], detail)
-		s.Close()
+	// Busy and activity hooks try once, so a stopped supervisor doesn't slow
+	// each tool call.
+	var wait time.Duration
+	if kind == adapter.HookIdle || kind == adapter.HookFatal {
+		wait = adapter.HookWait
 	}
-	if err != nil && !errors.Is(err, worker.ErrStale) {
-		if dir := os.Getenv("AK_RUN_DIR"); dir != "" {
-			if f, ferr := os.OpenFile(filepath.Join(dir, "hook-errors.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); ferr == nil {
-				fmt.Fprintf(f, "%s %s: %v\n", time.Now().Format(time.RFC3339), args[1], err)
-				f.Close()
-			}
-		}
-	}
+	k, _ := relay(wait)
+	k.Hook(kind, args[1], detail)
 }
 
 // newSetup builds the setup checks for home h and a supervisor on backend.

@@ -129,8 +129,13 @@ var hookEvents = []string{"UserPromptSubmit", "PostToolUse", "Stop", "StopFailur
 func settingsJSON(akBin string) ([]byte, error) {
 	hooks := map[string]any{}
 	for _, ev := range hookEvents {
+		// Stop and StopFailure wait out a supervisor restart.
+		timeout := 15
+		if kind, _ := HookKind(ev); kind == adapter.HookIdle {
+			timeout = int(adapter.HookWait/time.Second) + 15
+		}
 		entry := map[string]any{"hooks": []any{map[string]any{
-			"type": "command", "command": shq(akBin) + " hook claude " + ev, "timeout": 15,
+			"type": "command", "command": shq(akBin) + " hook claude " + ev, "timeout": timeout,
 		}}}
 		if ev == "PostToolUse" {
 			entry["matcher"] = "*"
@@ -148,7 +153,7 @@ func settingsJSON(akBin string) ([]byte, error) {
 func mcpJSON(s adapter.LaunchSpec) ([]byte, error) {
 	return json.MarshalIndent(map[string]any{"mcpServers": map[string]any{"ak": map[string]any{
 		"type": "stdio", "command": s.AKBin, "args": []string{"mcp"},
-		"env": map[string]string{"AK_HOME": s.AKHome, "AK_LANE": s.LaneID, "AK_TOKEN": s.Token},
+		"env": map[string]string{"AK_LANE": s.LaneID, "AK_TOKEN": s.Token, "AK_RUN_DIR": s.RunDir},
 	}}}, "", "  ")
 }
 
@@ -199,7 +204,11 @@ func (a *Adapter) Prepare(s adapter.LaunchSpec) error {
 			return err
 		}
 	}
-	return Trust(s.Worktree)
+	p, err := a.Profile(os.Environ())
+	if err != nil {
+		return err
+	}
+	return Trust(p.TrustStore, s.Worktree)
 }
 
 // Launch starts the session and hands it the login environment through a

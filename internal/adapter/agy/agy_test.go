@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -93,14 +94,28 @@ func TestParseVersion(t *testing.T) {
 	}
 }
 
+func TestProfile(t *testing.T) {
+	a := &Adapter{}
+	p, err := a.Profile([]string{"HOME=/h"})
+	if err != nil || !slices.Equal(p.ConfigPaths, []string{"/h/.gemini/antigravity-cli"}) ||
+		p.TrustStore != "/h/.gemini/antigravity-cli/settings.json" || p.ConfigEnv != "" || !slices.Equal(p.LoginVars, DefaultPassEnv) {
+		t.Fatalf("%+v %v", p, err)
+	}
+	if _, err := a.Profile(nil); err == nil {
+		t.Fatal("no HOME")
+	}
+	pass, _ := PassPatterns("MY_VAR")
+	if p, _ := (&Adapter{Pass: pass}).Profile([]string{"HOME=/h"}); !slices.Equal(p.LoginVars, pass) {
+		t.Fatalf("login vars %v, want %v", p.LoginVars, pass)
+	}
+}
+
 func TestTrust(t *testing.T) {
 	repo, wt := scratch(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	store := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
+	store := filepath.Join(t.TempDir(), ".gemini", "antigravity-cli", "settings.json")
 
 	// No store yet: Trust creates it.
-	if err := Trust(wt); err != nil {
+	if err := Trust(store, wt); err != nil {
 		t.Fatal(err)
 	}
 	if !trusted(store, wt) {
@@ -111,10 +126,10 @@ func TestTrust(t *testing.T) {
 	// A symlinked path: agy compares the logical cwd, so both forms are listed.
 	link := filepath.Join(t.TempDir(), "link")
 	os.Symlink(wt, link)
-	if err := Trust(link); err != nil {
+	if err := Trust(store, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := Trust(link); err != nil { // a second launch adds nothing
+	if err := Trust(store, link); err != nil { // a second launch adds nothing
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(store)
@@ -125,14 +140,14 @@ func TestTrust(t *testing.T) {
 
 	for name, dir := range map[string]string{"primary checkout": repo, "plain directory": t.TempDir(),
 		"subdirectory": filepath.Join(wt, ".git")} {
-		if err := Trust(dir); err == nil {
+		if err := Trust(store, dir); err == nil {
 			t.Errorf("trusted a %s", name)
 		}
 	}
 
 	for _, bad := range []string{`[1,2]`, `{"trustedWorkspaces": {"a": 1}}`, `{"trustedWorkspaces": null}`} {
 		os.WriteFile(store, []byte(bad), 0o600)
-		if err := Trust(wt); err == nil {
+		if err := Trust(store, wt); err == nil {
 			t.Errorf("accepted store %s", bad)
 		}
 		if b, _ := os.ReadFile(store); string(b) != bad {

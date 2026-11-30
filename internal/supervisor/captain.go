@@ -446,7 +446,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		if l.WorktreeState == "present" && l.Pack == lane.KindReport {
 			// No landed check: there is nothing to land. RemoveWorktree also
 			// deletes the branch, so anything the worker left must stop it.
-			changes, err := devlane.Changes(l.Worktree, l.BaseBranch)
+			changes, err := devlane.Changes(devlane.LaneWorktree(l), l.BaseBranch)
 			if err != nil {
 				return outcome{}, reject("%v; fix that, or discard the lane to remove it anyway", err)
 			}
@@ -461,7 +461,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 				return outcome{}, reject("%s, then clean it up again; or discard the lane to remove it anyway", why)
 			}
 			ctx, cancel := context.WithTimeout(sv.runCtx(), sv.cfg.DeliverTimeout)
-			res, err := devlane.CheckLanded(ctx, l.Worktree, devlane.FetchURL(l), l.BaseBranch, l.Branch, l.Delivery, sv.cfg.Forge)
+			res, err := devlane.CheckLanded(ctx, devlane.LaneWorktree(l), devlane.FetchURL(l), l.BaseBranch, l.Branch, l.Delivery, sv.cfg.Forge)
 			cancel()
 			if err != nil {
 				return outcome{}, reject("%v; fix that, or discard the lane to remove it anyway", err)
@@ -661,7 +661,7 @@ func leftBehind(effs []store.Effect, branch string) string {
 // ignore it, and its own branches and stashes go with the worktree. So the
 // user checks it and discards the lane.
 func removeChecked(l *store.Lane) error {
-	subs, err := devlane.Submodules(l.Worktree)
+	subs, err := devlane.Submodules(devlane.LaneWorktree(l))
 	if err != nil {
 		return reject("%v; fix that, or discard the lane to remove it anyway", err)
 	}
@@ -669,7 +669,7 @@ func removeChecked(l *store.Lane) error {
 		return reject("the worktree has submodules (%s), whose work the kernel doesn't check; "+
 			"once the user has checked nothing in them is needed, discard the lane to remove it", subs)
 	}
-	repos, err := devlane.IgnoredRepos(l.Worktree)
+	repos, err := devlane.IgnoredRepos(devlane.LaneWorktree(l))
 	if err != nil {
 		return reject("%v; fix that, or discard the lane to remove it anyway", err)
 	}
@@ -678,7 +678,7 @@ func removeChecked(l *store.Lane) error {
 			"once the user has checked nothing in them is needed, discard the lane to remove it", repos)
 	}
 	if err := devlane.RemoveWorktree(l.Repo, l.Worktree, l.Branch, false); err != nil {
-		if devlane.Locked(l.Worktree) {
+		if devlane.Locked(devlane.LaneWorktree(l)) {
 			return reject("the worktree is locked; unlock it with git worktree unlock %s, then clean up again, "+
 				"or discard the lane to remove it anyway", l.Worktree)
 		}

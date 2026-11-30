@@ -38,7 +38,7 @@ Set these in the shell profile that starts your assistant, since the supervisor 
 
 The supervisor pushes and opens PRs with the one `gh` and git login it was started with. If you work under two GitHub accounts, give each its own `AK_HOME` and start each assistant with that account's `GH_CONFIG_DIR`. That only picks the git identity for HTTPS remotes that push through gh's credential helper; an SSH remote pushes with whatever key SSH picks.
 
-After a plugin upgrade, restart the supervisor as described above. The running one keeps the old build until you do.
+After a plugin upgrade, restart the supervisor as described above. The running one keeps the old build until you do. This matters most for the upgrade that brought the worker socket ([#196](https://github.com/venkata91/agent-kernel/pull/196)): workers reach the kernel through a socket the supervisor serves, and an older supervisor serves none, so until the restart their reports fail after 30 seconds and their hooks are dropped.
 
 ak stops at the PR. It doesn't watch CI, answer review comments or merge, so those are still yours.
 
@@ -58,4 +58,4 @@ The server also sends each new attention item as an MCP log message, but only to
 
 ## What's in AK_HOME
 
-`ak.db` (lanes, events and memory notes), `leader.lock`, `supervise.log`, `repos.json` (each repo's check and review settings), `worktrees/<lane>`, `runs/<lane>/<n>` (each run's launch script, settings, MCP config, prompt and `checks.log`) and the plugin's `bin/`.
+`ak.db` (lanes, events and memory notes), `leader.lock`, `supervise.log`, `repos.json` (each repo's check and review settings), `worktrees/<lane>`, `runs/<lane>/<n>` (each run's launch script, settings, MCP config, prompt, `checks.log`, and `ak.sock` while the run is live) and the plugin's `bin/`.

@@ -186,11 +186,11 @@ func (a *Adapter) keyUnanswered(env []string) bool {
 	if !ok || key == "" {
 		return false
 	}
-	path, err := StorePath()
+	p, err := a.Profile(env)
 	if err != nil {
 		return false
 	}
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(p.TrustStore)
 	if err != nil {
 		return os.IsNotExist(err)
 	}

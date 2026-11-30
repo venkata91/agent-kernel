@@ -366,7 +366,7 @@ func TestRunLaneChecksRestores(t *testing.T) {
 	commit(t, wt, ".gitignore", "cache/\n")
 	head := commit(t, wt, "a.txt", "a\n")
 	log := filepath.Join(t.TempDir(), CheckLog)
-	res, err := RunLaneChecks(context.Background(), wt, head, []string{
+	res, err := RunLaneChecks(context.Background(), f.wt(wt), head, []string{
 		"mkdir -p cache && touch cache/x out.txt && echo changed > a.txt",
 		"git -c user.name=x -c user.email=x@x add -A && git -c user.name=x -c user.email=x@x commit -qm sneaky",
 		"git init -q nested",
@@ -374,10 +374,10 @@ func TestRunLaneChecksRestores(t *testing.T) {
 	if err != nil || !res.Passed {
 		t.Fatalf("%+v %v", res, err)
 	}
-	if got, _ := Head(wt); got != head {
+	if got, _ := Head(f.wt(wt)); got != head {
 		t.Fatalf("HEAD %s, want %s", got, head)
 	}
-	if d, _ := Dirty(wt); d != "" {
+	if d, _ := Dirty(f.wt(wt)); d != "" {
 		t.Fatalf("dirty: %s", d)
 	}
 	if exists(filepath.Join(wt, "nested")) {

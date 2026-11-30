@@ -21,6 +21,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/lock"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
 type Config struct {
@@ -133,6 +134,9 @@ type Supervisor struct {
 	// beforePush, if set, runs in a delivery job just before it pushes; tests
 	// stall it there.
 	beforePush func(ctx context.Context, laneID string)
+
+	brokers      map[string]*worker.Broker // by run token
+	brokerFailed map[string]bool           // runs whose broker failed to start, logged once
 }
 
 func (sv *Supervisor) runCtx() context.Context {
@@ -317,6 +321,7 @@ func (sv *Supervisor) releaseClaims() error {
 // Close releases the lock and leaves sessions running, as a crash would.
 // The next supervisor adopts them.
 func (sv *Supervisor) Close() {
+	sv.closeBrokers()
 	sv.stopDeliveries("")
 	sv.stopAllChecks()
 	if sv.notify != nil {
@@ -404,14 +409,21 @@ func (sv *Supervisor) Run(ctx context.Context, interval time.Duration) error {
 	}
 }
 
-// Tick does one pass: fire due timers, take the results of deliveries that
-// ended, handle pending events in order, start checks that verification
-// waits on, check live runs, launch queued lanes into free slots, then record
-// what now needs the captain.
+// Tick does one pass: serve each unended run's worker side, fire due timers,
+// take the results of deliveries that ended, handle pending events in order,
+// start checks that verification waits on, check live runs, launch queued
+// lanes into free slots, then record what now needs the captain.
 func (sv *Supervisor) Tick() error {
 	if err := sv.checkLeader(); err != nil {
 		return err
 	}
+	// Before the rest, so a step that keeps failing doesn't cut workers off.
+	// poll syncs again, to close the sockets of runs this tick ended.
+	runs, err := store.UnendedRuns(sv.S.DB)
+	if err != nil {
+		return err
+	}
+	sv.syncBrokers(runs)
 	if _, err := sv.S.FireDueTimers(sv.now()); err != nil {
 		return err
 	}

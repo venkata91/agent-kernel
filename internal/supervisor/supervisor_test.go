@@ -823,6 +823,26 @@ func TestDeliverLocal(t *testing.T) {
 	e.want(id2, "closed")
 }
 
+// A restarted supervisor serves the runs it inherited before the rest of
+// its tick, so a step that keeps failing, here a timers table gone, doesn't
+// cut their workers off.
+func TestSocketsBeforeFailingStep(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.submit("task")
+	e.tick()
+	r := e.launches(1)
+	e.reopen()
+	if _, err := e.sv.S.DB.Exec(`ALTER TABLE timers RENAME TO timers_gone`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sv.Tick(); err == nil {
+		t.Fatal("tick passed without a timers table")
+	}
+	if _, err := (worker.Relay{RunDir: r.Spec.RunDir, Token: r.Spec.Token}).Review(); err != nil {
+		t.Fatalf("inherited run's socket: %v", err)
+	}
+}
+
 func TestCrashRelaunchAndStaleTokens(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
@@ -830,6 +850,9 @@ func TestCrashRelaunchAndStaleTokens(t *testing.T) {
 	r1 := e.launches(1)
 	e.hook(r1, adapter.HookBusy)
 	e.tick()
+	if _, err := (worker.Relay{RunDir: r1.Spec.RunDir, Token: r1.Spec.Token}).Review(); err != nil {
+		t.Fatalf("live run's socket: %v", err)
+	}
 
 	crash(t, r1)
 	e.tick() // poll notices
@@ -846,6 +869,12 @@ func TestCrashRelaunchAndStaleTokens(t *testing.T) {
 	if _, err := worker.Declare(e.sv.S, e.clk.Now(), r1.Spec.Token, worker.Declaration{Kind: worker.Complete}); !errors.Is(err, worker.ErrStale) {
 		t.Fatalf("old token: %v", err)
 	}
+	if exists(filepath.Join(r1.Spec.RunDir, worker.SocketName)) || !exists(filepath.Join(r1.Spec.RunDir, worker.EndedName)) {
+		t.Fatal("the ended run's socket is still up, or its run dir isn't marked")
+	}
+	if _, err := (worker.Relay{RunDir: r1.Spec.RunDir, Token: r1.Spec.Token, Wait: time.Minute}).Review(); !errors.Is(err, worker.ErrStale) {
+		t.Fatalf("ended run's socket: %v", err)
+	}
 
 	e.tick()
 	e.launches(1) // backoff holds it
@@ -855,6 +884,9 @@ func TestCrashRelaunchAndStaleTokens(t *testing.T) {
 	if r2.Spec.Token == r1.Spec.Token || r2.Spec.Incarnation != 2 || !r2.Spec.Resume ||
 		r2.Spec.HarnessSessionID != r1.Spec.HarnessSessionID {
 		t.Fatalf("relaunch spec %+v", r2.Spec)
+	}
+	if _, err := (worker.Relay{RunDir: r2.Spec.RunDir, Token: r2.Spec.Token}).Review(); err != nil {
+		t.Fatalf("relaunched run's socket: %v", err)
 	}
 
 	// r2 only exits, as a resume that finds no conversation does, so r3

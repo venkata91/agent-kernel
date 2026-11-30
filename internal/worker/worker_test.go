@@ -93,13 +93,30 @@ func TestDeclare(t *testing.T) {
 	}
 }
 
+func server(t *testing.T, k Kernel) *mcp.Server {
+	t.Helper()
+	srv, err := NewServer(k, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv
+}
+
+// A server that can't learn whether its run reviews a change doesn't start,
+// so a reviewer never gets a worker's tools.
+func TestMCPServerNeedsKind(t *testing.T) {
+	if _, err := NewServer(Relay{RunDir: t.TempDir(), Token: "tok"}, "test"); err == nil {
+		t.Fatal("started without reaching the supervisor")
+	}
+}
+
 func TestMCPServer(t *testing.T) {
 	s, l, r := setup(t)
 	ctx := context.Background()
 	call := func(token, tool string, args map[string]any) *mcp.CallToolResult {
 		t.Helper()
 		ct, st := mcp.NewInMemoryTransports()
-		ss, err := NewServer(s, token, "test", func() int64 { return 10 }).Connect(ctx, st, nil)
+		ss, err := server(t, Local{s, token, func() int64 { return 10 }}).Connect(ctx, st, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -221,7 +238,7 @@ func TestCompleteSummaries(t *testing.T) {
 	}
 	ct, st := mcp.NewInMemoryTransports()
 	ctx := context.Background()
-	ss, err := NewServer(s, r.Token, "test", func() int64 { return 2 }).Connect(ctx, st, nil)
+	ss, err := server(t, Local{s, r.Token, func() int64 { return 2 }}).Connect(ctx, st, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +300,7 @@ func TestReviewVerdicts(t *testing.T) {
 
 	ct, st := mcp.NewInMemoryTransports()
 	ctx := context.Background()
-	ss, err := NewServer(s, rr.Token, "test", func() int64 { return 3 }).Connect(ctx, st, nil)
+	ss, err := server(t, Local{s, rr.Token, func() int64 { return 3 }}).Connect(ctx, st, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
