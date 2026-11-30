@@ -191,7 +191,7 @@ var makeRule = regexp.MustCompile(`(?m)^([A-Za-z0-9_.-]+(?:[ \t]+[A-Za-z0-9_.-]+
 // readSmall returns up to max bytes of the regular file at path, or "". A
 // worker can leave a FIFO where a file is expected, and a plain open of one
 // blocks until something writes to it.
-func readSmall(path string, max int64) string {
+func readSmall(path string, limit int64) string {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return ""
@@ -200,7 +200,7 @@ func readSmall(path string, max int64) string {
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
 		return ""
 	}
-	b, _ := io.ReadAll(io.LimitReader(f, max))
+	b, _ := io.ReadAll(io.LimitReader(f, limit))
 	return string(b)
 }
 

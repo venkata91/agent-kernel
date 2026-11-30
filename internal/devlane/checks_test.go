@@ -343,20 +343,44 @@ func TestUpdateRepoConfigConcurrent(t *testing.T) {
 func TestDetectFIFO(t *testing.T) {
 	t.Cleanup(func() { lookPath = exec.LookPath })
 	lookPath = func(f string) (string, error) { return f, nil }
-	for _, name := range []string{"Makefile", "package.json", "pyproject.toml"} {
-		dir := t.TempDir()
-		if err := syscall.Mkfifo(filepath.Join(dir, name), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	detect := func(name, dir string) {
+		t.Helper()
 		done := make(chan []string, 1)
 		go func() { cmds, _, _ := Detect(dir); done <- cmds }()
 		select {
 		case cmds := <-done:
-			if strings.Contains(strings.Join(cmds, " "), "make") {
+			if len(cmds) != 0 {
 				t.Errorf("%s: %q", name, cmds)
 			}
 		case <-time.After(5 * time.Second):
-			t.Fatalf("%s: Detect blocked on a FIFO", name)
+			t.Fatalf("%s: Detect blocked", name)
 		}
 	}
+	for _, name := range []string{"Makefile", "package.json", "pyproject.toml"} {
+		for _, writer := range []bool{false, true} {
+			dir := t.TempDir()
+			p := filepath.Join(dir, name)
+			if err := syscall.Mkfifo(p, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// With a writer, a read gets EAGAIN instead of EOF and waits.
+			if writer {
+				w, err := os.OpenFile(p, os.O_RDWR, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer w.Close()
+			}
+			detect(fmt.Sprintf("%s (writer %v)", name, writer), dir)
+		}
+	}
+	// A sparse 1 TiB file must not be read whole.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Makefile"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(filepath.Join(dir, "Makefile"), 1<<40); err != nil {
+		t.Fatal(err)
+	}
+	detect("sparse Makefile", dir)
 }
