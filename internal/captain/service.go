@@ -329,6 +329,10 @@ func (c *Service) view(l *store.Lane) (supervisor.LaneView, error) {
 	return v, err
 }
 
+// deadDetail splits an event_dead audit row into the kernel's lead and the
+// event's error, which can echo a worker's text.
+var deadDetail = regexp.MustCompile(`(?s)^(event \d+ \S+ went dead(?: after \d+ attempts)?): (.*)$`)
+
 // withQuote joins the kernel's lead and a worker's words, quoting the words.
 func withQuote(lead, words, indent string) string {
 	switch {
@@ -449,7 +453,8 @@ var reviewerCredentials = regexp.MustCompile(`^review could not finish: review l
 func (c *Service) nextStep(v supervisor.LaneView) string {
 	if len(v.Dead) > 0 {
 		e := &v.Dead[0]
-		return fmt.Sprintf("%s. Fix the cause, then redrive_event %d.", supervisor.DeadText(e), e.ID)
+		return fmt.Sprintf("%s; needs_attention quotes its error. Fix the cause, then redrive_event %d.",
+			supervisor.DeadLead(e), e.ID)
 	}
 	if len(v.Unread) > 0 && lane.State(v.State) == lane.Running {
 		return "the worker has not read your message after several doorbells. show_lane gives a command to watch it; " +
@@ -610,7 +615,7 @@ func (c *Service) attention(note string) (string, error) {
 
 func (c *Service) writeItem(b *strings.Builder, it supervisor.AttentionItem) {
 	if e := it.Event; e != nil {
-		fmt.Fprintf(b, "\n%s", supervisor.DeadText(e))
+		fmt.Fprintf(b, "\n%s", deadText(e, "  "))
 		if v := it.Lane; v != nil {
 			fmt.Fprintf(b, "\n  lane %s  %s  %q  (%s)", v.ID, stateOf(&v.Lane), v.Title, filepath.Base(v.Repo))
 		}
@@ -884,7 +889,9 @@ func (c *Service) Show(laneID string) (string, error) {
 			move = a.Before + " -> " + a.After
 		}
 		fmt.Fprintf(&b, "  %s %s %s %s", time.Unix(a.At, 0).Format("15:04:05"), a.Actor, a.Action, move)
-		if lead, words := supervisor.SplitWords(clip(a.Detail, 300), a.Actor == string(lane.Worker)); words != "" {
+		if m := deadDetail.FindStringSubmatch(a.Detail); a.Action == "event_dead" && m != nil {
+			fmt.Fprintf(&b, ": %s, %s", m[1], toolOutput(clip(m[2], 300), "    "))
+		} else if lead, words := supervisor.SplitWords(clip(a.Detail, 300), a.Actor == string(lane.Worker)); words != "" {
 			if lead != "" {
 				lead = ": " + lead
 			}

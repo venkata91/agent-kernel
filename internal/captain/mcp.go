@@ -295,11 +295,10 @@ func notice(it supervisor.AttentionItem) supervisor.Note {
 	n := it.Note()
 	n.Next, n.UnreviewedMemory = "", nil
 	switch {
+	case it.Kind == supervisor.AttnDead:
+		n.Text, n.WorkerWords = fmt.Sprintf("event %d %s went dead; needs_attention shows it", it.Event.ID, it.Event.Type), false
 	case n.WorkerWords:
 		n.Text, n.WorkerWords = it.Kind+" on lane "+n.Lane+"; needs_attention shows it", false
-	case it.Kind == supervisor.AttnDead:
-		// A tool's error can echo what the worker wrote.
-		n.Text = fmt.Sprintf("event %d %s went dead; needs_attention shows it", it.Event.ID, it.Event.Type)
 	}
 	return n
 }

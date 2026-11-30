@@ -245,7 +245,7 @@ func TestAttentionDeadDelivery(t *testing.T) {
 		t.Fatalf("busy %d, items %s, %v", busy, kinds(items), err)
 	}
 	n := items[0].Note()
-	if items[0].Kind != AttnDead || items[0].Lane == nil || n.Lane != id || n.Title != "task" || n.WorkerWords ||
+	if items[0].Kind != AttnDead || items[0].Lane == nil || n.Lane != id || n.Title != "task" || !n.WorkerWords ||
 		!strings.Contains(n.Text, "kernel.deliver went dead after 1 attempts: ") || !strings.Contains(n.Text, "forge down") {
 		t.Fatalf("item %+v", n)
 	}
