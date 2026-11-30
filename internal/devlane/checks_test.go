@@ -17,6 +17,38 @@ import (
 	"github.com/venkata91/agent-kernel/internal/proc"
 )
 
+// Only a regular file marks a stack. A FIFO or a directory under a marker's
+// name picks nothing.
+func TestDetectMarkerNotAFile(t *testing.T) {
+	t.Cleanup(func() { lookPath = exec.LookPath })
+	lookPath = func(f string) (string, error) { return f, nil }
+	for _, name := range []string{"go.mod", "pytest.ini", "conftest.py", "ruff.toml", ".ruff.toml", "pnpm-lock.yaml"} {
+		for _, kind := range []string{"fifo", "dir"} {
+			dir := t.TempDir()
+			p := filepath.Join(dir, name)
+			var err error
+			if kind == "fifo" {
+				err = syscall.Mkfifo(p, 0o644)
+			} else {
+				err = os.Mkdir(p, 0o755)
+			}
+			if err == nil && name == "pnpm-lock.yaml" {
+				err = os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"scripts":{"test":"jest"}}`), 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string(nil)
+			if name == "pnpm-lock.yaml" {
+				want = []string{"npm test"}
+			}
+			if cmds, _, _ := Detect(dir); !slices.Equal(cmds, want) {
+				t.Errorf("%s as a %s: %q, want %q", name, kind, cmds, want)
+			}
+		}
+	}
+}
+
 func TestDetect(t *testing.T) {
 	onPath := func(missing ...string) {
 		t.Cleanup(func() { lookPath = exec.LookPath })
