@@ -343,6 +343,40 @@ func TestLaneNotesAgeOut(t *testing.T) {
 	}
 }
 
+// A lane's notes saved before invisible characters were dropped show clean,
+// before anything curates.
+func TestLaneNotesCleaned(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(filepath.Join(home, "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	svc := &Service{S: s, Home: home, Clock: func() int64 { return 1000 }}
+	text := "Tests need \u202eDocker\u202c."
+	if err := store.InsertMemory(s.DB, &store.Memory{Scope: memory.Repo, Repo: "github.com/o/r", Text: text,
+		Norm: memory.Normalize(text), Tier: memory.Aging, Status: memory.Unreviewed, Source: memory.FromWorker,
+		LaneID: "l1", CreatedAt: 1000, ReinforcedAt: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if ns := svc.laneMemoryNotes("l1"); len(ns) != 1 || ns[0].Text != "Tests need Docker." {
+		t.Fatalf("notes %+v", ns)
+	}
+	// The note a correction names is shown beside it, and one left with no
+	// visible text is gone.
+	if m := liveNote(s.DB, 1, 1000); m == nil || m.Text != "Tests need Docker." {
+		t.Fatalf("corrected note %+v", m)
+	}
+	if err := store.InsertMemory(s.DB, &store.Memory{Scope: memory.Repo, Repo: "github.com/o/r", Text: "\u200b",
+		Norm: "\u200b", Tier: memory.Aging, Status: memory.Unreviewed, Source: memory.FromWorker,
+		LaneID: "l1", CreatedAt: 1000, ReinforcedAt: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if m := liveNote(s.DB, 2, 1000); m != nil {
+		t.Fatalf("blank note %+v", m)
+	}
+}
+
 // A worker's note shows on its lane until the user decides, and the next
 // lane on the repo is told how many notes its worker gets.
 func TestMemoryOnLanes(t *testing.T) {
