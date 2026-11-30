@@ -15,11 +15,13 @@ import (
 
 // crashWrapper stands in for git or gh in a delivering child process. It
 // counts the child's own calls (not those of fake-gh's git) and SIGKILLs the
-// child just before or just after call number $CRASH_AT.
+// child just before or just after call number $CRASH_AT. configOff's listing
+// changes nothing, so a crash around it is one before the call it's for.
 const crashWrapper = `#!/bin/sh
 real='%s'
 mine=
 [ "$PPID" = "$CRASH_PID" ] && mine=1
+case " $* " in *" config -z --get-regexp "*) mine= ;; esac
 if [ -n "$mine" ]; then
   n=$(( $(cat "$CRASH_COUNT" 2>/dev/null || echo 0) + 1 ))
   echo "$n" > "$CRASH_COUNT"

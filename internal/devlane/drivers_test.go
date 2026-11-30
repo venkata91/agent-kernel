@@ -94,7 +94,7 @@ func TestLFSFilterStays(t *testing.T) {
 		t.Skip("no git-lfs")
 	}
 	f := newFixture(t)
-	must(t, f.repo, "lfs", "install", "--local")
+	must(t, f.repo, "lfs", "install", "--local", "--skip-repo") // hooks would go to safeFlags' /dev/null
 	wt := f.worktree(t, "l")
 	write(t, filepath.Join(wt, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n")
 	write(t, filepath.Join(wt, "a.bin"), "large\n")
