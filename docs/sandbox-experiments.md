@@ -125,6 +125,9 @@ For R11, small Python probes make `socketpair()`s under `ll --no-unix` and aim t
 | R9 | `.gitmodules` sets `ignore = none` or `ignore = untracked`, then the same with the old pair | the filter and the hook ran |
 | R9 | `ignore = none`, then `git diff HEAD` with the old pair | the filter and the hook ran |
 | R9 | `ignore = none`, then `status` and `diff HEAD` with the new pair and `--ignore-submodules=all` | nothing ran |
+| R9 | no `.gitmodules`, `ignore = none` or `ignore = untracked`, then `status` with the new pair and `--ignore-submodules=dirty`, and `diff HEAD` the same way with `ignore = none` | nothing ran |
+| R9 | `ignore = none` and a commit inside `sub` that moves its `HEAD` past the gitlink, then `status` with the new pair and `--ignore-submodules=dirty` | nothing ran, and it printed ` M sub` |
+| R9 | the same with `--ignore-submodules=all` | nothing ran, and it printed nothing |
 | R9 | `ignore = none`, then `reset --hard HEAD` with the old pair | nothing ran |
 | R9 | `ignore = none` plus a `pre-push` hook in `sub`, then with the new pair: `clean -ffd`, `push <remote> <sha>:refs/heads/ak/l1`, `worktree remove --force` from the main checkout | exit 0 and nothing ran, each time |
 | R9 | `sub`'s config sets `core.sshCommand` and an ssh remote. Origin squash-merges the lane, gitlink included, then kernel-side `fetch <origin> +refs/heads/main:refs/remotes/origin/main` with the old pair | the `core.sshCommand` script ran |
