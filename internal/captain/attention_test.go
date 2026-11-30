@@ -248,4 +248,9 @@ func TestReviewerCredentialsAdvice(t *testing.T) {
 	if got := (&Service{}).nextStep(v); !strings.Contains(got, "retry_lane runs verification again with a new review") {
 		t.Fatalf("blocked reviewer: %q", got)
 	}
+	// A worker's fail note can copy the words, and gets only the plain advice.
+	v.OutcomeReason, v.ReasonByWorker = "review could not finish: review lane l2 ended parked/stale: "+why, true
+	if got := (&Service{}).nextStep(v); strings.Contains(got, "credentials") || !strings.Contains(got, "the reason quoted above") {
+		t.Fatalf("worker's note: %q", got)
+	}
 }
