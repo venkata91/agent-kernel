@@ -64,6 +64,11 @@ func TestPlantedSubmoduleRunsNothing(t *testing.T) {
 	// Husky's relative core.hooksPath there finds hooks the worker committed.
 	must(t, wt, "config", "core.fsmonitor", script("fsmonitor-common"))
 	must(t, wt, "config", "core.hooksPath", ".husky/_")
+	// git 2.56 also runs hooks defined in config. Older git ignores them.
+	must(t, wt, "config", "hook.planted.command", script("config-hook"))
+	for _, e := range []string{"pre-push", "post-index-change", "reference-transaction", "post-checkout"} {
+		must(t, wt, "config", "--add", "hook.planted.event", e)
+	}
 	// The lane's commit reaches origin's main, so the next fetch sees the
 	// gitlink change. A fast-forward stands in for a squash merge here:
 	// fetchRecurseSubmodules = true recurses on any fetch.
@@ -98,6 +103,11 @@ func TestPlantedSubmoduleRunsNothing(t *testing.T) {
 	}
 	// A URL has no remote-tracking refs, so every commit is new to it.
 	if err := push(t.Context(), wt, f.origin, "ak/url", head, ""); err != nil {
+		t.Error(err)
+	}
+
+	// A new worktree checks out origin's main, which has the committed hooks.
+	if err := CreateWorktree(f.repo, filepath.Join(f.tmp, "wt-q"), "ak/q", "main"); err != nil {
 		t.Error(err)
 	}
 

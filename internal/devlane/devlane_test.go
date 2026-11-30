@@ -2,6 +2,7 @@ package devlane
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -1593,5 +1594,31 @@ func TestGitdirGone(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("%s: blocked", c.name)
 		}
+	}
+}
+
+// The kernel runs no hooks, so its push uploads the LFS objects that
+// git-lfs's pre-push hook would have.
+func TestPushUploadsLFS(t *testing.T) {
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("git-lfs not installed")
+	}
+	f := newFixture(t)
+	// Without must's flags, so the hook goes in, as it does for a user.
+	if out, err := exec.Command("git", "-C", f.repo, "lfs", "install", "--local").CombinedOutput(); err != nil {
+		t.Fatalf("git lfs install: %v %s", err, out)
+	}
+	wt := f.worktree(t, "p")
+	must(t, wt, "lfs", "track", "*.bin")
+	const big = "a large file\n"
+	write(t, filepath.Join(wt, "big.bin"), big)
+	must(t, wt, "add", ".")
+	must(t, wt, "commit", "-qm", "lfs")
+	if err := push(t.Context(), wt, "file://"+f.origin, "ak/p", must(t, wt, "rev-parse", "HEAD"), ""); err != nil {
+		t.Fatal(err)
+	}
+	oid := fmt.Sprintf("%x", sha256.Sum256([]byte(big)))
+	if _, err := os.Stat(filepath.Join(f.origin, "lfs", "objects", oid[:2], oid[2:4], oid)); err != nil {
+		t.Fatalf("the LFS object is not on origin: %v", err)
 	}
 }

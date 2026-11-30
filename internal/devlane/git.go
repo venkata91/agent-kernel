@@ -31,6 +31,17 @@ func git(dir string, args ...string) (string, error) {
 	return gitCtx(context.Background(), dir, args...)
 }
 
+// safeFlags go on every kernel git call. A worker can plant a submodule in
+// its worktree whose config runs code (core.fsmonitor, core.sshCommand) when
+// git recurses into it, and a relative core.hooksPath (husky's .husky/_)
+// finds hooks in the worktree (#100). The user's submodule.recurse would make
+// push recurse into it. git 2.56 runs hooks defined in config too, so each
+// event a kernel call fires is turned off. Older git ignores those keys.
+var safeFlags = []string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+	"-c", "fetch.recurseSubmodules=false", "-c", "push.recurseSubmodules=no", "-c", "submodule.recurse=false",
+	"-c", "hook.reference-transaction.enabled=false", "-c", "hook.post-index-change.enabled=false",
+	"-c", "hook.post-checkout.enabled=false", "-c", "hook.pre-push.enabled=false", "-c", "hook.pre-auto-gc.enabled=false"}
+
 // gitCtx is git, stopped when ctx ends, so a stalled fetch, push or
 // ls-remote cannot hold up a delivery, or a landed check in the supervisor's
 // tick, past its deadline.
@@ -40,13 +51,7 @@ func gitCtx(ctx context.Context, dir string, args ...string) (string, error) {
 
 // gitEnvCtx is gitCtx with extra environment variables.
 func gitEnvCtx(ctx context.Context, dir string, extra []string, args ...string) (string, error) {
-	// A worker can plant a submodule in its worktree whose config runs code
-	// (core.fsmonitor, core.sshCommand) when git recurses into it, and a
-	// relative core.hooksPath (husky's .husky/_) finds hooks in the worktree
-	// (#100). The user's submodule.recurse would make push recurse into it.
-	cmd := command(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-		"-c", "fetch.recurseSubmodules=false", "-c", "push.recurseSubmodules=no", "-c", "submodule.recurse=false",
-		"-C", dir}, args...)...)
+	cmd := command(ctx, "git", append(append(safeFlags[:len(safeFlags):len(safeFlags)], "-C", dir), args...)...)
 	// Never let git block on a credential prompt or an editor.
 	cmd.Env = env(append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, extra...)...)
 	var out, errb bytes.Buffer
@@ -444,11 +449,33 @@ func remoteSHA(ctx context.Context, wt, remote, branch string) (string, error) {
 // only while remote still has branch at lease. It takes sha, not HEAD, since
 // the worker may have committed past the head that was checked.
 func push(ctx context.Context, wt, remote, branch, sha, lease string) error {
+	if err := pushLFS(ctx, wt, remote, sha); err != nil {
+		return err
+	}
 	args := []string{"push"}
 	if lease != "" {
 		args = append(args, "--force-with-lease=refs/heads/"+branch+":"+lease)
 	}
 	_, err := gitCtx(ctx, wt, append(args, remote, sha+":refs/heads/"+branch)...)
+	return err
+}
+
+// pushLFS uploads the Git LFS objects sha needs, which git-lfs's pre-push
+// hook would do if the kernel ran hooks. Without git-lfs on PATH nothing
+// could have stored a new object, so there is nothing to upload.
+func pushLFS(ctx context.Context, wt, remote, sha string) error {
+	if _, err := lookPath("git-lfs"); err != nil {
+		return nil
+	}
+	_, err := gitCtx(ctx, wt, "grep", "-q", "-F", "filter=lfs", sha, "--", ":(glob)**/.gitattributes")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return nil // no match
+	}
+	if err != nil {
+		return err
+	}
+	_, err = gitCtx(ctx, wt, "lfs", "push", remote, sha)
 	return err
 }
 
