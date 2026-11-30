@@ -485,6 +485,26 @@ func TestWorkerCannotKeepNotesAlive(t *testing.T) {
 	}
 }
 
+// A worker restating a note whose time is up proposes it again, whether or
+// not anything curated since.
+func TestWorkerRestatesExpiredNote(t *testing.T) {
+	s := open(t)
+	u := add(t, s, 0, Note{Scope: Repo, Repo: repo, Text: "CI is red until PR 42 lands.", Until: "PR 42"}).Note
+	again := add(t, s, 8*day, Note{Scope: Repo, Repo: repo, Text: "CI is red until PR 42 lands.", Source: FromWorker}).Note
+	if again.ID == u.ID || again.Status != Unreviewed {
+		t.Fatalf("restated expired note: %+v", again)
+	}
+	if m := get(t, s, u.ID); m.Status != Archived || m.ArchiveReason != "perishable, not reinforced in 7 days" {
+		t.Fatalf("expired note: %+v", m)
+	}
+	if _, err := Curate(s.DB, 8*day+1); err != nil {
+		t.Fatal(err)
+	}
+	if m := get(t, s, again.ID); m.Status != Unreviewed {
+		t.Fatalf("after curate: %+v", m)
+	}
+}
+
 // The user's "no" sticks: a worker can't bring back a note the user
 // dropped, but may propose one again that only aged out.
 func TestWorkerCannotRestoreDroppedNote(t *testing.T) {
