@@ -252,3 +252,6 @@ func (a *Adapter) Sessions() ([]string, error) {
 	}
 	return out, nil
 }
+
+// Profile is empty: the stub keeps no login or config.
+func (a *Adapter) Profile([]string) (adapter.Profile, error) { return adapter.Profile{}, nil }

@@ -20,7 +20,7 @@ Every lane runs the same way. These are the places a sandbox has to wrap or guar
 
 | Process | Launched from | Environment | Touches |
 |---|---|---|---|
-| Worker (Claude Code) | `launch` in `internal/supervisor/runs.go:511` calls `Prepare` (`internal/adapter/claude/claude.go:189`) and `Launch` (`claude.go:213`), which starts `bash <run>/launch.sh` in a tmux or hc session (`internal/adapter/term/term.go:141`, `internal/session/session.go:65`) | The session server's environment, minus what `launch.sh` unsets, plus the login read from the `env.pipe` FIFO (`term.go:144`) | Its worktree, `~/.claude`, `~/.claude.json`, the network, and anything else you can reach |
+| Worker (Claude Code) | `launch` in `internal/supervisor/runs.go:511` calls `Prepare` (`internal/adapter/claude/claude.go:189`) and `Launch` (`claude.go:217`), which starts `bash <run>/launch.sh` in a tmux or hc session (`internal/adapter/term/term.go:141`, `internal/session/session.go:65`) | The session server's environment, minus what `launch.sh` unsets, plus the login read from the `env.pipe` FIFO (`term.go:144`) | Its worktree, `~/.claude`, `~/.claude.json`, the network, and anything else you can reach |
 | `ak mcp` | Claude Code starts it from `mcp.json` (`claude.go:154`) | `AK_LANE`, `AK_TOKEN`, `AK_RUN_DIR` | `ak.sock` in the run dir, which relays each call to the supervisor (`relay`, `cmd/ak/main.go:1152`) |
 | `ak hook`, `ak worker` | Claude Code runs `ak hook` from `settings.json` (`claude.go:129`), and a worker runs `ak worker` itself | The worker's | `ak.sock`, the same way (`main.go:1264`) |
 | Reviewer | `startReview` (`internal/supervisor/review.go:22`) makes lane `<lane>-r<round>` with its own worktree (`review.go:26`) and launches it the same way | Same as a worker | Same as a worker, plus `approve` and `request_changes` (`internal/worker/mcp.go:81`, `mcp.go:85`) |
@@ -31,7 +31,7 @@ Where state lives:
 
 - `$AK_HOME` defaults to `~/.agent-kernel` (`main.go:192`). It holds `ak.db`, `repos.json` (`checks.go:44`), every lane's worktree at `worktrees/<lane>` (`internal/supervisor/captain.go:590`) and every run dir at `runs/<lane>/<inc>` (`RunDir`, `runs.go:61`).
 - The run dir holds `launch.sh`, `prompt.md`, `mcp.json`, `settings.json`, `env.pipe` while launching, `ak.sock` until the run ends and `ended` after (see [the broker](#the-akdb-broker)), and `checks.pid` while checks run (`checks.go:355`).
-- `Trust` writes a workspace trust entry for each worktree into `~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json` (`internal/adapter/claude/trust.go:23`, `trust.go:52`).
+- `Trust` writes a workspace trust entry for each worktree into `~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json` (`Profile` in `internal/adapter/claude/trust.go:27`, `trust.go:49`).
 
 ## Threat model
 
@@ -142,7 +142,7 @@ Go, npm and pip fetch dependencies during builds and tests, and proxy-only alone
 
 ## Agent login and config dirs
 
-Claude Code keeps its state in `~/.claude.json` and `~/.claude/`, both relocated by `CLAUDE_CONFIG_DIR` (`trust.go:24`). It writes there constantly: transcripts under `projects/`, settings and its startup counters. Each sandboxed lane gets its own config dir, say `$AK_HOME/agents/<lane>`, writable by that lane only.
+Claude Code keeps its state in `~/.claude.json` and `~/.claude/`, both relocated by `CLAUDE_CONFIG_DIR` (`trust.go:27`). It writes there constantly: transcripts under `projects/`, settings and its startup counters. Each sandboxed lane gets its own config dir, say `$AK_HOME/agents/<lane>`, writable by that lane only.
 
 - **The trust entry and the API key answer.** `Trust` writes into the lane's own `.claude.json` instead of yours. The `customApiKeyResponses` answer the login check needs ([worker login](worker-login.md#when-a-worker-cant-log-in)) is copied in as that one key, not the whole file.
 - **Login.** By default the lane's `launch.sh` points Claude Code at the login proxy outside the box (see [one login](#one-model-login-one-github-account)). The fallback is a login by environment through the FIFO, which already works: `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, or the Bedrock and Vertex variables. Only the login you pick comes in, and under the proxy none of them do ([what has to be hidden](#what-has-to-be-hidden)). A login that lives only in Claude Code's stored credentials under `~/.claude` (or the macOS Keychain) doesn't carry over to a fresh config dir, and the box doesn't copy it in. A read-only copy of a stored OAuth login probably couldn't refresh itself when its token expires anyway (unverified).
@@ -152,7 +152,7 @@ Claude Code keeps its state in `~/.claude.json` and `~/.claude/`, both relocated
 - **Resume.** `--resume` needs the transcript in the same config dir, and a per-lane dir keeps it there across incarnations.
 - **Reviewer independence.** The reviewer's config dir has no copy of the worker's transcript, which closes the gap in [known gaps](known-gaps.md).
 - **Launchers.** `AK_CLAUDE=maigent-claude` starts the local proxy if it isn't up. Inside a box, a proxy it starts would die with the box or fail to bind. So the supervisor starts the login proxy outside the box and checks it's up before each launch, and the box only execs Claude Code pointed at it. Unverified.
-- **Other agents.** Antigravity (#66) and evener as a worker (#67) keep their logins elsewhere. Each adapter should declare its config dir and login variables, and the sandbox should take that list from the adapter.
+- **Other agents.** Antigravity (#66) and evener as a worker (#67) keep their logins elsewhere. Each adapter declares its config paths, trust store, config dir variable and login variables in `Profile` (`internal/adapter/adapter.go:86`), and the sandbox takes them from there. agy's is `~/.gemini/antigravity-cli` with no variable to move it (`internal/adapter/agy/trust.go:24`); whether agy keeps its login there is unverified.
 
 Claude Code has its own sandbox setting for its Bash tool. I'd treat it as a bonus, not a replacement. As far as I know it doesn't confine the in-process file tools or MCP servers, and it only exists for one agent (unverified).
 
@@ -306,10 +306,10 @@ Each phase ships on its own and leaves `off` working as it does today. Until pha
    - Done: the `ak.db` broker. `ak mcp`, `ak hook` and `ak worker` relay each call to the supervisor over `ak.sock` in the run dir, and nothing worker-side opens `ak.db` ([the broker](#the-akdb-broker)).
    - Done: the git-lfs rules. Kernel `git` calls drop relative and empty `PATH` entries, keep a git-lfs filter only when its values are the whole ones `git lfs install` writes, and run every LFS download and upload in your checkout, with `lfs.url` pinned to a dead endpoint in lane worktrees, since no endpoint the kernel could pin keeps gate, fork and ssh setups working ([git metadata](#git-metadata)). The tests plant a worker's `git-lfs` and `.lfsconfig`, as R21 and R22 did.
    - Done: the kernel checks a worktree's `.git` file, `commondir`, `gitdir` and `config.worktree` before its own `git` calls ([git metadata](#git-metadata)).
-   - An adapter interface for config dirs, login variables and the login proxy.
+   - Done: an adapter interface for config dirs and login variables. `Adapter.Profile` gives each harness's config paths, trust store, config dir variable and login variables, and `Prepare` and the login check take the trust store from it ([agent login](#agent-login-and-config-dirs)). The login proxy's method comes with the proxy in phase 2.
 2. **Linux bwrap, network on.**
    - `AK_SANDBOX` with `off`, `read-only` and `workspace-write`, and the reviewer always `read-only`. `AK_SANDBOX_NET` defaults to `on` until phase 4, since proxy-only isn't built yet.
-   - The login proxy outside the box. The supervisor starts it and checks it's up before each launch, and `launch.sh` points Claude Code at it. It forwards only the model API's endpoints, and a test checks that it refuses the rest. Env-var login stays as the fallback.
+   - The login proxy outside the box, and an adapter method that points the harness at it. The supervisor starts it and checks it's up before each launch, and `launch.sh` points Claude Code at it. It forwards only the model API's endpoints, and a test checks that it refuses the rest. Env-var login stays as the fallback.
    - Checks in the lane's box.
    - The empty-environment launch. Under the login proxy it passes the proxy's address and key and drops the pass list's login and cloud variables. The Bedrock and Vertex variables come in only when you opt into that login by environment. A test checks that a worker sees no `AWS_*` or Google variable unless you did.
    - Per-lane config dirs and the fail-closed probe, with `ak doctor` and `check_setup` reporting the backend.

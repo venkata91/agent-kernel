@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -62,16 +63,37 @@ const storeFixture = `{
 }
 `
 
+func TestProfile(t *testing.T) {
+	a := &Adapter{}
+	p, err := a.Profile([]string{"HOME=/h", "CLAUDE_CONFIG_DIR=/old", "CLAUDE_CONFIG_DIR=/c"})
+	if err != nil || !slices.Equal(p.ConfigPaths, []string{"/c"}) || p.TrustStore != "/c/.claude.json" ||
+		p.ConfigEnv != "CLAUDE_CONFIG_DIR" || !slices.Equal(p.LoginVars, DefaultPassEnv) {
+		t.Fatalf("with CLAUDE_CONFIG_DIR: %+v %v", p, err)
+	}
+	p, err = a.Profile([]string{"HOME=/h", "CLAUDE_CONFIG_DIR="})
+	if err != nil || !slices.Equal(p.ConfigPaths, []string{"/h/.claude", "/h/.claude.json"}) || p.TrustStore != "/h/.claude.json" {
+		t.Fatalf("HOME only: %+v %v", p, err)
+	}
+	if _, err := a.Profile([]string{"HOME=/h", "CLAUDE_CONFIG_DIR=relative/dir"}); err == nil || !strings.Contains(err.Error(), "relative") {
+		t.Fatalf("relative CLAUDE_CONFIG_DIR: %v", err)
+	}
+	if _, err := a.Profile(nil); err == nil {
+		t.Fatal("no HOME or CLAUDE_CONFIG_DIR")
+	}
+	pass, _ := PassPatterns("MY_VAR")
+	if p, _ := (&Adapter{Pass: pass}).Profile([]string{"HOME=/h"}); !slices.Equal(p.LoginVars, pass) {
+		t.Fatalf("login vars %v, want %v", p.LoginVars, pass)
+	}
+}
+
 func TestTrust(t *testing.T) {
 	repo, wt := scratch(t)
-	cfg := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
-	store := filepath.Join(cfg, ".claude.json")
+	store := filepath.Join(t.TempDir(), ".claude.json")
 	if err := os.WriteFile(store, []byte(storeFixture), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := Trust(wt); err != nil {
+	if err := Trust(store, wt); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(store)
@@ -86,42 +108,36 @@ func TestTrust(t *testing.T) {
 		t.Fatalf("store changed beyond the trust entry:\n%s\nwant:\n%s", got, want)
 	}
 	// Idempotent, and an existing entry keeps its other fields.
-	if err := Trust(wt); err != nil {
+	if err := Trust(store, wt); err != nil {
 		t.Fatal(err)
 	}
 	if again, _ := os.ReadFile(store); string(again) != want {
 		t.Fatal("second Trust changed the store")
 	}
 
-	if err := Trust(repo); err == nil || !strings.Contains(err.Error(), "primary checkout") {
+	if err := Trust(store, repo); err == nil || !strings.Contains(err.Error(), "primary checkout") {
 		t.Fatalf("primary checkout: %v", err)
 	}
 	os.MkdirAll(filepath.Join(wt, "sub"), 0o755)
-	if err := Trust(filepath.Join(wt, "sub")); err == nil {
+	if err := Trust(store, filepath.Join(wt, "sub")); err == nil {
 		t.Fatal("trusted a subdirectory")
 	}
-	if err := Trust(t.TempDir()); err == nil {
+	if err := Trust(store, t.TempDir()); err == nil {
 		t.Fatal("trusted a plain directory")
-	}
-	t.Setenv("CLAUDE_CONFIG_DIR", "relative/dir")
-	if err := Trust(wt); err == nil || !strings.Contains(err.Error(), "relative") {
-		t.Fatalf("relative CLAUDE_CONFIG_DIR: %v", err)
 	}
 }
 
 func TestTrustNewAndBadStore(t *testing.T) {
 	_, wt := scratch(t)
-	cfg := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
-	store := filepath.Join(cfg, ".claude.json")
-	if err := Trust(wt); err != nil {
+	store := filepath.Join(t.TempDir(), ".claude.json")
+	if err := Trust(store, wt); err != nil {
 		t.Fatal(err)
 	}
 	if !trusted(store, wt) {
 		t.Fatal("new store lacks trust")
 	}
 	os.WriteFile(store, []byte(`[1,2]`), 0o600)
-	if err := Trust(wt); err == nil {
+	if err := Trust(store, wt); err == nil {
 		t.Fatal("accepted a non-object store")
 	}
 	if b, _ := os.ReadFile(store); string(b) != `[1,2]` {
@@ -129,7 +145,7 @@ func TestTrustNewAndBadStore(t *testing.T) {
 	}
 	// A store without a trailing newline keeps it that way.
 	os.WriteFile(store, []byte("{\n  \"a\": 1\n}"), 0o600)
-	if err := Trust(wt); err != nil {
+	if err := Trust(store, wt); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(store); !strings.HasPrefix(string(b), "{\n  \"a\": 1,\n") || strings.HasSuffix(string(b), "\n") {

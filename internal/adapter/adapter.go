@@ -80,6 +80,38 @@ type Adapter interface {
 	// Sessions lists live session names this adapter owns on its current
 	// backend, for reconcile.
 	Sessions() ([]string, error)
+	// Profile says where the harness keeps its login and state, and which
+	// variables its login comes from, under env ("K=V", the supervisor's
+	// environment or a lane's).
+	Profile(env []string) (Profile, error)
+}
+
+// Profile is what a sandbox needs to know of a harness's login and config.
+type Profile struct {
+	// ConfigPaths are the files and dirs the harness keeps its login,
+	// settings and state in, and writes as it runs.
+	ConfigPaths []string
+	// TrustStore is the file in ConfigPaths where Prepare records that the
+	// harness may work in a worktree, or "".
+	TrustStore string
+	// ConfigEnv names the variable that moves ConfigPaths, or "".
+	ConfigEnv string
+	// LoginVars name the variables workers get from the supervisor's
+	// environment: the login, the API route and proxies. A trailing *
+	// matches a prefix.
+	LoginVars []string
+}
+
+// Getenv is the value of k in env ("K=V"), the last one if k repeats, as
+// exec does.
+func Getenv(env []string, k string) string {
+	v := ""
+	for _, kv := range env {
+		if name, val, ok := strings.Cut(kv, "="); ok && name == k {
+			v = val
+		}
+	}
+	return v
 }
 
 var ErrUnsupported = errors.New("not supported by this adapter")

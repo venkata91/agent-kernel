@@ -205,7 +205,11 @@ func (a *Adapter) Prepare(s adapter.LaunchSpec) error {
 			return err
 		}
 	}
-	return Trust(s.Worktree)
+	p, err := a.Profile(os.Environ())
+	if err != nil {
+		return err
+	}
+	return Trust(p.TrustStore, s.Worktree)
 }
 
 // Launch starts the session and hands it the login environment through a

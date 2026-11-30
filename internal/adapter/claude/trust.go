@@ -2,11 +2,11 @@ package claude
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
+	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/adapter/term"
 )
 
@@ -19,31 +19,35 @@ import (
 // walks up from the working directory to it) and never sets the external
 // CLAUDE.md import approval, which stays the user's decision.
 
-// StorePath is the Claude Code config file holding per-project trust.
-func StorePath() (string, error) {
-	dir := os.Getenv("CLAUDE_CONFIG_DIR")
-	if dir != "" && !filepath.IsAbs(dir) {
-		return "", fmt.Errorf("CLAUDE_CONFIG_DIR %q is relative, so the store Claude Code reads is ambiguous", dir)
+// ConfigEnv moves Claude Code's config dir and .claude.json.
+const ConfigEnv = "CLAUDE_CONFIG_DIR"
+
+// Profile is ~/.claude and ~/.claude.json, or $CLAUDE_CONFIG_DIR, which
+// holds both, with .claude.json the trust store.
+func (a *Adapter) Profile(env []string) (adapter.Profile, error) {
+	p := adapter.Profile{ConfigEnv: ConfigEnv, LoginVars: a.patterns()}
+	if dir := adapter.Getenv(env, ConfigEnv); dir != "" {
+		if !filepath.IsAbs(dir) {
+			return p, fmt.Errorf("%s %q is relative, so the store Claude Code reads is ambiguous", ConfigEnv, dir)
+		}
+		p.ConfigPaths, p.TrustStore = []string{dir}, filepath.Join(dir, ".claude.json")
+		return p, nil
 	}
-	if dir == "" {
-		dir = os.Getenv("HOME")
+	home := adapter.Getenv(env, "HOME")
+	if home == "" {
+		return p, fmt.Errorf("neither %s nor HOME is set", ConfigEnv)
 	}
-	if dir == "" {
-		return "", errors.New("neither CLAUDE_CONFIG_DIR nor HOME is set")
-	}
-	return filepath.Join(dir, ".claude.json"), nil
+	p.TrustStore = filepath.Join(home, ".claude.json")
+	p.ConfigPaths = []string{filepath.Join(home, ".claude"), p.TrustStore}
+	return p, nil
 }
 
-// Trust records hasTrustDialogAccepted for worktree, which must be the top of
-// a linked git worktree. Anything else (a primary checkout, a subdirectory, a
-// plain directory) is refused, so the kernel only ever trusts the directories
-// it created.
-func Trust(worktree string) error {
+// Trust records hasTrustDialogAccepted for worktree in store, a Profile's
+// TrustStore. worktree must be the top of a linked git worktree. Anything
+// else (a primary checkout, a subdirectory, a plain directory) is refused, so
+// the kernel only ever trusts the directories it created.
+func Trust(store, worktree string) error {
 	key, err := term.LinkedWorktree(worktree)
-	if err != nil {
-		return err
-	}
-	store, err := StorePath()
 	if err != nil {
 		return err
 	}
