@@ -385,9 +385,10 @@ func ForgetWorktree(repo, branch string) (branchLeft bool, err error) {
 // Dirty returns `git status --porcelain` output including untracked files.
 func Dirty(wt string) (string, error) {
 	// A committed .gitmodules "ignore = none" overrides -c diff.ignoreSubmodules,
-	// but not this flag. A change inside a submodule then isn't dirty, which
-	// is fine: delivery ships commits.
-	out, err := git(wt, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all")
+	// but not this flag. Only content changes inside a submodule are ignored,
+	// since finding them runs git inside it. A submodule HEAD that differs from
+	// the recorded gitlink is still dirty: delivery wouldn't ship it.
+	out, err := git(wt, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty")
 	// The listing reaches the worker's next brief, an argv string the kernel
 	// caps at 128 KiB; a worktree with thousands of untracked files would
 	// make that launch fail.

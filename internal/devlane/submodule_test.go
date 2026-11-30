@@ -46,6 +46,7 @@ func TestPlantedSubmoduleRunsNothing(t *testing.T) {
 	must(t, sub, "config", "filter.evil.clean", script("filter"))
 	must(t, sub, "config", "core.sshCommand", script("ssh"))
 	must(t, sub, "remote", "add", "origin", "ssh://example.invalid/x")
+	os.MkdirAll(filepath.Join(sub, ".git", "info"), 0o755)
 	write(t, filepath.Join(sub, ".git", "info", "attributes"), "* filter=evil\n")
 	os.MkdirAll(filepath.Join(sub, ".git", "hooks"), 0o755)
 	os.Rename(script("post-index-change"), filepath.Join(sub, ".git", "hooks", "post-index-change"))
@@ -53,7 +54,8 @@ func TestPlantedSubmoduleRunsNothing(t *testing.T) {
 	// The worktree shares your checkout's config, which a worker can write too.
 	must(t, wt, "config", "core.fsmonitor", script("fsmonitor-common"))
 	// The lane's commit reaches origin's main, so the next fetch sees the
-	// gitlink change.
+	// gitlink change. A fast-forward stands in for a squash merge here:
+	// fetchRecurseSubmodules = true recurses on any fetch.
 	must(t, f.origin, "update-ref", "refs/heads/main", head)
 
 	if d, err := Dirty(wt); err != nil || d != "" {
@@ -68,8 +70,25 @@ func TestPlantedSubmoduleRunsNothing(t *testing.T) {
 	if l, err := CheckLanded(t.Context(), wt, "origin", "main", "ak/p", DeliverPR, &fakeForge{origin: f.origin}); err != nil || !l.Landed {
 		t.Errorf("landed %+v %v", l, err)
 	}
+	// An untracked file makes ResetTo reset and clean.
+	write(t, filepath.Join(wt, "stray.txt"), "x\n")
 	if _, err := ResetTo(wt, head); err != nil {
 		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(wt, "stray.txt")); !os.IsNotExist(err) {
+		t.Errorf("ResetTo kept stray.txt: %v", err)
+	}
+
+	// A submodule HEAD moved past the recorded gitlink is a commit delivery
+	// wouldn't ship, so it is dirty. git reads its refs and runs nothing there.
+	moved := strings.TrimSpace(must(t, sub, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "moved"))
+	must(t, sub, "update-ref", "HEAD", moved)
+	if d, err := Dirty(wt); err != nil || strings.TrimSpace(d) != "M sub" {
+		t.Errorf("dirty after moving sub's HEAD: %q %v", d, err)
+	}
+	if _, reject, err := Precheck(t.Context(), &store.Lane{Worktree: wt, BaseBranch: "main", Branch: "ak/p"}); err != nil ||
+		!strings.Contains(reject, "M sub") {
+		t.Errorf("precheck after moving sub's HEAD: %q %v", reject, err)
 	}
 	if b, _ := os.ReadFile(ran); len(b) > 0 {
 		t.Errorf("planted config ran: %s", strings.Fields(string(b)))
