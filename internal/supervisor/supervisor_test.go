@@ -472,6 +472,107 @@ func TestDeliverPush(t *testing.T) {
 	}
 }
 
+// Cleanup never forces out a submodule: its work is out of the kernel's
+// sight, whether git status is told to ignore it, it sits on a branch other
+// than HEAD, or the submodule was deinitialized. It refuses and names it, and
+// discard removes it.
+func TestCleanupWithSubmodule(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	src := t.TempDir()
+	git(t, src, "init", "-q", "-b", "main")
+	git(t, src, "commit", "-q", "--allow-empty", "-m", "first")
+	sub := func(wt string, args ...string) {
+		git(t, wt, append([]string{"-c", "protocol.file.allow=always", "submodule"}, args...)...)
+	}
+	land := func(id string, r *stub.Run) {
+		t.Helper()
+		e.declare(r, worker.Declaration{Kind: worker.Complete})
+		e.tick()
+		l := e.want(id, "done")
+		git(t, e.repo, "merge", "-q", "--no-edit", l.Branch)
+		git(t, e.repo, "push", "-q", "origin", "main")
+	}
+	refused := func(id, names string) {
+		t.Helper()
+		if res := e.send(CmdCleanup, id, Command{}); !strings.Contains(res, "the worktree has submodules ("+names) ||
+			!strings.Contains(res, "discard the lane to remove it") {
+			t.Fatalf("cleanup: %s", res)
+		}
+		e.want(id, "done")
+	}
+
+	// status ignores the submodule's untracked file, and its only commit is
+	// on a branch HEAD left.
+	id := e.submitDelivery("add sub", devlane.DeliverLocal)
+	e.tick()
+	r1 := e.launches(1)
+	sub(r1.Spec.Worktree, "add", "-q", src, "sub")
+	git(t, r1.Spec.Worktree, "config", "-f", ".gitmodules", "submodule.sub.ignore", "dirty")
+	git(t, r1.Spec.Worktree, "add", ".gitmodules")
+	git(t, r1.Spec.Worktree, "commit", "-qm", "add sub")
+	inner := filepath.Join(r1.Spec.Worktree, "sub")
+	git(t, inner, "checkout", "-q", "-b", "side")
+	git(t, inner, "commit", "-q", "--allow-empty", "-m", "local only")
+	git(t, inner, "checkout", "-q", "--detach", "HEAD~1")
+	precious := filepath.Join(inner, "precious.txt")
+	if err := os.WriteFile(precious, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	land(id, r1)
+	refused(id, `"sub", the submodule repos in `)
+	if _, err := os.Stat(precious); err != nil {
+		t.Fatalf("submodule file removed: %v", err)
+	}
+	if res := e.send(CmdDiscard, id, Command{}); !strings.Contains(res, "discarded") || exists(r1.Spec.Worktree) {
+		t.Fatalf("discard: %s", res)
+	}
+
+	// A deinitialized submodule leaves its repo behind, and git still refuses.
+	id2 := e.submitDelivery("x", devlane.DeliverLocal)
+	e.tick()
+	r2 := e.launches(2)
+	sub(r2.Spec.Worktree, "update", "-q", "--init")
+	sub(r2.Spec.Worktree, "deinit", "-q", "-f", "sub")
+	e.commit(r2, "a.txt")
+	land(id2, r2)
+	refused(id2, "the submodule repos in ")
+
+	// A report lane makes no changes, but a submodule it checked out still
+	// stops cleanup.
+	id3 := e.submitReport("x")
+	e.tick()
+	r3 := e.launches(3)
+	sub(r3.Spec.Worktree, "update", "-q", "--init")
+	e.declare(r3, worker.Declaration{Kind: worker.Complete, Note: "found it"})
+	e.tick()
+	e.want(id3, "done")
+	refused(id3, `"sub"`)
+}
+
+// A worktree git won't remove is refused at once, not retried. A lock needs
+// unlocking, since discard can't remove it either.
+func TestCleanupLocked(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submitDelivery("x", devlane.DeliverLocal)
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	l := e.want(id, "done")
+	git(t, e.repo, "merge", "-q", "--no-edit", l.Branch)
+	git(t, e.repo, "worktree", "lock", r.Spec.Worktree)
+	want := "rejected: the worktree is locked; unlock it with git worktree unlock " + r.Spec.Worktree + ", then clean up again"
+	if res := e.send(CmdCleanup, id, Command{}); res != want {
+		t.Fatalf("cleanup: %q", res)
+	}
+	e.want(id, "done")
+	git(t, e.repo, "worktree", "unlock", r.Spec.Worktree)
+	if res := e.send(CmdCleanup, id, Command{}); !strings.Contains(res, "worktree removed") {
+		t.Fatalf("cleanup after unlock: %q", res)
+	}
+}
+
 // A local lane pushes nothing. Cleanup waits until the branch is merged into
 // the base branch; discard still throws unmerged work away.
 func TestDeliverLocal(t *testing.T) {

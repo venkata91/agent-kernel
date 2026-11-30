@@ -452,7 +452,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 			if changes != "" {
 				return outcome{}, reject("the worktree has %s; discard the lane to remove it anyway", changes)
 			}
-			if err := devlane.RemoveWorktree(l.Repo, l.Worktree, l.Branch, false); err != nil {
+			if err := removeChecked(l); err != nil {
 				return outcome{}, err
 			}
 		} else if l.WorktreeState == "present" {
@@ -469,7 +469,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 				return outcome{}, reject("not landed: %s; land it first (retry a cancelled or failed lane so it delivers), "+
 					"or discard the lane", res.Reason)
 			}
-			if err := devlane.RemoveWorktree(l.Repo, l.Worktree, l.Branch, false); err != nil {
+			if err := removeChecked(l); err != nil {
 				return outcome{}, err
 			}
 		}
@@ -648,4 +648,27 @@ func leftBehind(effs []store.Effect, branch string) string {
 			"those are left for the user to close", branch)
 	}
 	return ""
+}
+
+// removeChecked removes a worktree whose work the caller found landed or
+// absent. A submodule's work is out of the kernel's sight: status may be set to
+// ignore it, and its own branches and stashes go with the worktree. So the
+// user checks it and discards the lane.
+func removeChecked(l *store.Lane) error {
+	subs, err := devlane.Submodules(l.Worktree)
+	if err != nil {
+		return reject("%v; fix that, or discard the lane to remove it anyway", err)
+	}
+	if subs != "" {
+		return reject("the worktree has submodules (%s), whose work the kernel doesn't check; "+
+			"once the user has checked nothing in them is needed, discard the lane to remove it", subs)
+	}
+	if err := devlane.RemoveWorktree(l.Repo, l.Worktree, l.Branch, false); err != nil {
+		if devlane.Locked(l.Worktree) {
+			// Discard can't remove it either.
+			return reject("the worktree is locked; unlock it with git worktree unlock %s, then clean up again", l.Worktree)
+		}
+		return reject("%v; discard the lane to remove it anyway", err)
+	}
+	return nil
 }
