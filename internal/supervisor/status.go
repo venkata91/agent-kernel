@@ -2,6 +2,8 @@ package supervisor
 
 import (
 	"fmt"
+	"regexp"
+	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/lane"
@@ -22,6 +24,53 @@ type LaneView struct {
 	// and WaitSince when that began; see leftovers and recheckWaits.
 	RelaunchWait string
 	WaitSince    int64
+	// ReasonByWorker is whether OutcomeReason is a worker's own blocked or
+	// fail note rather than the kernel's words.
+	ReasonByWorker bool
+}
+
+// ReasonByWorker reports whether a worker's report wrote l's OutcomeReason.
+func ReasonByWorker(q store.Q, l *store.Lane) (bool, error) {
+	if l.OutcomeReason == "" {
+		return false, nil
+	}
+	actor, err := store.MoveActor(q, l.ID, l.OutcomeReason)
+	return actor == string(lane.Worker), err
+}
+
+// reviewerWords match kernel lines that end in a reviewer's own words: its
+// findings, or why its lane ended. See reviewed. Each lead is the kernel's
+// exact prefix, so a copy of it inside the reviewer's words stays quoted.
+var reviewerWords = []*regexp.Regexp{
+	regexp.MustCompile(`(?s)^((?:failed verification: )?review by lane \S+ asked for changes): (.*)$`),
+	regexp.MustCompile(`(?s)^(review could not finish: review lane \S+ ended \S+): (.*)$`),
+	regexp.MustCompile(`(?s)^(lane \S+ approved \S+): (.*)$`),
+}
+
+// SplitWords splits a kernel reason or audit detail into the kernel's lead
+// and the words a worker or reviewer wrote, which must reach the captain
+// quoted. byWorker means all of it is a worker's.
+func SplitWords(text string, byWorker bool) (lead, words string) {
+	if byWorker {
+		return "", text
+	}
+	for _, re := range reviewerWords {
+		if m := re.FindStringSubmatch(text); m != nil {
+			return m[1], m[2]
+		}
+	}
+	return text, ""
+}
+
+// SplitActivity splits a run's activity into the kernel's lead and the note
+// the worker gave with a declared wait.
+func SplitActivity(r *store.Run, activity string) (lead, note string) {
+	if r != nil && r.WaitReason != "" {
+		if lead, ok := strings.CutSuffix(activity, ": "+r.WaitReason); ok {
+			return lead, r.WaitReason
+		}
+	}
+	return activity, ""
 }
 
 // DeadText says what went wrong with a dead event.
@@ -38,6 +87,9 @@ func Status(s *store.Store, now, busyStale int64) ([]LaneView, error) {
 	out := make([]LaneView, 0, len(lanes))
 	for _, l := range lanes {
 		v := LaneView{Lane: l}
+		if v.ReasonByWorker, err = ReasonByWorker(s.DB, &l); err != nil {
+			return nil, err
+		}
 		if l.CurrentRunID != 0 {
 			if v.Run, err = store.GetRun(s.DB, l.CurrentRunID); err != nil {
 				return nil, err

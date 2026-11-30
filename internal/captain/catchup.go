@@ -240,6 +240,7 @@ func (c *Service) fill(b *Brief, after int64) error {
 				it.Text = m.Before + ", then cleaned up"
 				if m.Before == string(lane.Failed) && v.OutcomeReason != "" {
 					it.Text = "failed (" + v.OutcomeReason + "), then cleaned up"
+					quoteReason(&it, v, "failed", "then cleaned up")
 				}
 				b.Stopped = append(b.Stopped, it)
 			default:
@@ -251,6 +252,7 @@ func (c *Service) fill(b *Brief, after int64) error {
 			}
 		case lane.Failed:
 			it.Text = "failed: " + v.OutcomeReason
+			quoteReason(&it, v, "failed", "")
 			b.Stopped = append(b.Stopped, it)
 		case lane.Cancelled:
 			it.Text = "cancelled"
@@ -260,6 +262,9 @@ func (c *Service) fill(b *Brief, after int64) error {
 				continue // under Questions
 			}
 			it.Text = parkedText(v)
+			if v.ParkedReason == lane.ReasonBlocked {
+				quoteReason(&it, v, "blocked", "")
+			}
 			b.Stopped = append(b.Stopped, it)
 		default:
 			continue // under Running
@@ -305,8 +310,12 @@ func (c *Service) fill(b *Brief, after int64) error {
 			landed(&bi, v)
 		case supervisor.AttnBlocked, supervisor.AttnStale, supervisor.AttnPaused:
 			bi.Text = parkedText(v)
+			if v.ParkedReason == lane.ReasonBlocked {
+				quoteReason(&bi, v, "blocked", "")
+			}
 		case supervisor.AttnFailed:
 			bi.Text = "failed: " + v.OutcomeReason
+			quoteReason(&bi, v, "failed", "")
 		}
 		b.Open = append(b.Open, bi)
 	}
@@ -331,6 +340,11 @@ func (c *Service) fill(b *Brief, after int64) error {
 			bi.At = runs[len(runs)-1].StartedAt
 		}
 		bi.Text = runningText(v, runs, b.Now)
+		if lead, note := supervisor.SplitActivity(v.Run, v.Activity); note != "" {
+			kv := *v
+			kv.Activity = lead
+			bi.head, bi.quote = runningText(&kv, runs, b.Now), note
+		}
 		b.Running = append(b.Running, bi)
 	}
 
@@ -379,6 +393,18 @@ func landedText(v *supervisor.LaneView) string {
 		return "ready to merge, nothing pushed: " + devlane.Ready(&v.Lane)
 	}
 	return "done: " + devlane.Ready(&v.Lane)
+}
+
+// quoteReason has FormatBrief quote the worker's words in v's reason.
+func quoteReason(it *BriefItem, v *supervisor.LaneView, head, tail string) {
+	lead, words := supervisor.SplitWords(v.OutcomeReason, v.ReasonByWorker)
+	if words == "" {
+		return
+	}
+	if lead != "" {
+		head += ": " + lead
+	}
+	it.head, it.quote, it.tail = head, words, tail
 }
 
 func parkedText(v *supervisor.LaneView) string {
@@ -491,7 +517,7 @@ func (c *Service) FormatBrief(b *Brief) string {
 				askText(it.Text, it.Options, it.Recommendation, "  "))}
 		})
 	section("also needs the user", b.Open, func(it BriefItem) []string { return say(it, "") })
-	section("running now", b.Running, func(it BriefItem) []string { return []string{it.Text} })
+	section("running now", b.Running, func(it BriefItem) []string { return say(it, "") })
 	section("answered since then", b.Answered, at)
 
 	waiting := len(b.Open) > 0

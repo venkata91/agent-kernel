@@ -355,13 +355,13 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 			return outcome{}, reject("empty answer")
 		}
 		return outcome{"answered; lane requeued", move(c.Answer, func(tx *sql.Tx) error {
-			l.Relaunches, l.NotBefore = 0, 0
+			l.Relaunches, l.NotBefore, l.OutcomeReason = 0, 0, ""
 			return store.CloseDecisions(tx, sv.now(), l.ID, c.Answer)
 		})}, nil
 
 	case CmdResume:
 		return outcome{"lane requeued", move("", func(tx *sql.Tx) error {
-			l.Relaunches, l.NotBefore = 0, 0
+			l.Relaunches, l.NotBefore, l.OutcomeReason = 0, 0, ""
 			return store.CloseDecisions(tx, sv.now(), l.ID, "") // an unanswered question is withdrawn
 		})}, nil
 
