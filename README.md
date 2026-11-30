@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/venkata91/agent-kernel/actions/workflows/ci.yml/badge.svg)](https://github.com/venkata91/agent-kernel/actions/workflows/ci.yml)
 [![Go version](https://img.shields.io/github/go-mod/go-version/venkata91/agent-kernel)](go.mod)
+[![License](https://img.shields.io/github/license/venkata91/agent-kernel)](LICENSE)
 
 agent-kernel runs long-lived coding agents in the background and keeps track of them for you. You talk to it from the chat you already use (Claude Code or Copilot CLI): hand it a task on a repo, and a Claude Code worker does it in its own git worktree while you keep working. When the worker is done, the kernel runs the repo's checks, pushes the branch and opens a PR. It never merges. It's one static Go binary, `ak`, with all state in one SQLite database, and it's inspired by [firstmate](https://github.com/kunchenguid/firstmate).
 
