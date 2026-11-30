@@ -93,7 +93,7 @@ func TestNormalizeAndCheckText(t *testing.T) {
 		"https://deploy:%21Passw0rd@git.example.com/o/r.git", "https://deploy:*Hunter22x@git.example.com/o/r.git",
 		"https://hooks.slack.com/triggers/T00000000/1234567890/" + strings.Repeat("Q", 24),
 		"PuTTY-User-Key-File-3: ssh-ed25519", "PuTTY-User-Key-File-2: ssh-rsa", "---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----",
-		"-----BEGIN PGP SECRET KEY BLOCK-----"} {
+		"-----BEGIN PGP SECRET KEY BLOCK-----", "sops uses AGE-SECRET-KEY-1" + strings.Repeat("QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L", 2)[:58]} {
 		_, err = CheckText(s)
 		refused(t, err, "secret")
 	}
@@ -117,7 +117,7 @@ func TestNormalizeAndCheckText(t *testing.T) {
 		"Use https://ci:<token>@git.example.com or https://ci:{{token}}@git.example.com in templates.",
 		"CI masks it as https://ci-bot:***@git.example.com.",
 		"Open https://app.example.com?next=mailto:bob@example.com to sign in.",
-		"-----BEGIN PUBLIC KEY-----", "---- BEGIN SSH2 PUBLIC KEY ----", "-----BEGIN PGP PUBLIC KEY BLOCK-----"} {
+		"-----BEGIN PUBLIC KEY-----", "Encrypt to age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p, not to AGE-SECRET-KEY-1...", "---- BEGIN SSH2 PUBLIC KEY ----", "-----BEGIN PGP PUBLIC KEY BLOCK-----"} {
 		if _, err := CheckText(s); err != nil {
 			t.Fatalf("%q refused: %v", s, err)
 		}
