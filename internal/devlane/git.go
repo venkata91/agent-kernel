@@ -376,11 +376,18 @@ func EnsureWorktree(repo, path, branch, base, start string) error {
 	if err != nil {
 		return err
 	}
-	top, err := git(path, "rev-parse", "--show-toplevel")
+	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
+		return fmt.Errorf("%s exists and is not a worktree", path)
+	}
+	w := Worktree{repo, path}
+	top, err := w.git("rev-parse", "--show-toplevel")
+	if errors.Is(err, ErrPointers) {
+		return err
+	}
 	if err != nil || top != real {
 		return fmt.Errorf("%s exists and is not a worktree", path)
 	}
-	if cur, err := git(path, "symbolic-ref", "--short", "HEAD"); err != nil || cur != branch {
+	if cur, err := w.git("symbolic-ref", "--short", "HEAD"); err != nil || cur != branch {
 		return fmt.Errorf("worktree %s is on %q, want %s", path, cur, branch)
 	}
 	return nil
@@ -433,8 +440,8 @@ func RemoveWorktree(repo, path, branch string, force bool) error {
 // ones checked out now, and the repos git keeps for wt's submodules after a
 // deinit. --force would delete their repos, and the kernel runs nothing inside
 // them to see what work they hold.
-func Submodules(wt string) (string, error) {
-	out, err := git(wt, "ls-files", "-s", "-z")
+func Submodules(w Worktree) (string, error) {
+	out, err := w.git("ls-files", "-s", "-z")
 	if err != nil {
 		return "", err
 	}
@@ -444,11 +451,11 @@ func Submodules(wt string) (string, error) {
 		if !ok || !strings.HasPrefix(meta, "160000 ") {
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(wt, path, ".git")); err == nil {
+		if _, err := os.Lstat(filepath.Join(w.Dir, path, ".git")); err == nil {
 			names = append(names, strconv.Quote(path))
 		}
 	}
-	gitDir, err := git(wt, "rev-parse", "--absolute-git-dir")
+	gitDir, err := w.git("rev-parse", "--absolute-git-dir")
 	if err != nil {
 		return "", err
 	}
@@ -461,8 +468,9 @@ func Submodules(wt string) (string, error) {
 // IgnoredRepos names the git repos inside wt's ignored paths, such as a
 // dependency cloned into a gitignored directory. Neither Dirty nor git's own
 // removal check looks there, so removing wt would delete their commits.
-func IgnoredRepos(wt string) (string, error) {
-	out, err := git(wt, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+func IgnoredRepos(w Worktree) (string, error) {
+	wt := w.Dir
+	out, err := w.git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
 	if err != nil {
 		return "", err
 	}
@@ -494,8 +502,8 @@ func IgnoredRepos(wt string) (string, error) {
 
 // Locked reports whether git worktree lock was run on wt, which makes git
 // refuse to remove it, even with one --force.
-func Locked(wt string) bool {
-	gitDir, err := git(wt, "rev-parse", "--absolute-git-dir")
+func Locked(w Worktree) bool {
+	gitDir, err := w.git("rev-parse", "--absolute-git-dir")
 	if err != nil {
 		return false
 	}
@@ -554,12 +562,12 @@ func ForgetWorktree(repo, branch string) (branchLeft bool, err error) {
 }
 
 // Dirty returns `git status --porcelain` output including untracked files.
-func Dirty(wt string) (string, error) {
+func Dirty(w Worktree) (string, error) {
 	// A committed .gitmodules "ignore = none" overrides -c diff.ignoreSubmodules,
 	// but not this flag. Only content changes inside a submodule are ignored,
 	// since finding them runs git inside it. A submodule HEAD that differs from
 	// the recorded gitlink is still dirty: delivery wouldn't ship it.
-	out, err := git(wt, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty")
+	out, err := w.git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty")
 	// The listing reaches the worker's next brief, an argv string the kernel
 	// caps at 128 KiB; a worktree with thousands of untracked files would
 	// make that launch fail.
@@ -585,11 +593,11 @@ func dirtyCount(dirty string) string {
 	return fmt.Sprintf("%d files", n)
 }
 
-func Head(wt string) (string, error) { return git(wt, "rev-parse", "HEAD") }
+func Head(w Worktree) (string, error) { return w.git("rev-parse", "HEAD") }
 
 // Ahead counts commits on HEAD that origin/<base> does not have.
-func Ahead(wt, base string) (int, error) {
-	out, err := git(wt, "rev-list", "--count", "origin/"+base+"..HEAD")
+func Ahead(w Worktree, base string) (int, error) {
+	out, err := w.git("rev-list", "--count", "origin/"+base+"..HEAD")
 	if err != nil {
 		return 0, err
 	}
@@ -597,8 +605,8 @@ func Ahead(wt, base string) (int, error) {
 }
 
 // remoteSHA returns the commit remote has for branch, or "" if none.
-func remoteSHA(ctx context.Context, wt, remote, branch string) (string, error) {
-	out, err := gitCtx(ctx, wt, "ls-remote", remote, "refs/heads/"+branch)
+func remoteSHA(ctx context.Context, w Worktree, remote, branch string) (string, error) {
+	out, err := w.gitCtx(ctx, "ls-remote", remote, "refs/heads/"+branch)
 	if err != nil {
 		return "", err
 	}
@@ -611,15 +619,15 @@ func remoteSHA(ctx context.Context, wt, remote, branch string) (string, error) {
 // push pushes sha to branch on remote. With lease set it force-pushes, but
 // only while remote still has branch at lease. It takes sha, not HEAD, since
 // the worker may have committed past the head that was checked.
-func push(ctx context.Context, wt, remote, branch, sha, lease string) error {
-	if err := pushLFS(ctx, wt, remote, sha); err != nil {
+func push(ctx context.Context, w Worktree, remote, branch, sha, lease string) error {
+	if err := pushLFS(ctx, w, remote, sha); err != nil {
 		return err
 	}
 	args := []string{"push"}
 	if lease != "" {
 		args = append(args, "--force-with-lease=refs/heads/"+branch+":"+lease)
 	}
-	_, err := gitCtx(ctx, wt, append(args, remote, sha+":refs/heads/"+branch)...)
+	_, err := w.gitCtx(ctx, append(args, remote, sha+":refs/heads/"+branch)...)
 	return err
 }
 
@@ -627,8 +635,8 @@ func push(ctx context.Context, wt, remote, branch, sha, lease string) error {
 // hook would do if the kernel ran hooks. The worker's PATH can have git-lfs
 // when the supervisor's doesn't, so a missing git-lfs fails the push if git
 // config sets LFS up, which git lfs install does and storing an object needs.
-func pushLFS(ctx context.Context, wt, remote, sha string) error {
-	_, err := gitCtx(ctx, wt, "grep", "-q", "-F", "filter=lfs", sha, "--", ":(glob)**/.gitattributes")
+func pushLFS(ctx context.Context, w Worktree, remote, sha string) error {
+	_, err := w.gitCtx(ctx, "grep", "-q", "-F", "filter=lfs", sha, "--", ":(glob)**/.gitattributes")
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 1 {
 		return nil // no match
@@ -637,7 +645,7 @@ func pushLFS(ctx context.Context, wt, remote, sha string) error {
 		return err
 	}
 	if _, err := lookPath("git-lfs"); err != nil {
-		if _, err := gitCtx(ctx, wt, "config", "--get-regexp", `^filter\.lfs\.`); err == nil {
+		if _, err := w.gitCtx(ctx, "config", "--get-regexp", `^filter\.lfs\.`); err == nil {
 			return errors.New("the commit uses Git LFS and git-lfs is set up in git config, " +
 				"but it isn't on the supervisor's PATH, so its objects can't be pushed")
 		}
@@ -648,7 +656,7 @@ func pushLFS(ctx context.Context, wt, remote, sha string) error {
 		// URL escapes "#", "?" and "%" in it.
 		remote = (&url.URL{Scheme: "file", Path: remote}).String()
 	}
-	_, err = gitCtx(ctx, wt, "lfs", "push", remote, sha)
+	_, err = w.gitCtx(ctx, "lfs", "push", remote, sha)
 	return err
 }
 
@@ -675,8 +683,8 @@ var ErrInconclusive = errors.New("landed check inconclusive")
 //
 // remote is where to fetch origin from: the lane's recorded URL, or "origin".
 // Git resolves a relative origin URL against the worktree, not the repo.
-func CheckLanded(ctx context.Context, wt, remote, base, branch, mode string, forge Forge) (Landed, error) {
-	dirty, err := Dirty(wt)
+func CheckLanded(ctx context.Context, w Worktree, remote, base, branch, mode string, forge Forge) (Landed, error) {
+	dirty, err := Dirty(w)
 	if err != nil {
 		return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
 	}
@@ -686,14 +694,14 @@ func CheckLanded(ctx context.Context, wt, remote, base, branch, mode string, for
 	if mode == DeliverLocal {
 		// origin/<base> may hold HEAD by plain ancestry even when the
 		// local <base> needs a merge-tree this git can't run.
-		ok, localErr := contains(wt, "refs/heads/"+base)
+		ok, localErr := contains(w, "refs/heads/"+base)
 		if ok {
 			return Landed{true, "HEAD's work is on " + base}, nil
 		}
-		if _, err := gitCtx(ctx, wt, "fetch", remote, "+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
+		if _, err := w.gitCtx(ctx, "fetch", remote, "+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
 			return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
 		}
-		if ok, err := contains(wt, "origin/"+base); err != nil {
+		if ok, err := contains(w, "origin/"+base); err != nil {
 			return Landed{}, err
 		} else if ok {
 			return Landed{true, "HEAD's work is on origin/" + base}, nil
@@ -703,14 +711,14 @@ func CheckLanded(ctx context.Context, wt, remote, base, branch, mode string, for
 		}
 		return Landed{false, fmt.Sprintf("branch %s is not in %s yet; merge it into %s", branch, base, base)}, nil
 	}
-	if _, err := gitCtx(ctx, wt, "fetch", "--prune", remote, "+refs/heads/*:refs/remotes/origin/*"); err != nil {
+	if _, err := w.gitCtx(ctx, "fetch", "--prune", remote, "+refs/heads/*:refs/remotes/origin/*"); err != nil {
 		return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
 	}
-	head, err := Head(wt)
+	head, err := Head(w)
 	if err != nil {
 		return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
 	}
-	unpushed, err := git(wt, "rev-list", "HEAD", "--not", "--remotes=origin")
+	unpushed, err := w.git("rev-list", "HEAD", "--not", "--remotes=origin")
 	if err != nil {
 		return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
 	}
@@ -718,13 +726,13 @@ func CheckLanded(ctx context.Context, wt, remote, base, branch, mode string, for
 		return Landed{true, "HEAD is reachable from origin"}, nil
 	}
 	if forge != nil {
-		if pr, err := forge.FindPR(ctx, wt, branch); err == nil && pr != nil && pr.State == "MERGED" && pr.HeadRefOid != "" {
-			if pr.HeadRefOid == head || gitOK(wt, "merge-base", "--is-ancestor", head, pr.HeadRefOid) {
+		if pr, err := forge.FindPR(ctx, w.Dir, branch); err == nil && pr != nil && pr.State == "MERGED" && pr.HeadRefOid != "" {
+			if pr.HeadRefOid == head || w.gitOK("merge-base", "--is-ancestor", head, pr.HeadRefOid) {
 				return Landed{true, "merged PR " + pr.URL + " contains HEAD"}, nil
 			}
 		}
 	}
-	if ok, err := contains(wt, "origin/"+base); err != nil {
+	if ok, err := contains(w, "origin/"+base); err != nil {
 		return Landed{}, err
 	} else if ok {
 		return Landed{true, "HEAD's changes are already on origin/" + base}, nil
@@ -735,8 +743,8 @@ func CheckLanded(ctx context.Context, wt, remote, base, branch, mode string, for
 // mayOpenSubmodule reports whether merge-tree of commits head and other
 // could open a submodule: either side has one, or they have more than one
 // merge base, so merge-ort merges the bases too and their history counts.
-func mayOpenSubmodule(wt, head, other string) (bool, error) {
-	bases, err := gitEnvCtx(context.Background(), wt, pinned, "merge-base", "--all", head, other)
+func mayOpenSubmodule(w Worktree, head, other string) (bool, error) {
+	bases, err := w.gitEnvCtx(context.Background(), pinned, "merge-base", "--all", head, other)
 	var ee *exec.ExitError
 	if err != nil && !(errors.As(err, &ee) && ee.ExitCode() == 1) {
 		return false, err
@@ -746,7 +754,7 @@ func mayOpenSubmodule(wt, head, other string) (bool, error) {
 		return true, nil
 	}
 	for _, side := range []string{head, other} {
-		out, err := gitEnvCtx(context.Background(), wt, pinned, "ls-tree", "-r", "-z", side)
+		out, err := w.gitEnvCtx(context.Background(), pinned, "ls-tree", "-r", "-z", side)
 		if err != nil {
 			return false, err
 		}
@@ -766,9 +774,9 @@ var pinned = []string{"GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE=/dev/null"}
 // contains reports whether ref already has HEAD's work: HEAD is its ancestor,
 // or merging HEAD into it changes nothing (a squash or rebase merge). It
 // returns ErrInconclusive when merge-tree cannot answer.
-func contains(wt, ref string) (bool, error) {
+func contains(w Worktree, ref string) (bool, error) {
 	run := func(extra []string, args ...string) (string, error) {
-		return gitEnvCtx(context.Background(), wt, append(extra, pinned...), args...)
+		return w.gitEnvCtx(context.Background(), append(extra, pinned...), args...)
 	}
 	// A worker process can outlive its run and move a ref, add a replace ref
 	// or write a grafts file while this runs, so every step reads the same
@@ -798,7 +806,7 @@ func contains(wt, ref string) (bool, error) {
 	// GIT_ALLOW_PROTOCOL stops the fetch if the history changes after the
 	// guard looks.
 	if !gitenv.NoLazyFetch() {
-		if may, err := mayOpenSubmodule(wt, head, other); err != nil {
+		if may, err := mayOpenSubmodule(w, head, other); err != nil {
 			return false, fmt.Errorf("%w: %v", ErrInconclusive, err)
 		} else if may {
 			return false, fmt.Errorf("%w: squash-merge detection in a repo with submodules or more than one merge base "+

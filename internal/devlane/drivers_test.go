@@ -64,13 +64,13 @@ func TestDriversRunNothing(t *testing.T) {
 			t.Fatalf("%s ran drivers:\n%s", step, b)
 		}
 	}
-	if out, err := Dirty(wt); err != nil || out != "" {
+	if out, err := Dirty(f.wt(wt)); err != nil || out != "" {
 		t.Fatalf("Dirty: %q %v", out, err)
 	}
 	ran("Dirty")
 	// merge-file merges both lines, which origin/main lacks. A driver that
 	// kept origin's side would make it look landed.
-	if l, err := CheckLanded(t.Context(), wt, "origin", "main", "ak/d", DeliverPR, nil); err != nil || l.Landed {
+	if l, err := CheckLanded(t.Context(), f.wt(wt), "origin", "main", "ak/d", DeliverPR, nil); err != nil || l.Landed {
 		t.Fatalf("CheckLanded: %+v %v", l, err)
 	}
 	ran("CheckLanded")
@@ -83,7 +83,7 @@ func TestDriversRunNothing(t *testing.T) {
 	}
 	ran("EnsureWorktree")
 	write(t, filepath.Join(wt, "x.ipynb"), "edited\n")
-	if _, err := ResetTo(wt, head); err != nil {
+	if _, err := ResetTo(f.wt(wt), head); err != nil {
 		t.Fatal(err)
 	}
 	ran("ResetTo")
@@ -115,7 +115,7 @@ func TestLFSFilterStays(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(review, "a.bin"), later, later); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := Dirty(review); err != nil || out != "" {
+	if out, err := Dirty(f.wt(review)); err != nil || out != "" {
 		t.Fatalf("Dirty: %q %v", out, err)
 	}
 }
@@ -144,7 +144,7 @@ func TestPlantedGitLFSDoesNotRun(t *testing.T) {
 	}
 	for _, path := range []string{".", ""} {
 		t.Setenv("PATH", path+string(os.PathListSeparator)+os.Getenv("PATH"))
-		if out, err := Dirty(wt); err != nil || out != "" {
+		if out, err := Dirty(f.wt(wt)); err != nil || out != "" {
 			t.Fatalf("Dirty with %q in PATH: %q %v", path, out, err)
 		}
 		if b, err := os.ReadFile(log); !os.IsNotExist(err) {
@@ -174,7 +174,7 @@ func TestLFSFilterWholeValue(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(wt, "a.bin"), later, later); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Dirty(wt); err != nil {
+	if _, err := Dirty(f.wt(wt)); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(log); !os.IsNotExist(err) {

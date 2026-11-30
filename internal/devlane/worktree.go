@@ -1,0 +1,169 @@
+package devlane
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+// Worktree is a lane's worktree and the checkout it was made from. Every
+// kernel git call in Dir goes through it, which checks Dir's git pointers
+// against Repo first.
+type Worktree struct {
+	Repo, Dir string
+}
+
+// LaneWorktree is l's worktree.
+func LaneWorktree(l *store.Lane) Worktree { return Worktree{l.Repo, l.Worktree} }
+
+func (w Worktree) gitEnvCtx(ctx context.Context, extra []string, args ...string) (string, error) {
+	if err := w.check(ctx); err != nil {
+		return "", err
+	}
+	return gitEnvCtx(ctx, w.Dir, extra, args...)
+}
+
+func (w Worktree) gitCtx(ctx context.Context, args ...string) (string, error) {
+	return w.gitEnvCtx(ctx, nil, args...)
+}
+
+func (w Worktree) git(args ...string) (string, error) {
+	return w.gitCtx(context.Background(), args...)
+}
+
+func (w Worktree) gitOK(args ...string) bool {
+	_, err := w.git(args...)
+	return err == nil
+}
+
+// ErrPointers is a lane worktree whose git pointers aren't what git worktree
+// add wrote.
+var ErrPointers = errors.New("the worktree's git pointers changed")
+
+// check refuses w unless its .git file, its gitdir and commondir in Repo's
+// worktrees/, and its config.worktree say what git worktree add wrote. git
+// reads them before anything else in Dir, and a worker can write all of
+// them: a moved pointer or config.worktree can give the kernel's calls a
+// config that runs commands, such as core.sshCommand, which safeFlags don't
+// cover. A worker that changes them between this check and the call still
+// gets them read.
+func (w Worktree) check(ctx context.Context) error {
+	refuse := func(format string, a ...any) error {
+		return fmt.Errorf("%w in %s: %s; a worker may have changed it, so the kernel runs no git there",
+			ErrPointers, w.Dir, fmt.Sprintf(format, a...))
+	}
+	common, err := commonDir(ctx, w.Repo)
+	if err != nil {
+		return err
+	}
+	dir, err := filepath.EvalSymlinks(w.Dir)
+	if err != nil {
+		return err
+	}
+	admin, err := pointer(filepath.Join(dir, ".git"), "gitdir: ")
+	if err != nil {
+		return refuse("%v", err)
+	}
+	if filepath.Dir(admin) != filepath.Join(common, "worktrees") {
+		return refuse(".git names %q, which is not in %s", admin, filepath.Join(common, "worktrees"))
+	}
+	if back, err := pointer(filepath.Join(admin, "gitdir"), ""); err != nil {
+		return refuse("%v", err)
+	} else if back != filepath.Join(dir, ".git") {
+		return refuse("%s names %q", filepath.Join(admin, "gitdir"), back)
+	}
+	if cd, err := pointer(filepath.Join(admin, "commondir"), ""); err != nil {
+		return refuse("%v", err)
+	} else if cd != common {
+		return refuse("%s names %q, not %s", filepath.Join(admin, "commondir"), cd, common)
+	}
+	if keys, err := worktreeConfig(ctx, filepath.Join(admin, "config.worktree")); err != nil {
+		return refuse("%v", err)
+	} else if len(keys) > 0 {
+		return refuse("%s sets %s, and only sparse-checkout settings may be set there",
+			filepath.Join(admin, "config.worktree"), strings.Join(keys, ", "))
+	}
+	return nil
+}
+
+var commonDirs sync.Map
+
+// commonDir is repo's git common dir, symlinks resolved.
+func commonDir(ctx context.Context, repo string) (string, error) {
+	if !filepath.IsAbs(repo) {
+		return "", fmt.Errorf("repo %q is not an absolute path", repo)
+	}
+	if d, ok := commonDirs.Load(repo); ok {
+		return d.(string), nil
+	}
+	d, err := gitCtx(ctx, repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	if d, err = filepath.EvalSymlinks(d); err != nil {
+		return "", err
+	}
+	commonDirs.Store(repo, d)
+	return d, nil
+}
+
+// pointer reads the path a git pointer file names after prefix, resolved
+// against the file's directory and through symlinks.
+func pointer(file, prefix string) (string, error) {
+	// A worker could leave a FIFO here, whose open never returns.
+	if fi, err := os.Lstat(file); err != nil {
+		return "", err
+	} else if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", file)
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil {
+		return "", err
+	}
+	p, ok := strings.CutPrefix(strings.TrimSuffix(string(b), "\n"), prefix)
+	if !ok || p == "" || strings.ContainsAny(p, "\n\x00") {
+		return "", fmt.Errorf("%s doesn't name a path", file)
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(filepath.Dir(file), p)
+	}
+	return filepath.EvalSymlinks(p)
+}
+
+// sparseKeys are what git sparse-checkout writes to config.worktree.
+var sparseKeys = map[string]bool{"core.sparsecheckout": true, "core.sparsecheckoutcone": true, "index.sparse": true}
+
+// worktreeConfig lists the keys file sets other than sparseKeys. Includes
+// aren't followed, so an include shows up as a key.
+func worktreeConfig(ctx context.Context, file string) ([]string, error) {
+	if fi, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	} else if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", file)
+	}
+	out, err := gitCtx(ctx, "/", "config", "--no-includes", "--file", file, "--null", "--list")
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, kv := range strings.Split(out, "\x00") {
+		if key, _, _ := strings.Cut(kv, "\n"); key != "" && !sparseKeys[key] {
+			keys = append(keys, fmt.Sprintf("%q", key))
+		}
+	}
+	return keys, nil
+}

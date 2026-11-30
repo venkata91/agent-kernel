@@ -494,17 +494,17 @@ func fileTail(f *os.File, off int64) string {
 	return t.lines(tailLines)
 }
 
-// RunLaneChecks runs cmds as RunChecks does in worktree wt at commit head,
-// then puts wt back at head with nothing uncommitted: what the checks wrote
+// RunLaneChecks runs cmds as RunChecks does in worktree w at commit head,
+// then puts w back at head with nothing uncommitted: what the checks wrote
 // (build output, caches the repo does not ignore) must not block or reach the
 // delivery. The worker has exited, so nothing else writes there.
-func RunLaneChecks(ctx context.Context, wt, head string, cmds []string, logPath string, timeout time.Duration) (CheckResult, error) {
-	// Checks cut off by a supervisor that died may have left wt off head.
-	if _, err := ResetTo(wt, head); err != nil {
+func RunLaneChecks(ctx context.Context, w Worktree, head string, cmds []string, logPath string, timeout time.Duration) (CheckResult, error) {
+	// Checks cut off by a supervisor that died may have left w off head.
+	if _, err := ResetTo(w, head); err != nil {
 		return CheckResult{Log: logPath}, err
 	}
-	res, err := RunChecks(ctx, wt, cmds, logPath, timeout)
-	left, rerr := ResetTo(wt, head)
+	res, err := RunChecks(ctx, w.Dir, cmds, logPath, timeout)
+	left, rerr := ResetTo(w, head)
 	if left != "" {
 		if f, ferr := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0); ferr == nil {
 			fmt.Fprintf(f, "\n[the checks left %s; the kernel reset the worktree to %s]\n", left, head)
@@ -514,17 +514,17 @@ func RunLaneChecks(ctx context.Context, wt, head string, cmds []string, logPath 
 	return res, errors.Join(err, rerr)
 }
 
-// ResetTo puts wt at head with nothing uncommitted, and says what it undid.
-func ResetTo(wt, head string) (string, error) {
-	left, derr := Dirty(wt)
-	cur, herr := Head(wt)
+// ResetTo puts w at head with nothing uncommitted, and says what it undid.
+func ResetTo(w Worktree, head string) (string, error) {
+	left, derr := Dirty(w)
+	cur, herr := Head(w)
 	if derr != nil || herr != nil || (left == "" && cur == head) {
 		return "", errors.Join(derr, herr)
 	}
-	if _, err := git(wt, "reset", "--hard", head); err != nil {
+	if _, err := w.git("reset", "--hard", head); err != nil {
 		return "", err
 	}
-	if _, err := git(wt, "clean", "-ffd"); err != nil {
+	if _, err := w.git("clean", "-ffd"); err != nil {
 		return "", err
 	}
 	what := "these changes:\n" + left

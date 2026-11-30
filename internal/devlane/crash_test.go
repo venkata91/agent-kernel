@@ -153,7 +153,7 @@ func crashTrial(t *testing.T, prepare func(*testing.T, *store.Store, *store.Lane
 		t.Fatal(err)
 	}
 	wt := f.worktree(t, "c")
-	l := newLane(t, s, "c", wt)
+	l := f.newLane(t, s, "c", wt)
 	gh := GH{Bin: fakeGH}
 	before := prepare(t, s, l, gh)
 	s.Close()

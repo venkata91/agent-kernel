@@ -83,6 +83,9 @@ func (f *fixture) worktree(t *testing.T, name string) string {
 	return wt
 }
 
+// wt is the Worktree for dir, a worktree of f.repo.
+func (f *fixture) wt(dir string) Worktree { return Worktree{f.repo, dir} }
+
 func commit(t *testing.T, wt, file, content string) string {
 	t.Helper()
 	write(t, filepath.Join(wt, file), content)
@@ -246,7 +249,7 @@ func TestCheckLanded(t *testing.T) {
 	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
 	check := func(wt, branch string) Landed {
 		t.Helper()
-		l, err := CheckLanded(t.Context(), wt, "origin", "main", branch, DeliverPR, forge)
+		l, err := CheckLanded(t.Context(), f.wt(wt), "origin", "main", branch, DeliverPR, forge)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -315,7 +318,7 @@ func TestCheckLanded(t *testing.T) {
 	}
 
 	// A broken worktree is inconclusive, never landed.
-	if _, err := CheckLanded(t.Context(), filepath.Join(f.tmp, "missing"), "origin", "main", "x", DeliverPR, forge); !errors.Is(err, ErrInconclusive) {
+	if _, err := CheckLanded(t.Context(), f.wt(filepath.Join(f.tmp, "missing")), "origin", "main", "x", DeliverPR, forge); !errors.Is(err, ErrInconclusive) {
 		t.Fatalf("missing worktree: %v", err)
 	}
 }
@@ -336,20 +339,20 @@ func TestCheckLandedRelativeOrigin(t *testing.T) {
 	}
 	head := commit(t, wt, "r.txt", "r")
 	must(t, wt, "push", "-q", f.origin, "HEAD:refs/heads/ak/r")
-	if _, err := CheckLanded(t.Context(), wt, "origin", "main", "ak/r", DeliverPR, forge); !errors.Is(err, ErrInconclusive) {
+	if _, err := CheckLanded(t.Context(), f.wt(wt), "origin", "main", "ak/r", DeliverPR, forge); !errors.Is(err, ErrInconclusive) {
 		t.Fatalf("fetching origin from the worktree worked, so this tests nothing: %v", err)
 	}
-	if l, err := CheckLanded(t.Context(), wt, url, "main", "ak/r", DeliverPR, forge); err != nil || !l.Landed {
+	if l, err := CheckLanded(t.Context(), f.wt(wt), url, "main", "ak/r", DeliverPR, forge); err != nil || !l.Landed {
 		t.Fatalf("pushed: %+v %v", l, err)
 	}
 	// It still prunes: a branch deleted on origin no longer counts.
 	must(t, f.origin, "update-ref", "-d", "refs/heads/ak/r")
-	if l, err := CheckLanded(t.Context(), wt, url, "main", "ak/r", DeliverPR, forge); err != nil || l.Landed {
+	if l, err := CheckLanded(t.Context(), f.wt(wt), url, "main", "ak/r", DeliverPR, forge); err != nil || l.Landed {
 		t.Fatalf("branch deleted on origin: %+v %v", l, err)
 	}
 
 	must(t, f.origin, "update-ref", "refs/heads/main", head)
-	if l, err := CheckLanded(t.Context(), wt, url, "main", "ak/r", DeliverLocal, nil); err != nil || !l.Landed {
+	if l, err := CheckLanded(t.Context(), f.wt(wt), url, "main", "ak/r", DeliverLocal, nil); err != nil || !l.Landed {
 		t.Fatalf("local lane merged on origin: %+v %v", l, err)
 	}
 }
@@ -363,7 +366,7 @@ func TestCheckLandedLocal(t *testing.T) {
 	f := newFixture(t)
 	check := func(wt, branch string) Landed {
 		t.Helper()
-		l, err := CheckLanded(t.Context(), wt, "origin", "main", branch, DeliverLocal, nil)
+		l, err := CheckLanded(t.Context(), f.wt(wt), "origin", "main", branch, DeliverLocal, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -414,7 +417,7 @@ func TestCheckLandedLocal(t *testing.T) {
 		t.Fatalf("landed on origin: %+v", l)
 	}
 
-	if _, err := CheckLanded(t.Context(), filepath.Join(f.tmp, "missing"), "origin", "main", "x", DeliverLocal, nil); !errors.Is(err, ErrInconclusive) {
+	if _, err := CheckLanded(t.Context(), f.wt(filepath.Join(f.tmp, "missing")), "origin", "main", "x", DeliverLocal, nil); !errors.Is(err, ErrInconclusive) {
 		t.Fatalf("missing worktree: %v", err)
 	}
 }
@@ -436,7 +439,7 @@ func TestCheckLandedNoLazyFetch(t *testing.T) {
 	mk := func(r string, parents []string, id, msg string) string { return mkSub(t, r, parents, id, msg) }
 	check := func(name string, f *fixture, wt string, runs func() int) {
 		t.Helper()
-		if ok, err := contains(wt, "refs/heads/main"); ok || err != nil && !errors.Is(err, ErrInconclusive) {
+		if ok, err := contains(f.wt(wt), "refs/heads/main"); ok || err != nil && !errors.Is(err, ErrInconclusive) {
 			t.Errorf("%s: contains %v %v", name, ok, err)
 		}
 		if n := runs(); n != 0 {
@@ -491,14 +494,14 @@ func TestCheckLandedNoLazyFetch(t *testing.T) {
 	must(t, f.repo, "add", "a.txt")
 	link(f.repo, oid("2"))
 	runs := plant(f, wt)
-	if ok, err := contains(wt, "refs/heads/main"); !ok || err != nil || runs() != 0 {
+	if ok, err := contains(f.wt(wt), "refs/heads/main"); !ok || err != nil || runs() != 0 {
 		t.Fatalf("squashed bump: %v %v, %d run(s)", ok, err, runs())
 	}
 
 	// A git that ignores GIT_NO_LAZY_FETCH doesn't run merge-tree on a repo
 	// with submodules.
 	oldGit(t)
-	if ok, err := contains(wt, "refs/heads/main"); ok || !errors.Is(err, ErrInconclusive) || !strings.Contains(err.Error(), "2.45") || runs() != 0 {
+	if ok, err := contains(f.wt(wt), "refs/heads/main"); ok || !errors.Is(err, ErrInconclusive) || !strings.Contains(err.Error(), "2.45") || runs() != 0 {
 		t.Fatalf("old git: %v %v, %d run(s)", ok, err, runs())
 	}
 }
@@ -532,7 +535,7 @@ func TestCheckLandedOldGitCrissCross(t *testing.T) {
 		runs := plantFetch(t, f, wt)
 		func() {
 			oldGit(t)
-			l, err := CheckLanded(t.Context(), wt, "origin", "main", "ak/g", DeliverLocal, nil)
+			l, err := CheckLanded(t.Context(), f.wt(wt), "origin", "main", "ak/g", DeliverLocal, nil)
 			if l.Landed || !errors.Is(err, ErrInconclusive) || !strings.Contains(err.Error(), "more than one merge base") || runs() != 0 {
 				t.Errorf("deep %v: %+v %v, the planted fetch ran %d time(s)", deep, l, err, runs())
 			}
@@ -613,7 +616,7 @@ func TestCheckLandedOldGitRace(t *testing.T) {
 			runs := plantFetch(t, f, wt)
 			oldGit(t)
 			if race == "" {
-				ok, err := contains(wt, "refs/heads/main")
+				ok, err := contains(f.wt(wt), "refs/heads/main")
 				if ok || !errors.Is(err, ErrInconclusive) || !strings.Contains(err.Error(), "more than one merge base") || runs() != 0 {
 					t.Fatalf("contains %v %v, the planted fetch ran %d time(s)", ok, err, runs())
 				}
@@ -629,7 +632,7 @@ func TestCheckLandedOldGitRace(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			ok, err := contains(wt, "refs/heads/main")
+			ok, err := contains(f.wt(wt), "refs/heads/main")
 			if _, err := os.Stat(fired); err != nil {
 				t.Fatalf("the race never took effect: %v", err)
 			}
@@ -709,7 +712,7 @@ func TestCheckLandedMergeTreeError(t *testing.T) {
 	commit(t, wt, "u.txt", "u\n")
 	orphan := must(t, wt, "commit-tree", must(t, wt, "write-tree"), "-m", "unrelated")
 	must(t, wt, "update-ref", "refs/heads/unrelated", orphan)
-	ok, err := contains(wt, "refs/heads/unrelated")
+	ok, err := contains(f.wt(wt), "refs/heads/unrelated")
 	if ok || !errors.Is(err, ErrInconclusive) || strings.Contains(err.Error(), "2.38") ||
 		!strings.Contains(err.Error(), "unrelated histories") || strings.Contains(err.Error(), "graft") {
 		t.Fatalf("%v %v", ok, err)
@@ -741,7 +744,7 @@ func TestCheckLandedOldGit(t *testing.T) {
 	gitenv.MergeTreeWriteTree = func() bool { return false }
 	defer func() { gitenv.MergeTreeWriteTree = old }()
 	for _, mode := range []string{DeliverLocal, DeliverPR} {
-		l, err := CheckLanded(t.Context(), wt, "origin", "main", "ak/s", mode, &fakeForge{origin: f.origin, prs: map[string]*PR{}})
+		l, err := CheckLanded(t.Context(), f.wt(wt), "origin", "main", "ak/s", mode, &fakeForge{origin: f.origin, prs: map[string]*PR{}})
 		if !errors.Is(err, ErrInconclusive) || !strings.Contains(err.Error(), "2.38") {
 			t.Fatalf("%s: %+v, %v", mode, l, err)
 		}
@@ -750,7 +753,7 @@ func TestCheckLandedOldGit(t *testing.T) {
 	// Landed on origin/main by ancestry while the local main is behind: no
 	// merge-tree needed, so an old git still says landed.
 	must(t, wto, "push", "-q", "origin", "HEAD:refs/heads/main")
-	if l, err := CheckLanded(t.Context(), wto, "origin", "main", "ak/o", DeliverLocal, nil); err != nil || !l.Landed ||
+	if l, err := CheckLanded(t.Context(), f.wt(wto), "origin", "main", "ak/o", DeliverLocal, nil); err != nil || !l.Landed ||
 		!strings.Contains(l.Reason, "origin/main") {
 		t.Fatalf("landed on origin with the local main behind: %+v, %v", l, err)
 	}
@@ -765,8 +768,8 @@ func openStore(t *testing.T) *store.Store {
 	return s
 }
 
-func newLane(t *testing.T, s *store.Store, id, wt string) *store.Lane {
-	l := &store.Lane{ID: id, Pack: "dev", Title: "Add " + id, Task: "do " + id, Repo: "r", BaseBranch: "main",
+func (f *fixture) newLane(t *testing.T, s *store.Store, id, wt string) *store.Lane {
+	l := &store.Lane{ID: id, Pack: "dev", Title: "Add " + id, Task: "do " + id, Repo: f.repo, BaseBranch: "main",
 		Branch: "ak/" + id, Worktree: wt, WorktreeState: "present", State: "verifying"}
 	if err := store.InsertLane(s.DB, l); err != nil {
 		t.Fatal(err)
@@ -779,7 +782,7 @@ func TestDeliver(t *testing.T) {
 	s := openStore(t)
 	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
 	wt := f.worktree(t, "d")
-	l := newLane(t, s, "d", wt)
+	l := f.newLane(t, s, "d", wt)
 
 	d, err := Deliver(t.Context(), s, 1, l, forge, "")
 	if err != nil || !strings.Contains(d.Reject.Feedback, "no commits") {
@@ -856,7 +859,7 @@ func TestDeliverModes(t *testing.T) {
 
 	// push: the branch reaches origin once, and no PR is looked up or opened.
 	wtp := f.worktree(t, "p")
-	lp := newLane(t, s, "p", wtp)
+	lp := f.newLane(t, s, "p", wtp)
 	lp.Delivery = DeliverPush
 	head := commit(t, wtp, "p.txt", "p")
 	for i := 0; i < 2; i++ {
@@ -871,7 +874,7 @@ func TestDeliverModes(t *testing.T) {
 
 	// local: the same checks as the other modes, then nothing leaves the repo.
 	wtl := f.worktree(t, "l")
-	ll := newLane(t, s, "l", wtl)
+	ll := f.newLane(t, s, "l", wtl)
 	ll.Delivery, ll.Repo = DeliverLocal, f.repo
 	if d, err := Deliver(t.Context(), s, 1, ll, forge, ""); err != nil || !strings.Contains(d.Reject.Feedback, "no commits") {
 		t.Fatalf("local, no commits: %+v %v", d, err)
@@ -905,7 +908,7 @@ func TestDeliverNoMistakes(t *testing.T) {
 	t.Cleanup(func() { lookPath = exec.LookPath })
 	lookPath = func(string) (string, error) { return "", errors.New("not found") }
 	wt := f.worktree(t, "n")
-	l := newLane(t, s, "n", wt)
+	l := f.newLane(t, s, "n", wt)
 	l.Delivery, l.Repo = DeliverNoMistakes, f.repo
 	head := commit(t, wt, "n.txt", "n")
 
@@ -972,7 +975,7 @@ func TestGHForgeWithFakeGH(t *testing.T) {
 		t.Fatalf("find before create: %+v %v", pr, err)
 	}
 	s := openStore(t)
-	l := newLane(t, s, "g", wt)
+	l := f.newLane(t, s, "g", wt)
 	head := commit(t, wt, "g.txt", "g")
 	d, err := Deliver(t.Context(), s, 1, l, gh, "")
 	if err != nil || d.PRURL != "https://example.invalid/pull/1" || d.Head != head {
@@ -989,7 +992,7 @@ func TestGHForgeWithFakeGH(t *testing.T) {
 	for _, mode := range []string{DeliverPush, DeliverLocal} {
 		id := "g" + mode
 		wt := f.worktree(t, id)
-		l := newLane(t, s, id, wt)
+		l := f.newLane(t, s, id, wt)
 		l.Delivery = mode
 		commit(t, wt, id+".txt", id)
 		if d, err := Deliver(t.Context(), s, 3, l, gh, ""); err != nil || d.Reject.Feedback != "" || d.PRURL != "" {
@@ -1091,8 +1094,8 @@ func TestBriefByKind(t *testing.T) {
 func TestChangesAndConfirmNoChange(t *testing.T) {
 	f := newFixture(t)
 	wt := f.worktree(t, "n")
-	l := &store.Lane{ID: "n", Worktree: wt, BaseBranch: "main", Branch: "ak/n"}
-	if got, err := Changes(wt, "main"); err != nil || got != "" {
+	l := &store.Lane{ID: "n", Repo: f.repo, Worktree: wt, BaseBranch: "main", Branch: "ak/n"}
+	if got, err := Changes(f.wt(wt), "main"); err != nil || got != "" {
 		t.Fatalf("fresh worktree: %q %v", got, err)
 	}
 	if rej, err := ConfirmNoChange(l); err != nil || rej != (Reject{}) {
@@ -1101,7 +1104,7 @@ func TestChangesAndConfirmNoChange(t *testing.T) {
 	write(t, filepath.Join(wt, "scratch.txt"), "x")
 	// File names are the worker's: the worker sees them, the reason only
 	// counts them.
-	if got, _ := Changes(wt, "main"); got != "uncommitted changes (1 file)" {
+	if got, _ := Changes(f.wt(wt), "main"); got != "uncommitted changes (1 file)" {
 		t.Fatalf("untracked file: %q", got)
 	}
 	if rej, _ := ConfirmNoChange(l); !strings.Contains(rej.Feedback, "?? scratch.txt") ||
@@ -1112,7 +1115,7 @@ func TestChangesAndConfirmNoChange(t *testing.T) {
 	for i := range 2 * maxDirty {
 		write(t, filepath.Join(wt, "gen", fmt.Sprint(i)), "x")
 	}
-	if got, _ := Changes(wt, "main"); got != fmt.Sprintf("uncommitted changes (%d files)", 2*maxDirty+1) {
+	if got, _ := Changes(f.wt(wt), "main"); got != fmt.Sprintf("uncommitted changes (%d files)", 2*maxDirty+1) {
 		t.Fatalf("many untracked files: %q", got)
 	}
 	if rej, _ := ConfirmNoChange(l); strings.Count(rej.Feedback, "\n") != maxDirty+2 ||
@@ -1122,13 +1125,13 @@ func TestChangesAndConfirmNoChange(t *testing.T) {
 	os.RemoveAll(filepath.Join(wt, "gen"))
 	must(t, wt, "add", ".")
 	must(t, wt, "commit", "-qm", "x")
-	if got, _ := Changes(wt, "main"); got != "1 commit(s) beyond origin/main" {
+	if got, _ := Changes(f.wt(wt), "main"); got != "1 commit(s) beyond origin/main" {
 		t.Fatalf("commit: %q", got)
 	}
 	if rej, err := ConfirmNoChange(l); err != nil || !strings.Contains(rej.Feedback, "no change is needed, but the worktree has 1 commit") {
 		t.Fatalf("commit: %q %v", rej, err)
 	}
-	if _, err := Changes(filepath.Join(f.tmp, "gone"), "main"); err == nil {
+	if _, err := Changes(f.wt(filepath.Join(f.tmp, "gone")), "main"); err == nil {
 		t.Fatal("a missing worktree must be an error, not unchanged")
 	}
 	gone := &store.Lane{ID: "g", Worktree: filepath.Join(f.tmp, "gone"), BaseBranch: "main"}
@@ -1161,7 +1164,7 @@ func TestGitIgnoresRepoEnv(t *testing.T) {
 	write(t, filepath.Join(other, "stray.txt"), "x")
 	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
 	t.Setenv("GIT_WORK_TREE", other)
-	if got, err := Changes(wt, "main"); err != nil || got != "" {
+	if got, err := Changes(f.wt(wt), "main"); err != nil || got != "" {
 		t.Fatalf("changes %q %v", got, err)
 	}
 }
@@ -1224,7 +1227,7 @@ func TestDeliverRewrittenBranch(t *testing.T) {
 	s := openStore(t)
 	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
 	wt := f.worktree(t, "w")
-	l := newLane(t, s, "w", wt)
+	l := f.newLane(t, s, "w", wt)
 	l.Delivery = DeliverPush
 	commit(t, wt, "w.txt", "w1")
 	if d, err := Deliver(t.Context(), s, 1, l, forge, ""); err != nil || d.Reject.Feedback != "" {
@@ -1264,7 +1267,7 @@ func TestDeliverRewrittenBranch(t *testing.T) {
 
 	// Nor a branch that is not the lane's own, even one the kernel pushed.
 	wt = f.worktree(t, "v")
-	l = newLane(t, s, "v", wt)
+	l = f.newLane(t, s, "v", wt)
 	l.Delivery, l.Branch = DeliverPush, "feature/v"
 	commit(t, wt, "v.txt", "v1")
 	if _, err := Deliver(t.Context(), s, 5, l, forge, ""); err != nil {
@@ -1284,7 +1287,7 @@ func TestDeliverRewriteAfterRetriedPush(t *testing.T) {
 	s := openStore(t)
 	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
 	wt := f.worktree(t, "w")
-	l := newLane(t, s, "w", wt)
+	l := f.newLane(t, s, "w", wt)
 	l.Delivery = DeliverPush
 	hook := filepath.Join(f.origin, "hooks", "pre-receive")
 	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
@@ -1325,7 +1328,7 @@ func TestDeliverRewriteOverPendingPush(t *testing.T) {
 	s := openStore(t)
 	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
 	wt := f.worktree(t, "w")
-	l := newLane(t, s, "w", wt)
+	l := f.newLane(t, s, "w", wt)
 	l.Delivery = DeliverPush
 	a := commit(t, wt, "w.txt", "a")
 	if _, err := store.EnsureEffect(s.DB, 1, l.ID, "push", pushKey("push", l.ID, a)); err != nil {
@@ -1363,7 +1366,7 @@ func TestDeliverHeadMoved(t *testing.T) {
 	s := openStore(t)
 	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
 	wt := f.worktree(t, "w")
-	l := newLane(t, s, "w", wt)
+	l := f.newLane(t, s, "w", wt)
 	head := commit(t, wt, "a.txt", "a")
 	commit(t, wt, "b.txt", "b")
 	if _, err := DeliverHead(t.Context(), s, 1, l, forge, "", head); err == nil || !strings.Contains(err.Error(), "HEAD moved") {
@@ -1397,7 +1400,7 @@ func TestDeliverPROpenedByOrphan(t *testing.T) {
 	s := openStore(t)
 	forge := &orphanForge{fakeForge: &fakeForge{origin: f.origin, prs: map[string]*PR{}}}
 	wt := f.worktree(t, "w")
-	l := newLane(t, s, "w", wt)
+	l := f.newLane(t, s, "w", wt)
 	commit(t, wt, "a.txt", "a")
 	d, err := Deliver(t.Context(), s, 1, l, forge, "")
 	if err != nil || d.PRURL != "pr/orphan" || forge.creates != 0 {
@@ -1410,7 +1413,7 @@ func TestPushCheckedHead(t *testing.T) {
 	f := newFixture(t)
 	s := openStore(t)
 	wt := f.worktree(t, "w")
-	l := newLane(t, s, "w", wt)
+	l := f.newLane(t, s, "w", wt)
 	checked := commit(t, wt, "a.txt", "a")
 	commit(t, wt, "b.txt", "unchecked")
 	if err := pushOnce(t.Context(), s, 1, l, "push", "origin", checked); err != nil {
@@ -1433,7 +1436,7 @@ func TestPushStaleLease(t *testing.T) {
 	must(t, f.seed, "push", "-q", "origin", "HEAD:refs/heads/ak/w")
 	must(t, wt, "commit", "-q", "--amend", "-m", "amended")
 	amended := must(t, wt, "rev-parse", "HEAD")
-	if err := push(t.Context(), wt, "origin", "ak/w", amended, a); err == nil {
+	if err := push(t.Context(), f.wt(wt), "origin", "ak/w", amended, a); err == nil {
 		t.Fatal("pushed over a stale lease")
 	}
 	if must(t, f.origin, "rev-parse", "refs/heads/ak/w") != theirs {
@@ -1448,7 +1451,7 @@ func TestDeliverAfterMergedPR(t *testing.T) {
 	s := openStore(t)
 	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
 	wt := f.worktree(t, "m")
-	l := newLane(t, s, "m", wt)
+	l := f.newLane(t, s, "m", wt)
 	old := commit(t, wt, "m.txt", "m1")
 	forge.merged = map[string]*PR{"ak/m": {Number: 7, URL: "pr/old", State: "MERGED", HeadRefOid: old}}
 
@@ -1498,7 +1501,7 @@ func TestDeliverMergedPRContainsHead(t *testing.T) {
 	s := openStore(t)
 	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
 	wt := f.worktree(t, "c")
-	l := newLane(t, s, "c", wt)
+	l := f.newLane(t, s, "c", wt)
 	commit(t, wt, "c.txt", "c0")
 	if _, err := Deliver(t.Context(), s, 1, l, forge, ""); err != nil {
 		t.Fatal(err)
@@ -1523,7 +1526,7 @@ func TestDeliverCrashAfterCreatePR(t *testing.T) {
 	s := openStore(t)
 	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}, crashAfter: 1}
 	wt := f.worktree(t, "k")
-	l := newLane(t, s, "k", wt)
+	l := f.newLane(t, s, "k", wt)
 	old := commit(t, wt, "k.txt", "k1")
 	forge.merged = map[string]*PR{"ak/k": {Number: 9, URL: "pr/old", State: "MERGED", HeadRefOid: old}}
 	head := commit(t, wt, "k2.txt", "k2")
@@ -1754,7 +1757,7 @@ func TestPushLFSWithoutGitLFS(t *testing.T) {
 		if setUp {
 			must(t, f.repo, "config", "filter.lfs.clean", "git-lfs clean -- %f")
 		}
-		err := push(t.Context(), wt, f.origin, "ak/p", must(t, wt, "rev-parse", "HEAD"), "")
+		err := push(t.Context(), f.wt(wt), f.origin, "ak/p", must(t, wt, "rev-parse", "HEAD"), "")
 		pushed := gitOK(f.origin, "rev-parse", "-q", "--verify", "refs/heads/ak/p")
 		if setUp && (err == nil || !strings.Contains(err.Error(), "isn't on the supervisor's PATH") || pushed) {
 			t.Errorf("LFS set up: err %v, pushed %v", err, pushed)
@@ -1783,7 +1786,7 @@ func pushLFSTo(t *testing.T, scheme, dir string) {
 	write(t, filepath.Join(wt, "big.bin"), big)
 	must(t, wt, "add", ".")
 	must(t, wt, "commit", "-qm", "lfs")
-	if err := push(t.Context(), wt, scheme+origin, "ak/p", must(t, wt, "rev-parse", "HEAD"), ""); err != nil {
+	if err := push(t.Context(), f.wt(wt), scheme+origin, "ak/p", must(t, wt, "rev-parse", "HEAD"), ""); err != nil {
 		t.Fatal(err)
 	}
 	oid := fmt.Sprintf("%x", sha256.Sum256([]byte(big)))
