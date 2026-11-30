@@ -41,8 +41,11 @@ func gitCtx(ctx context.Context, dir string, args ...string) (string, error) {
 // gitEnvCtx is gitCtx with extra environment variables.
 func gitEnvCtx(ctx context.Context, dir string, extra []string, args ...string) (string, error) {
 	// A worker can plant a submodule in its worktree whose config runs code
-	// (core.fsmonitor, core.sshCommand) when git recurses into it (#100).
-	cmd := command(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-c", "fetch.recurseSubmodules=false",
+	// (core.fsmonitor, core.sshCommand) when git recurses into it, and a
+	// relative core.hooksPath (husky's .husky/_) finds hooks in the worktree
+	// (#100). The user's submodule.recurse would make push recurse into it.
+	cmd := command(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+		"-c", "fetch.recurseSubmodules=false", "-c", "push.recurseSubmodules=no", "-c", "submodule.recurse=false",
 		"-C", dir}, args...)...)
 	// Never let git block on a credential prompt or an editor.
 	cmd.Env = env(append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, extra...)...)

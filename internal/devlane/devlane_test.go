@@ -1483,15 +1483,23 @@ func TestDeadlineLeavesNoRefLock(t *testing.T) {
 	f := newFixture(t)
 	commit(t, f.seed, "n.txt", "n")
 	must(t, f.seed, "push", "-q", "origin", "HEAD:main")
-	hooks := must(t, f.repo, "rev-parse", "--git-path", "hooks")
-	if !filepath.IsAbs(hooks) {
-		hooks = filepath.Join(f.repo, hooks)
-	}
+	hooks := t.TempDir()
 	hook := filepath.Join(hooks, "reference-transaction")
 	write(t, hook, "#!/bin/sh\n[ \"$1\" = prepared ] && sleep 20\nexit 0\n")
 	if err := os.Chmod(hook, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The kernel turns hooks off, so a git on PATH points them here.
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, "git"), "#!/bin/sh\nfor a; do shift\n"+
+		"[ \"$a\" = core.hooksPath=/dev/null ] && a=core.hooksPath='"+hooks+"'\nset -- \"$@\" \"$a\"\ndone\n"+
+		"exec "+real+" \"$@\"\n")
+	os.Chmod(filepath.Join(bin, "git"), 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
 	if _, err := gitCtx(ctx, f.repo, "fetch", "origin", "main"); !errors.Is(err, context.DeadlineExceeded) {

@@ -32,6 +32,15 @@ func TestPlantedSubmoduleRunsNothing(t *testing.T) {
 	write(t, filepath.Join(sub, "f.txt"), "x\n")
 	must(t, sub, "add", ".")
 	must(t, sub, "commit", "-qm", "sub")
+	must(t, sub, "commit", "-q", "--allow-empty", "-m", "unpushed")
+	// The gitlink's commit is past origin/main, so a recursing push pushes sub.
+	must(t, sub, "update-ref", "refs/remotes/origin/main", "HEAD~1")
+	must(t, sub, "config", "branch.main.remote", "origin")
+	must(t, sub, "config", "branch.main.merge", "refs/heads/main")
+	for _, h := range []string{"pre-push", "post-index-change", "reference-transaction", "post-checkout"} {
+		os.MkdirAll(filepath.Join(wt, ".husky", "_"), 0o755)
+		os.Rename(script("hook-"+h), filepath.Join(wt, ".husky", "_", h))
+	}
 	// "ignore = none" overrides -c diff.ignoreSubmodules, which is why Dirty
 	// passes --ignore-submodules. The -c fetch setting holds against
 	// fetchRecurseSubmodules.
@@ -52,11 +61,20 @@ func TestPlantedSubmoduleRunsNothing(t *testing.T) {
 	os.Rename(script("post-index-change"), filepath.Join(sub, ".git", "hooks", "post-index-change"))
 	write(t, filepath.Join(sub, "f.txt"), "y\n") // a stat change, so status reads the file
 	// The worktree shares your checkout's config, which a worker can write too.
+	// Husky's relative core.hooksPath there finds hooks the worker committed.
 	must(t, wt, "config", "core.fsmonitor", script("fsmonitor-common"))
+	must(t, wt, "config", "core.hooksPath", ".husky/_")
 	// The lane's commit reaches origin's main, so the next fetch sees the
 	// gitlink change. A fast-forward stands in for a squash merge here:
 	// fetchRecurseSubmodules = true recurses on any fetch.
 	must(t, f.origin, "update-ref", "refs/heads/main", head)
+	// The user's own config can make push recurse into submodules.
+	global := filepath.Join(f.tmp, "gitconfig")
+	write(t, global, "[submodule]\n\trecurse = true\n")
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	// A stat change, so status rewrites the index.
+	write(t, filepath.Join(wt, ".gitmodules"), "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n"+
+		"\tignore = none\n\tfetchRecurseSubmodules = true\n")
 
 	if d, err := Dirty(wt); err != nil || d != "" {
 		t.Errorf("dirty %q %v", d, err)
@@ -77,6 +95,10 @@ func TestPlantedSubmoduleRunsNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(wt, "stray.txt")); !os.IsNotExist(err) {
 		t.Errorf("ResetTo kept stray.txt: %v", err)
+	}
+	// A URL has no remote-tracking refs, so every commit is new to it.
+	if err := push(t.Context(), wt, f.origin, "ak/url", head, ""); err != nil {
+		t.Error(err)
 	}
 
 	// A submodule HEAD moved past the recorded gitlink is a commit delivery
