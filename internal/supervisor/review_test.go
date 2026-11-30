@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/adapter/stub"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
@@ -227,6 +228,40 @@ func TestReviewSettings(t *testing.T) {
 		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil {
 			t.Errorf("submit %+v accepted", c)
 		}
+	}
+}
+
+// A reviewer whose harness can't run fails the lane with that cause in the
+// kernel's lead, since a new reviewer would meet it again. A reviewer saying
+// the same in its own note gets no such lead.
+func TestReviewerHarnessFailed(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submitReviewed("x")
+	e.tick()
+	rv, rr := e.finish(id, e.launches(1), "a.txt")
+	why := "worker not logged in: Not logged in · Please run /login"
+	if err := worker.Hook(e.sv.S, e.clk.Now(), rr.Spec.Token, adapter.HookFatal, "StopFailure", why); err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	e.tick()
+	l := e.want(id, "failed")
+	if want := "review could not finish: review lane " + rv.ID + " could not run: " + why; l.OutcomeReason != want {
+		t.Fatalf("reason %q, want %q", l.OutcomeReason, want)
+	}
+	if lead, words := SplitWords(l.OutcomeReason, false); lead != "review could not finish: review lane "+rv.ID+" could not run" || words != why {
+		t.Fatalf("split %q %q", lead, words)
+	}
+
+	id2 := e.submitReviewed("y")
+	e.tick()
+	rv2, rr2 := e.finish(id2, e.launches(3), "b.txt")
+	e.declare(rr2, worker.Declaration{Kind: worker.Blocked, Note: why})
+	e.tick()
+	e.tick()
+	l2 := e.want(id2, "failed")
+	if want := "review could not finish: review lane " + rv2.ID + " ended parked: " + why; l2.OutcomeReason != want {
+		t.Fatalf("reviewer's own note: %q", l2.OutcomeReason)
 	}
 }
 

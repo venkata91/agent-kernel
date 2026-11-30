@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -419,6 +420,10 @@ func writeQuestion(b *strings.Builder, q store.Decision) {
 	fmt.Fprintf(b, "  question, %s\n", askText(q.Question, q.Options, q.Recommendation, "    "))
 }
 
+// reviewHarness matches the reason the kernel gives when a review lane's
+// harness could not run, and captures why.
+var reviewHarness = regexp.MustCompile(`(?s)^review could not finish: review lane \S+ could not run: (.*)$`)
+
 // guidance says what the captain can do about a lane now.
 func (c *Service) guidance(v supervisor.LaneView) string {
 	g := c.nextStep(v)
@@ -532,23 +537,18 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 		return "ready for review in the PR. The kernel never merges and does not check whether the PR merged; the branch is safe on origin, " +
 			"so cleanup_lane can remove the worktree once the user is done with it."
 	case lane.Failed:
-		if strings.HasPrefix(reason, "worker not logged in") {
-			return fmt.Sprintf("%s. Retrying won't help until the login is fixed: check_setup says how, then retry_lane.", reason)
-		}
-		if strings.HasPrefix(reason, adapter.AccountUnusable) {
-			return fmt.Sprintf("%s. Retrying won't help until the user fixes the account as the message says, then retry_lane.", strings.TrimRight(reason, "."))
-		}
-		if strings.HasPrefix(reason, adapter.ModelUnavailable) {
-			return fmt.Sprintf("%s. Retrying won't help until the user fixes the model setting workers get "+
-				"(Claude Code's user or project settings, ANTHROPIC_MODEL and related variables, or the provider's model access). "+
-				"A fix in the user's Claude Code settings works on retry_lane, but a project-settings fix reaches only worktrees "+
-				"that have it. A variable fix has to reach the supervisor, which keeps the environment it started with. With the "+
-				"plugin that environment is the front end's, so the user restarts the front end from a shell with the fix, then "+
-				"the supervisor is stopped (ask the user first) and the next call starts a new one, then retry_lane.",
-				strings.TrimRight(reason, "."))
+		if fix := adapter.HarnessFix(reason); fix != "" {
+			return fmt.Sprintf("%s. Retrying won't help until %s, then retry_lane.", strings.TrimRight(reason, "."), fix)
 		}
 		if strings.HasPrefix(reason, "checks could not run") {
 			return fmt.Sprintf("%s. Fix that (repo_checks or set_lane_checks changes the checks), then retry_lane.", reason)
+		}
+		// The cause is quoted (a reviewer can send the hook), so only its
+		// kernel-written lead picks the advice.
+		if m := reviewHarness.FindStringSubmatch(v.OutcomeReason); m != nil && !v.ReasonByWorker && adapter.HarnessFix(m[1]) != "" {
+			return fmt.Sprintf("%s. The worker's change was not judged, and a new reviewer would meet the same error: "+
+				"retry_lane won't help until %s. set_lane_checks with review off skips the review.",
+				reason, adapter.HarnessFix(m[1]))
 		}
 		if strings.HasPrefix(reason, "review could not finish") {
 			return fmt.Sprintf("%s. The worker's change was not judged. retry_lane runs verification again with a new review; "+

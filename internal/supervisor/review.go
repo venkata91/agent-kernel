@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -85,6 +86,10 @@ func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
 		return outcome{}, err
 	}
 	state, verdict, findings, why := lane.State(c.State), c.Verdict, c.Report, c.OutcomeReason
+	byWorker, err := ReasonByWorker(sv.S.DB, c)
+	if err != nil {
+		return outcome{}, err
+	}
 	drop, err := sv.dropReview(ev.ID, c, "review over")
 	if err != nil {
 		return outcome{}, err
@@ -112,7 +117,12 @@ func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
 		return out, err
 	}
 	reason := fmt.Sprintf("review could not finish: review lane %s ended %s", c.ID, state)
-	if why != "" {
+	switch {
+	case !byWorker && adapter.HarnessFix(why) != "":
+		// A harness failure a new reviewer would meet again. Its detail can
+		// come from the reviewer's hook, so it stays quoted; see reviewerWords.
+		reason = fmt.Sprintf("review could not finish: review lane %s could not run: %s", c.ID, why)
+	case why != "":
 		reason += ": " + why
 	}
 	return outcome{reason, then(drop, func(tx *sql.Tx) error {
