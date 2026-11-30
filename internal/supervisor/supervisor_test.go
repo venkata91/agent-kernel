@@ -285,6 +285,14 @@ func (e *env) hook(r *stub.Run, kind string) {
 	}
 }
 
+// stop sends the idle hook of a turn the harness ended on error code.
+func (e *env) stop(r *stub.Run, code string) {
+	e.t.Helper()
+	if err := worker.Hook(e.sv.S, e.clk.Now(), r.Spec.Token, adapter.HookIdle, "StopFailure", code); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
 func (e *env) commit(r *stub.Run, file string) {
 	e.t.Helper()
 	os.WriteFile(filepath.Join(r.Spec.Worktree, file), []byte(file+"\n"), 0o644)
@@ -802,7 +810,7 @@ func TestIdleCredentialsScreenParks(t *testing.T) {
 	r1 := e.launches(1)
 	for range 3 {
 		e.hook(r1, adapter.HookBusy)
-		e.hook(r1, adapter.HookIdle)
+		e.stop(r1, "credentials")
 		e.tick()
 		e.clk.Add(61)
 		e.tick()
@@ -816,6 +824,30 @@ func TestIdleCredentialsScreenParks(t *testing.T) {
 	items, _, err := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale)
 	if err != nil || len(items) != 1 || items[0].Note().Kind != AttnStale || items[0].Note().Text != want {
 		t.Fatalf("attention %+v %v", items, err)
+	}
+}
+
+// The credentials line on screen after a plain stop is text the worker printed
+// or read, so the park gives the usual reason.
+func TestIdleCredentialsTextWithoutErrorStop(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.ad.Screen = "NO CREDENTIALS"
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	for i := range 3 {
+		e.hook(r1, adapter.HookBusy)
+		if i == 2 {
+			e.stop(r1, "rate_limit")
+		} else {
+			e.stop(r1, "credentials")
+		}
+		e.tick()
+		e.clk.Add(61)
+		e.tick()
+	}
+	if l := e.want(id, "parked/stale"); l.OutcomeReason != "idle without reporting after 2 nudges" {
+		t.Fatalf("reason %q", l.OutcomeReason)
 	}
 }
 

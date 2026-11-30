@@ -155,8 +155,9 @@ type LoginScreen interface {
 
 // StallScreen is implemented by adapters that can tell from an idle worker's
 // screen why it stopped, so a stale park names that instead of only the nudges.
+// stopError is the error code the harness gave with the idle hook, if any.
 type StallScreen interface {
-	StallScreen(screen string) (reason string, ok bool)
+	StallScreen(screen, stopError string) (reason string, ok bool)
 }
 
 // CredentialsNotLoaded leads the reason of a worker parked because its cloud

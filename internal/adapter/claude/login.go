@@ -219,7 +219,12 @@ func (a *Adapter) LoginScreen(screen string) (string, bool) {
 // or Foundry worker's credentials don't load: "API Error: Could not load AWS
 // credentials · <why>. Check or refresh your AWS credentials and try again."
 // Claude Code marks that error transient, so the worker is nudged, not failed.
-func (a *Adapter) StallScreen(screen string) (string, bool) {
+// A worker can print or read that line, so it counts only after a StopFailure
+// hook with cloud_credential_error.
+func (a *Adapter) StallScreen(screen, stopError string) (string, bool) {
+	if stopError != cloudCredentialError {
+		return "", false
+	}
 	for _, line := range strings.Split(screen, "\n") {
 		t := strings.Trim(line, " \t⎿❯>│")
 		for _, p := range cloudProviders {
@@ -232,6 +237,26 @@ func (a *Adapter) StallScreen(screen string) (string, bool) {
 }
 
 var cloudProviders = []string{"AWS", "Google Cloud", "Azure"}
+
+// cloudCredentialError is the StopFailure error Claude Code 2.1.332 gives with
+// "Could not load <provider> credentials".
+const cloudCredentialError = "cloud_credential_error"
+
+// StopError is the error code of a StopFailure hook, for the idle check. A
+// worker can send the hook itself, so only a short code is kept.
+func StopError(event string, payload []byte) string {
+	if event != "StopFailure" {
+		return ""
+	}
+	var p struct {
+		Error string `json:"error"`
+	}
+	json.Unmarshal(payload, &p)
+	if len(p.Error) > 40 || strings.Trim(p.Error, "abcdefghijklmnopqrstuvwxyz_") != "" {
+		return ""
+	}
+	return p.Error
+}
 
 // loginErrors are what LoginScreen names, most specific first.
 var loginErrors = []string{"Invalid API key", "OAuth token has expired", "Token expired", "Not logged in", "run /login"}

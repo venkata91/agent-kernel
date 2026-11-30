@@ -230,9 +230,10 @@ func (a *Adapter) LoginScreen(screen string) (string, bool) {
 	return "", false
 }
 
-// StallScreen matches a screen containing "NO CREDENTIALS".
-func (a *Adapter) StallScreen(screen string) (string, bool) {
-	if strings.Contains(screen, "NO CREDENTIALS") {
+// StallScreen matches a screen containing "NO CREDENTIALS" after a stop with
+// error "credentials".
+func (a *Adapter) StallScreen(screen, stopError string) (string, bool) {
+	if stopError == "credentials" && strings.Contains(screen, "NO CREDENTIALS") {
 		return adapter.CredentialsNotLoaded + ": credentials error on screen", true
 	}
 	return "", false

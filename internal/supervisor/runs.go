@@ -156,11 +156,24 @@ func loginScreen(a adapter.Adapter, screen string) (string, bool) {
 	return "", false
 }
 
-func stallScreen(a adapter.Adapter, screen string) (string, bool) {
+func stallScreen(a adapter.Adapter, screen, stopError string) (string, bool) {
 	if ss, ok := a.(adapter.StallScreen); ok {
-		return ss.StallScreen(screen)
+		return ss.StallScreen(screen, stopError)
 	}
 	return "", false
+}
+
+// stopError is the error code the harness gave with idle hook event id.
+func (sv *Supervisor) stopError(id int64) string {
+	ev, err := store.GetEvent(sv.S.DB, id)
+	if err != nil {
+		return ""
+	}
+	var p struct {
+		Detail string `json:"detail"`
+	}
+	json.Unmarshal(ev.Payload, &p)
+	return p.Detail
 }
 
 // exitCurrent ends the lane's session if it has one, returning the run so the
@@ -970,7 +983,7 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 			return outcome{}, err
 		}
 		cause := fmt.Sprintf("idle without reporting after %d nudges", r.Nudges)
-		if reason, ok := stallScreen(a, ScreenTail(screen, 8)); ok {
+		if reason, ok := stallScreen(a, ScreenTail(screen, 8), sv.stopError(p.HookEvent)); ok {
 			cause = fmt.Sprintf("%s (idle after %d nudges)", reason, r.Nudges)
 		}
 		return outcome{"parked: " + cause, func(tx *sql.Tx) error {
