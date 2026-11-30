@@ -483,6 +483,18 @@ func AuditLog(q Q, laneID string, limit int) ([]AuditRow, error) {
 	return out, rows.Err()
 }
 
+// MoveActor returns who made the newest move of a lane that carried detail,
+// or "" if none did.
+func MoveActor(q Q, laneID, detail string) (string, error) {
+	var actor string
+	err := q.QueryRow(`SELECT actor FROM audit WHERE lane_id = ? AND detail = ? AND before != after
+		ORDER BY id DESC LIMIT 1`, laneID, detail).Scan(&actor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return actor, err
+}
+
 // ---- messages ----
 
 type Message struct {
