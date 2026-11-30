@@ -38,7 +38,7 @@ func LoginFailure(event string, payload []byte) (string, bool) {
 		}
 		// Without the harness's own error code, the message may not be its
 		// text, so only the error it names reaches the reason.
-		return "worker not logged in: the harness reported " + strconv.Quote(loginError(p.Message)), true
+		return "worker not logged in: the StopFailure hook said " + strconv.Quote(loginError(p.Message)), true
 	}
 	lead := "worker not logged in"
 	switch {
@@ -54,7 +54,7 @@ func LoginFailure(event string, payload []byte) (string, bool) {
 	if detail == "" {
 		return lead + ": " + p.Error, true
 	}
-	return lead + ": the harness reported " + strconv.Quote(clip(detail, 200)), true
+	return lead + ": the StopFailure hook said " + strconv.Quote(clip(detail, 200)), true
 }
 
 // accountErrors are the other StopFailure errors Claude Code 2.1.332 stops on
