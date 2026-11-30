@@ -337,3 +337,26 @@ func TestUpdateRepoConfigConcurrent(t *testing.T) {
 		t.Fatalf("%d settings: %v %v", len(m), m, err)
 	}
 }
+
+// A FIFO a worker leaves where a check file goes must not block Detect,
+// which runs in the supervisor's tick.
+func TestDetectFIFO(t *testing.T) {
+	t.Cleanup(func() { lookPath = exec.LookPath })
+	lookPath = func(f string) (string, error) { return f, nil }
+	for _, name := range []string{"Makefile", "package.json", "pyproject.toml"} {
+		dir := t.TempDir()
+		if err := syscall.Mkfifo(filepath.Join(dir, name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan []string, 1)
+		go func() { cmds, _, _ := Detect(dir); done <- cmds }()
+		select {
+		case cmds := <-done:
+			if strings.Contains(strings.Join(cmds, " "), "make") {
+				t.Errorf("%s: %q", name, cmds)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: Detect blocked on a FIFO", name)
+		}
+	}
+}
