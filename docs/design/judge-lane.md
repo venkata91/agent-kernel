@@ -289,9 +289,9 @@ What the captain sees depends on whether anyone else will show it to them. When 
 
 It retires for good when one of these happens:
 
-- the lane's head changes, except for a forge feedback item that holds a changes request rule 2 still counts (next items)
+- the lane's head changes. A forge feedback item never retires this way while any changes request it holds or carries still counts under rule 2
 - a later decision about the same thing is made: the same run for `worker_stuck`, the same check name for `ci_red`, a newer PR head for one of rule 10's escalations, or the next review round for the kernel's reviewer
-- for forge feedback, a later decision whose judge saw that group's feedback (it's carried into the next group, across heads, while its item shows), or, for a changes request rule 2 counts, rule 2 stops counting it, or, for a group that held only one review, its author submits a later review that approves or requests changes, or the review is dismissed
+- for forge feedback, a later decision whose judge saw that group's feedback (it's carried into the next group, across heads, while its item shows), and only if the later item takes over everything the earlier one held or carried, so a changes request rule 2 still counts stays on screen until rule 2 stops counting it, or, for a group that held only one review, its author submits a later review that approves or requests changes, or the review is dismissed
 - the captain answers the question, for `worker_question`
 
 It's hidden while one of these holds on the poller's latest read, and shows again once it doesn't:
