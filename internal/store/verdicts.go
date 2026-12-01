@@ -6,12 +6,16 @@ import (
 	"errors"
 )
 
-// Verdict statuses. Rollout steps 1 and 2 of docs/design/judge-lane.md apply
-// no verdict, so they write only these.
+// Verdict statuses (docs/design/judge-lane.md). Rollout steps 1 and 2 apply
+// no verdict. Applied and escalated are the forge poller's, whose verdicts
+// move nothing but reach the captain; escalated means the rules left the
+// decision to the captain.
 const (
-	VerdictShadow   = "shadow"
-	VerdictLate     = "late"
-	VerdictPassedUp = "passed_up"
+	VerdictApplied   = "applied"
+	VerdictShadow    = "shadow"
+	VerdictLate      = "late"
+	VerdictPassedUp  = "passed_up"
+	VerdictEscalated = "escalated"
 )
 
 // Verdict is one tier's answer to a kernel.decide event.
@@ -65,9 +69,13 @@ func InsertVerdict(q Q, v *Verdict) error {
 
 // Verdicts lists a lane's verdicts, oldest first.
 func Verdicts(q Q, laneID string) ([]Verdict, error) {
+	return queryVerdicts(q, `WHERE lane_id = ? ORDER BY id`, laneID)
+}
+
+func queryVerdicts(q Q, where string, args ...any) ([]Verdict, error) {
 	rows, err := q.Query(`SELECT id, lane_id, event_id, judge_lane, class, tier, adapter, model, subject_head,
 		subject_occurrence, action, items, reason, confidence, status, rule, created_at, decided_at
-		FROM verdicts WHERE lane_id = ? ORDER BY id`, laneID)
+		FROM verdicts `+where, args...)
 	if err != nil {
 		return nil, err
 	}

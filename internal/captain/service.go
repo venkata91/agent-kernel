@@ -556,6 +556,11 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 				"no-mistakes axi status shows the run. cleanup_lane removes the worktree once the work is on origin; "+
 				"if the pipeline changed the branch, no-mistakes sync there first.", v.Branch, v.Worktree)
 		}
+		if f, err := store.GetForgePR(c.S.DB, v.ID); err == nil && f.PRURL == v.PRURL {
+			return "ready for review in the PR. The kernel never merges; it reads the PR for CI, conflicts and reviews " +
+				"and raises an item when one needs the user. The branch is safe on origin, so cleanup_lane can remove " +
+				"the worktree once the user is done with it."
+		}
 		return "ready for review in the PR. The kernel never merges and does not check whether the PR merged; the branch is safe on origin, " +
 			"so cleanup_lane can remove the worktree once the user is done with it."
 	case lane.Failed:
@@ -632,6 +637,15 @@ func (c *Service) writeItem(b *strings.Builder, it supervisor.AttentionItem) {
 		fmt.Fprintf(b, "\n  next: %s\n", c.next(it))
 		return
 	}
+	if j := it.Judge; j != nil {
+		v := it.Lane
+		fmt.Fprintf(b, "\n%s  %s  %q  (%s)\n  %s", v.ID, stateOf(&v.Lane), v.Title, filepath.Base(v.Repo), j.Lead)
+		if j.Words != "" {
+			fmt.Fprintf(b, ", %s", forgeText(j.Words, "    "))
+		}
+		fmt.Fprintf(b, "\n  next: %s\n", c.next(it))
+		return
+	}
 	c.writeLane(b, *it.Lane)
 }
 
@@ -639,7 +653,29 @@ func (c *Service) next(it supervisor.AttentionItem) string {
 	if it.Event != nil {
 		return fmt.Sprintf("fix the cause, then redrive_event %d.", it.Event.ID)
 	}
+	if j := it.Judge; j != nil {
+		return judgeNext(it.Kind, j)
+	}
 	return c.guidance(*it.Lane)
+}
+
+// judgeNext says what the captain can do about a forge item. The kernel
+// only reads the PR, so every step here is the captain's.
+func judgeNext(kind string, j *supervisor.JudgeItem) string {
+	if kind == supervisor.AttnMergeReady {
+		return "merge the PR yourself if you agree; the kernel never merges. cleanup_lane after it lands."
+	}
+	switch j.Verdict.Class {
+	case supervisor.ClassCIRed:
+		return "look at the PR's checks; the kernel doesn't act on CI after delivery yet. Fix it on the PR by hand, " +
+			"or submit a new task for it."
+	case supervisor.ClassMergeConflict:
+		return "merge or rebase onto the base by hand, or submit a new task for it; the kernel doesn't do that yet."
+	case supervisor.ClassReviewDone:
+		return "read the review on the PR and decide; the kernel doesn't send forge reviews to a worker yet. " +
+			"Address it by hand, or submit a new task for it."
+	}
+	return "look at the PR."
 }
 
 var cliNames = strings.NewReplacer("answer_question", "ak answer", "check_setup", "ak doctor",
@@ -659,7 +695,7 @@ func ForCLI(s string) string { return cliNames.Replace(s) }
 func (c *Service) Note(it supervisor.AttentionItem) supervisor.Note {
 	n := it.Note()
 	n.Next = c.next(it)
-	if v := it.Lane; v != nil {
+	if v := it.Lane; v != nil && it.Judge == nil {
 		_, words := supervisor.SplitWords(v.OutcomeReason, v.ReasonByWorker)
 		n.Next = jsonNext(n.Next, words != "" && strings.Contains(n.Text, words))
 	}
@@ -826,6 +862,13 @@ func (c *Service) Show(laneID string) (string, error) {
 	}
 	if l.PRURL != "" {
 		fmt.Fprintf(&b, "pr: %s\n", l.PRURL)
+		f, err := supervisor.ForgeText(c.S.DB, l, c.now())
+		if err != nil {
+			return "", err
+		}
+		if f != "" {
+			fmt.Fprintf(&b, "forge: %s\n", f)
+		}
 	}
 	if l.OutcomeReason != "" {
 		fmt.Fprintf(&b, "reason: %s\n", reasonText(&supervisor.LaneView{Lane: *l, ReasonByWorker: byWorker}, "  "))

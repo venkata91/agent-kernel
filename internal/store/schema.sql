@@ -183,6 +183,21 @@ CREATE TABLE IF NOT EXISTS verdicts (
 );
 CREATE INDEX IF NOT EXISTS verdicts_lane ON verdicts(lane_id, id);
 
+-- The forge poller's latest read of each delivered lane's PR, when the lane's
+-- repo turns the poller on. status is the last good read as JSON; a failed
+-- read keeps it and counts a failure.
+CREATE TABLE IF NOT EXISTS forge_prs (
+  lane_id    TEXT    PRIMARY KEY,
+  pr_url     TEXT    NOT NULL,
+  status     TEXT    NOT NULL DEFAULT '',
+  read_at    INTEGER NOT NULL DEFAULT 0, -- when status was read
+  polled_at  INTEGER NOT NULL DEFAULT 0, -- the last try, good or not
+  next_at    INTEGER NOT NULL DEFAULT 0,
+  failures   INTEGER NOT NULL DEFAULT 0, -- failed reads in a row
+  last_error TEXT    NOT NULL DEFAULT '',
+  finished   INTEGER NOT NULL DEFAULT 0  -- the PR merged or closed: no more polls
+);
+
 -- Captain messages to a lane's worker. A running worker is told to read them;
 -- otherwise they go in the next run's prompt.
 CREATE TABLE IF NOT EXISTS messages (

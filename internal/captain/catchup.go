@@ -97,6 +97,7 @@ type BriefItem struct {
 	// quote, then tail.
 	head, quote, tail string
 	tool              bool // quote is a tool's output, not the worker's own
+	forge             bool // quote is text from the forge
 }
 
 // Brief is a catch-up: what happened since a mark, what needs the user and
@@ -302,6 +303,16 @@ func (c *Service) fill(b *Brief, after int64) error {
 			continue
 		}
 		v := it.Lane
+		if j := it.Judge; j != nil {
+			bi := c.briefLane(v)
+			n := it.Note()
+			bi.Kind, bi.Text, bi.At, bi.Next, bi.WorkerWords = it.Kind, n.Text, j.Verdict.CreatedAt, c.next(it), n.WorkerWords
+			if j.Words != "" {
+				bi.head, bi.quote, bi.forge = j.Lead, j.Words, true
+			}
+			b.Open = append(b.Open, bi)
+			continue
+		}
 		switch it.Kind {
 		case supervisor.AttnQuestion:
 			bi := c.briefLane(v)
@@ -529,8 +540,11 @@ func (c *Service) FormatBrief(b *Brief) string {
 			return []string{it.Text + when}
 		}
 		q := quoted
-		if it.tool {
+		switch {
+		case it.tool:
 			q = toolOutput
+		case it.forge:
+			q = forgeText
 		}
 		lines := []string{it.head + when + ", " + q(it.quote, "  ")}
 		if it.tail != "" {

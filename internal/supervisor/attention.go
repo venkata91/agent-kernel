@@ -25,6 +25,10 @@ const (
 	AttnSilent   = "silent"
 	AttnUnread   = "unread" // the doorbell gave up on a captain message
 	AttnDead     = "dead"
+	// From the forge poller's verdicts: a red check, a conflict or a forge
+	// review for the captain, and a green PR the captain may merge.
+	AttnJudge      = "judge"
+	AttnMergeReady = "merge_ready"
 )
 
 // RelaunchWaitAttention is how long a lane's relaunch waits on leftover
@@ -40,6 +44,7 @@ type AttentionItem struct {
 	Kind  string
 	Lane  *LaneView    // for a dead event, its lane if it has one
 	Event *store.Event // the dead event
+	Judge *JudgeItem   // for a judge or merge_ready item
 }
 
 // Pushed reports whether the kernel records the item and tells the captain
@@ -87,6 +92,13 @@ func (it AttentionItem) Note() Note {
 	}
 	v := it.Lane
 	n.Lane, n.Title, n.Repo, n.PRURL = v.ID, v.Title, v.Repo, v.PRURL
+	if j := it.Judge; j != nil {
+		n.Text = j.Lead
+		if j.Words != "" {
+			n.Text, n.WorkerWords = j.Lead+": "+j.Words, true
+		}
+		return n
+	}
 	switch it.Kind {
 	case AttnQuestion, AttnReport, AttnSilent, AttnBlocked, AttnFailed:
 		n.WorkerWords = true
@@ -228,6 +240,11 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 			items = append(items, AttentionItem{Key: unreadKey(v), Kind: AttnUnread, Lane: v})
 		}
 	}
+	judged, err := forgeItems(s, views)
+	if err != nil {
+		return nil, 0, err
+	}
+	items = append(items, judged...)
 	dead, err := store.ListEvents(s.DB, "dead", "", 20)
 	if err != nil {
 		return nil, 0, err

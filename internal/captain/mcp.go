@@ -293,6 +293,8 @@ func notice(it supervisor.AttentionItem) supervisor.Note {
 	switch {
 	case it.Kind == supervisor.AttnDead:
 		n.Text, n.WorkerWords = fmt.Sprintf("event %d %s went dead; needs_attention shows it", it.Event.ID, it.Event.Type), false
+	case it.Judge != nil && n.WorkerWords:
+		n.Text, n.WorkerWords = it.Judge.Lead+"; needs_attention quotes the forge's text", false
 	case n.WorkerWords:
 		n.Text, n.WorkerWords = it.Kind+" on lane "+n.Lane+"; needs_attention shows it", false
 	}

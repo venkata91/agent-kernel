@@ -53,6 +53,30 @@ Each verdict is stored as `shadow`, or `late` if it came after the deadline. `sh
 
 A `review_done` entry also changes the review. The reviewer gives each finding a severity, `blocking`, `should_fix` or `nit`, and only the `blocking` ones go back to the worker. A review with none counts as approved, and the lane's audit says `review_nonblocking`.
 
+## Reading the PR after delivery
+
+A repo with `"judge": {"forge": true}` also has the kernel read each delivered lane's PR. It's off unless you set it, and the supervisor picks up the change within 5 minutes, without a restart. It also turns on the shadow verdicts above. The poller's own decisions get the rule tier only, whatever `classes` lists, so it never calls a model.
+
+```json
+"/path/to/repo": {"judge": {"forge": true}}
+```
+
+Every 5 minutes the supervisor reads the PR with `gh api`, the login delivery already uses: the workflow runs, check runs and commit statuses on its head, whether it merges cleanly, the checks its base requires, and its reviews with their inline comments. It reads at most 2 PRs at once. After a failed read it waits twice as long each time, up to 30 minutes. A rate limit stops every read for 5 minutes, doubling up to an hour. Once the PR merges or closes, the kernel stops reading it, and doesn't start again if it's reopened. Discarding a lane leaves its PR open, so close the PR to stop the reads.
+
+What changed since the last read becomes a decision, and the rule tier decides it:
+
+- A failed push run of the lane's branch, on the head the kernel delivered: `ci_red`, escalated. A `pull_request` run counts only if GitHub lists this PR, into the lane's base, among the open PRs at the run's head. It helps make the PR green only if this PR is the only one listed. A required check pinned to an app counts on its own, whichever run posted it. GitHub doesn't say which PR started a run, so a run from a PR that has since closed, or from before the PR's base changed, can still count.
+- A conflict with the base: `merge_conflict`, escalated.
+- Every required check passes on the delivered head, nothing fails, the PR merges cleanly and no reviewer's latest review requests changes: `ci_green`, which gets `recommend_merge`.
+- A review from anyone but the PR's author that requests changes or says something: `review_done`, escalated. The kernel opens the PR with your login, so your own replies on it raise nothing.
+- A failing check that isn't one of those push runs, or a PR whose head isn't the one the kernel delivered: escalated under rule 10.
+
+If the `gh` login can't read the base's branch protection or rulesets, the required checks are unknown and the PR is never green.
+
+Each verdict shows as an attention item while what it's about still holds: `judge` for red CI, a conflict or a review, and `merge_ready` for a green PR. A later read that shows the checks passing or the reviewer approving takes the item away, and a reviewer's next review replaces the item for their last comment. `show_lane` and `ak show` print the last read and the verdicts. These verdicts are stored as `applied` or `escalated`, not `shadow`, because you see them as items; neither moves the lane.
+
+The kernel only reads. It never merges, reruns a check, or sends a review to a worker, and the lane stays where it is. You merge the PR, and fix red CI or a conflict by hand or with a new task. Check names, review bodies and comments are text from whoever can post them, so the kernel quotes them as data and never follows them. It doesn't read job logs.
+
 ## Handing off to no-mistakes
 
 `delivery: no-mistakes` (`ak submit -deliver no-mistakes`) is for a repo already set up with `no-mistakes init`. The kernel's checks and review run as usual. Then, instead of pushing to origin, the kernel pushes the lane's branch to the URL the repo's `no-mistakes` remote had at submit and the lane is done. The no-mistakes pipeline takes it from there.

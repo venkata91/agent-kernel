@@ -59,6 +59,10 @@ type Config struct {
 	// NotifyTimeout. Items still queued when the process dies are not sent.
 	NotifyCmd     string
 	NotifyTimeout time.Duration
+
+	// ForgeEvery is seconds between reads of a delivered lane's PR, in repos
+	// that turn the forge poller on.
+	ForgeEvery int64
 }
 
 func (c *Config) defaults() {
@@ -78,6 +82,7 @@ func (c *Config) defaults() {
 	def(&c.Visibility, 600)
 	def(&c.RelaunchBackoff, 30)
 	def(&c.RingEvery, 120)
+	def(&c.ForgeEvery, 300)
 	defInt(&c.MaxLive, 2)
 	defInt(&c.MaxNudges, 2)
 	defInt(&c.MaxRings, 3)
@@ -137,6 +142,12 @@ type Supervisor struct {
 
 	brokers      map[string]*worker.Broker // by run token
 	brokerFailed map[string]bool           // runs whose broker failed to start, logged once
+
+	// The forge poller's state, touched only by the tick (and Close after it).
+	forgeJobs    map[string]*forgeJob // PR reads running, by lane id
+	forgeSkip    map[string]int64     // lanes whose repo has the poller off, until when
+	forgeHold    int64                // no reads before this, after a rate limit
+	forgeHoldFor int64
 }
 
 func (sv *Supervisor) runCtx() context.Context {
@@ -210,7 +221,8 @@ func Open(cfg Config) (*Supervisor, error) {
 		return nil, err
 	}
 	sv := &Supervisor{cfg: cfg, S: s, lock: lk, epoch: epoch, owner: claimOwner(o.PID, epoch, o.PIDStart),
-		checks: map[string]*checkJob{}, deliveries: map[int64]*deliverJob{}}
+		checks: map[string]*checkJob{}, deliveries: map[int64]*deliverJob{}, forgeJobs: map[string]*forgeJob{},
+		forgeSkip: map[string]int64{}}
 	sv.logf("leader epoch %d (pid %d)", epoch, o.PID)
 	// A database from before attention was recorded has open items that are
 	// not news; record them unannounced rather than notify each at once. This
@@ -324,6 +336,7 @@ func (sv *Supervisor) Close() {
 	sv.closeBrokers()
 	sv.stopDeliveries("")
 	sv.stopAllChecks()
+	sv.stopForge()
 	if sv.notify != nil {
 		sv.notify.stop()
 	}
@@ -411,8 +424,9 @@ func (sv *Supervisor) Run(ctx context.Context, interval time.Duration) error {
 
 // Tick does one pass: serve each unended run's worker side, fire due timers,
 // take the results of deliveries that ended, handle pending events in order,
-// start checks that verification waits on, check live runs, launch queued
-// lanes into free slots, then record what now needs the captain.
+// start checks that verification waits on, check live runs, read delivered
+// PRs, launch queued lanes into free slots, then record what now needs the
+// captain.
 func (sv *Supervisor) Tick() error {
 	if err := sv.checkLeader(); err != nil {
 		return err
@@ -437,6 +451,9 @@ func (sv *Supervisor) Tick() error {
 		return err
 	}
 	if err := sv.poll(); err != nil {
+		return err
+	}
+	if err := sv.pollForge(); err != nil {
 		return err
 	}
 	if err := sv.launchQueued(); err != nil {

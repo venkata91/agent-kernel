@@ -15,12 +15,15 @@ import (
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
-// Decision classes from rollout step 1 of docs/design/judge-lane.md: the ones
-// that already have events.
+// Decision classes from docs/design/judge-lane.md: those of rollout step 1,
+// which already have events, and the forge poller's.
 const (
 	ClassReviewDone     = "review_done"
 	ClassWorkerStuck    = "worker_stuck"
 	ClassWorkerQuestion = "worker_question"
+	ClassCIRed          = "ci_red"
+	ClassCIGreen        = "ci_green"
+	ClassMergeConflict  = "merge_conflict"
 )
 
 // DecideDeadline is how long a decision has, in seconds, before its fallback
@@ -34,10 +37,15 @@ var fallbacks = map[string]string{
 	ClassReviewDone:     "the lane goes back to its worker with the findings",
 	ClassWorkerStuck:    "the stale ladder's next step, nudge or park",
 	ClassWorkerQuestion: "the question waits for the captain",
+	ClassCIRed:          "nothing moves; a judge item carries the PR URL",
+	ClassMergeConflict:  "nothing moves; a judge item carries the PR URL",
+	ClassCIGreen:        "nothing moves; the captain merges by hand",
 }
 
 type decidePayload struct {
 	Class      string `json:"class"`
+	Source     string `json:"source,omitempty"` // SourceForge, or "" for the kernel's own
+	PRURL      string `json:"pr_url,omitempty"`
 	Head       string `json:"head,omitempty"`
 	Occurrence string `json:"occurrence"`
 	Deadline   int64  `json:"deadline"`
@@ -72,10 +80,14 @@ func (sv *Supervisor) judging(l *store.Lane) bool {
 // raiseDecision queues a kernel.decide for l, once per class and occurrence.
 // Call it in the same transaction as today's path for the same event.
 func (sv *Supervisor) raiseDecision(q store.Q, l *store.Lane, runID int64, class, head, occurrence string) error {
+	return sv.raise(q, l, runID, decidePayload{Class: class, Head: head, Occurrence: occurrence})
+}
+
+func (sv *Supervisor) raise(q store.Q, l *store.Lane, runID int64, p decidePayload) error {
 	now := sv.now()
+	p.Deadline = now + DecideDeadline
 	_, _, err := store.InsertEvent(q, now, store.NewEvent{Source: "kernel", Type: "kernel.decide", LaneID: l.ID,
-		RunID: runID, DedupKey: fmt.Sprintf("decide:%s:%s:%s", class, l.ID, occurrence),
-		Payload: decidePayload{Class: class, Head: head, Occurrence: occurrence, Deadline: now + DecideDeadline}})
+		RunID: runID, DedupKey: fmt.Sprintf("decide:%s:%s:%s", p.Class, l.ID, p.Occurrence), Payload: p})
 	return err
 }
 
@@ -92,6 +104,9 @@ func (d decision) about() string {
 	if d.p.Head != "" {
 		s += " at " + d.p.Head
 	}
+	if d.p.PRURL != "" {
+		s += " on " + d.p.PRURL
+	}
 	return s
 }
 
@@ -99,7 +114,9 @@ func (d decision) about() string {
 // shadow, or late past the deadline. What it leaves undecided goes to the
 // class's first model tier, if it lists one. Rollout step 2 acts on no
 // verdict: the lane, its runs and its messages are left as today's path left
-// them.
+// them. A forge decision gets the rule tier only, which always decides it. Its
+// verdict moves nothing either, and is stored as applied or escalated because
+// the captain sees it as an attention item (forgeItems).
 func (sv *Supervisor) decide(ev *store.Event) (outcome, error) {
 	var p decidePayload
 	if err := json.Unmarshal(ev.Payload, &p); err != nil {
@@ -117,7 +134,7 @@ func (sv *Supervisor) decide(ev *store.Event) (outcome, error) {
 	}
 	d := decision{l: l, p: p, event: ev.ID, run: ev.RunID}
 	tiers := []string{devlane.TierRule}
-	if cfg := sv.judgeConfig(l); cfg != nil {
+	if cfg := sv.judgeConfig(l); cfg != nil && p.Source != SourceForge {
 		tiers = cfg.Tiers(p.Class)
 	}
 	if tiers[0] != devlane.TierRule {
@@ -133,11 +150,16 @@ func (sv *Supervisor) decide(ev *store.Event) (outcome, error) {
 	now := sv.now()
 	v.LaneID, v.EventID, v.Class, v.Tier = l.ID, ev.ID, p.Class, devlane.TierRule
 	v.SubjectHead, v.SubjectOccurrence, v.CreatedAt, v.DecidedAt = p.Head, p.Occurrence, ev.CreatedAt, now
-	v.Status = store.VerdictShadow
-	if now > p.Deadline {
+	result := "not acted on"
+	switch {
+	case now > p.Deadline && p.Source != SourceForge: // no fallback waits on a forge decision
 		v.Status = store.VerdictLate
+	case v.Status == "":
+		v.Status = store.VerdictShadow
+	default:
+		result = "for the captain"
 	}
-	return outcome{fmt.Sprintf("%s verdict %s, not acted on", p.Class, v.Status), func(tx *sql.Tx) error {
+	return outcome{fmt.Sprintf("%s verdict %s, %s", p.Class, v.Status, result), func(tx *sql.Tx) error {
 		return sv.storeVerdict(tx, d, ev.ID, &v, "")
 	}}, nil
 }
@@ -485,9 +507,13 @@ func (sv *Supervisor) judgeDeadline(ev *store.Event) (outcome, error) {
 	return outcome{"judge lane " + j.ID + " closed: deadline passed", drop}, nil
 }
 
-// ruleTier is the deterministic first tier. It decides only review_done:
-// worker_stuck has no rule, and the rule tier never answers a worker question.
+// ruleTier is the deterministic first tier. Of the kernel's own decisions it
+// decides only review_done: worker_stuck has no rule, and the rule tier never
+// answers a worker question.
 func (sv *Supervisor) ruleTier(d decision) (store.Verdict, bool, error) {
+	if d.p.Source == SourceForge {
+		return forgeRule(d.p), true, nil
+	}
 	if d.p.Class != ClassReviewDone {
 		return store.Verdict{}, false, nil
 	}
