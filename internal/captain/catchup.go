@@ -236,8 +236,8 @@ func (c *Service) fill(b *Brief, after int64) error {
 	listed := map[string]bool{} // lanes in Landed or Stopped
 	for _, m := range moves {
 		v := byID[m.LaneID]
-		if v == nil || v.ReviewOf != "" {
-			continue // a review lane shows as the lane it reviews
+		if v == nil || v.ReviewOf != "" || v.JudgeOf != "" {
+			continue // a review or judge lane shows as the lane it serves
 		}
 		it := c.briefLane(v)
 		it.At = m.At
@@ -344,7 +344,7 @@ func (c *Service) fill(b *Brief, after int64) error {
 		default:
 			continue
 		}
-		if v.ReviewOf != "" {
+		if v.ReviewOf != "" || v.JudgeOf != "" {
 			continue
 		}
 		bi := c.briefLane(v)

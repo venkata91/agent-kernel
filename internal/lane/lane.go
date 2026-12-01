@@ -12,6 +12,9 @@ const (
 	// KindReview reviews another lane's change. Only the kernel makes one,
 	// and closes it when it has the verdict.
 	KindReview = "review"
+	// KindJudge runs one decision a model tier makes (docs/design/judge-lane.md).
+	// Only the kernel makes one, and closes it when it has the verdict.
+	KindJudge = "judge"
 )
 
 // ParseKind checks a lane kind a captain can submit. Empty means KindDev.

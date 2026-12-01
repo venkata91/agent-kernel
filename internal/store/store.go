@@ -137,6 +137,11 @@ var added = []struct{ table, column, def string }{
 	{"lanes", "push_url", "TEXT NOT NULL DEFAULT ''"},
 	{"lanes", "handoff_url", "TEXT NOT NULL DEFAULT ''"},
 	{"lanes", "harness", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "severities", "INTEGER NOT NULL DEFAULT 0"},
+	{"lanes", "findings", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "judge_of", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "judge", "TEXT NOT NULL DEFAULT ''"},
+	{"leader", "judge_epoch", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 func (s *Store) addColumns() error {
@@ -160,7 +165,10 @@ func (s *Store) addColumns() error {
 		if _, err := tx.Exec(`DROP TRIGGER IF EXISTS leader_verify`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(verifyGuard)
+		if _, err := tx.Exec(verifyGuard); err != nil {
+			return err
+		}
+		_, err := tx.Exec(judgeGuard)
 		return err
 	})
 }
@@ -193,6 +201,18 @@ const verifyGuard = `CREATE TRIGGER IF NOT EXISTS leader_verify BEFORE INSERT ON
 				OR json_extract(payload, '$.delivery') = 'no-mistakes')))))
 	BEGIN SELECT RAISE(ABORT, 'this ak is older than the lanes in ak.db: some wait on checks or a review, or deliver '
 		|| 'through no-mistakes, and it would skip them or open a PR; supervise with a newer ak'); END`
+
+// judgeGuard is kindsGuard for judge lanes: an ak older than judge_epoch would
+// run a judge lane as a dev lane, with its built-in tools and no model set,
+// or drop a judge lane's end. A review lane that gives severities waits on it
+// too, since an older ak would send every finding back as blocking.
+const judgeGuard = `CREATE TRIGGER IF NOT EXISTS leader_judge BEFORE INSERT ON leader
+	WHEN NEW.judge_epoch != NEW.epoch AND (
+		EXISTS (SELECT 1 FROM lanes WHERE state NOT IN ('done', 'closed') AND (pack = 'judge' OR severities != 0))
+		OR EXISTS (SELECT 1 FROM events WHERE status IN ('pending', 'claimed')
+			AND type IN ('kernel.decide', 'kernel.judged', 'timer.judge_deadline')))
+	BEGIN SELECT RAISE(ABORT, 'this ak is older than the lanes in ak.db: some are judge lanes or reviews with '
+		|| 'severities, and it would run them without their limits; supervise with a newer ak'); END`
 
 func (s *Store) Close() error { return s.DB.Close() }
 

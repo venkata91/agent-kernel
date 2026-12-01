@@ -815,6 +815,8 @@ func (c *Service) Show(laneID string) (string, error) {
 		delivery = "a report: nothing is delivered"
 	case lane.KindReview:
 		delivery = fmt.Sprintf("the kernel's review of lane %s at %s", l.ReviewOf, l.StartAt)
+	case lane.KindJudge:
+		delivery = "the kernel's judge for lane " + l.JudgeOf + ": nothing is delivered"
 	}
 	fmt.Fprintf(&b, "lane %s (%s): %q\nrepo %s onto %s, branch %s, %s\nworktree %s (%s)\n", l.ID, stateOf(l),
 		l.Title, l.Repo, l.BaseBranch, l.Branch, delivery, l.Worktree, l.WorktreeState)

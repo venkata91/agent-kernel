@@ -564,7 +564,10 @@ func (sv *Supervisor) move(q store.Q, l *store.Lane, ev lane.Event, actor lane.A
 		Action: string(ev), Before: before, After: l.State, Detail: detail}); err != nil {
 		return err
 	}
-	return sv.reviewEnded(q, l)
+	if err := sv.reviewEnded(q, l); err != nil {
+		return err
+	}
+	return sv.judgeEnded(q, l)
 }
 
 // auditLane audits a lane by id; an event can name a lane that is gone.

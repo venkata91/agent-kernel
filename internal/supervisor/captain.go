@@ -318,6 +318,10 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		return outcome{}, reject("lane %s is the kernel's review of lane %s and closes when it is over; "+
 			"to stop it, turn lane %s's review off or cancel that lane", l.ID, l.ReviewOf, l.ReviewOf)
 	}
+	if l.JudgeOf != "" {
+		return outcome{}, reject("lane %s is the kernel's judge for lane %s and closes when it is over, "+
+			"at its deadline at the latest", l.ID, l.JudgeOf)
+	}
 	switch kind {
 	case CmdSteer:
 		return sv.steer(ev, l, c.Text)

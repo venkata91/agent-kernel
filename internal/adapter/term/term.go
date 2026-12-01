@@ -242,14 +242,53 @@ func LinkedWorktree(dir string) (string, error) {
 	return real, nil
 }
 
-const maxArgPrompt = 100 << 10
+// RunWorkDir returns dir's resolved path if it is the "work" dir of runDir,
+// and runDir is under akHome/runs: the empty dir the kernel makes for a run
+// that holds no worktree, a judge's.
+func RunWorkDir(akHome, runDir, dir string) (string, error) {
+	if akHome == "" {
+		return "", fmt.Errorf("%s: no AK_HOME to check it against", dir)
+	}
+	resolve := func(p string) (string, error) {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return "", err
+		}
+		return filepath.EvalSymlinks(abs)
+	}
+	runs, err := resolve(filepath.Join(akHome, "runs"))
+	if err != nil {
+		return "", err
+	}
+	run, err := resolve(runDir)
+	if err != nil {
+		return "", err
+	}
+	real, err := resolve(dir)
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(runs, run); err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", fmt.Errorf("%s is not a run dir under %s", run, runs)
+	}
+	if real != filepath.Join(run, "work") {
+		return "", fmt.Errorf("%s is not the work dir of run %s", real, run)
+	}
+	if fi, err := os.Stat(real); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", real)
+	}
+	return real, nil
+}
+
+// MaxArgPrompt is the longest prompt passed on the command line.
+const MaxArgPrompt = 100 << 10
 
 // PromptFiles returns the run-dir files for a brief passed as one argv string
 // read from prompt.md. Linux refuses an argv string over 128 KiB
 // (MAX_ARG_STRLEN): the exec fails and the session ends with no screen. So a
 // longer brief goes in brief.md, and prompt.md points the worker at it.
 func PromptFiles(runDir, prompt string) map[string][]byte {
-	if len(prompt) <= maxArgPrompt {
+	if len(prompt) <= MaxArgPrompt {
 		return map[string][]byte{"prompt.md": []byte(prompt)}
 	}
 	brief := filepath.Join(runDir, "brief.md")

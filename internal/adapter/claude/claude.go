@@ -49,7 +49,8 @@ func (a *Adapter) term() term.Host { return term.Host{Backend: a.Backend, Others
 func (a *Adapter) Name() string { return "claude-code" }
 
 func (a *Adapter) Caps() adapter.Caps {
-	return adapter.Caps{HookLiveness: true, CanResume: true, CanInterrupt: true, NeedsTrustPrep: true}
+	return adapter.Caps{HookLiveness: true, CanResume: true, CanInterrupt: true, NeedsTrustPrep: true, PickModel: true,
+		NoBuiltinTools: true}
 }
 
 func (a *Adapter) bin() string {
@@ -162,6 +163,14 @@ func (a *Adapter) launchScript(s adapter.LaunchSpec) string {
 	if s.Resume {
 		sessionFlag = "--resume " + shq(s.HarnessSessionID)
 	}
+	if s.Model != "" {
+		sessionFlag += " --model " + shq(s.Model)
+	}
+	if s.NoTools {
+		// --tools sets which built-in tools exist, not which are approved,
+		// so it holds under --dangerously-skip-permissions. Variadic too.
+		sessionFlag += " --tools ''"
+	}
 	run := func(name string) string { return shq(filepath.Join(s.RunDir, name)) }
 	// --mcp-config is variadic, so the prompt must not follow it directly;
 	// --settings takes one value and sits last.
@@ -184,7 +193,8 @@ exec %s --mcp-config %s --strict-mcp-config %s --dangerously-skip-permissions --
 }
 
 // Prepare writes the run's config files and records workspace trust for the
-// worktree. A refusal here fails the launch before any process starts.
+// worktree, or for a judge's work dir. A refusal here fails the launch before
+// any process starts.
 func (a *Adapter) Prepare(s adapter.LaunchSpec) error {
 	if err := os.MkdirAll(s.RunDir, 0o700); err != nil {
 		return err
@@ -197,6 +207,10 @@ func (a *Adapter) Prepare(s adapter.LaunchSpec) error {
 	if err != nil {
 		return err
 	}
+	if s.NoTools && len(s.Prompt) > term.MaxArgPrompt {
+		// A longer prompt goes to a file, which a run with no tools can't read.
+		return fmt.Errorf("the prompt is %d bytes, over the %d a run with no tools can take", len(s.Prompt), term.MaxArgPrompt)
+	}
 	files := term.PromptFiles(s.RunDir, s.Prompt)
 	files["settings.json"], files["mcp.json"], files["launch.sh"] = settings, mcp, []byte(a.launchScript(s))
 	for name, data := range files {
@@ -207,6 +221,9 @@ func (a *Adapter) Prepare(s adapter.LaunchSpec) error {
 	p, err := a.Profile(os.Environ())
 	if err != nil {
 		return err
+	}
+	if s.NoTools {
+		return TrustRun(p.TrustStore, s)
 	}
 	return Trust(p.TrustStore, s.Worktree)
 }

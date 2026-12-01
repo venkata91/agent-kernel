@@ -575,3 +575,140 @@ func TestExitNoPIDSweepsToken(t *testing.T) {
 		}
 	}
 }
+
+// A judge's launch names its model and drops every built-in tool. --tools
+// takes several values, so its empty one must reach claude as its own
+// argument and the prompt must not be taken for a tool.
+func TestLaunchModelNoTools(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude")
+	os.WriteFile(bin, []byte("#!/bin/sh\nprintf '[%s]\\n' \"$@\"\n"), 0o755)
+	os.WriteFile(filepath.Join(dir, "prompt.md"), []byte("Judge it."), 0o600)
+	a := &Adapter{Bin: bin}
+	if c := a.Caps(); !c.PickModel || !c.NoBuiltinTools {
+		t.Fatalf("caps %+v", c)
+	}
+	script := a.launchScript(adapter.LaunchSpec{LaneID: "l1-j1", RunDir: dir, Worktree: dir, HarnessSessionID: "s",
+		Model: "claude-haiku-5-5", NoTools: true})
+	i := strings.Index(script, "\nexec ")
+	if i < 0 {
+		t.Fatalf("no exec line:\n%s", script)
+	}
+	line := strings.SplitN(script[i+1:], "\n", 2)[0]
+	out, err := exec.Command("bash", "-c", line).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	want := strings.Join([]string{"--mcp-config", filepath.Join(dir, "mcp.json"), "--strict-mcp-config", "--session-id",
+		"s", "--model", "claude-haiku-5-5", "--tools", "", "--dangerously-skip-permissions", "--settings",
+		filepath.Join(dir, "settings.json"), "Judge it."}, "]\n[")
+	if string(out) != "["+want+"]\n" {
+		t.Fatalf("args:\n%s\nwant:\n[%s]", out, want)
+	}
+	if plain := a.launchScript(adapter.LaunchSpec{RunDir: dir, Worktree: dir}); strings.Contains(plain, "--model") ||
+		strings.Contains(plain, "--tools") {
+		t.Fatalf("a worker's launch changed:\n%s", plain)
+	}
+}
+
+// judgeSpec is a judge's launch as the supervisor builds it: no worktree, an
+// empty work dir in its run dir under AK_HOME/runs, a model and no tools.
+func judgeSpec(t *testing.T) adapter.LaunchSpec {
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	runDir := filepath.Join(home, "runs", "l1-j1", "1")
+	work := filepath.Join(runDir, "work")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return adapter.LaunchSpec{LaneID: "l1-j1", Incarnation: 1, Token: fmt.Sprintf("tok-%d-%s", os.Getpid(), t.Name()),
+		Worktree: work, RunDir: runDir, SessionName: "ak-l1-j1-1", Prompt: "Judge it.", HarnessSessionID: "sid-j",
+		AKBin: "/x/ak", AKHome: home, Model: "claude-haiku-5-5", NoTools: true}
+}
+
+// A judge holds no git worktree: Prepare trusts its work dir, and only that.
+func TestPrepareJudge(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	store := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json")
+	a := &Adapter{Bin: "/bin/true"}
+	spec := judgeSpec(t)
+	if err := a.Prepare(spec); err != nil {
+		t.Fatal(err)
+	}
+	if !trusted(store, spec.Worktree) {
+		t.Fatal("work dir not trusted")
+	}
+
+	_, wt := scratch(t)
+	other := filepath.Join(t.TempDir(), "work")
+	os.MkdirAll(other, 0o700)
+	link := filepath.Join(spec.RunDir, "link")
+	os.Symlink(other, link)
+	for name, tweak := range map[string]func(*adapter.LaunchSpec){
+		"a worktree":           func(s *adapter.LaunchSpec) { s.Worktree = wt },
+		"the run dir":          func(s *adapter.LaunchSpec) { s.Worktree = s.RunDir },
+		"another run's dir":    func(s *adapter.LaunchSpec) { s.Worktree = other },
+		"a link out":           func(s *adapter.LaunchSpec) { s.Worktree = link },
+		"a run outside runs":   func(s *adapter.LaunchSpec) { s.RunDir = filepath.Dir(other); s.Worktree = other },
+		"the runs dir":         func(s *adapter.LaunchSpec) { s.RunDir = filepath.Join(s.AKHome, "runs") },
+		"no AK_HOME":           func(s *adapter.LaunchSpec) { s.AKHome = "" },
+		"no work dir":          func(s *adapter.LaunchSpec) { s.Worktree = filepath.Join(s.RunDir, "gone") },
+		"a prompt over 100KiB": func(s *adapter.LaunchSpec) { s.Prompt = strings.Repeat("x", term.MaxArgPrompt+1) },
+	} {
+		s := spec
+		tweak(&s)
+		os.WriteFile(store, []byte("{}"), 0o600)
+		if err := a.Prepare(s); err == nil || trusted(store, s.Worktree) {
+			t.Errorf("%s: prepared, %v", name, err)
+		}
+	}
+	// A worker with tools never gets the plain-dir path.
+	s := spec
+	s.NoTools = false
+	if err := a.Prepare(s); err == nil || !strings.Contains(err.Error(), "not a git worktree") {
+		t.Errorf("worker in a plain dir: %v", err)
+	}
+}
+
+// A judge launches from its work dir, and claude gets its model and an empty
+// --tools as their own arguments, with the prompt after them.
+func TestJudgeLaunchWithTmux(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	bin := filepath.Join(t.TempDir(), "claude")
+	os.WriteFile(bin, []byte(fakeClaude), 0o755)
+	tm := session.Tmux{Socket: fmt.Sprintf("ak-claude-judge-%d", os.Getpid())}
+	t.Cleanup(func() { exec.Command("tmux", "-L", tm.Socket, "kill-server").Run() })
+	a := &Adapter{Backend: tm, Bin: bin}
+	spec := judgeSpec(t)
+	if why := a.Caps().Refuses(spec); why != "" {
+		t.Fatal(why)
+	}
+	if err := a.Prepare(spec); err != nil {
+		t.Fatal(err)
+	}
+	h, err := a.Launch(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100; i++ {
+		if b, _ := os.ReadFile(filepath.Join(spec.RunDir, "login")); len(b) > 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	args, _ := os.ReadFile(filepath.Join(spec.RunDir, "args"))
+	want := strings.Join([]string{"--mcp-config", filepath.Join(spec.RunDir, "mcp.json"), "--strict-mcp-config",
+		"--session-id", "sid-j", "--model", "claude-haiku-5-5", "--tools", "", "--dangerously-skip-permissions",
+		"--settings", filepath.Join(spec.RunDir, "settings.json"), "Judge it."}, "\n") + "\n"
+	if string(args) != want {
+		t.Fatalf("args:\n%q\nwant:\n%q", args, want)
+	}
+	if cwd, _ := os.ReadFile(filepath.Join(spec.RunDir, "cwd")); strings.TrimSpace(string(cwd)) != spec.Worktree {
+		t.Fatalf("cwd %q", cwd)
+	}
+	if err := a.Exit(h, 3*time.Second); err != nil {
+		t.Fatal(err)
+	}
+}

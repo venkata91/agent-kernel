@@ -140,7 +140,8 @@ CREATE TABLE IF NOT EXISTS leader (
   host        TEXT    NOT NULL,
   acquired_at INTEGER NOT NULL,
   kinds_epoch INTEGER NOT NULL DEFAULT 0,  -- = epoch: the leader runs lane kinds and delivery modes
-  verify_epoch INTEGER NOT NULL DEFAULT 0  -- = epoch: the leader runs checks, reviews and no-mistakes delivery
+  verify_epoch INTEGER NOT NULL DEFAULT 0, -- = epoch: the leader runs checks, reviews and no-mistakes delivery
+  judge_epoch INTEGER NOT NULL DEFAULT 0   -- = epoch: the leader runs judge lanes
 );
 
 CREATE TABLE IF NOT EXISTS audit (

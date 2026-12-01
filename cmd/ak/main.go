@@ -1078,6 +1078,8 @@ The worker MCP tools as commands, for this run ($AK_TOKEN):
 A reviewer has only progress, blocked and these:
   approve [-summary TEXT]
   request_changes -findings TEXT
+  request_changes -finding SEVERITY:TEXT...   when the brief asks for severities
+                            (blocking, should_fix or nit), one per finding
 `
 
 func workerCmd(args []string) error {
@@ -1104,6 +1106,8 @@ func workerCmd(args []string) error {
 	summary := fs.String("summary", "", "complete: what you changed; for a report task, your findings")
 	noChange := fs.Bool("no-change", false, "complete: the task needs no change; -summary says why")
 	findings := fs.String("findings", "", "request_changes: what the worker must fix")
+	var severe multi
+	fs.Var(&severe, "finding", "request_changes: SEVERITY:TEXT, a finding with its severity (repeatable)")
 	used := fs.String("used", "", "complete: ids of memory notes you relied on and found true, comma-separated")
 	until := fs.String("until", "", "remember: when the fact stops holding (a label; the note is archived after 7 days unconfirmed)")
 	corrects := fs.Int64("corrects", 0, "remember: the id of a note about this repo, written by a worker and not pinned, that this one shows is wrong")
@@ -1117,6 +1121,10 @@ func workerCmd(args []string) error {
 		d = worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictApprove, Note: *summary}
 	case "request_changes":
 		d = worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictChanges, Note: *findings}
+		for _, f := range severe {
+			sev, text, _ := strings.Cut(f, ":")
+			d.Findings = append(d.Findings, store.Finding{Severity: strings.TrimSpace(sev), Text: text})
+		}
 	case worker.Progress:
 		d.Note, d.WaitMinutes = *note, *wait
 	case worker.NeedsDecision:

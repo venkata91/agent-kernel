@@ -108,7 +108,9 @@ func (b *Broker) answer(req request) (resp response) {
 	case opRead:
 		resp.Messages, err = b.k.ReadMessages()
 	case opReview:
-		resp.Review, err = b.k.Review()
+		resp.Role, err = b.k.Role()
+		// An ak from before roles reads only this.
+		resp.Review = resp.Role.Review
 	case opHook:
 		h := req.Hook
 		if err = b.k.Hook(h.Kind, h.Event, h.Detail); err != nil && !errors.Is(err, ErrStale) {

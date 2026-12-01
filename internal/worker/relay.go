@@ -20,8 +20,18 @@ type Kernel interface {
 	Propose(Learning) (int64, error)
 	ReadMessages() ([]Message, error)
 	Hook(kind, harnessEvent, detail string) error
-	// Review reports whether the run reviews another lane's change.
-	Review() (bool, error)
+	// Role says what the run's tools are for.
+	Role() (Role, error)
+}
+
+// Role is what a run is for, when it isn't a worker's task.
+type Role struct {
+	// Review: the run reviews another lane's change, and with Severities
+	// gives each finding a severity.
+	Review     bool `json:"review,omitempty"`
+	Severities bool `json:"severities,omitempty"`
+	// Judge lists a judge lane's actions; its run makes one decision.
+	Judge []string `json:"judge,omitempty"`
 }
 
 // Local is a Kernel on the store for the run Token belongs to.
@@ -56,16 +66,27 @@ func (k Local) ReadMessages() ([]Message, error) {
 	return out, nil
 }
 
-func (k Local) Review() (bool, error) {
+func (k Local) Role() (Role, error) {
 	r, err := CurrentRun(k.S.DB, k.Token)
 	if err != nil {
-		return false, err
+		return Role{}, err
 	}
 	l, err := store.GetLane(k.S.DB, r.LaneID)
 	if err != nil {
-		return false, err
+		return Role{}, err
 	}
-	return l.Pack == lane.KindReview, nil
+	switch l.Pack {
+	case lane.KindReview:
+		return Role{Review: true, Severities: l.Severities}, nil
+	case lane.KindJudge:
+		spec, err := ParseJudgeSpec(l)
+		if err != nil {
+			return Role{}, err
+		}
+		// Never empty, so a judge never gets a worker's tools.
+		return Role{Judge: append([]string{Undecided}, spec.Actions...)}, nil
+	}
+	return Role{}, nil
 }
 
 // SocketName is the broker's socket in a run dir, and EndedName marks a run
@@ -91,7 +112,7 @@ const (
 	opPropose = "propose"
 	opRead    = "read"
 	opHook    = "hook"
-	opReview  = "review"
+	opReview  = "review" // the run's role; named before there were judges
 )
 
 type request struct {
@@ -112,6 +133,7 @@ type response struct {
 	Event    int64     `json:"event,omitempty"`
 	Messages []Message `json:"messages,omitempty"`
 	Review   bool      `json:"review,omitempty"`
+	Role     Role      `json:"role,omitzero"`
 	Error    string    `json:"error,omitempty"`
 	Stale    bool      `json:"stale,omitempty"`
 }
@@ -139,9 +161,11 @@ func (k Relay) Hook(kind, ev, detail string) error {
 	return err
 }
 
-func (k Relay) Review() (bool, error) {
+func (k Relay) Role() (Role, error) {
 	resp, err := k.call(request{Op: opReview})
-	return resp.Review, err
+	// A broker from before roles sends only Review.
+	resp.Role.Review = resp.Role.Review || resp.Review
+	return resp.Role, err
 }
 
 func (k Relay) call(req request) (response, error) {
