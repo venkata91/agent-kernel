@@ -133,6 +133,32 @@ func TestPreActLeaderRefused(t *testing.T) {
 	if _, err := s.DB.Exec(old); err != nil {
 		t.Fatalf("no held lane: %v", err)
 	}
+	// The decide event is done, but its judge lane runs and its deadline is armed.
+	j := &Lane{ID: "l1-j1", Pack: "judge", Title: "t", Task: "judge", Repo: "/r", WorktreeState: "none",
+		State: "running", Delivery: "none", JudgeOf: "l1"}
+	if err := InsertLane(s.DB, j); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(old); !refused(err) {
+		t.Fatalf("live judge lane: %v", err)
+	}
+	if err := ArmTimer(s.DB, 1, NewTimer{FireAt: 100, Type: "judge_deadline", LaneID: j.ID,
+		DedupKey: "judge_deadline:" + j.ID}); err != nil {
+		t.Fatal(err)
+	}
+	j.State = "closed"
+	if err := SaveLane(s.DB, j, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(old); !refused(err) {
+		t.Fatalf("armed deadline: %v", err)
+	}
+	if _, err := s.DB.Exec(`UPDATE timers SET fired_at = 100`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(old); err != nil {
+		t.Fatalf("deadline fired, lane closed: %v", err)
+	}
 	if _, _, err := InsertEvent(s.DB, 1, NewEvent{Source: "kernel", Type: "kernel.decide", DedupKey: "k",
 		Payload: json.RawMessage(`{}`)}); err != nil {
 		t.Fatal(err)

@@ -534,14 +534,18 @@ func (s *questionSubject) fallback(_ int64, v *store.Verdict) (string, func(tx *
 }
 
 // tripwireStems are the start of words for what rule 7 keeps from the
-// judge: destructive or irreversible, security-sensitive, a merge, a scope
-// change, a credential. tripwireWords match whole words only.
+// judge: destructive or irreversible (rule 6's verbs and outward-facing
+// moves included), security-sensitive, a merge, a scope change, a
+// credential. tripwireWords match whole words only. A false match only
+// escalates, so the list errs wide.
 var (
 	tripwireStems = []string{"delet", "remov", "drop", "destroy", "destruct", "wipe", "eras", "truncat", "purg",
 		"overwrit", "irreversib", "irrecoverab", "permanent", "forc", "reset", "rollback", "revert", "migrat",
 		"uninstal", "secur", "secret", "passw", "passphrase", "credential", "token", "auth", "permission",
 		"privilege", "sudo", "chmod", "chown", "vulnerab", "exploit", "encrypt", "decrypt", "certificat", "ssh",
-		"private", "merg", "scope", "deploy", "publish", "releas", "production", "billing", "payment"}
+		"private", "merg", "scope", "deploy", "publish", "releas", "production", "billing", "payment",
+		"discard", "cancel", "clean", "clos", "abort", "push", "rebas", "amend", "squash", "rewrit", "label",
+		"issue"}
 	tripwireWords = []string{"rm", "prod", "kill", "key", "keys"}
 )
 
@@ -668,16 +672,6 @@ func kernelItem(q store.Q, v store.Verdict, l *store.Lane) (*JudgeItem, bool, er
 			return nil, false, err
 		}
 		it.Lead = fmt.Sprintf("run %d's worker looked stuck, and %s; fallback: %s", v.RunID, what, fallbacks[v.Class])
-	case ClassWorkerQuestion:
-		d, err := store.GetDecision(q, mustID(v.SubjectOccurrence))
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, false, nil
-		}
-		if err != nil || d.Status != "open" {
-			return nil, false, err // the captain answered it
-		}
-		it.Lead = fmt.Sprintf("the worker asked question %d, and %s; fallback: %s", d.ID, what, fallbacks[v.Class])
-		it.Words = d.Draft
 	case ClassSideFinding:
 		var run int64
 		var idx int

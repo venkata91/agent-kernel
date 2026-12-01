@@ -8,7 +8,7 @@ A result that describes an open lane ends with a `next:` line saying what can be
 
 ## Catch-up
 
-`catch_up` tells you what happened since your last catch-up: the work that landed, the lanes that failed, were cancelled or discarded, blocked, went stale or were paused, every open worker question with its options and the worker's recommendation, anything else that needs you, what's running now and for how long, and the questions answered in that time. In a repo with a [judge](checks-and-review.md#the-judge), it also lists the judge's decisions and the problems workers noticed outside their tasks. A lane also shows any notes its workers saved that wait on you.
+`catch_up` tells you what happened since your last catch-up: the work that landed, the lanes that failed, were cancelled or discarded, blocked, went stale or were paused, every open worker question with its options, the worker's recommendation and any draft the judge left, anything else that needs you, what's running now and for how long, and the questions answered in that time. In a repo with a [judge](checks-and-review.md#the-judge), it also lists the judge's decisions and the problems workers noticed outside their tasks. A lane also shows any notes its workers saved that wait on you.
 
 The kernel keeps a last-seen mark for each OS user in `ak.db`, and each catch-up moves it to now. Your first one looks back 24 hours. Name a time to look back to and the assistant passes it as `since`: `3h`, `2d`, `09:00`, `2026-11-27 18:00` or RFC 3339. If that time is later than your last catch-up, the mark stays put, so the next plain catch-up still covers what came in between.
 

@@ -412,9 +412,13 @@ func InsertDecision(q Q, d *Decision) error {
 
 // Decisions lists decisions, optionally only open ones or only one lane's.
 func Decisions(q Q, laneID string, openOnly bool) ([]Decision, error) {
-	rows, err := q.Query(`SELECT id, lane_id, run_id, question, options, recommendation, status, answer, created_at,
-		answered_at, held_until, verdict_id, draft FROM decisions WHERE (? = '' OR lane_id = ?) AND (? = 0 OR status = 'open') ORDER BY id`,
+	return queryDecisions(q, `WHERE (? = '' OR lane_id = ?) AND (? = 0 OR status = 'open') ORDER BY id`,
 		laneID, laneID, openOnly)
+}
+
+func queryDecisions(q Q, where string, args ...any) ([]Decision, error) {
+	rows, err := q.Query(`SELECT id, lane_id, run_id, question, options, recommendation, status, answer, created_at,
+		answered_at, held_until, verdict_id, draft FROM decisions `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -466,16 +470,14 @@ func ReleaseDecision(q Q, id int64, draft string) error {
 
 // GetDecision reads one decision.
 func GetDecision(q Q, id int64) (*Decision, error) {
-	all, err := Decisions(q, "", false)
+	ds, err := queryDecisions(q, `WHERE id = ?`, id)
 	if err != nil {
 		return nil, err
 	}
-	for i := range all {
-		if all[i].ID == id {
-			return &all[i], nil
-		}
+	if len(ds) == 0 {
+		return nil, ErrNotFound
 	}
-	return nil, ErrNotFound
+	return &ds[0], nil
 }
 
 // LastJudgeAnswer is laneID's newest decision if the judge answered it, or nil.

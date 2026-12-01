@@ -113,9 +113,10 @@ func GetVerdict(q Q, id int64) (*Verdict, error) {
 }
 
 // KernelJudgeVerdicts lists the verdicts on the kernel's own decisions that
-// may show as a judge item: escalations and refusals, oldest first.
+// may show as a judge item: escalations and refusals, oldest first. A worker
+// question's draft goes on its question item, and no second item appears.
 func KernelJudgeVerdicts(q Q) ([]Verdict, error) {
-	return queryVerdicts(q, `WHERE class IN ('review_done', 'worker_stuck', 'worker_question', 'side_finding')
+	return queryVerdicts(q, `WHERE class IN ('review_done', 'worker_stuck', 'side_finding')
 		AND subject_occurrence NOT LIKE 'forge:%'
 		AND (status = 'refused' OR (status = 'applied' AND action = 'escalate'))
 		AND lane_id IN (SELECT id FROM lanes WHERE state NOT IN ('closed', 'cancelled'))

@@ -467,16 +467,9 @@ func TestJudgeAnswerRefused(t *testing.T) {
 			if len(items) != 1 || !strings.Contains(items[0].Note().Text, "its draft: "+c.draft) {
 				t.Fatalf("items %+v", items)
 			}
-			judged := e.items(id, AttnJudge)
-			if want := c.status != store.VerdictPassedUp; len(judged) != map[bool]int{true: 1}[want] ||
-				want && judged[0].Judge.Words != c.draft {
-				t.Fatalf("judge items %+v", judged)
-			}
-			if res := e.send(CmdAnswer, id, Command{Answer: "v1"}); res != "answered; lane requeued" {
-				t.Fatalf("answer: %q", res)
-			}
+			// The design: the draft goes on the question item, and no second item appears.
 			if items := e.items(id, AttnJudge); len(items) != 0 {
-				t.Fatalf("the captain answered, yet %+v", items)
+				t.Fatalf("the question item carries it, yet %+v", items)
 			}
 		})
 	}
@@ -532,13 +525,21 @@ func TestQuestionRule7(t *testing.T) {
 
 func TestTripwire(t *testing.T) {
 	for in, want := range map[string]string{
-		"Should I delete it?":       "delete",
-		"rotate the API_KEY":        "key",
-		"use an auth header":        "auth",
-		"Deploy to prod":            "deploy",
-		"which keyboard layout":     "",
-		"the product name":          "",
-		"name the helper function?": "",
+		"Should I delete it?": "delete",
+		"rotate the API_KEY":  "key",
+		"use an auth header":  "auth",
+		"Deploy to prod":      "deploy",
+		// Rule 6's destructive verbs and outward-facing moves.
+		"Should I discard the uncommitted changes?": "discard",
+		"Cancel the other lane?":                    "cancel",
+		"Close the stale PR?":                       "close",
+		"Clean up the old branches?":                "clean",
+		"File an issue for the flaky test?":         "issue",
+		"Push to main directly?":                    "push",
+		"Rebase and amend the commits?":             "rebase",
+		"which keyboard layout":                     "",
+		"the product name":                          "",
+		"name the helper function?":                 "",
 	} {
 		if got := tripwire(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)

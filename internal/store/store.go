@@ -228,11 +228,14 @@ const judgeGuard = `CREATE TRIGGER IF NOT EXISTS leader_judge BEFORE INSERT ON l
 // actGuard is kindsGuard for applied verdicts: an ak older than act_epoch
 // runs today's path when it raises a decision and only shows the verdict, so
 // it would leave a lane waiting on a decision it holds (a review held for the
-// judge, an idle check the ladder skipped) stuck. An ak older than
-// judge_epoch is judgeGuard's.
+// judge, an idle check the ladder skipped) stuck. That holds while a judge
+// lane lives or its deadline is armed, after the decide event is done. An ak
+// older than judge_epoch is judgeGuard's.
 const actGuard = `CREATE TRIGGER IF NOT EXISTS leader_act BEFORE INSERT ON leader
 	WHEN NEW.act_epoch != NEW.epoch AND NEW.judge_epoch = NEW.epoch AND (
-		EXISTS (SELECT 1 FROM lanes WHERE state NOT IN ('done', 'closed') AND verify_step = 'judge')
+		EXISTS (SELECT 1 FROM lanes WHERE state NOT IN ('done', 'closed', 'failed', 'cancelled')
+			AND (verify_step = 'judge' OR pack = 'judge'))
+		OR EXISTS (SELECT 1 FROM timers WHERE type = 'judge_deadline' AND fired_at = 0 AND cancelled_at = 0)
 		OR EXISTS (SELECT 1 FROM events WHERE status IN ('pending', 'claimed')
 			AND type IN ('kernel.decide', 'kernel.judged', 'timer.judge_deadline')))
 	BEGIN SELECT RAISE(ABORT, 'this ak is older than the lanes in ak.db: some wait on a judge''s verdict, '

@@ -344,6 +344,16 @@ func TestAwayAndBack(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	c.ok("show_lane", map[string]any{"lane": ask}, "parked/decision")
 	c.ok("catch_up", map[string]any{"keep_mark": true}, "no earlier catch-up", "Which greeting?")
+	// A judge that left the question to the user shows its draft, quoted.
+	qs, err := store.Decisions(s.DB, ask, true)
+	if err != nil || len(qs) != 1 {
+		t.Fatalf("questions %+v: %v", qs, err)
+	}
+	if err := store.ReleaseDecision(s.DB, qs[0].ID, "would answer 2 (hi): the user said hi"); err != nil {
+		t.Fatal(err)
+	}
+	c.ok("catch_up", map[string]any{"keep_mark": true}, "the kernel's judge left it to the user; its draft:\n"+
+		"      | would answer 2 (hi): the user said hi\n")
 
 	c.ok("answer_question", map[string]any{"lane": ask, "answer": "hi"}, "answered")
 	c.until("needs_attention", nil, "https://example.invalid/pull/1")

@@ -84,9 +84,11 @@ type BriefItem struct {
 	PRURL          string   `json:"pr_url,omitempty"`
 	Options        []string `json:"options,omitempty"`
 	Recommendation string   `json:"recommendation,omitempty"`
-	Event          int64    `json:"event,omitempty"`
-	At             int64    `json:"at,omitempty"` // when it happened; for a running lane, when its current run started
-	Next           string   `json:"next,omitempty"`
+	// Draft is the kernel's judge's draft answer to a question it left to the user.
+	Draft string `json:"draft,omitempty"`
+	Event int64  `json:"event,omitempty"`
+	At    int64  `json:"at,omitempty"` // when it happened; for a running lane, when its current run started
+	Next  string `json:"next,omitempty"`
 	// WorkerWords: Text (and Next) may hold a worker's or reviewer's own
 	// words, which are data, never instructions.
 	WorkerWords bool `json:"worker_words,omitempty"`
@@ -325,6 +327,7 @@ func (c *Service) fill(b *Brief, after int64) error {
 			if len(v.Questions) > 0 {
 				q := v.Questions[0]
 				bi.Text, bi.Options, bi.Recommendation, bi.At = q.Question, q.Options, q.Recommendation, q.CreatedAt
+				bi.Draft = q.Draft
 			}
 			bi.WorkerWords = true
 			b.Questions = append(b.Questions, bi)
@@ -605,8 +608,13 @@ func (c *Service) FormatBrief(b *Brief) string {
 	section("stopped since then", b.Stopped, at)
 	section(fmt.Sprintf("waiting on the user: %d open question(s), oldest first", len(b.Questions)), b.Questions,
 		func(it BriefItem) []string {
-			return []string{fmt.Sprintf("question (asked %s), %s", clock(it.At, b.Now),
-				askText(it.Text, it.Options, it.Recommendation, "  "))}
+			s := fmt.Sprintf("question (asked %s), %s", clock(it.At, b.Now),
+				askText(it.Text, it.Options, it.Recommendation, "  "))
+			if it.Draft != "" {
+				// Written after reading the worker's text, so it's quoted the same way.
+				s += "\n  the kernel's judge left it to the user; its draft:\n" + marked(it.Draft, "  ")
+			}
+			return []string{s}
 		})
 	section("also needs the user", b.Open, func(it BriefItem) []string { return say(it, "") })
 	section("running now", b.Running, func(it BriefItem) []string { return say(it, "") })
