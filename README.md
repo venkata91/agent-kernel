@@ -8,7 +8,7 @@ agent-kernel runs long-lived coding agents in the background and keeps track of 
 
 ## Why
 
-Running a few agent sessions in parallel by hand gets messy. You juggle terminals, check which one is waiting on you, and find out an hour later that one died at a login prompt. agent-kernel does that bookkeeping. Work lives in durable lanes that survive restarts, a supervisor with no LLM in it notices dead, stuck and idle workers, and anything that needs you shows up in your chat.
+Running a few agent sessions in parallel by hand gets messy. You juggle terminals, check which one is waiting on you, and find out an hour later that one died at a login prompt. agent-kernel does that bookkeeping. Work lives in durable lanes that survive restarts, a supervisor with no LLM in it today notices dead, stuck and idle workers, and anything that needs you shows up in your chat.
 
 It's built as a kernel with applications on top. The kernel runs workers and tracks them. An application decides what the work is and what happens to the result. Software development is the only application so far.
 
@@ -29,7 +29,7 @@ Where it's weaker:
 
 ### Cost compared with firstmate
 
-firstmate's supervisor is a model session, so each supervision event costs a model turn. agent-kernel's supervisor is a Go program that makes no model calls. On one firstmate fleet over 18 days (2026-11-12 to 2026-11-30):
+firstmate's supervisor is a model session, so each supervision event costs a model turn. agent-kernel's supervisor is a Go program that makes no model calls today. On one firstmate fleet over 18 days (2026-11-12 to 2026-11-30):
 
 | | supervision turns | supervision dollars | share of fleet spend |
 |---|---:|---:|---:|
