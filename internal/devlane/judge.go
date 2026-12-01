@@ -14,6 +14,10 @@ import (
 // that lists model tiers sends what the rule tier leaves undecided to a judge
 // lane. Every verdict is stored in shadow: nothing acts on it.
 type JudgeConfig struct {
+	// Forge turns on the forge poller: the kernel reads each delivered lane's
+	// PR for CI, conflicts and reviews, and tells the captain. Its decisions
+	// get the rule tier only.
+	Forge bool `json:"forge,omitempty"`
 	// Harness runs the model tiers; "" is the supervisor's default.
 	Harness string      `json:"harness,omitempty"`
 	Models  JudgeModels `json:"models,omitzero"`
