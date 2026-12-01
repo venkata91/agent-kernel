@@ -99,6 +99,32 @@ func MovesSince(q Q, after int64) ([]AuditRow, error) {
 	return out, rows.Err()
 }
 
+// AuditSince lists the audit rows after row after with one of actions,
+// oldest first.
+func AuditSince(q Q, after int64, actions ...string) ([]AuditRow, error) {
+	args := []any{after}
+	marks := make([]string, len(actions))
+	for i, a := range actions {
+		marks[i], args = "?", append(args, a)
+	}
+	rows, err := q.Query(`SELECT id, at, actor, lane_id, run_id, event_id, action, before, after, detail FROM audit
+		WHERE id > ? AND action IN (`+strings.Join(marks, ",")+`) ORDER BY id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuditRow
+	for rows.Next() {
+		var a AuditRow
+		if err := rows.Scan(&a.ID, &a.At, &a.Actor, &a.LaneID, &a.RunID, &a.EventID, &a.Action, &a.Before, &a.After,
+			&a.Detail); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 // AnsweredSince lists decisions answered at or after at, oldest first.
 func AnsweredSince(q Q, at int64) ([]Decision, error) {
 	all, err := Decisions(q, "", false)

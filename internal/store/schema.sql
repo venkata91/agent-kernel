@@ -128,7 +128,10 @@ CREATE TABLE IF NOT EXISTS decisions (
   status         TEXT    NOT NULL DEFAULT 'open', -- open | answered | withdrawn
   answer         TEXT    NOT NULL DEFAULT '',
   created_at     INTEGER NOT NULL,
-  answered_at    INTEGER NOT NULL DEFAULT 0
+  answered_at    INTEGER NOT NULL DEFAULT 0,
+  held_until     INTEGER NOT NULL DEFAULT 0, -- the question waits for the judge until then
+  verdict_id     INTEGER NOT NULL DEFAULT 0, -- the judge's verdict that answered it
+  draft          TEXT    NOT NULL DEFAULT '' -- the judge's draft when it left the question to the captain
 );
 
 CREATE TABLE IF NOT EXISTS leader (
@@ -141,7 +144,8 @@ CREATE TABLE IF NOT EXISTS leader (
   acquired_at INTEGER NOT NULL,
   kinds_epoch INTEGER NOT NULL DEFAULT 0,  -- = epoch: the leader runs lane kinds and delivery modes
   verify_epoch INTEGER NOT NULL DEFAULT 0, -- = epoch: the leader runs checks, reviews and no-mistakes delivery
-  judge_epoch INTEGER NOT NULL DEFAULT 0   -- = epoch: the leader runs judge lanes
+  judge_epoch INTEGER NOT NULL DEFAULT 0,  -- = epoch: the leader runs judge lanes
+  act_epoch   INTEGER NOT NULL DEFAULT 0   -- = epoch: the leader applies judge verdicts
 );
 
 CREATE TABLE IF NOT EXISTS audit (
@@ -179,9 +183,28 @@ CREATE TABLE IF NOT EXISTS verdicts (
                        ('applied', 'shadow', 'passed_up', 'refused', 'stale', 'late', 'escalated', 'overridden')),
   rule               TEXT    NOT NULL DEFAULT '',  -- the hard rule that refused it
   created_at         INTEGER NOT NULL,             -- when the decision was raised
-  decided_at         INTEGER NOT NULL
+  decided_at         INTEGER NOT NULL,
+  run_id             INTEGER NOT NULL DEFAULT 0,   -- the run the decision was raised for
+  answer             INTEGER NOT NULL DEFAULT 0    -- an answer's option, from 1
 );
 CREATE INDEX IF NOT EXISTS verdicts_lane ON verdicts(lane_id, id);
+
+-- Problems a worker saw outside its task (complete's side_findings), in repos
+-- with a judge block. status is open until a verdict records, ignores or
+-- escalates it; one the fallback leaves stays open.
+CREATE TABLE IF NOT EXISTS side_findings (
+  id         INTEGER PRIMARY KEY,
+  lane_id    TEXT    NOT NULL,
+  run_id     INTEGER NOT NULL,
+  idx        INTEGER NOT NULL,
+  text       TEXT    NOT NULL,
+  status     TEXT    NOT NULL DEFAULT 'open', -- open | recorded | ignored | escalated
+  verdict_id INTEGER NOT NULL DEFAULT 0,
+  reason     TEXT    NOT NULL DEFAULT '',     -- the verdict's reason
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (run_id, idx)
+);
 
 -- The forge poller's latest read of each delivered lane's PR, when the lane's
 -- repo turns the poller on. status is the last good read as JSON; a failed

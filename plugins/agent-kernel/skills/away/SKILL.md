@@ -13,7 +13,7 @@ Call `set_mode` with `mode: away`. If the user said how to answer a particular q
 
 Then tell the user, from the tool result, what away means:
 
-- Worker questions keep their lanes parked until the user answers. The kernel answers nothing.
+- Worker questions keep their lanes parked until the user answers. The one exception is a repo whose judge config gives `worker_question` a model tier: there the kernel's judge may answer with one of the worker's own options when it's confident and the question trips none of the kernel's safety keywords. Anything else waits for the user, with the judge's draft.
 - Lanes keep running and delivering PRs while a supervisor runs. `set_mode` starts one if none is running and setup checks pass; if the result says none is running, tell the user nothing runs until one starts.
 - The supervisor's notify command (`AK_NOTIFY_CMD`), if one is set, still runs for worker questions, failures and finished work. A worker that has gone silent is held for the catch-up. Without a notify command nothing reaches the user outside this chat.
 - Coming back gives a catch-up for the whole time away.
@@ -30,6 +30,6 @@ Call `set_mode` with `mode: quiet`. The user stays at the keyboard. From now on 
 
 ## "I'm back"
 
-Call `set_mode` with `mode: present`. Leaving away mode returns the catch-up for the time away. Follow the agent-kernel-catch-up skill from step 2: a short brief, then the open questions one at a time. Mention any question you answered from their instructions and what you answered. Leaving quiet mode returns no brief.
+Call `set_mode` with `mode: present`. Leaving away mode returns the catch-up for the time away. Follow the agent-kernel-catch-up skill from step 2: a short brief, then the open questions one at a time. Mention any question you answered from their instructions and what you answered, and any the kernel's judge answered. Leaving quiet mode returns no brief.
 
 If the user sends a new message after the one that set away mode, they are back: call `set_mode` with `present` before anything else. If they only meant to look in, they can go away again.

@@ -15,12 +15,13 @@ import (
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
-// Decision classes from docs/design/judge-lane.md: those of rollout step 1,
-// which already have events, and the forge poller's.
+// Decision classes from docs/design/judge-lane.md: the kernel's own, whose
+// verdicts apply (rollout step 3), and the forge poller's.
 const (
 	ClassReviewDone     = "review_done"
 	ClassWorkerStuck    = "worker_stuck"
 	ClassWorkerQuestion = "worker_question"
+	ClassSideFinding    = "side_finding"
 	ClassCIRed          = "ci_red"
 	ClassCIGreen        = "ci_green"
 	ClassMergeConflict  = "merge_conflict"
@@ -31,12 +32,13 @@ const (
 const DecideDeadline = 120
 
 // fallbacks says what the kernel does for each class when a decision doesn't
-// resolve: today's path. In shadow, today's path has already run when the
-// decision is raised, so nothing here is applied.
+// resolve: today's path. For the forge's classes nothing moves either way.
 var fallbacks = map[string]string{
-	ClassReviewDone:     "the lane goes back to its worker with the findings",
-	ClassWorkerStuck:    "the stale ladder's next step, nudge or park",
+	ClassReviewDone: "the lane goes back to its worker with the blocking findings, or delivers when there are none",
+	ClassWorkerStuck: "the stale ladder's next step, nudge or park, if the worker is still stuck; " +
+		"nothing for a busy worker",
 	ClassWorkerQuestion: "the question waits for the captain",
+	ClassSideFinding:    "the finding stays open in the catch-up",
 	ClassCIRed:          "nothing moves; a judge item carries the PR URL",
 	ClassMergeConflict:  "nothing moves; a judge item carries the PR URL",
 	ClassCIGreen:        "nothing moves; the captain merges by hand",
@@ -52,7 +54,7 @@ type decidePayload struct {
 }
 
 // judgeConfig is l's repo's judge block, or nil without one. An unreadable
-// repos.json counts as none: a shadow decision must never stop today's path.
+// repos.json counts as none, so today's path runs as it did.
 // A block that doesn't validate runs the rule tier alone.
 func (sv *Supervisor) judgeConfig(l *store.Lane) *devlane.JudgeConfig {
 	rc, err := devlane.LoadRepoConfig(sv.cfg.Home, l.Repo)
@@ -75,6 +77,30 @@ func (sv *Supervisor) judgeConfig(l *store.Lane) *devlane.JudgeConfig {
 // repo behaves as before the judge existed.
 func (sv *Supervisor) judging(l *store.Lane) bool {
 	return l.Pack != lane.KindJudge && sv.judgeConfig(l) != nil
+}
+
+// modelTiers reports whether l's repo gives class a model tier.
+func (sv *Supervisor) modelTiers(l *store.Lane, class string) bool {
+	j := sv.judgeConfig(l)
+	return j != nil && slices.ContainsFunc(j.Tiers(class), func(t string) bool { return t != devlane.TierRule })
+}
+
+// sideFindings keeps a worker's side findings and raises a decision on each.
+// Only a repo with a judge keeps them.
+func (sv *Supervisor) sideFindings(tx *sql.Tx, l *store.Lane, r *store.Run, texts []string) error {
+	if len(texts) == 0 || !sv.judging(l) {
+		return nil
+	}
+	for i, t := range texts {
+		f := &store.SideFinding{LaneID: l.ID, RunID: r.ID, Idx: i + 1, Text: t, CreatedAt: sv.now()}
+		if err := store.InsertSideFinding(tx, f); err != nil {
+			return err
+		}
+		if err := sv.raiseDecision(tx, l, r.ID, ClassSideFinding, "", fmt.Sprintf("%d:%d", r.ID, i+1)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // raiseDecision queues a kernel.decide for l, once per class and occurrence.
@@ -110,13 +136,11 @@ func (d decision) about() string {
 	return s
 }
 
-// decide runs a decision's first tier. The rule tier's verdict is stored as
-// shadow, or late past the deadline. What it leaves undecided goes to the
-// class's first model tier, if it lists one. Rollout step 2 acts on no
-// verdict: the lane, its runs and its messages are left as today's path left
-// them. A forge decision gets the rule tier only, which always decides it. Its
-// verdict moves nothing either, and is stored as applied or escalated because
-// the captain sees it as an attention item (forgeItems).
+// decide runs a decision's first tier. The rule tier's verdict settles the
+// decision; what it leaves undecided goes to the class's first model tier, if
+// it lists one, or to the fallback. A forge decision gets the rule tier only,
+// which always decides it. Its verdict moves nothing, and is stored as applied
+// or escalated because the captain sees it as an attention item (forgeItems).
 func (sv *Supervisor) decide(ev *store.Event) (outcome, error) {
 	var p decidePayload
 	if err := json.Unmarshal(ev.Payload, &p); err != nil {
@@ -147,19 +171,12 @@ func (sv *Supervisor) decide(ev *store.Event) (outcome, error) {
 	if !decided {
 		return sv.nextTier(ev, d, devlane.TierRule, 0, "rule tier undecided")
 	}
-	now := sv.now()
 	v.LaneID, v.EventID, v.Class, v.Tier = l.ID, ev.ID, p.Class, devlane.TierRule
-	v.SubjectHead, v.SubjectOccurrence, v.CreatedAt, v.DecidedAt = p.Head, p.Occurrence, ev.CreatedAt, now
-	result := "not acted on"
-	switch {
-	case now > p.Deadline && p.Source != SourceForge: // no fallback waits on a forge decision
-		v.Status = store.VerdictLate
-	case v.Status == "":
-		v.Status = store.VerdictShadow
-	default:
-		result = "for the captain"
+	v.SubjectHead, v.SubjectOccurrence, v.CreatedAt, v.DecidedAt = p.Head, p.Occurrence, ev.CreatedAt, sv.now()
+	if p.Source != SourceForge {
+		return sv.settle(ev.ID, d, &v, "")
 	}
-	return outcome{fmt.Sprintf("%s verdict %s, %s", p.Class, v.Status, result), func(tx *sql.Tx) error {
+	return outcome{fmt.Sprintf("%s verdict %s, for the captain", p.Class, v.Status), func(tx *sql.Tx) error {
 		return sv.storeVerdict(tx, d, ev.ID, &v, "")
 	}}, nil
 }
@@ -180,15 +197,6 @@ func (sv *Supervisor) storeVerdict(tx *sql.Tx, d decision, eventID int64, v *sto
 	return sv.audit(tx, d.l, d.run, eventID, "judge_verdict", detail)
 }
 
-// fallBack records that d resolves to its class's fallback. In shadow that's
-// today's path, which has already run.
-func (sv *Supervisor) fallBack(d decision, eventID int64, why string) outcome {
-	detail := fmt.Sprintf("%s, %s: %s; fallback: %s", d.p.Class, d.about(), why, fallbacks[d.p.Class])
-	return outcome{detail, func(tx *sql.Tx) error {
-		return sv.audit(tx, d.l, d.run, eventID, "judge_fallback", detail)
-	}}
-}
-
 // nextTier sends d to the class's first model tier after tier after, or to
 // its fallback when there is none or the deadline has passed. passedUp is
 // the verdict a lower tier passed up, or 0.
@@ -201,7 +209,7 @@ func (sv *Supervisor) nextTier(ev *store.Event, d decision, after string, passed
 		if sv.now() >= d.p.Deadline {
 			why += "; deadline passed"
 		}
-		return sv.fallBack(d, ev.ID, why), nil
+		return sv.settle(ev.ID, d, nil, why)
 	}
 	return outcome{fmt.Sprintf("%s; judge lane %s starts on the %s tier", why, start.j.ID, start.spec.Tier),
 		func(tx *sql.Tx) error { return start.run(tx, ev.ID, passedUp, why) }}, nil
@@ -246,7 +254,7 @@ func (sv *Supervisor) prepareJudge(d decision, after string) (*judgeStart, error
 	}
 	spec := worker.JudgeSpec{Class: d.p.Class, Tier: tier, Model: cfg.Model(d.p.Class, tier),
 		Subject: worker.JudgeSubject{Lane: d.l.ID, Head: d.p.Head, Occurrence: d.p.Occurrence},
-		Refs:    in.refs, Actions: classActions[d.p.Class], Event: d.event, Deadline: d.p.Deadline}
+		Refs:    in.refs, Actions: classActions[d.p.Class], Event: d.event, Run: d.run, Deadline: d.p.Deadline}
 	id := fmt.Sprintf("%s-j%d", d.l.ID, forLane+1)
 	j := &store.Lane{ID: id, Pack: lane.KindJudge, Title: clipLine(fmt.Sprintf("judge %s: %s", d.p.Class, d.l.Title), 72),
 		Task: judgePrompt(spec, in), Repo: d.l.Repo, WorktreeState: "none", Delivery: devlane.DeliverNone,
@@ -291,7 +299,8 @@ func (s *judgeStart) run(tx *sql.Tx, eventID, passedUp int64, why string) error 
 var classActions = map[string][]string{
 	ClassReviewDone:     {"fix", "proceed", "rereview", "escalate"},
 	ClassWorkerStuck:    {"wait", "nudge", "escalate"},
-	ClassWorkerQuestion: {"escalate"},
+	ClassWorkerQuestion: {"answer", "escalate"},
+	ClassSideFinding:    {"record", "ignore", "escalate"},
 }
 
 // actionFloor is the lowest model tier whose verdict on an action stands. A
@@ -299,6 +308,7 @@ var classActions = map[string][]string{
 var actionFloor = map[string]string{
 	"fix": devlane.TierCheap, "proceed": devlane.TierStrong, "rereview": devlane.TierStrong,
 	"escalate": devlane.TierCheap, "wait": devlane.TierCheap, "nudge": devlane.TierCheap,
+	"answer": devlane.TierStrong, "record": devlane.TierCheap, "ignore": devlane.TierCheap,
 }
 
 // judgedPayload names the judge lane that ended.
@@ -322,9 +332,11 @@ func (sv *Supervisor) judgeEnded(q store.Q, l *store.Lane) error {
 	return err
 }
 
-// judged stores a judge lane's verdict and closes the lane. A verdict below
+// judged takes a judge lane's verdict and closes the lane. A verdict below
 // its action's floor, with low confidence, or that marks a blocking finding
-// a nit, is passed up to the next tier. Nothing is applied.
+// a nit, is passed up to the next tier. A verdict passed up applies only if
+// the next tier agrees; if it disagrees, neither applies and the fallback
+// does.
 func (sv *Supervisor) judged(ev *store.Event) (outcome, error) {
 	var p judgedPayload
 	if err := json.Unmarshal(ev.Payload, &p); err != nil {
@@ -356,7 +368,7 @@ func (sv *Supervisor) judged(ev *store.Event) (outcome, error) {
 		}
 		adapterName = r.Adapter
 	}
-	d := decision{l: l, event: spec.Event, run: l.CurrentRunID, p: decidePayload{Class: spec.Class,
+	d := decision{l: l, event: spec.Event, run: spec.Run, p: decidePayload{Class: spec.Class,
 		Head: spec.Subject.Head, Occurrence: spec.Subject.Occurrence, Deadline: spec.Deadline}}
 	drop, err := sv.dropJudge(ev.ID, j, "judgement over")
 	if err != nil {
@@ -383,19 +395,16 @@ func (sv *Supervisor) judged(ev *store.Event) (outcome, error) {
 		if strings.HasPrefix(j.OutcomeReason, adapter.ModelUnavailable) {
 			why += fmt.Sprintf("; the %s's model %s isn't available", tierName, spec.Model)
 		}
-		return with(sv.fallBack(d, ev.ID, why), nil)
+		return with(sv.settle(ev.ID, d, nil, why))
 	case jm.Action == worker.Undecided:
 		return with(sv.nextTier(ev, d, spec.Tier, 0, fmt.Sprintf("%s undecided (lane %s)", tierName, j.ID)))
 	}
 	v := store.Verdict{LaneID: l.ID, EventID: spec.Event, JudgeLane: j.ID, Class: spec.Class, Tier: spec.Tier,
 		Adapter: adapterName, Model: spec.Model, SubjectHead: spec.Subject.Head, SubjectOccurrence: spec.Subject.Occurrence,
-		Action: jm.Action, Items: jm.Items, Reason: jm.Reason, Confidence: jm.Confidence, CreatedAt: j.CreatedAt,
-		DecidedAt: now, Status: store.VerdictShadow}
+		Action: jm.Action, Items: jm.Items, Reason: jm.Reason, Confidence: jm.Confidence, Answer: jm.Answer,
+		CreatedAt: j.CreatedAt, DecidedAt: now, RunID: spec.Run}
 	if now > spec.Deadline {
-		v.Status = store.VerdictLate
-		return with(outcome{fmt.Sprintf("%s verdict late, not acted on", spec.Class), func(tx *sql.Tx) error {
-			return sv.storeVerdict(tx, d, ev.ID, &v, "")
-		}}, nil)
+		return with(sv.settle(ev.ID, d, &v, ""))
 	}
 	sevs, err := sv.reviewSeverities(d)
 	if err != nil {
@@ -407,38 +416,31 @@ func (sv *Supervisor) judged(ev *store.Event) (outcome, error) {
 		if err != nil {
 			return outcome{}, err
 		}
+		if start == nil {
+			return with(sv.settle(ev.ID, d, &v, fmt.Sprintf("%s passed its verdict up (%s) and no tier is left", tierName, why)))
+		}
 		return with(outcome{fmt.Sprintf("%s verdict passed up: %s", spec.Class, why), func(tx *sql.Tx) error {
 			if err := sv.storeVerdict(tx, d, ev.ID, &v, why); err != nil {
 				return err
-			}
-			if start == nil {
-				return sv.fallBack(d, ev.ID, fmt.Sprintf("%s passed verdict %d up and no tier is left", tierName, v.ID)).apply(tx)
 			}
 			return start.run(tx, ev.ID, v.ID, fmt.Sprintf("%s passed verdict %d up: %s", tierName, v.ID, why))
 		}}, nil)
 	}
 	if spec.PassedUp == 0 {
-		return with(outcome{fmt.Sprintf("%s verdict shadow, not acted on", spec.Class), func(tx *sql.Tx) error {
-			return sv.storeVerdict(tx, d, ev.ID, &v, "")
-		}}, nil)
+		return with(sv.settle(ev.ID, d, &v, ""))
 	}
 	// This tier only settles whether the verdict passed up to it stands.
 	low, err := store.GetVerdict(sv.S.DB, spec.PassedUp)
 	if err != nil {
 		return outcome{}, err
 	}
-	if low.Action == v.Action {
-		return with(outcome{fmt.Sprintf("%s verdict shadow, agrees with verdict %d", spec.Class, low.ID), func(tx *sql.Tx) error {
-			return sv.storeVerdict(tx, d, ev.ID, &v, fmt.Sprintf("agrees with %s verdict %d", low.Tier, low.ID))
-		}}, nil)
+	if low.Action == v.Action && low.Answer == v.Answer {
+		return with(sv.settle(ev.ID, d, &v, fmt.Sprintf("agrees with %s verdict %d", low.Tier, low.ID)))
 	}
-	why := fmt.Sprintf("%s verdict %%d (%s) disagrees with %s verdict %d (%s)", tierName, v.Action, low.Tier, low.ID, low.Action)
-	return with(outcome{fmt.Sprintf("%s verdicts disagree", spec.Class), func(tx *sql.Tx) error {
-		if err := sv.storeVerdict(tx, d, ev.ID, &v, fmt.Sprintf("disagrees with %s verdict %d", low.Tier, low.ID)); err != nil {
-			return err
-		}
-		return sv.fallBack(d, ev.ID, fmt.Sprintf(why, v.ID)).apply(tx)
-	}}, nil)
+	// Two models that disagree apply neither: today's path runs.
+	v.Status = store.VerdictEscalated
+	return with(sv.settle(ev.ID, d, &v, fmt.Sprintf("the %s's %s disagrees with %s verdict %d (%s)", tierName, v.Action,
+		low.Tier, low.ID, low.Action)))
 }
 
 // passUp says why a tier's verdict goes to the next tier instead of standing,
@@ -508,11 +510,12 @@ func (sv *Supervisor) judgeDeadline(ev *store.Event) (outcome, error) {
 }
 
 // ruleTier is the deterministic first tier. Of the kernel's own decisions it
-// decides only review_done: worker_stuck has no rule, and the rule tier never
-// answers a worker question.
+// decides only review_done: worker_stuck and side_finding have no rule, and
+// the rule tier never answers a worker question.
 func (sv *Supervisor) ruleTier(d decision) (store.Verdict, bool, error) {
 	if d.p.Source == SourceForge {
-		return forgeRule(d.p), true, nil
+		v, err := sv.forgeRule(d)
+		return v, err == nil, err
 	}
 	if d.p.Class != ClassReviewDone {
 		return store.Verdict{}, false, nil

@@ -108,3 +108,39 @@ func TestPreJudgeLeaderRefused(t *testing.T) {
 		}
 	}
 }
+
+// An ak from rollout step 2 bumps judge_epoch but not act_epoch. It may not
+// lead while a lane waits on a verdict it would never apply.
+func TestPreActLeaderRefused(t *testing.T) {
+	const old = `INSERT INTO leader (id, epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch, verify_epoch,
+		judge_epoch) VALUES (1, 1, 9, 's', 'b', 'h', 1, 1, 1, 1)
+		ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, kinds_epoch = epoch + 1, verify_epoch = epoch + 1,
+		judge_epoch = epoch + 1, pid = excluded.pid`
+	refused := func(err error) bool { return err != nil && strings.Contains(err.Error(), "judge's verdict") }
+	s := open(t)
+	l := &Lane{ID: "l1", Pack: "dev", Title: "t", Task: "do", Repo: "/r", BaseBranch: "main", Branch: "ak/l1",
+		WorktreeState: "present", State: "verifying", Delivery: "pr", VerifyStep: "judge"}
+	if err := InsertLane(s.DB, l); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(old); !refused(err) {
+		t.Fatalf("held lane: %v", err)
+	}
+	l.VerifyStep = ""
+	if err := SaveLane(s.DB, l, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(old); err != nil {
+		t.Fatalf("no held lane: %v", err)
+	}
+	if _, _, err := InsertEvent(s.DB, 1, NewEvent{Source: "kernel", Type: "kernel.decide", DedupKey: "k",
+		Payload: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(old); !refused(err) {
+		t.Fatalf("decide pending: %v", err)
+	}
+	if _, err := BumpEpoch(s.DB, Leader{PID: 2}); err != nil {
+		t.Fatal(err)
+	}
+}

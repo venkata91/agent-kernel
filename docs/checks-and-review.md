@@ -32,9 +32,9 @@ Two failures aren't the worker's to fix, so they fail the lane at once without c
 
 `set_lane_checks` (`ak lane-checks`) changes a lane's checks or review until the lane is done. Checks running at that moment start again with the new setting, and turning review off stops a running review. A delivery running at that moment starts over with the new setting, unless it has begun pushing; then it finishes under the old one.
 
-## Judge verdicts in shadow
+## The judge
 
-A repo whose `repos.json` entry has a `judge` block runs steps 1 and 2 of the [judge lane](design/judge-lane.md). There's no tool for it yet, so add it by hand. `repo_checks` keeps it when it saves other settings. A repo with no `judge` block works as before.
+A repo whose `repos.json` entry has a `judge` block runs steps 1 to 3 of the [judge lane](design/judge-lane.md). There's no tool for it yet, so add it by hand. `repo_checks` keeps it when it saves other settings. A repo with no `judge` block works as before.
 
 ```json
 "/path/to/repo": {"review": true, "judge": {
@@ -43,19 +43,27 @@ A repo whose `repos.json` entry has a `judge` block runs steps 1 and 2 of the [j
 }}
 ```
 
-When a review asks for changes, an idle check nudges or parks a worker, or a worker asks a question, the kernel raises a decision of class `review_done`, `worker_stuck` or `worker_question`. Each class runs the tiers `classes` lists for it, in the order rule, cheap, strong. A class not listed runs the rule tier only, so `"judge": {}` is step 1. `models` names each model tier's model, for the block or per class, and defaults to the two above.
+When a review asks for changes, a worker goes idle without reporting or stays busy for 30 minutes with no hook, a worker asks a question, or a worker's `complete` lists problems outside its task (`side_findings`), the kernel raises a decision of class `review_done`, `worker_stuck`, `worker_question` or `side_finding`. Each class runs the tiers `classes` lists for it, in the order rule, cheap, strong. A class not listed runs the rule tier only, so `"judge": {}` is step 1. `models` names each model tier's model, for the block or per class, and defaults to the two above.
 
 The rule tier gives a review's request for changes `fix` when every finding is `blocking`, as each is without severities, and `proceed` when every one is a nit. It has no rule for the other cases, which go to the next tier. A model tier runs in a judge lane `<lane>-j<n>`: a Claude Code session on the tier's model, with no built-in tools, an empty directory instead of a worktree, and only its answer tools over MCP. Its prompt holds the decision, and for `review_done` the reviewer's findings and the change's diff (cut at 40000 bytes), both marked as data to judge and not instructions to follow. With no tools it can't read a file, so its whole prompt stays on the command line: each part of it is cut to a cap, which keeps the total under 100 KiB. A harness that can't drop its tools or pick a model can't run a judge, and the lane fails at launch. Judge lanes launch first and count against `-max-live`, and like review lanes they stay out of `needs_attention` and the catch-up and refuse commands.
 
 A cheap verdict below the action's lowest tier, with low confidence, or that calls a `blocking` finding a nit is stored as `passed_up` and goes to the strong tier. An answer of `undecided` goes to the next tier too. A judge that hasn't answered within 2 minutes of the decision is closed. When no tier decides, or the strong tier disagrees with a passed-up cheap verdict, a `judge_fallback` row names what the kernel does instead. `judge_started` rows give the run counts so far, for the class on the lane, the lane and the repo that day, but nothing caps them yet.
 
-Each verdict is stored as `shadow`, or `late` if it came after the deadline. `show_lane` and `ak show` list verdicts with the lane's other moves. Nothing acts on a verdict, and the lane goes where it would without the block.
+The kernel acts on a verdict only after checking it against the hard rules:
+
+- `review_done`: `fix` sends the findings the judge picked back to the worker, counted against the round cap. `proceed` delivers past the findings, and `rereview` starts one more review of the same head (once per head). Both need the strong tier. A head a judge sent on over a `blocking` finding never gets `recommend_merge` from the rule tier.
+- `worker_stuck`: `nudge` sends the nudge. `wait` sends nothing and checks again later, at most twice per run; after that the idle ladder runs without asking. A busy-stale run is raised once per stretch of silence, and its `silent` item shows as before.
+- `worker_question`: `answer` picks one of the worker's own options and relaunches the lane, as your answer would. It needs the strong tier with high confidence, and rule 7 refuses it when the question has no options, the lane has another open question, or the question, options, recommendation or reason mention anything destructive, security-sensitive, a merge, a scope change or a credential. While the judge runs, the `question` item is held, for 2 minutes at most. If the judge answered first, your `answer_question` says what it answered instead of failing.
+- `side_finding`: `record` keeps the finding for the catch-up, and `ignore` drops it there with the judge's reason.
+- `escalate` runs what the kernel does without a judge and raises a `judge` item with the judge's reason.
+
+A verdict for something that has moved on, such as a worker that started working again or a question you already answered, is stored as `stale` and changes nothing. One past the deadline is `late`. A verdict a hard rule refuses is stored as `refused`, and a `judge` item names the rule. In each of those cases, and when no tier decides, the kernel does what it would without the block: it returns the lane with its `blocking` findings, takes the idle ladder's next step, leaves the question for you with the judge's draft, or keeps the finding open in the catch-up. `show_lane` and `ak show` list verdicts with the lane's other moves, and the catch-up lists them, the questions the judge answered and the side findings.
 
 A `review_done` entry also changes the review. The reviewer gives each finding a severity, `blocking`, `should_fix` or `nit`, and only the `blocking` ones go back to the worker. A review with none counts as approved, and the lane's audit says `review_nonblocking`.
 
 ## Reading the PR after delivery
 
-A repo with `"judge": {"forge": true}` also has the kernel read each delivered lane's PR. It's off unless you set it, and the supervisor picks up the change within 5 minutes, without a restart. It also turns on the shadow verdicts above. The poller's own decisions get the rule tier only, whatever `classes` lists, so it never calls a model.
+A repo with `"judge": {"forge": true}` also has the kernel read each delivered lane's PR. It's off unless you set it, and the supervisor picks up the change within 5 minutes, without a restart. It also turns on the judge above. The poller's own decisions get the rule tier only, whatever `classes` lists, so it never calls a model.
 
 ```json
 "/path/to/repo": {"judge": {"forge": true}}

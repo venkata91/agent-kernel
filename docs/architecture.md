@@ -4,7 +4,7 @@ Diagrams of agent-kernel as it is built today, using the parts of the FirstMate 
 
 ## Overview
 
-Your chat and the workers run an LLM. The kernel is plain Go, and all state is in one SQLite file, `ak.db`. The [judge lane](design/judge-lane.md) makes it a hybrid: the kernel calls a model for corner cases its rules don't cover, always behind hard rules, tier floors, tripwires and fallbacks. Today it does so only for a repo that turns on the judge's model tiers, and their verdicts are only shown.
+Your chat and the workers run an LLM. The kernel is plain Go, and all state is in one SQLite file, `ak.db`. The [judge lane](design/judge-lane.md) makes it a hybrid: the kernel calls a model for corner cases its rules don't cover, always behind hard rules, tier floors, tripwires and fallbacks. Today it does so only for a repo that turns on the judge's model tiers. Their verdicts can send findings back, deliver past a review, ask for one more review, nudge or wait on a stuck worker, answer a worker question with one of its own options, and record side findings. After delivery they only recommend, and the kernel never merges.
 
 ```mermaid
 ---

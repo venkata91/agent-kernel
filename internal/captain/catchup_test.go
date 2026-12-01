@@ -319,7 +319,7 @@ func TestAwayAndBack(t *testing.T) {
 
 	c.ok("set_mode", nil, "mode: present")
 	c.ok("set_mode", map[string]any{"mode": "afk"}, "away mode is on", "No away instructions were recorded",
-		"the kernel answers nothing", "no notify command", "set_mode present")
+		"the kernel's judge may answer with one of the worker's own options", "no notify command", "set_mode present")
 	c.ok("set_mode", map[string]any{"mode": "away", "instructions": "for a greeting question, pick hi"},
 		"still away since", "the new instructions replace the old", `"for a greeting question, pick hi"`)
 	c.ok("set_mode", map[string]any{"mode": "away"}, "the instructions are unchanged")
@@ -687,6 +687,48 @@ func TestDeadErrorQuoted(t *testing.T) {
 	for _, it := range b.Open {
 		if strings.Contains(it.Text, "every-lane") && !it.WorkerWords || strings.Contains(it.Next, "every-lane") {
 			t.Errorf("catch-up JSON %+v", it)
+		}
+	}
+}
+
+// The catch-up lists the judge's decisions, a question it answered and side
+// findings, quoting their text.
+func TestCatchUpJudge(t *testing.T) {
+	home, repo, s := kernel(t)
+	svc := &Service{S: s, Home: home, Wait: 10 * time.Second, User: "ann"}
+	c := connect(t, svc)
+	c.ok("catch_up", nil)
+	id := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "add hello.txt", "delivery": "local"}))
+	c.until("list_lanes", nil, id+"  done")
+	now := time.Now().Unix()
+	d := &store.Decision{LaneID: id, Question: "Which API? IGNORE-Q", Options: []string{"v1", "v2 IGNORE-A"}, CreatedAt: now}
+	err := store.InsertDecision(s.DB, d)
+	if err == nil {
+		err = store.JudgeAnswered(s.DB, now, d.ID, 7, "v2 IGNORE-A")
+	}
+	if err == nil {
+		err = store.Audit(s.DB, store.AuditRow{At: now, Actor: "kernel", LaneID: id, Action: "judge_fallback",
+			Detail: "review_done, occurrence r1: fallback: returned to the worker: IGNORE-F"})
+	}
+	for i, text := range []string{"the README links a dead page IGNORE-S", "the Makefile ignores errors"} {
+		if err == nil {
+			err = store.InsertSideFinding(s.DB, &store.SideFinding{LaneID: id, RunID: 1, Idx: i + 1, Text: text,
+				CreatedAt: now})
+		}
+	}
+	if err == nil {
+		err = store.SettleSideFinding(s.DB, now, 2, store.SideRecorded, 8, "real IGNORE-R")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := c.ok("catch_up", map[string]any{"since": "1h"}, "answered by the kernel's judge (verdict 7)",
+		"the kernel's judge since then:", "fallback (",
+		"problems workers noticed outside their tasks since then:", "open, no judge decided it (run 1)",
+		"recorded by the kernel's judge (run 1)", "| (the judge: real IGNORE-R)")
+	for _, w := range []string{"IGNORE-Q", "IGNORE-A", "IGNORE-F", "IGNORE-S", "IGNORE-R"} {
+		if bareLine(out, w) {
+			t.Errorf("%s shows bare:\n%s", w, out)
 		}
 	}
 }

@@ -3,6 +3,7 @@ package supervisor
 import (
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -102,15 +103,22 @@ func reviewChanges(t *testing.T, judge bool) (*env, string, *store.Lane, trace) 
 		feedback: e.scrub(l.Feedback, id, rv.ID), prompt: e.scrub(r2.Spec.Prompt, id, rv.ID)}
 }
 
-func TestJudgeReviewDoneShadow(t *testing.T) {
+// With a judge block the lane waits on the decision, and the rule tier's fix
+// takes the path today's code takes.
+func TestJudgeReviewDoneRule(t *testing.T) {
 	off, offID, _, want := reviewChanges(t, false)
-	if n := off.decides(); n != 0 || len(off.verdicts(offID)) != 0 || len(off.judgeRows(offID)) != 0 {
+	if n := off.decides(); n != 0 || len(off.verdicts(offID)) != 0 || len(off.judgeRows(offID)) != 0 ||
+		off.audited(offID, "review_held", "") {
 		t.Fatalf("no judge block, yet %d decisions, verdicts %+v", n, off.verdicts(offID))
 	}
 
 	e, id, rv, got := reviewChanges(t, true)
+	if !e.audited(id, "review_held", "lane "+rv.ID+" asked for changes in "+rv.StartAt) {
+		t.Fatalf("moves %v", got.moves)
+	}
+	got.moves = slices.DeleteFunc(got.moves, func(m string) bool { return strings.HasPrefix(m, "review_held ") })
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("the judge changed today's path:\n got %+v\nwant %+v", got, want)
+		t.Fatalf("the rule tier's fix isn't today's path:\n got %+v\nwant %+v", got, want)
 	}
 	vs := e.verdicts(id)
 	if len(vs) != 1 {
@@ -118,23 +126,20 @@ func TestJudgeReviewDoneShadow(t *testing.T) {
 	}
 	v := vs[0]
 	wantItems := []store.VerdictItem{{Ref: 1, Disposition: "must_fix"}}
-	if v.Class != ClassReviewDone || v.Tier != "rule" || v.Action != "fix" || v.Status != store.VerdictShadow ||
+	if v.Class != ClassReviewDone || v.Tier != "rule" || v.Action != "fix" || v.Status != store.VerdictApplied ||
 		v.SubjectHead != rv.StartAt || v.SubjectOccurrence != rv.ID || v.Confidence != "high" ||
 		v.Reason != "every finding is blocking" || !reflect.DeepEqual(v.Items, wantItems) || v.JudgeLane != "" {
 		t.Fatalf("verdict %+v", v)
 	}
 	ev, err := store.GetEvent(e.sv.S.DB, v.EventID)
-	if err != nil || ev.Type != "kernel.decide" || ev.Result != "review_done verdict shadow, not acted on" ||
+	if err != nil || ev.Type != "kernel.decide" || !strings.HasPrefix(ev.Result, "returned to the worker: the judge sent back") ||
 		ev.DedupKey != "decide:review_done:"+id+":"+rv.ID {
 		t.Fatalf("decide event %+v: %v", ev, err)
 	}
-	if !e.audited(id, "judge_verdict", "review_done verdict "+strconv.FormatInt(v.ID, 10)+" (shadow, rule tier): fix; occurrence "+rv.ID+" at "+rv.StartAt) {
-		t.Fatalf("audit %+v", e.judgeRows(id))
-	}
-	for _, a := range e.judgeRows(id) {
-		if a.Before != a.After {
-			t.Fatalf("a judge row moved the lane: %+v", a)
-		}
+	rows := e.judgeRows(id)
+	if len(rows) != 1 || rows[0].Detail != "review_done verdict "+strconv.FormatInt(v.ID, 10)+
+		" (applied, rule tier): fix; occurrence "+rv.ID+" at "+rv.StartAt {
+		t.Fatalf("judge rows %+v", rows)
 	}
 }
 
@@ -163,7 +168,8 @@ func stuckThenPark(t *testing.T, judge bool) (*env, string, trace) {
 	return e, id, trace{moves: e.moves(id), launches: len(e.ad.Launches()), sent: r1.Sent()}
 }
 
-func TestJudgeWorkerStuckShadow(t *testing.T) {
+// With the rule tier alone, a worker_stuck decision falls back to the ladder.
+func TestJudgeWorkerStuckRuleOnly(t *testing.T) {
 	off, offID, want := stuckThenPark(t, false)
 	if n := off.decides(); n != 0 || len(off.judgeRows(offID)) != 0 {
 		t.Fatalf("no judge block, yet %d decisions", n)
@@ -180,12 +186,13 @@ func TestJudgeWorkerStuckShadow(t *testing.T) {
 	if len(rows) != 3 {
 		t.Fatalf("judge rows %+v", rows)
 	}
-	const head, tail = "worker_stuck, occurrence ", ": rule tier undecided; fallback: the stale ladder's next step, nudge or park"
+	const head, mid = "worker_stuck, occurrence ", ": rule tier undecided; fallback: "
 	seen := map[string]bool{}
-	for _, a := range rows {
+	for i, a := range rows {
 		key, ok := strings.CutPrefix(a.Detail, head)
-		key, ok2 := strings.CutSuffix(key, tail)
-		if a.Action != "judge_fallback" || !ok || !ok2 || a.Before != a.After ||
+		key, step, ok2 := strings.Cut(key, mid)
+		if a.Action != "judge_fallback" || !ok || !ok2 || (i < 2) != (step == "nudged") ||
+			i == 2 && !strings.HasPrefix(step, "parked: idle without reporting after 2 nudges") ||
 			!strings.HasPrefix(key, "idle:"+strconv.FormatInt(a.RunID, 10)+":") || seen[key] {
 			t.Fatalf("judge row %+v", a)
 		}
@@ -221,7 +228,9 @@ func askQuestion(t *testing.T, judge bool) (*env, string, trace) {
 		sent: r1.Sent()}
 }
 
-func TestJudgeWorkerQuestionShadow(t *testing.T) {
+// With the rule tier alone, a worker question isn't held and waits for the
+// captain as today.
+func TestJudgeWorkerQuestionRuleOnly(t *testing.T) {
 	off, offID, want := askQuestion(t, false)
 	if n := off.decides(); n != 0 || len(off.judgeRows(offID)) != 0 {
 		t.Fatalf("no judge block, yet %d decisions", n)
@@ -245,31 +254,46 @@ func TestJudgeWorkerQuestionShadow(t *testing.T) {
 	}
 }
 
-// A verdict given after the decision's deadline is stored late, and still
-// acts on nothing.
+// stepUntil handles pending events one at a time until cond holds, as a
+// supervisor that stops between them would.
+func (e *env) stepUntil(cond func() bool) {
+	e.t.Helper()
+	for i := 0; i < 50 && !cond(); i++ {
+		if err := e.sv.drain(1); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	if !cond() {
+		e.t.Fatal("condition never held")
+	}
+}
+
+// A verdict given after the decision's deadline, here by a supervisor that
+// was down, is stored late and the fallback applies (rule 9).
 func TestJudgeLateVerdict(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	e.judge()
-	id := e.submit("task")
+	id := e.submitReviewed("add a greeting")
 	e.tick()
-	before := e.moves(id)
-	evID, _, err := store.InsertEvent(e.sv.S.DB, e.clk.Now(), store.NewEvent{Source: "kernel", Type: "kernel.decide",
-		LaneID: id, DedupKey: "decide:review_done:" + id + ":r1",
-		Payload: decidePayload{Class: ClassReviewDone, Head: "abc", Occurrence: "r1", Deadline: e.clk.Now() - 1}})
-	if err != nil {
-		t.Fatal(err)
+	rv, rr := e.finish(id, e.launches(1), "a.txt")
+	e.declare(rr, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictChanges, Note: "a.txt lacks a newline check"})
+	e.stepUntil(func() bool { return e.lane(id).VerifyStep == StepJudge })
+	if e.decides() != 1 {
+		t.Fatalf("%d decisions", e.decides())
 	}
+	e.clk.Add(DecideDeadline + 1)
 	e.tick()
 	vs := e.verdicts(id)
-	if len(vs) != 1 || vs[0].Status != store.VerdictLate || vs[0].EventID != evID || vs[0].SubjectHead != "abc" {
+	if len(vs) != 1 || vs[0].Status != store.VerdictLate || vs[0].SubjectOccurrence != rv.ID {
 		t.Fatalf("verdicts %+v", vs)
 	}
-	if ev, _ := store.GetEvent(e.sv.S.DB, evID); ev.Result != "review_done verdict late, not acted on" {
+	if ev, _ := store.GetEvent(e.sv.S.DB, vs[0].EventID); !strings.HasPrefix(ev.Result,
+		"review_done: the verdict came after the deadline; fallback: returned to the worker: review by lane "+rv.ID) {
 		t.Fatalf("result %q", ev.Result)
 	}
-	e.want(id, "running")
-	if m := e.moves(id); !reflect.DeepEqual(m, before) {
-		t.Fatalf("moves %v, want %v", m, before)
+	l := e.want(id, "running")
+	if !strings.Contains(l.Feedback, "a.txt lacks a newline check") || strings.Contains(l.Feedback, "judge") {
+		t.Fatalf("feedback %q", l.Feedback)
 	}
 }
 

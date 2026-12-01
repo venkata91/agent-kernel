@@ -542,7 +542,7 @@ func TestOpenAddsMissingColumns(t *testing.T) {
 		Branch: "ak/old", State: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	qs := []string{"DROP TRIGGER leader_kinds", "DROP TRIGGER leader_verify", "ALTER TABLE lanes DROP COLUMN delivery",
+	qs := []string{"DROP TRIGGER leader_kinds", "DROP TRIGGER leader_verify", "DROP TRIGGER leader_act", "ALTER TABLE lanes DROP COLUMN delivery",
 		"ALTER TABLE lanes DROP COLUMN report", "ALTER TABLE leader DROP COLUMN verify_epoch",
 		"ALTER TABLE runs DROP COLUMN memory_ids"}
 	for _, c := range []string{"checks", "no_checks", "review", "summary", "verify_step", "verify_round", "checked_head",

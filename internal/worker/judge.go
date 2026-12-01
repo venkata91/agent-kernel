@@ -49,6 +49,7 @@ type JudgeSpec struct {
 	Actions []string `json:"actions"`
 	// Event is the kernel.decide event, and Deadline when its fallback applies.
 	Event    int64 `json:"event"`
+	Run      int64 `json:"run,omitempty"`
 	Deadline int64 `json:"deadline"`
 	// PassedUp is the verdict a lower tier passed up to this one, or 0.
 	PassedUp int64 `json:"passed_up,omitempty"`
@@ -70,6 +71,8 @@ type Judgement struct {
 	Items      []store.VerdictItem `json:"items,omitempty"`
 	Reason     string              `json:"reason,omitempty"`
 	Confidence string              `json:"confidence,omitempty"`
+	// Answer (answer only) is the chosen option's number, one of the refs.
+	Answer int `json:"answer,omitempty"`
 }
 
 // Check validates a judgement against the decision it answers, so the judge
@@ -86,6 +89,15 @@ func (s JudgeSpec) Check(j *Judgement) error {
 	}
 	if n := len([]rune(j.Reason)); n > MaxJudgeReason {
 		return fmt.Errorf("reason is %d characters; shorten it to %d", n, MaxJudgeReason)
+	}
+	switch {
+	case j.Action != "answer" && j.Answer != 0:
+		return fmt.Errorf("only answer takes an answer")
+	case j.Action == "answer" && (j.Answer < 1 || j.Answer > s.Refs):
+		if s.Refs == 0 {
+			return errors.New("this question offers no options, so it can't be answered; escalate")
+		}
+		return fmt.Errorf("answer must be the number of one of the options, 1 to %d", s.Refs)
 	}
 	if j.Action == Undecided {
 		if len(j.Items) > 0 {

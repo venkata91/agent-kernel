@@ -98,14 +98,6 @@ func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
 	if c.Severities && verdict == worker.VerdictChanges {
 		findings = worker.RenderFindings(blocking)
 	}
-	judge := func(apply func(tx *sql.Tx) error) func(tx *sql.Tx) error {
-		if verdict != worker.VerdictChanges || !sv.judging(l) {
-			return apply
-		}
-		return then(apply, func(tx *sql.Tx) error {
-			return sv.raiseDecision(tx, l, ev.RunID, ClassReviewDone, c.StartAt, c.ID)
-		})
-	}
 	byWorker, err := ReasonByWorker(sv.S.DB, c)
 	if err != nil {
 		return outcome{}, err
@@ -119,6 +111,20 @@ func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
 	}
 	nonBlocking := c.Severities && verdict == worker.VerdictChanges && len(blocking) == 0
 	switch {
+	case state == lane.Done && verdict == worker.VerdictChanges && sv.judging(l):
+		// The judge decides what the findings mean; the lane waits on it.
+		return outcome{fmt.Sprintf("review by lane %s asked for changes; held for the judge", c.ID),
+			then(drop, func(tx *sql.Tx) error {
+				l.VerifyStep = StepJudge
+				if err := store.SaveLane(tx, l, sv.now()); err != nil {
+					return err
+				}
+				if err := sv.audit(tx, l, ev.RunID, ev.ID, "review_held",
+					fmt.Sprintf("lane %s asked for changes in %s: %s", c.ID, c.StartAt, clipLine(c.Report, 300))); err != nil {
+					return err
+				}
+				return sv.raiseDecision(tx, l, ev.RunID, ClassReviewDone, c.StartAt, c.ID)
+			})}, nil
 	case state == lane.Done && (verdict == worker.VerdictApprove || nonBlocking):
 		result, action, said := "review approved by lane "+c.ID, "review_approved", "approved"
 		if nonBlocking {
@@ -126,8 +132,8 @@ func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
 				"found nothing blocking in"
 			findings = c.Report
 		}
-		return outcome{result, then(drop, judge(func(tx *sql.Tx) error {
-			l.ReviewedHead, l.VerifyStep = c.StartAt, ""
+		return outcome{result, then(drop, func(tx *sql.Tx) error {
+			l.ReviewedHead, l.VerifyStep, l.ProceedVerdict = c.StartAt, "", 0
 			if err := store.SaveLane(tx, l, sv.now()); err != nil {
 				return err
 			}
@@ -136,11 +142,11 @@ func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
 				return err
 			}
 			return sv.queueDeliver(tx, l)
-		}))}, nil
+		})}, nil
 	case state == lane.Done && verdict == worker.VerdictChanges:
 		out, err := sv.verifyReject(ev, l, reviewFeedback(findings),
 			fmt.Sprintf("review by lane %s asked for changes: %s", c.ID, clipLine(findings, 200)))
-		out.apply = judge(then(drop, out.apply))
+		out.apply = then(drop, out.apply)
 		return out, err
 	}
 	ended := string(state)

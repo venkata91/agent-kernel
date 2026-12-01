@@ -518,6 +518,10 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 			return "the worker finished; the kernel is running the repo's checks on its commits (show_lane has the log). " +
 				"If they fail, the worker gets the output and tries again. set_lane_checks changes or skips them."
 		}
+		if v.VerifyStep == supervisor.StepJudge {
+			return fmt.Sprintf("the review in lane %s asked for changes; the kernel's judge decides whether they go back "+
+				"to the worker, or the change goes on. If it doesn't decide in time, blocking findings go back.", v.ReviewLane)
+		}
 		if v.VerifyStep == supervisor.StepReview {
 			return fmt.Sprintf("the worker finished and its checks passed; a fresh worker in lane %s is reviewing the change. "+
 				"If it asks for changes, the worker gets its findings and tries again. set_lane_checks with review off skips it.", v.ReviewLane)

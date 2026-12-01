@@ -285,6 +285,23 @@ func randHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
+// judgeAnsweredFirst says, when the captain answers l after the judge already
+// answered its latest question, what the judge answered. The answer is the
+// worker's own option, so it's quoted.
+func (sv *Supervisor) judgeAnsweredFirst(l *store.Lane) (string, error) {
+	open, err := store.Decisions(sv.S.DB, l.ID, true)
+	if err != nil || len(open) > 0 {
+		return "", err
+	}
+	d, err := store.LastJudgeAnswer(sv.S.DB, l.ID)
+	if err != nil || d == nil {
+		return "", err
+	}
+	return fmt.Sprintf("the kernel's judge already answered lane %s's question %d (verdict %d), so your answer "+
+		"wasn't sent. The question was %s, and the judge answered %s. To change course, steer the lane", l.ID, d.ID,
+		d.VerdictID, quoteWords(d.Question), quoteWords(d.Answer)), nil
+}
+
 func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 	var c Command
 	if err := json.Unmarshal(ev.Payload, &c); err != nil {
@@ -327,6 +344,14 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		return sv.steer(ev, l, c.Text)
 	case CmdSetChecks:
 		return sv.setChecks(ev, l, c)
+	}
+	if kind == CmdAnswer {
+		if why, err := sv.judgeAnsweredFirst(l); err != nil || why != "" {
+			if err != nil {
+				return outcome{}, err
+			}
+			return outcome{}, reject("%s", why)
+		}
 	}
 	// Check the transition before any side effect.
 	le := lane.Event(kind)
@@ -690,3 +715,6 @@ func removeChecked(l *store.Lane) error {
 	}
 	return nil
 }
+
+// quoteWords quotes a worker's words in a reply to the captain.
+func quoteWords(s string) string { return strconv.Quote(clipLine(s, 300)) }

@@ -1,6 +1,6 @@
 # Judge lane
 
-A design proposal for [#187](https://github.com/venkata91/agent-kernel/issues/187). Only rollout step 1 is built.
+A design proposal for [#187](https://github.com/venkata91/agent-kernel/issues/187). Rollout steps 1 to 3 are built, without `override_verdict`, `audit_sample` or the outcome check that skips the cheap tier. Of step 4, the forge poller reads PRs and raises items, but nothing acts after delivery yet. Step 5 is deferred.
 
 Some events don't fit the kernel's written rules, and today a person (or an LLM supervisor such as firstmate) has to read prose and decide what happens next. A review on the PR says "nothing blocking, 2 should-fix, 11 nits". A PR goes red on a test that's known to flake. A worker flagged as stuck is in fact busy with the message it was just sent. This proposal moves those calls into a short-lived judge lane that returns a typed verdict. The kernel checks every verdict against hard rules before it acts on it, and when a decision doesn't resolve, it falls back to what it does today.
 

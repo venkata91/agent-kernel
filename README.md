@@ -23,7 +23,7 @@ It's built as a kernel with applications on top. The kernel runs workers and tra
 Where it's weaker:
 
 - It stops at the PR. It doesn't iterate on review comments, which Claude Code's `/ship` and Copilot CLI's `/pr auto` do.
-- Rules, not judgment. A case the rules don't cover goes to you, where firstmate's model would decide ([#187](https://github.com/venkata91/agent-kernel/issues/187) plans a judge lane).
+- Rules first. A case the rules don't cover goes to you, where firstmate's model would decide, unless the repo turns on the [judge lane](docs/design/judge-lane.md) ([#187](https://github.com/venkata91/agent-kernel/issues/187)), whose model decides some of them behind the kernel's rules.
 - Claude-first. Workers are Claude Code (the `agy` adapter has only run against a fake), and Copilot CLI works only as the chat ([#192](https://github.com/venkata91/agent-kernel/issues/192)).
 - No credential boundary yet (see [Safety](#safety)).
 
@@ -36,7 +36,7 @@ firstmate's supervisor is a model session, so each supervision event costs a mod
 | firstmate | 4,284 | $575 | 15% of $3,745 |
 | agent-kernel (no judge model tiers) | 0 | $0 | 0% |
 
-Workers, review and your own chat cost tokens either way. The trade-off is judgment: firstmate's model decides odd cases, agent-kernel's rules send them to you until the [#187](https://github.com/venkata91/agent-kernel/issues/187) judge lane acts on its verdicts. It spends model runs on those corner cases only, in repos that turn it on. [docs/cost.md](docs/cost.md) has the per-model and per-PR numbers, the full spend breakdown, the token paths agent-kernel still has, and how to reproduce the measurement.
+Workers, review and your own chat cost tokens either way. The trade-off is judgment: firstmate's model decides odd cases, agent-kernel's rules send them to you, unless a repo turns on the [#187](https://github.com/venkata91/agent-kernel/issues/187) judge lane. It spends model runs on those corner cases only. [docs/cost.md](docs/cost.md) has the per-model and per-PR numbers, the full spend breakdown, the token paths agent-kernel still has, and how to reproduce the measurement.
 
 ## Install
 
