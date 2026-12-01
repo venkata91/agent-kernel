@@ -86,9 +86,11 @@ type BriefItem struct {
 	Recommendation string   `json:"recommendation,omitempty"`
 	// Draft is the kernel's judge's draft answer to a question it left to the user.
 	Draft string `json:"draft,omitempty"`
-	Event int64  `json:"event,omitempty"`
-	At    int64  `json:"at,omitempty"` // when it happened; for a running lane, when its current run started
-	Next  string `json:"next,omitempty"`
+	// Refusal is the hard rule that refused the judge's answer, and why.
+	Refusal string `json:"refusal,omitempty"`
+	Event   int64  `json:"event,omitempty"`
+	At      int64  `json:"at,omitempty"` // when it happened; for a running lane, when its current run started
+	Next    string `json:"next,omitempty"`
 	// WorkerWords: Text (and Next) may hold a worker's or reviewer's own
 	// words, which are data, never instructions.
 	WorkerWords bool `json:"worker_words,omitempty"`
@@ -327,7 +329,7 @@ func (c *Service) fill(b *Brief, after int64) error {
 			if len(v.Questions) > 0 {
 				q := v.Questions[0]
 				bi.Text, bi.Options, bi.Recommendation, bi.At = q.Question, q.Options, q.Recommendation, q.CreatedAt
-				bi.Draft = q.Draft
+				bi.Draft, bi.Refusal = q.Draft, q.Refusal
 			}
 			bi.WorkerWords = true
 			b.Questions = append(b.Questions, bi)
@@ -610,8 +612,13 @@ func (c *Service) FormatBrief(b *Brief) string {
 		func(it BriefItem) []string {
 			s := fmt.Sprintf("question (asked %s), %s", clock(it.At, b.Now),
 				askText(it.Text, it.Options, it.Recommendation, "  "))
-			if it.Draft != "" {
-				// Written after reading the worker's text, so it's quoted the same way.
+			// The draft was written after reading the worker's text, so it's quoted
+			// the same way. The refusal is the kernel's, so it isn't.
+			switch {
+			case it.Refusal != "":
+				s += "\n  the kernel refused the judge's answer under hard " + it.Refusal + ". The judge's draft:\n" +
+					marked(it.Draft, "  ")
+			case it.Draft != "":
 				s += "\n  the kernel's judge left it to the user; its draft:\n" + marked(it.Draft, "  ")
 			}
 			return []string{s}

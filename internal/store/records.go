@@ -396,6 +396,7 @@ type Decision struct {
 	HeldUntil int64
 	VerdictID int64
 	Draft     string
+	Refusal   string // the hard rule that refused the judge's answer, and why: kernel text, unlike Draft
 }
 
 func InsertDecision(q Q, d *Decision) error {
@@ -418,7 +419,7 @@ func Decisions(q Q, laneID string, openOnly bool) ([]Decision, error) {
 
 func queryDecisions(q Q, where string, args ...any) ([]Decision, error) {
 	rows, err := q.Query(`SELECT id, lane_id, run_id, question, options, recommendation, status, answer, created_at,
-		answered_at, held_until, verdict_id, draft FROM decisions `+where, args...)
+		answered_at, held_until, verdict_id, draft, refusal FROM decisions `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -428,7 +429,7 @@ func queryDecisions(q Q, where string, args ...any) ([]Decision, error) {
 		var d Decision
 		var opts string
 		if err := rows.Scan(&d.ID, &d.LaneID, &d.RunID, &d.Question, &opts, &d.Recommendation, &d.Status, &d.Answer,
-			&d.CreatedAt, &d.AnsweredAt, &d.HeldUntil, &d.VerdictID, &d.Draft); err != nil {
+			&d.CreatedAt, &d.AnsweredAt, &d.HeldUntil, &d.VerdictID, &d.Draft, &d.Refusal); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(opts), &d.Options)
@@ -462,9 +463,10 @@ func HoldDecision(q Q, id, until int64) error {
 	return err
 }
 
-// ReleaseDecision ends decision id's hold, with the judge's draft if it left one.
-func ReleaseDecision(q Q, id int64, draft string) error {
-	_, err := q.Exec(`UPDATE decisions SET held_until = 0, draft = ? WHERE id = ?`, draft, id)
+// ReleaseDecision ends decision id's hold, with the judge's draft if it left
+// one and the refusal if a hard rule stopped its answer.
+func ReleaseDecision(q Q, id int64, draft, refusal string) error {
+	_, err := q.Exec(`UPDATE decisions SET held_until = 0, draft = ?, refusal = ? WHERE id = ?`, draft, refusal, id)
 	return err
 }
 

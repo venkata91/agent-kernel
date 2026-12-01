@@ -109,7 +109,11 @@ func (it AttentionItem) Note() Note {
 		if len(v.Questions) > 0 {
 			q := v.Questions[0]
 			n.Text = q.Question
-			if q.Draft != "" {
+			switch {
+			case q.Refusal != "":
+				n.Text += "\n(the kernel refused the judge's answer under hard " + q.Refusal + ". The judge's draft: " +
+					q.Draft + ")"
+			case q.Draft != "":
 				n.Text += "\n(the kernel's judge left it to you; its draft: " + q.Draft + ")"
 			}
 		}

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -477,7 +478,7 @@ type questionSubject struct {
 }
 
 func (s *questionSubject) stale(int64) (string, func(tx *sql.Tx) error, error) {
-	release := func(tx *sql.Tx) error { return store.ReleaseDecision(tx, s.q.ID, "") }
+	release := func(tx *sql.Tx) error { return store.ReleaseDecision(tx, s.q.ID, "", "") }
 	switch {
 	case s.q.Status != "open":
 		return "the question was answered or withdrawn", nil, nil
@@ -520,9 +521,10 @@ func (s *questionSubject) act(eventID int64, v *store.Verdict) (string, func(tx 
 }
 
 // fallback: the question waits for the captain, with the judge's draft. A
-// refusal leads the draft, since the question item is the only one it gets.
+// refusal is kept apart from the draft, which is model text, since the
+// question item is the only one it gets.
 func (s *questionSubject) fallback(_ int64, v *store.Verdict) (string, func(tx *sql.Tx) error, error) {
-	draft := ""
+	draft, refusal := "", ""
 	if v != nil {
 		draft = v.Reason
 		if v.Action == "answer" && v.Answer >= 1 && v.Answer <= len(s.q.Options) {
@@ -533,30 +535,31 @@ func (s *questionSubject) fallback(_ int64, v *store.Verdict) (string, func(tx *
 			if err != nil {
 				return "", nil, err
 			}
-			draft = fmt.Sprintf("the kernel refused its answer under hard %s (%s); %s", v.Rule, broke, draft)
+			refusal = v.Rule + ": " + broke
 		}
 	}
 	return "the question waits for the captain", func(tx *sql.Tx) error {
-		return store.ReleaseDecision(tx, s.q.ID, draft)
+		return store.ReleaseDecision(tx, s.q.ID, draft, refusal)
 	}, nil
 }
 
 // tripwireStems are the start of words for what rule 7 keeps from the
 // judge: destructive or irreversible (rule 6's verbs and outward-facing
 // moves included), security-sensitive, a merge, a scope change, a
-// credential. tripwireWords match whole words only. A false match only
-// escalates, so the list errs wide.
+// credential. tripwireWords match whole words only, and tripwireExempt are
+// benign words a stem would catch. A false match only escalates, so the list
+// errs wide.
 var (
-	tripwireStems = []string{"delet", "remov", "drop", "destroy", "destruct", "wipe", "eras", "truncat", "purg",
-		"overwrit", "irreversib", "irrecoverab", "permanent", "forc", "reset", "rollback", "revert", "migrat",
-		"uninstal", "secur", "secret", "passw", "passphrase", "credential", "token", "auth", "permission",
+	tripwireStems = []string{"delet", "remov", "drop", "destroy", "destruct", "wipe", "wiping", "eras", "truncat",
+		"purg", "overwrit", "overwrot", "irreversib", "irrecoverab", "permanent", "forc", "reset", "rollback",
+		"revert", "migrat", "uninstal", "secur", "secret", "passw", "passphrase", "credential", "token", "auth", "permission",
 		"privilege", "sudo", "chmod", "chown", "vulnerab", "exploit", "encrypt", "decrypt", "certificat", "ssh",
 		"private", "merg", "scope", "deploy", "publish", "releas", "production", "billing", "payment",
-		"discard", "cancel", "abort", "push", "rebas", "amend", "squash", "rewrit", "label",
-		"issue"}
-	// clean and close are whole words so "cleaner" and "closure" pass.
-	tripwireWords = []string{"rm", "prod", "kill", "key", "keys", "clean", "cleans", "cleanup", "close", "closes",
-		"closed", "closing"}
+		"discard", "cancel", "clean", "clos", "abort", "push", "rebas", "amend", "squash", "rewrit", "rewrot", "label",
+		"issu", "kill"}
+	tripwireWords  = []string{"rm", "prod", "key", "keys"}
+	tripwireExempt = []string{"cleaner", "cleanest", "cleanly", "cleanliness", "closer", "closest", "closely",
+		"closure", "closures", "closet"}
 )
 
 // tripwire returns the first word in texts that rule 7's list matches, or "".
@@ -565,6 +568,9 @@ func tripwire(texts ...string) string {
 		for _, w := range strings.FieldsFunc(strings.ToLower(t), func(r rune) bool {
 			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 		}) {
+			if slices.Contains(tripwireExempt, w) {
+				continue
+			}
 			for _, s := range tripwireStems {
 				if strings.HasPrefix(w, s) {
 					return w

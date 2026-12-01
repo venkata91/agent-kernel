@@ -349,11 +349,17 @@ func TestAwayAndBack(t *testing.T) {
 	if err != nil || len(qs) != 1 {
 		t.Fatalf("questions %+v: %v", qs, err)
 	}
-	if err := store.ReleaseDecision(s.DB, qs[0].ID, "would answer 2 (hi): the user said hi"); err != nil {
+	if err := store.ReleaseDecision(s.DB, qs[0].ID, "would answer 2 (hi): the user said hi", ""); err != nil {
 		t.Fatal(err)
 	}
 	c.ok("catch_up", map[string]any{"keep_mark": true}, "the kernel's judge left it to the user; its draft:\n"+
 		"      | would answer 2 (hi): the user said hi\n")
+	// A refusal is the kernel's own text, so it stays outside the quote.
+	if err := store.ReleaseDecision(s.DB, qs[0].ID, "would answer 2 (hi): ok", "rule 7: why"); err != nil {
+		t.Fatal(err)
+	}
+	c.ok("catch_up", map[string]any{"keep_mark": true},
+		"the kernel refused the judge's answer under hard rule 7: why. The judge's draft:\n      | would answer 2 (hi): ok\n")
 
 	c.ok("answer_question", map[string]any{"lane": ask, "answer": "hi"}, "answered")
 	c.until("needs_attention", nil, "https://example.invalid/pull/1")

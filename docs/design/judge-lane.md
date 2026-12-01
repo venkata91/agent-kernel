@@ -207,7 +207,7 @@ The set is fixed in code. A class allows a subset of it, and the judge's tools a
 | `recommend_merge` | a `merge_ready` attention item with the PR URL | new | ci_green | strong |
 | `merge` | a `merge` effect, only after the captain confirms it (step 5, deferred) | new | ci_green | strong |
 
-`escalate` doesn't leave the lane waiting. It applies the class's fallback, then shows the verdict to the captain the way Failure handling describes. For a worker question it can't answer under rule 7, the judge's draft is attached to the `question` item, which shows once the judge has passed (rule 9), quoted, and no second item appears. If a hard rule refused its answer, the draft names the rule.
+`escalate` doesn't leave the lane waiting. It applies the class's fallback, then shows the verdict to the captain the way Failure handling describes. For a worker question it can't answer under rule 7, the judge's draft is attached to the `question` item, which shows once the judge has passed (rule 9), quoted, and no second item appears. If a hard rule refused its answer, the item names the rule, outside the quoted draft, since that text is the kernel's.
 
 `proceed` has to set `ReviewedHead` as an approve does (`review.go:103`), or `deliver` would start the review again (`verify.go:303`). That alone would make a judge's override look like the reviewer's approval. So the lane also keeps the id of the verdict that sent the head on, and rule 2 and the `ci_green` rule tier check it. A head the reviewer approved, or on which it marked nothing `blocking`, counts as reviewer-approved. A head a judge sent on over a `blocking` finding doesn't, so the strong tier can at most recommend a merge for it.
 

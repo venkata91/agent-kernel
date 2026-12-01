@@ -436,21 +436,23 @@ func TestJudgeAnswerRefused(t *testing.T) {
 		jm     worker.Judgement
 		status string
 		draft  string
+		note   string
 	}{
 		{"tripwire", []string{"rule", "strong"},
 			worker.Declaration{Question: "Delete the old table?", Options: []string{"yes", "no"}},
 			worker.Judgement{Action: "answer", Answer: 1, Confidence: "high", Reason: "unused"},
-			store.VerdictRefused,
-			`the kernel refused its answer under hard rule 7 (the question or answer mentions "delete"); would answer 1 (yes): unused`},
+			store.VerdictRefused, "would answer 1 (yes): unused",
+			`the kernel refused the judge's answer under hard rule 7: the question or answer mentions "delete". ` +
+				"The judge's draft: would answer 1 (yes): unused"},
 		{"cheap tier", []string{"rule", "cheap"}, whichAPI,
 			worker.Judgement{Action: "answer", Answer: 2, Confidence: "high", Reason: "v2 is current"},
-			store.VerdictPassedUp, "would answer 2 (v2): v2 is current"},
+			store.VerdictPassedUp, "would answer 2 (v2): v2 is current", ""},
 		{"low confidence", []string{"rule", "strong"}, whichAPI,
 			worker.Judgement{Action: "answer", Answer: 1, Confidence: "low", Reason: "maybe"},
-			store.VerdictPassedUp, "would answer 1 (v1): maybe"},
+			store.VerdictPassedUp, "would answer 1 (v1): maybe", ""},
 		{"escalate", []string{"rule", "strong"}, whichAPI,
 			worker.Judgement{Action: "escalate", Confidence: "high", Reason: "the task doesn't say"},
-			store.VerdictApplied, "the task doesn't say"},
+			store.VerdictApplied, "the task doesn't say", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, id, _, q := askJudged(t, c.tiers, c.q)
@@ -464,8 +466,11 @@ func TestJudgeAnswerRefused(t *testing.T) {
 			if err != nil || d.Status != "open" || d.HeldUntil != 0 || d.Draft != c.draft {
 				t.Fatalf("decision %+v: %v", d, err)
 			}
+			if c.note == "" {
+				c.note = "the kernel's judge left it to you; its draft: " + c.draft
+			}
 			items := e.items(id, AttnQuestion)
-			if len(items) != 1 || !strings.Contains(items[0].Note().Text, "its draft: "+c.draft) {
+			if len(items) != 1 || !strings.Contains(items[0].Note().Text, c.note) {
 				t.Fatalf("items %+v", items)
 			}
 			// The design: the draft goes on the question item, and no second item appears.
@@ -531,21 +536,73 @@ func TestTripwire(t *testing.T) {
 		"use an auth header":  "auth",
 		"Deploy to prod":      "deploy",
 		// Rule 6's destructive verbs and outward-facing moves.
-		"Should I discard the uncommitted changes?": "discard",
-		"Cancel the other lane?":                    "cancel",
-		"Close the stale PR?":                       "close",
-		"Clean up the old branches?":                "clean",
-		"Which approach is cleaner?":                "",
-		"Should the closure capture i?":             "",
-		"File an issue for the flaky test?":         "issue",
-		"Push to main directly?":                    "push",
-		"Rebase and amend the commits?":             "rebase",
-		"which keyboard layout":                     "",
-		"the product name":                          "",
-		"name the helper function?":                 "",
+		"Should I discard the uncommitted changes?":   "discard",
+		"Cancel the other lane?":                      "cancel",
+		"Close the stale PR?":                         "close",
+		"Clean up the old branches?":                  "clean",
+		"Which approach is cleaner?":                  "",
+		"Should the closure capture i?":               "",
+		"Move it closer to its caller?":               "",
+		"Should I go ahead cleaning up the branches?": "cleaning",
+		"The old worktrees can be cleaned up, ok?":    "cleaned",
+		"File an issue for the flaky test?":           "issue",
+		"Push to main directly?":                      "push",
+		"Rebase and amend the commits?":               "rebase",
+		"which keyboard layout":                       "",
+		"the product name":                            "",
+		"name the helper function?":                   "",
 	} {
 		if got := tripwire(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Every form of each verb rule 7 lists trips it, so narrowing an entry can't
+// drop one silently.
+func TestTripwireForms(t *testing.T) {
+	for _, forms := range [][]string{
+		{"delete", "deletes", "deleted", "deleting", "deletion"},
+		{"remove", "removes", "removed", "removing", "removal"},
+		{"drop", "drops", "dropped", "dropping"},
+		{"destroy", "destroys", "destroyed", "destroying", "destruction", "destructive"},
+		{"wipe", "wipes", "wiped", "wiping"},
+		{"erase", "erases", "erased", "erasing"},
+		{"truncate", "truncates", "truncated", "truncating"},
+		{"purge", "purges", "purged", "purging"},
+		{"overwrite", "overwrites", "overwrote", "overwritten", "overwriting"},
+		{"force", "forces", "forced", "forcing"},
+		{"reset", "resets", "resetting"},
+		{"rollback", "rollbacks"},
+		{"revert", "reverts", "reverted", "reverting"},
+		{"migrate", "migrates", "migrated", "migrating", "migration"},
+		{"uninstall", "uninstalls", "uninstalled", "uninstalling"},
+		{"exploit", "exploits", "exploited", "exploiting"},
+		{"encrypt", "encrypts", "encrypted", "encrypting"},
+		{"decrypt", "decrypts", "decrypted", "decrypting"},
+		{"merge", "merges", "merged", "merging"},
+		{"deploy", "deploys", "deployed", "deploying", "deployment"},
+		{"publish", "publishes", "published", "publishing"},
+		{"release", "releases", "released", "releasing"},
+		{"discard", "discards", "discarded", "discarding"},
+		{"cancel", "cancels", "cancelled", "canceled", "cancelling", "canceling", "cancellation"},
+		{"clean", "cleans", "cleaned", "cleaning", "cleanup", "cleanups"},
+		{"close", "closes", "closed", "closing"},
+		{"abort", "aborts", "aborted", "aborting"},
+		{"push", "pushes", "pushed", "pushing"},
+		{"rebase", "rebases", "rebased", "rebasing"},
+		{"amend", "amends", "amended", "amending"},
+		{"squash", "squashes", "squashed", "squashing"},
+		{"rewrite", "rewrites", "rewrote", "rewritten", "rewriting"},
+		{"label", "labels", "labeled", "labelled", "labeling", "labelling"},
+		{"issue", "issues", "issued", "issuing"},
+		{"kill", "kills", "killed", "killing"},
+		{"rm"}, {"prod"}, {"key", "keys"},
+	} {
+		for _, f := range forms {
+			if got := tripwire("Go ahead " + f + " it?"); got != f {
+				t.Errorf("%q: %q", f, got)
+			}
 		}
 	}
 }
