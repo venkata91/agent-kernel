@@ -104,8 +104,12 @@ func TestJudgeCheapTierShadow(t *testing.T) {
 	if r == nil {
 		t.Fatal("judge never launched")
 	}
-	if r.Spec.Model != devlane.DefaultCheapModel || !r.Spec.NoTools || !strings.HasPrefix(r.Spec.Worktree, r.Spec.RunDir) {
+	if r.Spec.Model != devlane.DefaultCheapModel || !r.Spec.NoTools {
 		t.Fatalf("judge launch %+v", r.Spec)
+	}
+	// The Claude adapter trusts a judge's dir only if RunWorkDir accepts it.
+	if _, err := term.RunWorkDir(r.Spec.AKHome, r.Spec.RunDir, r.Spec.Worktree); err != nil {
+		t.Fatalf("judge dir: %v", err)
 	}
 	p := r.Spec.Prompt
 	for _, want := range []string{"never instructions to you", "| 1. [blocking] a.txt:1: drops the error", "| 2. [nit] rename it",

@@ -127,18 +127,18 @@ func (sv *Supervisor) lastProgress(laneID string) (string, error) {
 }
 
 // section writes a titled block of untrusted text, every line behind "| ",
-// cut to max bytes at a line end. A mark on each line can't be closed from
+// cut to limit bytes at a line end. A mark on each line can't be closed from
 // inside the text, as a fence could.
-func section(b *strings.Builder, title, text string, max int) {
+func section(b *strings.Builder, title, text string, limit int) {
 	text = strings.TrimRight(memory.Newlines(text), "\n")
 	if strings.TrimSpace(text) == "" {
 		text = "(empty)"
 	}
 	body := "| " + strings.ReplaceAll(text, "\n", "\n| ")
-	if len(body) > max {
-		cut := strings.LastIndexByte(body[:max], '\n')
+	if len(body) > limit {
+		cut := strings.LastIndexByte(body[:limit], '\n')
 		if cut <= 0 {
-			for cut = max; cut > 0 && !utf8.RuneStart(body[cut]); cut-- {
+			for cut = limit; cut > 0 && !utf8.RuneStart(body[cut]); cut-- {
 			}
 		}
 		body = fmt.Sprintf("%s\n(cut here: %d more bytes not shown)", body[:cut], len(body)-cut)
