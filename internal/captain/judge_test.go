@@ -8,7 +8,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/devlane"
 )
 
-// With a judge block, show_lane lists the rule tier's shadow verdicts and its
+// With a judge block, show_lane lists the rule tier's verdicts and its
 // fallbacks among the lane's moves; the lanes end as they would without it.
 func TestShowLaneJudge(t *testing.T) {
 	home, repo, s := kernel(t)
@@ -20,8 +20,8 @@ func TestShowLaneJudge(t *testing.T) {
 	bad := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "add hello.txt REJECT", "review": "on"}))
 	c.until("needs_attention", nil, bad+"  failed")
 	show := c.until("show_lane", map[string]any{"lane": bad}, " judge_verdict ")
-	if !strings.Contains(show, "kernel judge_verdict failed: review_done verdict ") ||
-		!strings.Contains(show, " (shadow, rule tier): fix; occurrence "+bad+"-r") {
+	if !strings.Contains(show, "kernel judge_verdict verifying: review_done verdict ") ||
+		!strings.Contains(show, " (applied, rule tier): fix; occurrence "+bad+"-r") {
 		t.Fatalf("show_lane:\n%s", show)
 	}
 

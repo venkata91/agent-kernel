@@ -431,7 +431,8 @@ func (c *Service) writeLane(b *strings.Builder, v supervisor.LaneView) {
 }
 
 func writeQuestion(b *strings.Builder, q store.Decision) {
-	fmt.Fprintf(b, "  question, %s\n", askText(q.Question, q.Options, q.Recommendation, "    "))
+	fmt.Fprintf(b, "  question, %s%s\n", askText(q.Question, q.Options, q.Recommendation, "    "),
+		judgeText(q.Draft, q.Refusal, "    "))
 }
 
 // reviewHarness matches the reason the kernel gives when a review lane's
@@ -517,6 +518,10 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 		if v.VerifyStep == supervisor.StepChecks {
 			return "the worker finished; the kernel is running the repo's checks on its commits (show_lane has the log). " +
 				"If they fail, the worker gets the output and tries again. set_lane_checks changes or skips them."
+		}
+		if v.VerifyStep == supervisor.StepJudge {
+			return fmt.Sprintf("the review in lane %s asked for changes; the kernel's judge decides whether they go back "+
+				"to the worker, or the change goes on. If it doesn't decide in time, blocking findings go back.", v.ReviewLane)
 		}
 		if v.VerifyStep == supervisor.StepReview {
 			return fmt.Sprintf("the worker finished and its checks passed; a fresh worker in lane %s is reviewing the change. "+

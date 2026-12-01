@@ -49,7 +49,12 @@ var (
 // reviewFindings runs a reviewed lane to a review that gives findings with
 // severities, then ticks twice: once for the verdict, once for the decision.
 func reviewFindings(t *testing.T, caps adapter.Caps, classes map[string][]string, fs []store.Finding) (*env, string, *store.Lane) {
-	e := newEnv(t, caps, nil)
+	return reviewFindingsWith(t, caps, nil, classes, fs)
+}
+
+func reviewFindingsWith(t *testing.T, caps adapter.Caps, tweak func(*Config), classes map[string][]string,
+	fs []store.Finding) (*env, string, *store.Lane) {
+	e := newEnv(t, caps, tweak)
 	e.judgeTiers(classes)
 	id := e.submitReviewed("add a greeting")
 	e.tick()
@@ -61,6 +66,16 @@ func reviewFindings(t *testing.T, caps adapter.Caps, classes map[string][]string
 	e.tick()
 	e.tick()
 	return e, id, rv
+}
+
+// firstRun is lane id's first run.
+func (e *env) firstRun(id string) int64 {
+	e.t.Helper()
+	var run int64
+	if err := e.sv.S.DB.QueryRow(`SELECT MIN(id) FROM runs WHERE lane_id = ?`, id).Scan(&run); err != nil {
+		e.t.Fatal(err)
+	}
+	return run
 }
 
 func (e *env) answer(j string, jm worker.Judgement) {
@@ -78,8 +93,9 @@ func (e *env) answer(j string, jm worker.Judgement) {
 
 // A mixed review leaves the rule tier undecided, so the cheap tier judges it
 // in a lane of its own: its model, no tools, no worktree, the diff as data.
-// Its verdict is stored in shadow and the judged lane's path is unchanged.
-func TestJudgeCheapTierShadow(t *testing.T) {
+// The lane waits on it, and its fix sends the findings it picked back, with
+// its notes.
+func TestJudgeCheapTier(t *testing.T) {
 	ruleOnly, roID, _ := reviewFindings(t, hooked, map[string][]string{ClassReviewDone: {"rule"}}, blockingAndNit)
 	want := ruleOnly.moves(roID)
 	if fb := ruleOnly.lane(roID).Feedback; !strings.Contains(fb, "drops the error") || strings.Contains(fb, "rename it") {
@@ -90,8 +106,11 @@ func TestJudgeCheapTierShadow(t *testing.T) {
 	}
 
 	e, id, rv := reviewFindings(t, judgeCaps, map[string][]string{ClassReviewDone: {"rule", "cheap", "strong"}}, blockingAndNit)
-	if got := e.moves(id); !reflect.DeepEqual(got, want) {
-		t.Fatalf("a model tier changed today's path:\n got %v\nwant %v", got, want)
+	if l := e.want(id, "verifying"); l.VerifyStep != StepJudge {
+		t.Fatalf("lane %+v doesn't wait on the judge", l)
+	}
+	if got := e.moves(id); !reflect.DeepEqual(got, want[:len(got)]) || len(got) != 6 {
+		t.Fatalf("moves before the verdict:\n got %v\nwant %v", got, want)
 	}
 	j := id + "-j1"
 	jl := e.lane(j)
@@ -129,15 +148,21 @@ func TestJudgeCheapTierShadow(t *testing.T) {
 
 	e.answer(j, worker.Judgement{Action: "fix", Confidence: "high", Reason: "a real bug",
 		Subject: worker.JudgeSubject{Head: rv.StartAt, Occurrence: rv.ID},
-		Items:   []store.VerdictItem{{Ref: 1, Disposition: "must_fix"}, {Ref: 2, Disposition: "nit"}}})
+		Items: []store.VerdictItem{{Ref: 1, Disposition: "must_fix", Note: "check the error first"},
+			{Ref: 2, Disposition: "nit"}}})
 	e.want(j, "closed")
 	vs := e.verdicts(id)
-	if len(vs) != 1 || vs[0].Tier != "cheap" || vs[0].Status != store.VerdictShadow || vs[0].JudgeLane != j ||
-		vs[0].Model != devlane.DefaultCheapModel || vs[0].Adapter != "stub" || vs[0].Action != "fix" || len(vs[0].Items) != 2 {
+	if len(vs) != 1 || vs[0].Tier != "cheap" || vs[0].Status != store.VerdictApplied || vs[0].JudgeLane != j ||
+		vs[0].Model != devlane.DefaultCheapModel || vs[0].Adapter != "stub" || vs[0].Action != "fix" || len(vs[0].Items) != 2 ||
+		vs[0].RunID != e.firstRun(id) {
 		t.Fatalf("verdicts %+v", vs)
 	}
 	if got := e.moves(id); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the verdict moved the lane:\n got %v\nwant %v", got, want)
+		t.Fatalf("the fix isn't today's path:\n got %v\nwant %v", got, want)
+	}
+	if fb := e.lane(id).Feedback; !strings.Contains(fb, "drops the error") || strings.Contains(fb, "rename it") ||
+		!strings.Contains(fb, "The kernel's judge, which read the review, added:\n\n- finding 1: check the error first") {
+		t.Fatalf("feedback %q", fb)
 	}
 	items, _, err := Attention(e.sv.S, e.clk.Now(), 600)
 	if err != nil {
@@ -150,8 +175,9 @@ func TestJudgeCheapTierShadow(t *testing.T) {
 	}
 }
 
-// A cheap verdict below its action's floor goes up to the strong tier, which
-// either agrees or falls back to today's path.
+// A cheap verdict below its action's floor goes up to the strong tier. If it
+// agrees the verdict applies: proceed sends the head on past a blocking
+// finding and marks it so. If not, neither applies and today's path runs.
 func TestJudgePassUp(t *testing.T) {
 	for _, c := range []struct {
 		strong, note string
@@ -178,8 +204,24 @@ func TestJudgePassUp(t *testing.T) {
 		}
 		e.answer(id+"-j2", worker.Judgement{Action: c.strong, Confidence: "high", Subject: sub, Items: items})
 		vs = e.verdicts(id)
-		if len(vs) != 2 || vs[1].Tier != "strong" || vs[1].Status != store.VerdictShadow || vs[1].Action != c.strong {
+		status := store.VerdictApplied
+		if c.fallback {
+			status = store.VerdictEscalated
+		}
+		if len(vs) != 2 || vs[1].Tier != "strong" || vs[1].Status != status || vs[1].Action != c.strong {
 			t.Fatalf("verdicts %+v", vs)
+		}
+		if c.fallback {
+			l := e.want(id, "running")
+			if !strings.Contains(l.Feedback, "drops the error") || strings.Contains(l.Feedback, "rename it") {
+				t.Fatalf("feedback %q", l.Feedback)
+			}
+		} else {
+			l := e.want(id, "done")
+			if l.ReviewedHead != rv.StartAt || l.ProceedVerdict != vs[1].ID ||
+				!e.audited(id, "review_proceeded", fmt.Sprintf("verdict %d sent %s on past lane %s", vs[1].ID, rv.StartAt, rv.ID)) {
+				t.Fatalf("lane %+v", l)
+			}
 		}
 		if !e.audited(id, "judge_verdict", c.note) {
 			t.Fatalf("%s: audit %+v", c.strong, e.judgeRows(id))
@@ -253,6 +295,9 @@ func TestJudgeUndecidedThenDeadline(t *testing.T) {
 	}
 	if !e.audited(id, "judge_fallback", "judge lane "+id+"-j2 (strong tier) ended closed with no verdict: deadline passed") {
 		t.Fatalf("audit %+v", e.judgeRows(id))
+	}
+	if l := e.want(id, "running"); !strings.Contains(l.Feedback, "drops the error") {
+		t.Fatalf("the fallback didn't return the lane: %+v", l)
 	}
 	if vs := e.verdicts(id); len(vs) != 0 {
 		t.Fatalf("verdicts %+v", vs)

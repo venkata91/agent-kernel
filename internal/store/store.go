@@ -142,6 +142,15 @@ var added = []struct{ table, column, def string }{
 	{"lanes", "judge_of", "TEXT NOT NULL DEFAULT ''"},
 	{"lanes", "judge", "TEXT NOT NULL DEFAULT ''"},
 	{"leader", "judge_epoch", "INTEGER NOT NULL DEFAULT 0"},
+	{"leader", "act_epoch", "INTEGER NOT NULL DEFAULT 0"},
+	{"lanes", "proceed_verdict", "INTEGER NOT NULL DEFAULT 0"},
+	{"runs", "judge_looks", "INTEGER NOT NULL DEFAULT 0"},
+	{"decisions", "held_until", "INTEGER NOT NULL DEFAULT 0"},
+	{"decisions", "verdict_id", "INTEGER NOT NULL DEFAULT 0"},
+	{"decisions", "draft", "TEXT NOT NULL DEFAULT ''"},
+	{"decisions", "refusal", "TEXT NOT NULL DEFAULT ''"},
+	{"verdicts", "run_id", "INTEGER NOT NULL DEFAULT 0"},
+	{"verdicts", "answer", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 func (s *Store) addColumns() error {
@@ -161,14 +170,21 @@ func (s *Store) addColumns() error {
 		if _, err := tx.Exec(kindsGuard); err != nil {
 			return err
 		}
-		// Dropped first, so a database made before the guard last changed gets this one.
+		// leader_verify and leader_act are dropped first, so a database made before
+		// their guard last changed gets this one.
 		if _, err := tx.Exec(`DROP TRIGGER IF EXISTS leader_verify`); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(verifyGuard); err != nil {
 			return err
 		}
-		_, err := tx.Exec(judgeGuard)
+		if _, err := tx.Exec(judgeGuard); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DROP TRIGGER IF EXISTS leader_act`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(actGuard)
 		return err
 	})
 }
@@ -213,6 +229,22 @@ const judgeGuard = `CREATE TRIGGER IF NOT EXISTS leader_judge BEFORE INSERT ON l
 			AND type IN ('kernel.decide', 'kernel.judged', 'timer.judge_deadline')))
 	BEGIN SELECT RAISE(ABORT, 'this ak is older than the lanes in ak.db: some are judge lanes or reviews with '
 		|| 'severities, and it would run them without their limits; supervise with a newer ak'); END`
+
+// actGuard is kindsGuard for applied verdicts: an ak older than act_epoch
+// runs today's path when it raises a decision and only shows the verdict, so
+// it would leave a lane waiting on a decision it holds (a review held for the
+// judge, an idle check the ladder skipped) stuck. That holds while a judge
+// lane lives or its deadline is armed, after the decide event is done. An ak
+// older than judge_epoch is judgeGuard's.
+const actGuard = `CREATE TRIGGER IF NOT EXISTS leader_act BEFORE INSERT ON leader
+	WHEN NEW.act_epoch != NEW.epoch AND NEW.judge_epoch = NEW.epoch AND (
+		EXISTS (SELECT 1 FROM lanes WHERE state NOT IN ('done', 'closed', 'failed', 'cancelled')
+			AND (verify_step = 'judge' OR pack = 'judge'))
+		OR EXISTS (SELECT 1 FROM timers WHERE type = 'judge_deadline' AND fired_at = 0 AND cancelled_at = 0)
+		OR EXISTS (SELECT 1 FROM events WHERE status IN ('pending', 'claimed')
+			AND type IN ('kernel.decide', 'kernel.judged', 'timer.judge_deadline')))
+	BEGIN SELECT RAISE(ABORT, 'this ak is older than the lanes in ak.db: some wait on a judge''s verdict, '
+		|| 'and it would leave them waiting; supervise with a newer ak'); END`
 
 func (s *Store) Close() error { return s.DB.Close() }
 

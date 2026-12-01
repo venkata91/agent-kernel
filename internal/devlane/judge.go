@@ -52,7 +52,7 @@ const (
 )
 
 // JudgeClasses are the decision classes this ak raises.
-var JudgeClasses = []string{"review_done", "worker_stuck", "worker_question"}
+var JudgeClasses = []string{"review_done", "worker_stuck", "worker_question", "side_finding"}
 
 var tierOrder = []string{TierRule, TierCheap, TierStrong}
 

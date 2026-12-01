@@ -44,9 +44,9 @@ type Lane struct {
 	// Summary is the worker's complete summary, kept for the PR body while
 	// checks and a review run.
 	Summary string
-	// VerifyStep is what a verifying lane waits on: "" (nothing yet), checks
-	// or review. VerifyRound counts the steps started, so the result of an
-	// older one is ignored.
+	// VerifyStep is what a verifying lane waits on: "" (nothing yet), checks,
+	// review, or judge (the judge deciding on a review). VerifyRound counts
+	// the steps started, so the result of an older one is ignored.
 	VerifyStep   string
 	VerifyRound  int
 	CheckedHead  string // the commit and commands the checks last passed on; see supervisor.checkKey
@@ -80,6 +80,9 @@ type Lane struct {
 	// worker.JudgeSpec).
 	JudgeOf string
 	Judge   string
+	// ProceedVerdict is the verdict whose proceed sent the current head on
+	// over the review's findings, or 0 (docs/design/judge-lane.md).
+	ProceedVerdict int64
 }
 
 // Finding is one of a reviewer's findings.
@@ -92,7 +95,8 @@ type Finding struct {
 const laneCols = `id, pack, title, task, repo, base_branch, branch, worktree, worktree_state, state, parked_reason,
 	current_run_id, relaunches, verify_attempts, not_before, feedback, pr_url, outcome_reason, created_at, updated_at, delivery,
 	report, checks, no_checks, review, summary, verify_step, verify_round, checked_head, reviewed_head, review_lane, review_of,
-	start_at, verdict, verify_head, origin_url, push_url, handoff_url, harness, severities, findings, judge_of, judge`
+	start_at, verdict, verify_head, origin_url, push_url, handoff_url, harness, severities, findings, judge_of, judge,
+	proceed_verdict`
 
 func scanLane(sc interface{ Scan(...any) error }) (*Lane, error) {
 	var l Lane
@@ -102,7 +106,7 @@ func scanLane(sc interface{ Scan(...any) error }) (*Lane, error) {
 		&l.PRURL, &l.OutcomeReason, &l.CreatedAt, &l.UpdatedAt, &l.Delivery, &l.Report, &checks, &l.NoChecks, &l.Review,
 		&l.Summary, &l.VerifyStep, &l.VerifyRound, &l.CheckedHead, &l.ReviewedHead, &l.ReviewLane, &l.ReviewOf, &l.StartAt,
 		&l.Verdict, &l.VerifyHead, &l.OriginURL, &l.PushURL, &l.HandoffURL, &l.Harness,
-		&l.Severities, &findings, &l.JudgeOf, &l.Judge)
+		&l.Severities, &findings, &l.JudgeOf, &l.Judge, &l.ProceedVerdict)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -133,13 +137,13 @@ func InsertLane(q Q, l *Lane) error {
 	if l.Delivery == "" {
 		l.Delivery = "pr"
 	}
-	_, err := q.Exec(`INSERT INTO lanes (`+laneCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := q.Exec(`INSERT INTO lanes (`+laneCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		l.ID, l.Pack, l.Title, l.Task, l.Repo, l.BaseBranch, l.Branch, l.Worktree, l.WorktreeState, l.State,
 		l.ParkedReason, l.CurrentRunID, l.Relaunches, l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL,
 		l.OutcomeReason, l.CreatedAt, l.UpdatedAt, l.Delivery, l.Report, checksJSON(l.Checks), l.NoChecks, l.Review,
 		l.Summary, l.VerifyStep, l.VerifyRound, l.CheckedHead, l.ReviewedHead, l.ReviewLane, l.ReviewOf, l.StartAt, l.Verdict,
 		l.VerifyHead, l.OriginURL, l.PushURL, l.HandoffURL, l.Harness, l.Severities, findingsJSON(l.Findings), l.JudgeOf,
-		l.Judge)
+		l.Judge, l.ProceedVerdict)
 	return err
 }
 
@@ -149,11 +153,12 @@ func SaveLane(q Q, l *Lane, now int64) error {
 	_, err := q.Exec(`UPDATE lanes SET worktree = ?, worktree_state = ?, state = ?, parked_reason = ?, current_run_id = ?,
 		relaunches = ?, verify_attempts = ?, not_before = ?, feedback = ?, pr_url = ?, outcome_reason = ?, report = ?,
 		checks = ?, no_checks = ?, review = ?, summary = ?, verify_step = ?, verify_round = ?, checked_head = ?,
-		reviewed_head = ?, review_lane = ?, verdict = ?, verify_head = ?, findings = ?, updated_at = ? WHERE id = ?`,
+		reviewed_head = ?, review_lane = ?, verdict = ?, verify_head = ?, findings = ?, proceed_verdict = ?, updated_at = ?
+		WHERE id = ?`,
 		l.Worktree, l.WorktreeState, l.State, l.ParkedReason, l.CurrentRunID, l.Relaunches,
 		l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL, l.OutcomeReason, l.Report,
 		checksJSON(l.Checks), l.NoChecks, l.Review, l.Summary, l.VerifyStep, l.VerifyRound, l.CheckedHead,
-		l.ReviewedHead, l.ReviewLane, l.Verdict, l.VerifyHead, findingsJSON(l.Findings), l.UpdatedAt, l.ID)
+		l.ReviewedHead, l.ReviewLane, l.Verdict, l.VerifyHead, findingsJSON(l.Findings), l.ProceedVerdict, l.UpdatedAt, l.ID)
 	return err
 }
 
@@ -207,6 +212,9 @@ type Run struct {
 	EndCause         string
 	ExitConfirmed    bool
 	MemoryIDs        []int64 // the memory notes its brief showed; set at insert
+	// JudgeLooks counts the judge's wait and extra nudge verdicts applied to
+	// the run (hard rule 8).
+	JudgeLooks int
 }
 
 const (
@@ -217,7 +225,7 @@ const (
 
 const runCols = `id, lane_id, incarnation, token, adapter, adapter_version, backend, session_name, harness_session_id,
 	pid, pid_start, phase, busy, last_hook, last_hook_at, last_hook_event, last_activity_at, wait_until, wait_reason,
-	nudges, started_at, ended_at, end_cause, exit_confirmed, memory_ids`
+	nudges, started_at, ended_at, end_cause, exit_confirmed, memory_ids, judge_looks`
 
 func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
@@ -225,7 +233,7 @@ func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
 	err := sc.Scan(&r.ID, &r.LaneID, &r.Incarnation, &r.Token, &r.Adapter, &r.AdapterVersion, &r.Backend,
 		&r.SessionName, &r.HarnessSessionID, &r.PID, &r.PIDStart, &r.Phase, &r.Busy, &r.LastHook, &r.LastHookAt,
 		&r.LastHookEvent, &r.LastActivityAt, &r.WaitUntil, &r.WaitReason, &r.Nudges, &r.StartedAt, &r.EndedAt,
-		&r.EndCause, &r.ExitConfirmed, &mem)
+		&r.EndCause, &r.ExitConfirmed, &mem, &r.JudgeLooks)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -263,10 +271,11 @@ func InsertRun(q Q, r *Run) error {
 func SaveRun(q Q, r *Run) error {
 	_, err := q.Exec(`UPDATE runs SET session_name = ?, harness_session_id = ?, pid = ?, pid_start = ?, phase = ?,
 		busy = ?, last_hook = ?, last_hook_at = ?, last_hook_event = ?, last_activity_at = ?, wait_until = ?,
-		wait_reason = ?, nudges = ?, started_at = ?, ended_at = ?, end_cause = ?, exit_confirmed = ? WHERE id = ?`,
+		wait_reason = ?, nudges = ?, started_at = ?, ended_at = ?, end_cause = ?, exit_confirmed = ?, judge_looks = ?
+		WHERE id = ?`,
 		r.SessionName, r.HarnessSessionID, r.PID, r.PIDStart, r.Phase, r.Busy, r.LastHook, r.LastHookAt,
 		r.LastHookEvent, r.LastActivityAt, r.WaitUntil, r.WaitReason, r.Nudges, r.StartedAt, r.EndedAt, r.EndCause,
-		r.ExitConfirmed, r.ID)
+		r.ExitConfirmed, r.JudgeLooks, r.ID)
 	return err
 }
 
@@ -381,6 +390,13 @@ type Decision struct {
 	Answer         string
 	CreatedAt      int64
 	AnsweredAt     int64
+	// HeldUntil: the question waits for the judge until then, unless
+	// released sooner. VerdictID is the judge's verdict that answered it, and
+	// Draft the judge's draft when it left the question to the captain.
+	HeldUntil int64
+	VerdictID int64
+	Draft     string
+	Refusal   string // the hard rule that refused the judge's answer, and why: kernel text, unlike Draft
 }
 
 func InsertDecision(q Q, d *Decision) error {
@@ -397,9 +413,13 @@ func InsertDecision(q Q, d *Decision) error {
 
 // Decisions lists decisions, optionally only open ones or only one lane's.
 func Decisions(q Q, laneID string, openOnly bool) ([]Decision, error) {
-	rows, err := q.Query(`SELECT id, lane_id, run_id, question, options, recommendation, status, answer, created_at,
-		answered_at FROM decisions WHERE (? = '' OR lane_id = ?) AND (? = 0 OR status = 'open') ORDER BY id`,
+	return queryDecisions(q, `WHERE (? = '' OR lane_id = ?) AND (? = 0 OR status = 'open') ORDER BY id`,
 		laneID, laneID, openOnly)
+}
+
+func queryDecisions(q Q, where string, args ...any) ([]Decision, error) {
+	rows, err := q.Query(`SELECT id, lane_id, run_id, question, options, recommendation, status, answer, created_at,
+		answered_at, held_until, verdict_id, draft, refusal FROM decisions `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +429,7 @@ func Decisions(q Q, laneID string, openOnly bool) ([]Decision, error) {
 		var d Decision
 		var opts string
 		if err := rows.Scan(&d.ID, &d.LaneID, &d.RunID, &d.Question, &opts, &d.Recommendation, &d.Status, &d.Answer,
-			&d.CreatedAt, &d.AnsweredAt); err != nil {
+			&d.CreatedAt, &d.AnsweredAt, &d.HeldUntil, &d.VerdictID, &d.Draft, &d.Refusal); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(opts), &d.Options)
@@ -428,6 +448,47 @@ func CloseDecisions(q Q, now int64, laneID, answer string) error {
 	_, err := q.Exec(`UPDATE decisions SET status = ?, answer = ?, answered_at = ? WHERE lane_id = ? AND status = 'open'`,
 		status, answer, now, laneID)
 	return err
+}
+
+// JudgeAnswered marks decision id answered by the judge's verdict.
+func JudgeAnswered(q Q, now, id, verdictID int64, answer string) error {
+	_, err := q.Exec(`UPDATE decisions SET status = 'answered', answer = ?, answered_at = ?, verdict_id = ?, held_until = 0
+		WHERE id = ? AND status = 'open'`, answer, now, verdictID, id)
+	return err
+}
+
+// HoldDecision holds decision id's question for the judge until until.
+func HoldDecision(q Q, id, until int64) error {
+	_, err := q.Exec(`UPDATE decisions SET held_until = ? WHERE id = ?`, until, id)
+	return err
+}
+
+// ReleaseDecision ends decision id's hold, with the judge's draft if it left
+// one and the refusal if a hard rule stopped its answer.
+func ReleaseDecision(q Q, id int64, draft, refusal string) error {
+	_, err := q.Exec(`UPDATE decisions SET held_until = 0, draft = ?, refusal = ? WHERE id = ?`, draft, refusal, id)
+	return err
+}
+
+// GetDecision reads one decision.
+func GetDecision(q Q, id int64) (*Decision, error) {
+	ds, err := queryDecisions(q, `WHERE id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(ds) == 0 {
+		return nil, ErrNotFound
+	}
+	return &ds[0], nil
+}
+
+// LastJudgeAnswer is laneID's newest decision if the judge answered it, or nil.
+func LastJudgeAnswer(q Q, laneID string) (*Decision, error) {
+	all, err := Decisions(q, laneID, false)
+	if err != nil || len(all) == 0 || all[len(all)-1].VerdictID == 0 {
+		return nil, err
+	}
+	return &all[len(all)-1], nil
 }
 
 // ---- leader ----
@@ -454,9 +515,9 @@ type Leader struct {
 func BumpEpoch(q Q, l Leader) (int64, error) {
 	var epoch int64
 	err := q.QueryRow(`INSERT INTO leader (id, epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch, verify_epoch,
-		judge_epoch) VALUES (1, 1, ?,?,?,?,?, 1, 1, 1)
+		judge_epoch, act_epoch) VALUES (1, 1, ?,?,?,?,?, 1, 1, 1, 1)
 		ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, kinds_epoch = epoch + 1, verify_epoch = epoch + 1,
-		judge_epoch = epoch + 1, pid = excluded.pid, pid_start = excluded.pid_start,
+		judge_epoch = epoch + 1, act_epoch = epoch + 1, pid = excluded.pid, pid_start = excluded.pid_start,
 		boot_id = excluded.boot_id, host = excluded.host, acquired_at = excluded.acquired_at
 		RETURNING epoch`, l.PID, l.PIDStart, l.BootID, l.Host, l.AcquiredAt).Scan(&epoch)
 	return epoch, err

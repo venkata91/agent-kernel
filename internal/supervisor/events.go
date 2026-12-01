@@ -125,6 +125,12 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 				return err
 			}
 			if judge {
+				if sv.modelTiers(l, ClassWorkerQuestion) {
+					// Rule 9: the question waits for the judge, until its deadline at the latest.
+					if err := store.HoldDecision(tx, q.ID, sv.now()+DecideDeadline); err != nil {
+						return err
+					}
+				}
 				if err := sv.raiseDecision(tx, l, r.ID, ClassWorkerQuestion, "", strconv.FormatInt(q.ID, 10)); err != nil {
 					return err
 				}
@@ -149,6 +155,9 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 				break
 			}
 			l.Summary = d.Note
+			if err := sv.sideFindings(tx, l, r, d.SideFindings); err != nil {
+				return err
+			}
 			if _, _, err := store.InsertEvent(tx, sv.now(), store.NewEvent{Source: "kernel", Type: "kernel.deliver",
 				LaneID: l.ID, RunID: r.ID, DedupKey: fmt.Sprintf("deliver:%s:%d", l.ID, r.ID),
 				Payload: deliverPayload{NoChange: d.NoChange, Summary: d.Note}}); err != nil {

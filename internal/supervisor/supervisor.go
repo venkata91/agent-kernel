@@ -131,6 +131,8 @@ type Supervisor struct {
 	screens map[int64]*screenRead
 	// fellBack is the runs adapterOf has logged as having no adapter here.
 	fellBack map[int64]bool
+	// busyRaised is the last activity pollBusy raised worker_stuck for, by run.
+	busyRaised map[int64]int64
 
 	checksMu sync.Mutex
 	checks   map[string]*checkJob // by lane id

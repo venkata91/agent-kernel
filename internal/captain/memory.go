@@ -204,6 +204,20 @@ func marked(text, indent string) string {
 	return indent + "| " + strings.ReplaceAll(memory.Newlines(text), "\n", "\n"+indent+"| ")
 }
 
+// judgeText gives the lines the kernel's judge left on a question: the
+// refusal is the kernel's own text, and the draft is quoted, since it was
+// written after reading the worker's.
+func judgeText(draft, refusal, indent string) string {
+	switch {
+	case refusal != "":
+		return "\n" + indent + "the kernel refused the judge's answer under hard " + refusal + ". The judge's draft:\n" +
+			marked(draft, indent)
+	case draft != "":
+		return "\n" + indent + "the kernel's judge left it to the user; its draft:\n" + marked(draft, indent)
+	}
+	return ""
+}
+
 // askText quotes a worker's question with its options and recommendation.
 // indent is that of the lines under the question's own.
 func askText(question string, options []string, recommendation, indent string) string {

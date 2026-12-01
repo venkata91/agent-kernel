@@ -398,9 +398,22 @@ func (sv *Supervisor) raiseForge(q store.Q, l *store.Lane, st *devlane.PRStatus)
 
 // forgeRule is the rule tier for the poller's decisions. Until a model tier
 // exists, everything but a green head goes to the captain.
-func forgeRule(p decidePayload) store.Verdict {
+func (sv *Supervisor) forgeRule(d decision) (store.Verdict, error) {
+	p := d.p
 	v := store.Verdict{Action: "escalate", Confidence: "high", Status: store.VerdictApplied}
+	sentOn := false
+	if p.Class == ClassCIGreen && d.l.ProceedVerdict != 0 {
+		pv, err := store.GetVerdict(sv.S.DB, d.l.ProceedVerdict)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return v, err
+		}
+		sentOn = err == nil && pv.SubjectHead == p.Head
+	}
 	switch {
+	case sentOn:
+		v.Status = store.VerdictEscalated
+		v.Reason = fmt.Sprintf("a judge sent this head on over a blocking finding (verdict %d), so the rule tier "+
+			"doesn't recommend merging it", d.l.ProceedVerdict)
 	case p.Class == ClassCIGreen:
 		v.Action = "recommend_merge"
 		v.Reason = "CI is green on the delivered head, the PR merges cleanly and no changes request is outstanding; " +
@@ -414,7 +427,7 @@ func forgeRule(p decidePayload) store.Verdict {
 		v.Status = store.VerdictEscalated
 		v.Reason = "no tier decides this yet, so it goes to the captain"
 	}
-	return v
+	return v, nil
 }
 
 // JudgeItem is an attention item from a verdict: Lead is the kernel's words,

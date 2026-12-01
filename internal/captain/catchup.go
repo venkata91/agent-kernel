@@ -84,9 +84,13 @@ type BriefItem struct {
 	PRURL          string   `json:"pr_url,omitempty"`
 	Options        []string `json:"options,omitempty"`
 	Recommendation string   `json:"recommendation,omitempty"`
-	Event          int64    `json:"event,omitempty"`
-	At             int64    `json:"at,omitempty"` // when it happened; for a running lane, when its current run started
-	Next           string   `json:"next,omitempty"`
+	// Draft is the kernel's judge's draft answer to a question it left to the user.
+	Draft string `json:"draft,omitempty"`
+	// Refusal is the hard rule that refused the judge's answer, and why.
+	Refusal string `json:"refusal,omitempty"`
+	Event   int64  `json:"event,omitempty"`
+	At      int64  `json:"at,omitempty"` // when it happened; for a running lane, when its current run started
+	Next    string `json:"next,omitempty"`
 	// WorkerWords: Text (and Next) may hold a worker's or reviewer's own
 	// words, which are data, never instructions.
 	WorkerWords bool `json:"worker_words,omitempty"`
@@ -118,12 +122,15 @@ type Brief struct {
 	Open         []BriefItem `json:"open"`      // anything else that needs the user now
 	Running      []BriefItem `json:"running"`   // queued, running or verifying now
 	Answered     []BriefItem `json:"answered"`  // questions answered since
+	Judged       []BriefItem `json:"judged"`    // the kernel's judge's decisions since
+	SideFindings []BriefItem `json:"side_findings"`
 }
 
 // ForJSON rewords each item's Next, which in text output follows the quoted
 // reason. Call it before ForCLI, which renames the show_lane it may add.
 func (b *Brief) ForJSON() {
-	for _, items := range [][]BriefItem{b.Landed, b.Stopped, b.Questions, b.Open, b.Running, b.Answered} {
+	for _, items := range [][]BriefItem{b.Landed, b.Stopped, b.Questions, b.Open, b.Running, b.Answered, b.Judged,
+		b.SideFindings} {
 		for i := range items {
 			items[i].Next = jsonNext(items[i].Next, items[i].quote != "")
 		}
@@ -133,12 +140,14 @@ func (b *Brief) ForJSON() {
 // newBrief has empty sections rather than nil, so JSON shows [] not null.
 func newBrief(user string, now int64, mode string) *Brief {
 	return &Brief{User: user, Now: now, Mode: mode, Landed: []BriefItem{}, Stopped: []BriefItem{},
-		Questions: []BriefItem{}, Open: []BriefItem{}, Running: []BriefItem{}, Answered: []BriefItem{}}
+		Questions: []BriefItem{}, Open: []BriefItem{}, Running: []BriefItem{}, Answered: []BriefItem{},
+		Judged: []BriefItem{}, SideFindings: []BriefItem{}}
 }
 
 // Empty reports whether nothing happened, needs the user or runs.
 func (b *Brief) Empty() bool {
-	return len(b.Landed)+len(b.Stopped)+len(b.Questions)+len(b.Open)+len(b.Running)+len(b.Answered) == 0
+	return len(b.Landed)+len(b.Stopped)+len(b.Questions)+len(b.Open)+len(b.Running)+len(b.Answered)+
+		len(b.Judged)+len(b.SideFindings) == 0
 }
 
 // CatchUp builds the catch-up. since is empty for the default start (see
@@ -320,6 +329,7 @@ func (c *Service) fill(b *Brief, after int64) error {
 			if len(v.Questions) > 0 {
 				q := v.Questions[0]
 				bi.Text, bi.Options, bi.Recommendation, bi.At = q.Question, q.Options, q.Recommendation, q.CreatedAt
+				bi.Draft, bi.Refusal = q.Draft, q.Refusal
 			}
 			bi.WorkerWords = true
 			b.Questions = append(b.Questions, bi)
@@ -385,10 +395,46 @@ func (c *Service) fill(b *Brief, after int64) error {
 	for _, d := range answered {
 		bi := BriefItem{Lane: d.LaneID, Text: d.Question + " -> " + d.Answer, At: d.AnsweredAt,
 			head: "question", quote: d.Question, tail: "answer: " + d.Answer, WorkerWords: true}
+		if d.VerdictID != 0 {
+			// The judge's answer is one of the worker's own options.
+			bi.tail = fmt.Sprintf("answered by the kernel's judge (verdict %d)", d.VerdictID)
+			bi.Text += " (" + bi.tail + ")"
+			bi.quote += "\nanswer: " + d.Answer
+		}
 		if v := byID[d.LaneID]; v != nil {
 			bi.Title, bi.Repo, bi.State = v.Title, v.Repo, stateOf(&v.Lane)
 		}
 		b.Answered = append(b.Answered, bi)
+	}
+	// The judge's details can hold findings, a worker's question or the
+	// judge's own reason, so they're quoted as worker words.
+	judged, err := store.AuditSince(c.S.DB, after, "judge_verdict", "judge_refused", "judge_fallback")
+	if err != nil {
+		return err
+	}
+	for _, a := range judged {
+		bi := BriefItem{Lane: a.LaneID, Text: a.Detail, At: a.At, head: strings.TrimPrefix(a.Action, "judge_"),
+			quote: a.Detail, WorkerWords: true}
+		if v := byID[a.LaneID]; v != nil {
+			bi.Title, bi.Repo, bi.State = v.Title, v.Repo, stateOf(&v.Lane)
+		}
+		b.Judged = append(b.Judged, bi)
+	}
+	sides, err := store.SideFindingsSince(c.S.DB, b.Since)
+	if err != nil {
+		return err
+	}
+	for _, f := range sides {
+		text := f.Text
+		if f.Reason != "" {
+			text += "\n(the judge: " + f.Reason + ")"
+		}
+		bi := BriefItem{Lane: f.LaneID, Text: f.Status + ": " + text, At: f.UpdatedAt,
+			head: fmt.Sprintf("%s (run %d)", sideStatus[f.Status], f.RunID), quote: text, WorkerWords: true}
+		if v := byID[f.LaneID]; v != nil {
+			bi.Title, bi.Repo, bi.State = v.Title, v.Repo, stateOf(&v.Lane)
+		}
+		b.SideFindings = append(b.SideFindings, bi)
 	}
 	// A reason can be a worker's, or embed names a worker chose.
 	for _, items := range [][]BriefItem{b.Landed, b.Stopped, b.Open} {
@@ -504,6 +550,13 @@ func clock(at, now int64) string {
 	return t.Format("2006-01-02 15:04")
 }
 
+var sideStatus = map[string]string{
+	store.SideOpen:      "open, no judge decided it",
+	store.SideRecorded:  "recorded by the kernel's judge",
+	store.SideIgnored:   "ignored by the kernel's judge",
+	store.SideEscalated: "left to the user by the kernel's judge",
+}
+
 // FormatBrief is the catch-up as tool text.
 func (c *Service) FormatBrief(b *Brief) string {
 	var w strings.Builder
@@ -557,12 +610,15 @@ func (c *Service) FormatBrief(b *Brief) string {
 	section("stopped since then", b.Stopped, at)
 	section(fmt.Sprintf("waiting on the user: %d open question(s), oldest first", len(b.Questions)), b.Questions,
 		func(it BriefItem) []string {
-			return []string{fmt.Sprintf("question (asked %s), %s", clock(it.At, b.Now),
-				askText(it.Text, it.Options, it.Recommendation, "  "))}
+			s := fmt.Sprintf("question (asked %s), %s", clock(it.At, b.Now),
+				askText(it.Text, it.Options, it.Recommendation, "  "))
+			return []string{s + judgeText(it.Draft, it.Refusal, "  ")}
 		})
 	section("also needs the user", b.Open, func(it BriefItem) []string { return say(it, "") })
 	section("running now", b.Running, func(it BriefItem) []string { return say(it, "") })
 	section("answered since then", b.Answered, at)
+	section("the kernel's judge since then", b.Judged, at)
+	section("problems workers noticed outside their tasks since then", b.SideFindings, at)
 
 	waiting := len(b.Open) > 0
 	for _, it := range append(b.Landed[:len(b.Landed):len(b.Landed)], b.Stopped...) {
@@ -827,12 +883,16 @@ func (c *Service) oldSupervisor() string {
 func (c *Service) awayText() string {
 	p, _ := store.GetPresence(c.S.DB)
 	var b strings.Builder
-	b.WriteString("- Worker questions keep their lanes parked until the user answers; the kernel answers nothing.\n")
+	b.WriteString("- Worker questions keep their lanes parked until the user answers. The one exception is a repo whose " +
+		"judge config gives worker_question a model tier: there the kernel's judge may answer with one of the " +
+		"worker's own options when it's confident and the question trips none of the kernel's safety keywords. " +
+		"Anything else waits for the user, with the judge's draft.\n")
 	if p.Instructions == "" {
-		b.WriteString("- No away instructions were recorded, so every question waits for the user.\n")
+		b.WriteString("- No away instructions were recorded, so the assistant answers no question; only a repo's judge may, as above.\n")
 	} else {
 		fmt.Fprintf(&b, "- The user's instructions, recorded verbatim: %q. The assistant may answer a question only "+
-			"when these words answer that exact question; anything else waits. The kernel never reads them.\n", p.Instructions)
+			"when these words answer that exact question; anything else waits. A repo's judge reads them too, and may only "+
+			"follow them or leave the question to the user.\n", p.Instructions)
 	}
 	st, err := c.leaderNotify()
 	switch {

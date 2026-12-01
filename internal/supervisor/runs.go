@@ -751,6 +751,14 @@ func (sv *Supervisor) poll() error {
 		if err := sv.pollRing(r, now); err != nil {
 			return err
 		}
+		if err := sv.pollBusy(r, now); err != nil {
+			return err
+		}
+	}
+	for id := range sv.busyRaised {
+		if !slices.ContainsFunc(runs, func(r store.Run) bool { return r.ID == id }) {
+			delete(sv.busyRaised, id)
+		}
 	}
 	for id := range sv.screens {
 		if !slices.ContainsFunc(runs, func(r store.Run) bool { return r.ID == id }) {
@@ -763,6 +771,28 @@ func (sv *Supervisor) poll() error {
 		}
 	}
 	return nil
+}
+
+// pollBusy raises worker_stuck once for a busy-stale run (no hook for longer
+// than BusyStale and no declared wait), in a repo with a judge, until rule 8's
+// looks run out.
+func (sv *Supervisor) pollBusy(r *store.Run, now int64) error {
+	if r.Busy != adapter.HookBusy || r.WaitUntil > now || now-r.LastActivityAt <= sv.cfg.BusyStale ||
+		r.JudgeLooks >= MaxJudgeLooks || sv.busyRaised[r.ID] == r.LastActivityAt {
+		return nil
+	}
+	l, err := store.GetLane(sv.S.DB, r.LaneID)
+	if err != nil {
+		return err
+	}
+	if sv.busyRaised == nil {
+		sv.busyRaised = map[int64]int64{}
+	}
+	sv.busyRaised[r.ID] = r.LastActivityAt
+	if l.CurrentRunID != r.ID || l.State != string(lane.Running) || !sv.judging(l) {
+		return nil
+	}
+	return sv.raiseDecision(sv.S.DB, l, r.ID, ClassWorkerStuck, "", fmt.Sprintf("busy:%d:%d", r.ID, r.LastActivityAt))
 }
 
 // screenRead is what pollScreen last saw on a run's screen.
@@ -966,7 +996,7 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 	if r.Phase == store.PhaseExited || l.CurrentRunID != r.ID || l.State != string(lane.Running) {
 		return outcome{result: "run no longer current"}, nil
 	}
-	a, h, now := sv.adapterOf(r), handleOf(r), sv.now()
+	a, h := sv.adapterOf(r), handleOf(r)
 
 	switch ev.Type {
 	case "timer.launch_grace":
@@ -989,68 +1019,103 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 			HookEvent int64 `json:"hook_event"`
 		}
 		json.Unmarshal(ev.Payload, &p)
-		if r.Busy != adapter.HookIdle || r.LastHookEvent != p.HookEvent {
-			return outcome{result: "worker active again"}, nil
+		if why, still := sv.idleGuard(r, p.HookEvent); why != "" {
+			return outcome{why, still}, nil
 		}
-		if r.WaitUntil > now {
-			return outcome{"declared wait", func(tx *sql.Tx) error {
-				return sv.armIdle(tx, r, p.HookEvent, r.WaitUntil, fmt.Sprintf("wait%d", r.WaitUntil))
-			}}, nil
+		screen, saved, failed, err := sv.loginCheck(ev.ID, l, r)
+		if err != nil || failed != nil {
+			return deref(failed), err
 		}
-		// The hooks fire even when the harness only shows a login error, so
-		// look at the screen before nudging into it. Only its foot counts: the
-		// error and status line sit there, while a login string higher up may
-		// be the worker's own output.
-		screen, saved := sv.checkScreen(r, ExitCapture)
-		if reason, ok := loginScreen(a, ScreenTail(screen, 8)); ok {
-			path := sv.keepChecked(r, ExitCapture, screen, saved)
-			if err := a.Exit(h, sv.cfg.ExitTimeout); err != nil {
-				return outcome{}, err
-			}
-			return sv.loginFailed(l, r, ev.ID, reason, path), nil
-		}
-		// Looked up before the nudge goes out, so an error retries the check
-		// without sending a second one.
-		var stuck func(*sql.Tx) error
-		if sv.judging(l) {
+		// With a judge, the decision takes the ladder's next step (rule 8
+		// bounds how often), so nothing goes out before it settles.
+		if sv.judging(l) && r.JudgeLooks < MaxJudgeLooks {
 			key, err := store.TimerKey(sv.S.DB, ev.DedupKey)
 			if err != nil {
 				return outcome{}, err
 			}
-			stuck = func(tx *sql.Tx) error { return sv.raiseDecision(tx, l, r.ID, ClassWorkerStuck, "", key) }
+			return outcome{"idle; held for the judge", func(tx *sql.Tx) error {
+				return sv.raiseDecision(tx, l, r.ID, ClassWorkerStuck, "", key)
+			}}, nil
 		}
-		if r.Nudges < sv.cfg.MaxNudges {
-			if err := a.Send(h, nudgeText(l)); err != nil {
-				return outcome{}, err
-			}
-			return outcome{"nudged", then(func(tx *sql.Tx) error {
-				r.Nudges++
-				if err := store.SaveRun(tx, r); err != nil {
-					return err
-				}
-				if err := sv.armIdle(tx, r, p.HookEvent, now+sv.cfg.IdleAfter, strconv.Itoa(r.Nudges)); err != nil {
-					return err
-				}
-				return sv.audit(tx, l, r.ID, ev.ID, "nudge", fmt.Sprintf("%d of %d", r.Nudges, sv.cfg.MaxNudges))
-			}, stuck)}, nil
-		}
-		path := sv.keepChecked(r, ExitCapture, screen, saved)
-		if err := a.Exit(h, sv.cfg.ExitTimeout); err != nil {
-			return outcome{}, err
-		}
-		cause := fmt.Sprintf("idle without reporting after %d nudges", r.Nudges)
-		if reason, ok := stallScreen(a, ScreenTail(screen, 8), sv.stopError(p.HookEvent)); ok {
-			cause = fmt.Sprintf("%s (idle after %d nudges)", reason, r.Nudges)
-		}
-		return outcome{"parked: " + cause, then(func(tx *sql.Tx) error {
-			if err := sv.endRun(tx, r, cause); err != nil {
-				return err
-			}
-			l.OutcomeReason = cause
-			return sv.move(tx, l, lane.StalePark, lane.Kernel, ev.ID, r.ID, cause+"; "+savedTo(path))
-		}, stuck)}, nil
+		return sv.idleLadder(ev.ID, l, r, p.HookEvent, screen, saved)
 	}
 	return outcome{}, reject("unknown timer %q", ev.Type)
+}
+
+// idleGuard is the idle check's guard: why the worker no longer counts as
+// idle, or "". A declared wait re-arms the check.
+func (sv *Supervisor) idleGuard(r *store.Run, hookEvent int64) (string, func(tx *sql.Tx) error) {
+	if r.Busy != adapter.HookIdle || r.LastHookEvent != hookEvent {
+		return "worker active again", nil
+	}
+	if r.WaitUntil > sv.now() {
+		return "declared wait", func(tx *sql.Tx) error {
+			return sv.armIdle(tx, r, hookEvent, r.WaitUntil, fmt.Sprintf("wait%d", r.WaitUntil))
+		}
+	}
+	return "", nil
+}
+
+// loginCheck looks at an idle worker's screen before anything is sent to it:
+// the hooks fire even when the harness only shows a login error. Only its
+// foot counts: the error and status line sit there, while a login string
+// higher up may be the worker's own output. failed is set when the worker
+// can't log in; its session is stopped already.
+func (sv *Supervisor) loginCheck(eventID int64, l *store.Lane, r *store.Run) (screen, saved string, failed *outcome, err error) {
+	a := sv.adapterOf(r)
+	screen, saved = sv.checkScreen(r, ExitCapture)
+	if reason, ok := loginScreen(a, ScreenTail(screen, 8)); ok {
+		path := sv.keepChecked(r, ExitCapture, screen, saved)
+		if err := a.Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
+			return "", "", nil, err
+		}
+		o := sv.loginFailed(l, r, eventID, reason, path)
+		return "", "", &o, nil
+	}
+	return screen, saved, nil, nil
+}
+
+func deref(o *outcome) outcome {
+	if o == nil {
+		return outcome{}
+	}
+	return *o
+}
+
+// idleLadder takes an idle worker one step up the stale ladder: a nudge
+// while it has nudges left, then park. screen is what loginCheck captured.
+func (sv *Supervisor) idleLadder(eventID int64, l *store.Lane, r *store.Run, hookEvent int64, screen, saved string) (outcome, error) {
+	a, h := sv.adapterOf(r), handleOf(r)
+	if r.Nudges < sv.cfg.MaxNudges {
+		if err := a.Send(h, nudgeText(l)); err != nil {
+			return outcome{}, err
+		}
+		return outcome{"nudged", func(tx *sql.Tx) error {
+			r.Nudges++
+			if err := store.SaveRun(tx, r); err != nil {
+				return err
+			}
+			if err := sv.armIdle(tx, r, hookEvent, sv.now()+sv.cfg.IdleAfter, strconv.Itoa(r.Nudges)); err != nil {
+				return err
+			}
+			return sv.audit(tx, l, r.ID, eventID, "nudge", fmt.Sprintf("%d of %d", r.Nudges, sv.cfg.MaxNudges))
+		}}, nil
+	}
+	path := sv.keepChecked(r, ExitCapture, screen, saved)
+	if err := a.Exit(h, sv.cfg.ExitTimeout); err != nil {
+		return outcome{}, err
+	}
+	cause := fmt.Sprintf("idle without reporting after %d nudges", r.Nudges)
+	if reason, ok := stallScreen(a, ScreenTail(screen, 8), sv.stopError(hookEvent)); ok {
+		cause = fmt.Sprintf("%s (idle after %d nudges)", reason, r.Nudges)
+	}
+	return outcome{"parked: " + cause, func(tx *sql.Tx) error {
+		if err := sv.endRun(tx, r, cause); err != nil {
+			return err
+		}
+		l.OutcomeReason = cause
+		return sv.move(tx, l, lane.StalePark, lane.Kernel, eventID, r.ID, cause+"; "+savedTo(path))
+	}}, nil
 }
 
 // loginFailed fails a lane whose worker cannot log in: relaunching or nudging

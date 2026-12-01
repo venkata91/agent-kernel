@@ -75,7 +75,11 @@ func Brief(l *store.Lane, incarnation int, answered []store.Decision, messages [
 	if len(answered) > 0 {
 		b.WriteString("## Captain's answers\n\n")
 		for _, d := range answered {
-			fmt.Fprintf(&b, "Q: %s\nA: %s\n\n", d.Question, d.Answer)
+			by := ""
+			if d.VerdictID != 0 {
+				by = " (the kernel's judge answered with your own option; the captain can still steer you)"
+			}
+			fmt.Fprintf(&b, "Q: %s\nA: %s%s\n\n", d.Question, d.Answer, by)
 		}
 	}
 	if len(messages) > 0 {

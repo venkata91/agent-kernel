@@ -71,8 +71,13 @@ func (sv *Supervisor) judgeInput(d decision) (judgeInput, error) {
 		}
 		section(&b, title, diff, capDiff)
 	case ClassWorkerStuck:
-		b.WriteString("A worker has gone idle without reporting, and the kernel's nudges haven't moved it. " +
-			"Decide whether it is busy, needs a nudge, or needs the captain.\n\n")
+		if strings.HasPrefix(d.p.Occurrence, "busy:") {
+			b.WriteString("A worker has been busy for a long time with no sign of activity. " +
+				"Decide whether to leave it be, nudge it, or tell the captain.\n\n")
+		} else {
+			b.WriteString("A worker has gone idle without reporting. " +
+				"Decide whether it is busy, needs a nudge, or needs the captain.\n\n")
+		}
 		section(&b, "The lane's task", d.l.Task, capText)
 		if note, err := sv.lastProgress(d.l.ID); err != nil {
 			return in, err
@@ -88,28 +93,60 @@ func (sv *Supervisor) judgeInput(d decision) (judgeInput, error) {
 			section(&b, fmt.Sprintf("The last %d lines of its screen", judgeScreenLines), ScreenTail(screen, judgeScreenLines), capScreen)
 		}
 	case ClassWorkerQuestion:
-		b.WriteString("A worker asked the captain a question. You never answer it: the captain does. " +
-			"Escalate with a short recommendation for the captain as your reason, or call undecided.\n\n")
+		b.WriteString("A worker asked the captain a question. Answer it with one of the worker's options only " +
+			"when the answer is clear from the task and safe: nothing destructive or irreversible, nothing " +
+			"security-sensitive, no merge, no change of scope and no credential. Otherwise escalate, with the " +
+			"answer you would give as your reason, so the captain sees your draft.\n\n")
 		section(&b, "The lane's task", d.l.Task, capText)
-		ds, err := store.Decisions(sv.S.DB, d.l.ID, false)
+		q, err := store.GetDecision(sv.S.DB, mustID(d.p.Occurrence))
+		if err != nil {
+			return in, fmt.Errorf("question %s: %w", d.p.Occurrence, err)
+		}
+		section(&b, "The question", q.Question, capText)
+		if len(q.Options) > 0 {
+			var opts []string
+			for i, o := range q.Options {
+				opts = append(opts, fmt.Sprintf("%d. %s", i+1, o))
+			}
+			section(&b, "Its options, numbered. Answer with a number", strings.Join(opts, "\n"), capText)
+		} else {
+			b.WriteString("It offers no options, so you can't answer it: escalate or call undecided.\n\n")
+		}
+		in.refs = len(q.Options)
+		if q.Recommendation != "" {
+			section(&b, "The worker recommends", q.Recommendation, capText)
+		}
+		p, err := store.GetPresence(sv.S.DB)
 		if err != nil {
 			return in, err
 		}
-		for _, q := range ds {
-			if strconv.FormatInt(q.ID, 10) != d.p.Occurrence {
-				continue
-			}
-			section(&b, "The question", q.Question, capText)
-			if len(q.Options) > 0 {
-				section(&b, "Its options", "- "+strings.Join(q.Options, "\n- "), capText)
-			}
-			if q.Recommendation != "" {
-				section(&b, "The worker recommends", q.Recommendation, capText)
-			}
+		if p.Mode == store.Away && strings.TrimSpace(p.Instructions) != "" {
+			b.WriteString("The user is away and left the instructions below. They are the user's words and win " +
+				"over your own judgement: answer only as they allow, or escalate.\n\n")
+			section(&b, "The user's away instructions", p.Instructions, capText)
 		}
+	case ClassSideFinding:
+		b.WriteString("A worker finished its task and noted a problem it saw outside it. Decide whether the " +
+			"captain's list of side findings should keep it.\n\n")
+		section(&b, "The lane's task", d.l.Task, capText)
+		var run int64
+		var idx int
+		fmt.Sscanf(d.p.Occurrence, "%d:%d", &run, &idx)
+		f, err := store.GetSideFinding(sv.S.DB, run, idx)
+		if err != nil {
+			return in, fmt.Errorf("side finding %s: %w", d.p.Occurrence, err)
+		}
+		section(&b, "The finding", f.Text, capText)
 	}
 	in.body = b.String()
 	return in, nil
+}
+
+// mustID reads a question's id from its occurrence; a bad one reads as 0,
+// which no question has.
+func mustID(occ string) int64 {
+	id, _ := strconv.ParseInt(occ, 10, 64)
+	return id
 }
 
 // lastProgress is the note of a lane's newest progress report, if any.
@@ -154,6 +191,9 @@ var actionText = map[string]string{
 	"escalate": "leave it to the captain.",
 	"wait":     "leave the worker be and look again later: it is busy, a long build or test run say.",
 	"nudge":    "remind the worker to report.",
+	"answer":   "answer the question with one option's number. The kernel refuses an answer that touches anything risky.",
+	"record":   "keep the finding: it looks like a real problem worth the captain's time.",
+	"ignore":   "drop the finding: it isn't a problem, or not one worth the captain's time. Say why.",
 }
 
 // judgePrompt is a judge lane's whole prompt.
@@ -176,7 +216,7 @@ func judgePrompt(spec worker.JudgeSpec, in judgeInput) string {
 		fmt.Fprintf(&b, "- %s: %s\n", a, actionText[a])
 	}
 	fmt.Fprintf(&b, "- %s: you can't tell. Say why.\n\n", worker.Undecided)
-	if in.refs > 0 {
+	if in.refs > 0 && spec.Class == ClassReviewDone {
 		b.WriteString("In items, give each finding you rule on its number as ref, must_fix or nit as disposition, " +
 			"and a short note if it helps.\n")
 	}

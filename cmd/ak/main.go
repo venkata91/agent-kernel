@@ -1070,7 +1070,7 @@ The worker MCP tools as commands, for this run ($AK_TOKEN):
   progress -note TEXT [-wait MINUTES]
   needs_decision -question TEXT [-option TEXT]... [-recommend TEXT]
   blocked -reason TEXT
-  complete -summary TEXT [-no-change] [-used ID,ID...]
+  complete -summary TEXT [-no-change] [-used ID,ID...] [-side-finding TEXT]...
   fail -reason TEXT
   remember -note TEXT [-until TEXT] [-corrects ID]
   read                      read_messages: print and acknowledge the captain's messages
@@ -1108,6 +1108,8 @@ func workerCmd(args []string) error {
 	findings := fs.String("findings", "", "request_changes: what the worker must fix")
 	var severe multi
 	fs.Var(&severe, "finding", "request_changes: SEVERITY:TEXT, a finding with its severity (repeatable)")
+	var side multi
+	fs.Var(&side, "side-finding", "complete: a problem you saw outside your task and did not fix (repeatable)")
 	used := fs.String("used", "", "complete: ids of memory notes you relied on and found true, comma-separated")
 	until := fs.String("until", "", "remember: when the fact stops holding (a label; the note is archived after 7 days unconfirmed)")
 	corrects := fs.Int64("corrects", 0, "remember: the id of a note about this repo, written by a worker and not pinned, that this one shows is wrong")
@@ -1132,7 +1134,7 @@ func workerCmd(args []string) error {
 	case worker.Blocked, worker.Fail:
 		d.Note = *reason
 	case worker.Complete:
-		d.Note, d.NoChange = *summary, *noChange
+		d.Note, d.NoChange, d.SideFindings = *summary, *noChange, side
 		ids, err := parseIDs(*used)
 		if err != nil {
 			return err

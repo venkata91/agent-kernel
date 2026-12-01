@@ -57,11 +57,19 @@ type Declaration struct {
 	Findings []store.Finding `json:"findings,omitempty"`
 	// Judgement (complete): a judge lane's verdict.
 	Judgement *Judgement `json:"judgement,omitempty"`
+	// SideFindings (complete): problems the worker saw outside its task.
+	SideFindings []string `json:"side_findings,omitempty"`
 }
 
 // ErrStale means the token does not belong to the lane's current, unended
 // run. The worker must stop.
 var ErrStale = errors.New("stale token: this run has ended or been replaced; stop now and change nothing")
+
+// Limits on side findings. Longer ones are refused, never clipped.
+const (
+	MaxSideFindings    = 5
+	MaxSideFindingText = 500
+)
 
 // MaxWaitMinutes caps a declared wait, so a worker cannot opt out of the
 // stale checks indefinitely.
@@ -91,6 +99,24 @@ func CurrentRun(q store.Q, token string) (*store.Run, error) {
 
 func validate(d *Declaration) error {
 	d.Note = strings.TrimSpace(d.Note)
+	if len(d.SideFindings) > 0 {
+		if d.Kind != Complete || d.Verdict != "" || d.Judgement != nil {
+			return errors.New("only complete takes side findings")
+		}
+		if len(d.SideFindings) > MaxSideFindings {
+			return fmt.Errorf("%d side findings; report at most %d", len(d.SideFindings), MaxSideFindings)
+		}
+		for i, f := range d.SideFindings {
+			f = strings.TrimSpace(f)
+			switch n := len([]rune(f)); {
+			case n == 0:
+				return fmt.Errorf("side finding %d has no text", i+1)
+			case n > MaxSideFindingText:
+				return fmt.Errorf("side finding %d is %d characters; shorten it to %d", i+1, n, MaxSideFindingText)
+			}
+			d.SideFindings[i] = f
+		}
+	}
 	switch d.Kind {
 	case Progress:
 		if d.WaitMinutes < 0 || d.WaitMinutes > MaxWaitMinutes {

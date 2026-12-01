@@ -25,8 +25,9 @@ const (
 	AttnSilent   = "silent"
 	AttnUnread   = "unread" // the doorbell gave up on a captain message
 	AttnDead     = "dead"
-	// From the forge poller's verdicts: a red check, a conflict or a forge
-	// review for the captain, and a green PR the captain may merge.
+	// From verdicts: what the judge left to the captain or a hard rule
+	// refused, the forge poller's red checks, conflicts and reviews, and a
+	// green PR the captain may merge.
 	AttnJudge      = "judge"
 	AttnMergeReady = "merge_ready"
 )
@@ -106,7 +107,15 @@ func (it AttentionItem) Note() Note {
 	switch it.Kind {
 	case AttnQuestion:
 		if len(v.Questions) > 0 {
-			n.Text = v.Questions[0].Question
+			q := v.Questions[0]
+			n.Text = q.Question
+			switch {
+			case q.Refusal != "":
+				n.Text += "\n(the kernel refused the judge's answer under hard " + q.Refusal + ". The judge's draft: " +
+					q.Draft + ")"
+			case q.Draft != "":
+				n.Text += "\n(the kernel's judge left it to you; its draft: " + q.Draft + ")"
+			}
 		}
 	case AttnReview:
 		n.Text = "ready for review: " + firstNonEmpty(v.PRURL, devlane.Ready(&v.Lane))
@@ -218,6 +227,10 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 		if kind == "" || v.ReviewOf != "" || v.JudgeOf != "" {
 			continue
 		}
+		// Rule 9: a question waits for the judge, until its deadline at the latest.
+		if kind == AttnQuestion && len(v.Questions) > 0 && v.Questions[0].HeldUntil > now {
+			continue
+		}
 		var key string
 		switch {
 		case kind == AttnQuestion && len(v.Questions) > 0:
@@ -242,6 +255,10 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 	}
 	judged, err := forgeItems(s, views)
 	if err != nil {
+		return nil, 0, err
+	}
+	items = append(items, judged...)
+	if judged, err = kernelItems(s, views); err != nil {
 		return nil, 0, err
 	}
 	items = append(items, judged...)

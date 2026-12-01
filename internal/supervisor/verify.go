@@ -24,6 +24,9 @@ import (
 const (
 	StepChecks = "checks"
 	StepReview = "review"
+	// StepJudge: the review asked for changes and the judge decides what
+	// happens; ReviewLane is still the review it decides on.
+	StepJudge = "judge"
 	// stepDelivery is a running delivery's step in set_checks' reply; it is
 	// never saved.
 	stepDelivery = "delivery"
@@ -138,7 +141,7 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 			step = stepDelivery
 		}
 	}
-	restart := verifying && ((checks && step == StepChecks) || (!p.Review && step == StepReview) || step == stepDelivery)
+	restart := verifying && ((checks && step == StepChecks) || (!p.Review && (step == StepReview || step == StepJudge)) || step == stepDelivery)
 	var drop func(tx *sql.Tx) error
 	if restart {
 		sv.stopChecks(l.ID)
@@ -611,6 +614,8 @@ func VerifyActivity(l *store.Lane) string {
 		return "running checks"
 	case StepReview:
 		return "in review by lane " + l.ReviewLane
+	case StepJudge:
+		return "waiting on the kernel's judge about lane " + l.ReviewLane + "'s review"
 	}
 	return "delivering"
 }

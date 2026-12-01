@@ -129,6 +129,7 @@ var Table = []Rule{
 	{Running, Cancel, Captain, Cancelled, ""},
 
 	{Parked, Answer, Captain, Queued, ""},
+	{Parked, Answer, Kernel, Queued, ""}, // the judge answered a worker's question
 	{Parked, Resume, Captain, Queued, ""},
 	{Parked, Cancel, Captain, Cancelled, ""},
 	{Parked, Discard, Captain, Closed, ""},

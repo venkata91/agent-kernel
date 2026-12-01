@@ -25,9 +25,10 @@ type ReasonIn struct {
 }
 
 type SummaryIn struct {
-	Summary    string  `json:"summary" jsonschema:"what you changed, in a few sentences; for a report task, your findings in full; with no_change, why no change is needed"`
-	NoChange   bool    `json:"no_change,omitempty" jsonschema:"set when the task needs no change (already done, or not a real problem) and you committed nothing"`
-	MemoryUsed []int64 `json:"memory_used,omitempty" jsonschema:"ids of the memory notes in your brief that you relied on and found true"`
+	Summary      string   `json:"summary" jsonschema:"what you changed, in a few sentences; for a report task, your findings in full; with no_change, why no change is needed"`
+	NoChange     bool     `json:"no_change,omitempty" jsonschema:"set when the task needs no change (already done, or not a real problem) and you committed nothing"`
+	MemoryUsed   []int64  `json:"memory_used,omitempty" jsonschema:"ids of the memory notes in your brief that you relied on and found true"`
+	SideFindings []string `json:"side_findings,omitempty" jsonschema:"problems you saw outside your task and did not fix, one per entry, each in a sentence or two (at most 5)"`
 }
 
 type RememberIn struct {
@@ -55,6 +56,13 @@ type VerdictIn struct {
 	Confidence string              `json:"confidence" jsonschema:"high, or low if you are unsure"`
 }
 
+type AnswerIn struct {
+	Subject    JudgeSubject `json:"subject" jsonschema:"the decision you were given"`
+	Answer     int          `json:"answer" jsonschema:"the number of the option you pick"`
+	Reason     string       `json:"reason" jsonschema:"why, in at most 300 characters"`
+	Confidence string       `json:"confidence" jsonschema:"high, or low if you are unsure"`
+}
+
 type UndecidedIn struct {
 	Subject JudgeSubject `json:"subject" jsonschema:"the decision you were given"`
 	Reason  string       `json:"reason,omitempty" jsonschema:"what you could not settle, in at most 300 characters"`
@@ -68,6 +76,9 @@ var judgeTools = map[string]string{
 	"escalate": "Leave the decision to the captain, with your reason.",
 	"wait":     "The worker is busy: look again later.",
 	"nudge":    "Remind the idle worker to report.",
+	"answer":   "Answer the worker's question with one of its numbered options.",
+	"record":   "Add the finding to the captain's list of side findings.",
+	"ignore":   "Drop the finding, with your reason.",
 }
 
 type Ack struct {
@@ -118,6 +129,14 @@ func NewServer(k Kernel, version string) (*mcp.Server, error) {
 					})
 				continue
 			}
+			if action == "answer" {
+				mcp.AddTool(srv, &mcp.Tool{Name: action, Description: judgeTools[action]},
+					func(_ context.Context, _ *mcp.CallToolRequest, in AnswerIn) (*mcp.CallToolResult, Ack, error) {
+						return declare(Declaration{Kind: Complete, Judgement: &Judgement{Action: action, Subject: in.Subject,
+							Answer: in.Answer, Reason: in.Reason, Confidence: in.Confidence}}, endTurn)
+					})
+				continue
+			}
 			mcp.AddTool(srv, &mcp.Tool{Name: action, Description: judgeTools[action]},
 				func(_ context.Context, _ *mcp.CallToolRequest, in VerdictIn) (*mcp.CallToolResult, Ack, error) {
 					return declare(Declaration{Kind: Complete, Judgement: &Judgement{Action: action, Subject: in.Subject,
@@ -165,7 +184,8 @@ func NewServer(k Kernel, version string) (*mcp.Server, error) {
 	mcp.AddTool(srv, &mcp.Tool{Name: Complete, Description: "Report that the task is finished: your change is committed on the branch and the worktree is clean. " +
 		"For a report task, pass your findings as the summary. If the task needs no change, commit nothing and set no_change."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in SummaryIn) (*mcp.CallToolResult, Ack, error) {
-			return declare(Declaration{Kind: Complete, Note: in.Summary, NoChange: in.NoChange, MemoryUsed: in.MemoryUsed}, endTurn)
+			return declare(Declaration{Kind: Complete, Note: in.Summary, NoChange: in.NoChange, MemoryUsed: in.MemoryUsed,
+				SideFindings: in.SideFindings}, endTurn)
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: Fail, Description: "Report that the task cannot be done, and why."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in ReasonIn) (*mcp.CallToolResult, Ack, error) {
