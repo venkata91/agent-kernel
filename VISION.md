@@ -7,16 +7,20 @@ A task in plain words becomes a lane.
 Each lane gets a worktree, a worker and the repo's checks, and it ends in a branch or PR the user reviews.
 The kernel owns exactly one thing: the bookkeeping between the user and their workers, kept durable and accurate.
 
+Some of this runs ahead of the code: gated merging (#205), running unsandboxed with a warning (#206), remote workers pushing their own branch (#207) and lanes that stay open after the PR (#208).
+Until those issues close, the code and `docs/` describe what the kernel does today, so build to them for those parts.
+
 ## The user sets the bar, and the kernel merges only behind it
 
 The kernel never merges by default.
 It merges a PR only in a repo where the user turned on standing approval, and only when every hard gate holds on the exact head.
 The gates are green CI from required or pinned checks, an approval from the kernel's reviewer with no blocking finding, no changes request outstanding from anyone with write access, and a PR that still matches what the lane delivered.
 A model can recommend a merge but can't make one.
-No model verdict counts as the reviewer's approval either.
+A judge's verdict can't stand in for the reviewer's approval or override a blocking finding.
 The approval itself lives where a worker can't write it, so merging waits until the sandbox (or another store) puts it out of a worker's reach.
 Every merge is recorded with the head it merged and the gates it passed, so the user can audit it or revert it.
-Discarding work, closing PRs, deleting branches and anything else that deletes data stay with the user, even when a model recommends them.
+Discarding work, closing PRs, deleting branches and anything else that deletes the user's data stay with the user, even when a model recommends them.
+The kernel cleans up only scratch state it made for itself, like a review lane's worktree and branch.
 
 A dev lane can stay open after its PR.
 Its worker keeps addressing review comments and red CI until CI is green and no new comments come in.
@@ -53,7 +57,7 @@ One stalled lane never blocks the others.
 
 ## Small, and upfront about gaps
 
-`ak` is one static Go binary with one SQLite database, and the user never has to run an `ak` command.
+`ak` is one static Go binary with one SQLite database, and with the plugin installed the user never has to run an `ak` command.
 Chat is the main interface.
 A local dashboard is welcome as a second place to see the same state and act on it, answering questions and discarding lanes included.
 Where the host can't enforce a sandbox, the worker runs unsandboxed with no extra opt-in, and the kernel says so plainly everywhere the user looks.
@@ -75,4 +79,4 @@ Workers that act on each other's words and open PRs need a GitHub identity of th
 Windows is out of scope too.
 
 A change aligns when it moves unambiguous bookkeeping into deterministic code, keeps worker text quoted to the user, survives a restart at every external call, merges only behind the user's gates, and leaves every other outward-facing action with the user.
-A change should be resisted when it lets the kernel merge without standing approval or past a failed gate, lets it delete on its own, lets worker words shape the kernel's advice, spends a model call on a case a rule decides, or hides a missing safeguard from the user.
+A change should be resisted when it lets the kernel merge without standing approval or past a failed gate, lets it delete the user's data on its own, lets worker words shape the kernel's advice, spends a model call on a case a rule decides, or hides a missing safeguard from the user.
