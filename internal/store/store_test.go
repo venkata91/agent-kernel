@@ -542,10 +542,13 @@ func TestOpenAddsMissingColumns(t *testing.T) {
 		Branch: "ak/old", State: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	qs := []string{"DROP TRIGGER leader_kinds", "DROP TRIGGER leader_verify", "DROP TRIGGER leader_act", "ALTER TABLE lanes DROP COLUMN delivery",
-		"ALTER TABLE lanes DROP COLUMN report", "ALTER TABLE leader DROP COLUMN verify_epoch",
+	qs := []string{"DROP TRIGGER leader_kinds", "DROP TRIGGER leader_verify", "DROP TRIGGER leader_judge",
+		"DROP TRIGGER leader_act", "ALTER TABLE lanes DROP COLUMN delivery", "ALTER TABLE lanes DROP COLUMN report",
 		"ALTER TABLE runs DROP COLUMN memory_ids", "ALTER TABLE verdicts DROP COLUMN run_id",
 		"ALTER TABLE verdicts DROP COLUMN answer"}
+	for _, c := range []string{"kinds_epoch", "verify_epoch", "judge_epoch", "act_epoch"} {
+		qs = append(qs, "ALTER TABLE leader DROP COLUMN "+c)
+	}
 	for _, c := range []string{"held_until", "verdict_id", "draft", "refusal"} {
 		qs = append(qs, "ALTER TABLE decisions DROP COLUMN "+c)
 	}
@@ -563,6 +566,9 @@ func TestOpenAddsMissingColumns(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	if _, err := BumpEpoch(s.DB, Leader{PID: 1, BootID: "b", Host: "h"}); err != nil {
+		t.Fatalf("leader: %v", err)
+	}
 	if l, err := GetLane(s.DB, "old"); err != nil || l.Delivery != "pr" || l.Report != "" {
 		t.Fatalf("old lane: %+v %v", l, err)
 	}

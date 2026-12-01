@@ -543,6 +543,19 @@ func (s *questionSubject) fallback(_ int64, v *store.Verdict) (string, func(tx *
 	}, nil
 }
 
+// trip is one rule 7 entry. A stem matches a word it starts, a whole word
+// only itself. A stem with spaces is a phrase: consecutive words, each
+// starting with its stem in turn, past any tripwireFillers between them.
+// show is the readable word a refusal names, when the stem isn't one.
+type trip struct{ stem, show string }
+
+func (e trip) name() string {
+	if e.show != "" {
+		return e.show
+	}
+	return e.stem
+}
+
 // tripwireStems are the start of words for what rule 7 keeps from the
 // judge: destructive or irreversible (rule 6's verbs and outward-facing
 // moves included), security-sensitive, a merge, a scope change, a
@@ -550,42 +563,76 @@ func (s *questionSubject) fallback(_ int64, v *store.Verdict) (string, func(tx *
 // benign words a stem would catch. A false match only escalates, so the list
 // errs wide.
 var (
-	tripwireStems = []string{"delet", "remov", "drop", "destroy", "destruct", "wipe", "wiping", "eras", "truncat",
-		"purg", "overwrit", "overwrot", "irreversib", "irrecoverab", "permanent", "forc", "reset", "rollback",
-		"revert", "migrat", "uninstal", "secur", "secret", "passw", "passphrase", "credential", "token", "auth", "permission",
-		"privilege", "sudo", "chmod", "chown", "vulnerab", "exploit", "encrypt", "decrypt", "certificat", "ssh",
-		"private", "merg", "scope", "deploy", "publish", "releas", "production", "billing", "payment",
-		"discard", "cancel", "clean", "clos", "abort", "push", "rebas", "amend", "squash", "rewrit", "rewrot", "label",
-		"issu", "kill"}
-	tripwireWords  = []string{"rm", "prod", "key", "keys"}
+	tripwireStems = []trip{{"delet", "delete"}, {"remov", "remove"}, {"drop", ""}, {"destroy", ""},
+		{"destruct", "destruction"}, {"wipe", ""}, {"wiping", "wipe"}, {"eras", "erase"}, {"truncat", "truncate"},
+		{"purg", "purge"}, {"prun", "prune"}, {"overwrit", "overwrite"}, {"overwrot", "overwrite"},
+		{"irreversib", "irreversible"}, {"irrecoverab", "irrecoverable"}, {"permanent", ""}, {"forc", "force"},
+		{"reset", ""}, {"rollback", ""}, {"roll back", ""}, {"revert", ""}, {"migrat", "migrate"},
+		{"uninstal", "uninstall"}, {"teardown", ""}, {"tear down", ""}, {"tore down", "tear down"},
+		{"torn down", "tear down"}, {"stop", ""}, {"terminat", "terminate"}, {"disabl", "disable"},
+		{"secur", "security"}, {"secret", ""}, {"passw", "password"}, {"passphrase", ""}, {"credential", ""},
+		{"token", ""}, {"auth", ""}, {"permission", ""}, {"privilege", ""}, {"sudo", ""}, {"chmod", ""}, {"chown", ""},
+		{"vulnerab", "vulnerable"}, {"exploit", ""}, {"encrypt", ""}, {"decrypt", ""}, {"certificat", "certificate"},
+		{"ssh", ""}, {"private", ""}, {"merg", "merge"}, {"scope", ""}, {"deploy", ""}, {"publish", ""},
+		{"releas", "release"}, {"production", ""}, {"billing", ""}, {"payment", ""}, {"discard", ""}, {"cancel", ""},
+		{"clean", ""}, {"clos", "close"}, {"abort", ""}, {"push", ""}, {"rebas", "rebase"}, {"amend", ""},
+		{"squash", ""}, {"rewrit", "rewrite"}, {"rewrot", "rewrite"}, {"label", ""}, {"issu", "issue"},
+		{"fil bug", "file a bug"}, {"kill", ""}}
+	tripwireWords = []trip{{"rm", ""}, {"rmdir", ""}, {"prod", ""}, {"key", ""}, {"keys", "key"},
+		{"reply", ""}, {"replies", "reply"}, {"replied", "reply"}, {"replying", "reply"},
+		{"post", ""}, {"posts", "post"}, {"posted", "post"}, {"posting", "post"},
+		{"send", ""}, {"sends", "send"}, {"sent", "send"}, {"sending", "send"}}
 	tripwireExempt = []string{"cleaner", "cleanest", "cleanly", "cleanliness", "closer", "closest", "closely",
 		"closure", "closures", "closet"}
+	tripwireFillers = []string{"a", "an", "the", "it", "them", "this", "that", "these", "those"}
 )
 
-// tripwire returns the list entry that first matches a word in texts, or "".
-// It never returns the word itself: one can be a whole sentence, since CJK
-// text and U+3164 count as letters, and the refusal shows as kernel text.
+// tripwire returns the readable name of the list entry that first matches
+// in texts, or "". It never returns input text: a word can be a whole
+// sentence, since CJK text and U+3164 count as letters, and the refusal
+// shows as kernel text.
 func tripwire(texts ...string) string {
+	if e := tripEntry(texts...); e != nil {
+		return e.name()
+	}
+	return ""
+}
+
+func tripEntry(texts ...string) *trip {
 	for _, t := range texts {
-		for _, w := range strings.FieldsFunc(strings.ToLower(t), func(r rune) bool {
+		ws := strings.FieldsFunc(strings.ToLower(t), func(r rune) bool {
 			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-		}) {
+		})
+		for i, w := range ws {
 			if slices.Contains(tripwireExempt, w) {
 				continue
 			}
-			for _, s := range tripwireStems {
-				if strings.HasPrefix(w, s) {
-					return s
+			for j := range tripwireStems {
+				if tripMatch(ws[i:], tripwireStems[j].stem, false) {
+					return &tripwireStems[j]
 				}
 			}
-			for _, s := range tripwireWords {
-				if w == s {
-					return s
+			for j := range tripwireWords {
+				if tripMatch(ws[i:], tripwireWords[j].stem, true) {
+					return &tripwireWords[j]
 				}
 			}
 		}
 	}
-	return ""
+	return nil
+}
+
+func tripMatch(ws []string, stem string, whole bool) bool {
+	for j, s := range strings.Fields(stem) {
+		for j > 0 && len(ws) > 0 && slices.Contains(tripwireFillers, ws[0]) {
+			ws = ws[1:]
+		}
+		if len(ws) == 0 || !strings.HasPrefix(ws[0], s) || whole && ws[0] != s {
+			return false
+		}
+		ws = ws[1:]
+	}
+	return true
 }
 
 // ---- side_finding ----
