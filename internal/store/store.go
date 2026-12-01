@@ -169,7 +169,8 @@ func (s *Store) addColumns() error {
 		if _, err := tx.Exec(kindsGuard); err != nil {
 			return err
 		}
-		// Dropped first, so a database made before the guard last changed gets this one.
+		// leader_verify and leader_act are dropped first, so a database made before
+		// their guard last changed gets this one.
 		if _, err := tx.Exec(`DROP TRIGGER IF EXISTS leader_verify`); err != nil {
 			return err
 		}
@@ -177,6 +178,9 @@ func (s *Store) addColumns() error {
 			return err
 		}
 		if _, err := tx.Exec(judgeGuard); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DROP TRIGGER IF EXISTS leader_act`); err != nil {
 			return err
 		}
 		_, err := tx.Exec(actGuard)

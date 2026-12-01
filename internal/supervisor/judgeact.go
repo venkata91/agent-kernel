@@ -519,13 +519,21 @@ func (s *questionSubject) act(eventID int64, v *store.Verdict) (string, func(tx 
 	}, nil
 }
 
-// fallback: the question waits for the captain, with the judge's draft.
+// fallback: the question waits for the captain, with the judge's draft. A
+// refusal leads the draft, since the question item is the only one it gets.
 func (s *questionSubject) fallback(_ int64, v *store.Verdict) (string, func(tx *sql.Tx) error, error) {
 	draft := ""
 	if v != nil {
 		draft = v.Reason
 		if v.Action == "answer" && v.Answer >= 1 && v.Answer <= len(s.q.Options) {
 			draft = fmt.Sprintf("would answer %d (%s): %s", v.Answer, s.q.Options[v.Answer-1], v.Reason)
+		}
+		if v.Status == store.VerdictRefused {
+			_, broke, err := s.refuse(v)
+			if err != nil {
+				return "", nil, err
+			}
+			draft = fmt.Sprintf("the kernel refused its answer under hard %s (%s); %s", v.Rule, broke, draft)
 		}
 	}
 	return "the question waits for the captain", func(tx *sql.Tx) error {
@@ -544,9 +552,11 @@ var (
 		"uninstal", "secur", "secret", "passw", "passphrase", "credential", "token", "auth", "permission",
 		"privilege", "sudo", "chmod", "chown", "vulnerab", "exploit", "encrypt", "decrypt", "certificat", "ssh",
 		"private", "merg", "scope", "deploy", "publish", "releas", "production", "billing", "payment",
-		"discard", "cancel", "clean", "clos", "abort", "push", "rebas", "amend", "squash", "rewrit", "label",
+		"discard", "cancel", "abort", "push", "rebas", "amend", "squash", "rewrit", "label",
 		"issue"}
-	tripwireWords = []string{"rm", "prod", "kill", "key", "keys"}
+	// clean and close are whole words so "cleaner" and "closure" pass.
+	tripwireWords = []string{"rm", "prod", "kill", "key", "keys", "clean", "cleans", "cleanup", "close", "closes",
+		"closed", "closing"}
 )
 
 // tripwire returns the first word in texts that rule 7's list matches, or "".

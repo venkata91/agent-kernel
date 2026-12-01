@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -39,6 +40,20 @@ func TestGetVerdict(t *testing.T) {
 	}
 	if _, err := GetVerdict(s.DB, 99); err != ErrNotFound {
 		t.Fatalf("missing verdict: %v", err)
+	}
+}
+
+func TestGetDecision(t *testing.T) {
+	s := open(t)
+	d := &Decision{LaneID: "l1", Question: "which?", Options: []string{"a", "b"}, CreatedAt: 1}
+	if err := InsertDecision(s.DB, d); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := GetDecision(s.DB, d.ID); err != nil || got.Question != "which?" || len(got.Options) != 2 {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if _, err := GetDecision(s.DB, d.ID+1); err != ErrNotFound {
+		t.Fatalf("missing decision: %v", err)
 	}
 }
 
@@ -168,5 +183,30 @@ func TestPreActLeaderRefused(t *testing.T) {
 	}
 	if _, err := BumpEpoch(s.DB, Leader{PID: 2}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A database that kept an older leader_act gets the current one on open.
+func TestOpenReplacesActGuard(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ak.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"DROP TRIGGER leader_act",
+		"CREATE TRIGGER leader_act BEFORE INSERT ON leader WHEN 0 BEGIN SELECT 1; END"} {
+		if _, err := s.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var sql string
+	if err := s.DB.QueryRow(`SELECT sql FROM sqlite_master WHERE name = 'leader_act'`).Scan(&sql); err != nil ||
+		!strings.Contains(sql, "judge_deadline") {
+		t.Fatalf("leader_act: %q %v", sql, err)
 	}
 }
