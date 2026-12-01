@@ -544,7 +544,11 @@ func TestOpenAddsMissingColumns(t *testing.T) {
 	}
 	qs := []string{"DROP TRIGGER leader_kinds", "DROP TRIGGER leader_verify", "DROP TRIGGER leader_act", "ALTER TABLE lanes DROP COLUMN delivery",
 		"ALTER TABLE lanes DROP COLUMN report", "ALTER TABLE leader DROP COLUMN verify_epoch",
-		"ALTER TABLE runs DROP COLUMN memory_ids"}
+		"ALTER TABLE runs DROP COLUMN memory_ids", "ALTER TABLE verdicts DROP COLUMN run_id",
+		"ALTER TABLE verdicts DROP COLUMN answer"}
+	for _, c := range []string{"held_until", "verdict_id", "draft", "refusal"} {
+		qs = append(qs, "ALTER TABLE decisions DROP COLUMN "+c)
+	}
 	for _, c := range []string{"checks", "no_checks", "review", "summary", "verify_step", "verify_round", "checked_head",
 		"reviewed_head", "review_lane", "review_of", "start_at", "verdict", "verify_head"} {
 		qs = append(qs, "ALTER TABLE lanes DROP COLUMN "+c)
@@ -575,5 +579,23 @@ func TestOpenAddsMissingColumns(t *testing.T) {
 	}
 	if got, err := GetRun(s.DB, r.ID); err != nil || !slices.Equal(got.MemoryIDs, []int64{3, 12}) {
 		t.Fatalf("new run: %+v %v", got, err)
+	}
+	d := &Decision{LaneID: "new", Question: "which?", CreatedAt: 1}
+	if err := InsertDecision(s.DB, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReleaseDecision(s.DB, d.ID, "draft", "rule 7: why"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := GetDecision(s.DB, d.ID); err != nil || got.Draft != "draft" || got.Refusal != "rule 7: why" {
+		t.Fatalf("decision: %+v %v", got, err)
+	}
+	v := &Verdict{LaneID: "new", Class: "worker_question", Tier: "strong", Action: "answer", Status: VerdictApplied,
+		RunID: r.ID, Answer: 2}
+	if err := InsertVerdict(s.DB, v); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := GetVerdict(s.DB, v.ID); err != nil || got.RunID != r.ID || got.Answer != 2 {
+		t.Fatalf("verdict: %+v %v", got, err)
 	}
 }

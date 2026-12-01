@@ -612,16 +612,7 @@ func (c *Service) FormatBrief(b *Brief) string {
 		func(it BriefItem) []string {
 			s := fmt.Sprintf("question (asked %s), %s", clock(it.At, b.Now),
 				askText(it.Text, it.Options, it.Recommendation, "  "))
-			// The draft was written after reading the worker's text, so it's quoted
-			// the same way. The refusal is the kernel's, so it isn't.
-			switch {
-			case it.Refusal != "":
-				s += "\n  the kernel refused the judge's answer under hard " + it.Refusal + ". The judge's draft:\n" +
-					marked(it.Draft, "  ")
-			case it.Draft != "":
-				s += "\n  the kernel's judge left it to the user; its draft:\n" + marked(it.Draft, "  ")
-			}
-			return []string{s}
+			return []string{s + judgeText(it.Draft, it.Refusal, "  ")}
 		})
 	section("also needs the user", b.Open, func(it BriefItem) []string { return say(it, "") })
 	section("running now", b.Running, func(it BriefItem) []string { return say(it, "") })

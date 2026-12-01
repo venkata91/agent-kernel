@@ -502,7 +502,7 @@ func (s *questionSubject) refuse(v *store.Verdict) (string, string, error) {
 	}
 	texts := append([]string{q.Question, q.Recommendation, v.Reason}, q.Options...)
 	if w := tripwire(texts...); w != "" {
-		return "rule 7", fmt.Sprintf("the question or answer mentions %q", w), nil
+		return "rule 7", fmt.Sprintf("the question or answer matches %q on its word list", w), nil
 	}
 	return "", "", nil
 }
@@ -562,7 +562,9 @@ var (
 		"closure", "closures", "closet"}
 )
 
-// tripwire returns the first word in texts that rule 7's list matches, or "".
+// tripwire returns the list entry that first matches a word in texts, or "".
+// It never returns the word itself: one can be a whole sentence, since CJK
+// text and U+3164 count as letters, and the refusal shows as kernel text.
 func tripwire(texts ...string) string {
 	for _, t := range texts {
 		for _, w := range strings.FieldsFunc(strings.ToLower(t), func(r rune) bool {
@@ -573,12 +575,12 @@ func tripwire(texts ...string) string {
 			}
 			for _, s := range tripwireStems {
 				if strings.HasPrefix(w, s) {
-					return w
+					return s
 				}
 			}
 			for _, s := range tripwireWords {
 				if w == s {
-					return w
+					return s
 				}
 			}
 		}
