@@ -396,5 +396,5 @@ These answer the questions that blocked building past step 1. The body above alr
 6. Side findings. They go to a local list in the catch-up (`record`).
 7. Diff. The judge sees the diff for `review_done`, size-capped and fenced as untrusted data, never instructions.
 8. Budget. No run budget for now. The kernel keeps counting runs so a cap can be added later.
-9. Forge reviews. All GitHub PR reviews and review comments may reach a worker through `fix`, treated as data. While workers still hold the user's credentials, this means a comment from anyone who can comment becomes worker input. The sandbox and a reviewer allowlist are the later tightening.
+9. Forge reviews. All GitHub PR reviews and review comments may reach a worker through `fix`, treated as data. While workers still hold the user's credentials, this means a comment from anyone who can comment becomes worker input. The sandbox and a reviewer allowlist ([#199](https://github.com/venkata91/agent-kernel/issues/199), to ship with the sandbox) are the later tightening.
 10. Hybrid. The kernel is no longer plain Go only. It calls a model for corner cases, always behind hard rules, tier floors, tripwires and fallbacks.
