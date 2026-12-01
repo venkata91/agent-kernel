@@ -51,9 +51,23 @@ func Trust(store, worktree string) error {
 	if err != nil {
 		return err
 	}
+	return record(store, key)
+}
+
+// TrustRun records trust for a run that holds no worktree, a judge's: its
+// cwd must be the work dir the kernel made in its run dir under AK_HOME/runs.
+func TrustRun(store string, s adapter.LaunchSpec) error {
+	key, err := term.RunWorkDir(s.AKHome, s.RunDir, s.Worktree)
+	if err != nil {
+		return err
+	}
+	return record(store, key)
+}
+
+func record(store, key string) error {
 	// Claude Code may rewrite the store at any moment; EditStore writes only
 	// over what it read and confirms the flag survived.
-	err = term.EditStore(store, func(orig []byte) ([]byte, error) {
+	err := term.EditStore(store, func(orig []byte) ([]byte, error) {
 		root, err := term.DecodeObject(orig)
 		if err != nil {
 			return nil, err

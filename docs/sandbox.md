@@ -20,11 +20,11 @@ Every lane runs the same way. These are the places a sandbox has to wrap or guar
 
 | Process | Launched from | Environment | Touches |
 |---|---|---|---|
-| Worker (Claude Code) | `launch` in `internal/supervisor/runs.go:525` calls `Prepare` (`internal/adapter/claude/claude.go:197`) and `Launch` (`claude.go:225`), which starts `bash <run>/launch.sh` in a tmux or hc session (`internal/adapter/term/term.go:141`, `internal/session/session.go:65`) | The session server's environment, minus what `launch.sh` unsets, plus the login read from the `env.pipe` FIFO (`term.go:144`) | Its worktree, `~/.claude`, `~/.claude.json`, the network, and anything else you can reach |
+| Worker (Claude Code) | `launch` in `internal/supervisor/runs.go:525` calls `Prepare` (`internal/adapter/claude/claude.go:197`) and `Launch` (`claude.go:233`), which starts `bash <run>/launch.sh` in a tmux or hc session (`internal/adapter/term/term.go:141`, `internal/session/session.go:65`) | The session server's environment, minus what `launch.sh` unsets, plus the login read from the `env.pipe` FIFO (`term.go:144`) | Its worktree, `~/.claude`, `~/.claude.json`, the network, and anything else you can reach |
 | `ak mcp` | Claude Code starts it from `mcp.json` (`claude.go:154`) | `AK_LANE`, `AK_TOKEN`, `AK_RUN_DIR` | `ak.sock` in the run dir, which relays each call to the supervisor (`relay`, `cmd/ak/main.go:1161`) |
 | `ak hook`, `ak worker` | Claude Code runs `ak hook` from `settings.json` (`claude.go:130`), and a worker runs `ak worker` itself | The worker's | `ak.sock`, the same way (`main.go:1273`) |
 | Reviewer | `startReview` (`internal/supervisor/review.go:22`) makes lane `<lane>-r<round>` with its own worktree (`review.go:26`) and launches it the same way | Same as a worker | Same as a worker, plus `approve` and `request_changes` (`internal/worker/mcp.go:135`, `mcp.go:140`) |
-| Judge | `prepareJudge` (`internal/supervisor/judge.go:198`) makes lane `<lane>-j<n>` with no worktree, and `launch` gives it an empty `work` dir in its run dir and no built-in tools (`runs.go:595`, `claude.go:172`) | Same as a worker | The model can call only its answer tools (`internal/worker/mcp.go:110`). The Claude Code process itself still reads `~/.claude` and reaches the model's API |
+| Judge | `prepareJudge` (`internal/supervisor/judge.go:198`) makes lane `<lane>-j<n>` with no worktree, and `launch` gives it an empty `work` dir in its run dir and no built-in tools (`runs.go:595`, `claude.go:172`). `TrustRun` (`trust.go:59`) trusts that dir only when it is the `work` dir of a run dir under `$AK_HOME/runs` (`RunWorkDir`, `term.go:248`) | Same as a worker | The model can call only its answer tools (`internal/worker/mcp.go:110`). The Claude Code process itself still reads `~/.claude` and reaches the model's API. See [the judge's tools](#the-judges-tools) for how that was checked |
 | Checks | `runChecks` (`internal/supervisor/verify.go:532`) calls `RunLaneChecks` (`internal/devlane/checks.go:496`), which resets and cleans the worktree and runs each command with `/bin/sh -c` (`checks.go:404`) | The supervisor's own environment plus `CI=true NO_COLOR=1 GIT_TERMINAL_PROMPT=0` (`checks.go:408`) | Everything the supervisor can, and the commands come from the repo the worker just edited |
 | Kernel `git` and `gh` | `gitCtx` (`internal/devlane/git.go:74`), `push` (`git.go:639`), `CreatePR` (`internal/devlane/forge.go:91`, called from `deliver.go:148`) | The supervisor's | The worktree's `.git`, the remote, the `gh` login |
 
@@ -32,7 +32,16 @@ Where state lives:
 
 - `$AK_HOME` defaults to `~/.agent-kernel` (`main.go:207`). It holds `ak.db`, `repos.json` (`checks.go:45`), every lane's worktree at `worktrees/<lane>` (`internal/supervisor/captain.go:594`) and every run dir at `runs/<lane>/<inc>` (`RunDir`, `runs.go:67`).
 - The run dir holds `launch.sh`, `prompt.md`, `mcp.json`, `settings.json`, `env.pipe` while launching, `ak.sock` until the run ends and `ended` after (see [the broker](#the-akdb-broker)), and `checks.pid` while checks run (`checks.go:356`).
-- `Trust` writes a workspace trust entry for each worktree into `~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json` (`Profile` in `internal/adapter/claude/trust.go:27`, `trust.go:49`).
+- `Trust` writes a workspace trust entry for each worktree, and `TrustRun` one for each judge's `work` dir, into `~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json` (`Profile` in `internal/adapter/claude/trust.go:27`, `trust.go:49`).
+
+### The judge's tools
+
+`--tools ''` sets which built-in tools exist, not which are approved, so it should hold under `--dangerously-skip-permissions`. Two manual runs on the installed Claude Code (2.1.333 at the second) checked that, in print mode with `--output-format stream-json`, model `claude-haiku-5-5`, an empty `settings.json`, and `--strict-mcp-config --tools '' --dangerously-skip-permissions`:
+
+- With no MCP server, the `init` event listed `tools: []`.
+- With one MCP server holding a `verdict` tool, `init` listed only `mcp__probe__verdict`. Asked to run `ls`, the model said it had no shell or file tool, and called `verdict`.
+
+These didn't use the kernel's interactive launch in tmux, its hooks or its `--session-id`, and 2.1.333 isn't in `VerifiedVersions` (`claude.go:23`). `TestJudgeLaunchWithTmux` (`internal/adapter/claude/claude_test.go`) launches a judge through `Prepare` and `Launch` with a fake `claude` and checks the argv it gets: `--model`, then `--tools` with an empty value as its own argument, then the prompt after `--settings`. A Claude Code update that changes what `--tools` means would pass that test, so recheck the two runs above when you add a version to `VerifiedVersions`.
 
 ## Threat model
 

@@ -430,7 +430,7 @@ func passUp(tier string, jm *worker.Judgement, severities []string) string {
 	}
 	if tier == devlane.TierCheap {
 		for _, it := range jm.Items {
-			if it.Disposition == "nit" && it.Ref <= len(severities) && severities[it.Ref-1] == worker.SevBlocking {
+			if it.Disposition == "nit" && it.Ref >= 1 && it.Ref <= len(severities) && severities[it.Ref-1] == worker.SevBlocking {
 				return fmt.Sprintf("finding %d is blocking, not a nit", it.Ref)
 			}
 		}

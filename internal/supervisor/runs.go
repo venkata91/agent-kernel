@@ -603,10 +603,11 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	// Resume only a conversation the harness is known to hold: the last run
 	// took a prompt. One that saw only an exiting hook (a resume that found no
 	// conversation, say) starts fresh, or every relaunch fails the same way.
-	// Launches cut short never took a prompt, so look past them.
+	// Launches cut short never took a prompt, so look past them. A judge's
+	// prompt holds all it needs and each run has a new cwd, so it starts fresh.
 	if from, err := sv.resumeFrom(l.ID, prev); err != nil {
 		return false, err
-	} else if a.Caps().CanResume && from != nil && from.HarnessSessionID != "" && from.LastActivityAt > 0 {
+	} else if a.Caps().CanResume && !judge && from != nil && from.HarnessSessionID != "" && from.LastActivityAt > 0 {
 		spec.HarnessSessionID, spec.Resume = from.HarnessSessionID, true
 	}
 	all, err := store.Decisions(sv.S.DB, l.ID, false)

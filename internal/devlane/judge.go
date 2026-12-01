@@ -126,6 +126,8 @@ func ChangeDiff(repo, base, head string, max int) (stat, diff string, cut int, e
 		diff = diff[:max]
 		if i := strings.LastIndexByte(diff, '\n'); i > 0 {
 			diff = diff[:i]
+		} else {
+			diff = strings.ToValidUTF8(diff, "")
 		}
 	}
 	return stat, diff, cut, nil

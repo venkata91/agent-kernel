@@ -1,12 +1,16 @@
 package supervisor
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/adapter/stub"
+	"github.com/venkata91/agent-kernel/internal/adapter/term"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/worker"
@@ -198,6 +202,8 @@ func TestPassUpRules(t *testing.T) {
 			{Ref: 1, Disposition: "nit"}}}, "finding 1 is blocking, not a nit"},
 		{"strong", worker.Judgement{Action: "proceed", Confidence: "high", Items: []store.VerdictItem{{Ref: 1, Disposition: "nit"}}}, ""},
 		{"cheap", worker.Judgement{Action: "escalate", Confidence: "high"}, ""},
+		{"cheap", worker.Judgement{Action: "fix", Confidence: "high", Items: []store.VerdictItem{{Ref: 0, Disposition: "nit"},
+			{Ref: 1, Disposition: "must_fix"}}}, ""}, // a bad stored ref doesn't panic
 	} {
 		if got := passUp(c.tier, &c.jm, sevs); got != c.want {
 			t.Errorf("%s %+v: %q, want %q", c.tier, c.jm, got, c.want)
@@ -278,5 +284,55 @@ func TestReviewNonBlockingDelivers(t *testing.T) {
 	// the fallback stands.
 	if rows := e.judgeRows(id); len(rows) != 1 || rows[0].Action != "judge_fallback" || len(e.verdicts(id)) != 0 {
 		t.Fatalf("judge rows %+v", rows)
+	}
+}
+
+// A judge has no tools to read a brief file, so however long its input, its
+// prompt fits on the command line, each section cut at a line and fenced.
+func TestJudgePromptFits(t *testing.T) {
+	e := newEnv(t, judgeCaps, nil)
+	e.judgeTiers(map[string][]string{ClassReviewDone: {"rule", "cheap"}})
+	id := e.submitReviewed(strings.Repeat("a long pasted task line\n", 20000))
+	e.tick()
+	r := e.launches(1)
+	for i := 0; i < 1500; i++ { // a --stat far over its cap
+		os.WriteFile(filepath.Join(r.Spec.Worktree, fmt.Sprintf("file-with-a-long-name-%04d.txt", i)),
+			[]byte(strings.Repeat("x\n", 30)), 0o644)
+	}
+	_, rr := e.finish(id, r, "a.txt")
+	fs := []store.Finding{{Text: "drops the error", Severity: worker.SevBlocking}}
+	for i := 0; i < 200; i++ {
+		fs = append(fs, store.Finding{Text: strings.Repeat("a nit ", 150), Severity: worker.SevNit})
+	}
+	e.declare(rr, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictChanges, Findings: fs})
+	e.tick()
+	e.tick()
+	j := e.judgeRun(id + "-j1")
+	if j == nil {
+		t.Fatal("judge never launched")
+	}
+	p := j.Spec.Prompt
+	if len(p) > term.MaxArgPrompt || strings.Count(p, "more bytes not shown)") != 4 || !strings.Contains(p, "## Answer") {
+		t.Fatalf("prompt of %d bytes, %d sections cut", len(p), strings.Count(p, "more bytes not shown)"))
+	}
+	for _, line := range strings.Split(p, "\n") {
+		if strings.HasPrefix(line, "a long pasted") || strings.HasPrefix(line, " file-with") || strings.HasPrefix(line, "+x") {
+			t.Fatalf("unfenced line %q", line)
+		}
+	}
+}
+
+// Every line break a terminal or model would honour gets its own mark, and a
+// cut inside a line keeps whole runes.
+func TestSection(t *testing.T) {
+	var b strings.Builder
+	section(&b, "T", "one\rtwo\u2028three\r\nfour", 100)
+	if got := b.String(); got != "T:\n| one\n| two\n| three\n| four\n\n" {
+		t.Fatalf("%q", got)
+	}
+	b.Reset()
+	section(&b, "T", strings.Repeat("é", 10), 7)
+	if got := b.String(); got != "T:\n| éé\n(cut here: 16 more bytes not shown)\n\n" {
+		t.Fatalf("%q", got)
 	}
 }
