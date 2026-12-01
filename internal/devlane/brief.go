@@ -23,8 +23,12 @@ var afterComplete = map[string]string{
 // captain's messages no worker has acknowledged, mem the memory section (or
 // ""), and the lane's Feedback the reason the kernel returned the last attempt.
 func Brief(l *store.Lane, incarnation int, answered []store.Decision, messages []store.Message, mem string) string {
-	if l.Pack == lane.KindReview {
+	switch l.Pack {
+	case lane.KindReview:
 		return reviewBrief(l, incarnation)
+	case lane.KindJudge:
+		// The kernel writes the whole prompt when it makes the lane.
+		return l.Task
 	}
 	var b strings.Builder
 	report := l.Pack == lane.KindReport
@@ -101,6 +105,10 @@ Every call carries this run's token. If a call says the token is stale, another 
 // reviewBrief is a review lane's prompt: the task and where to see the change,
 // and nothing of how the other worker made it.
 func reviewBrief(l *store.Lane, incarnation int) string {
+	look, request := reviewLook, reviewRequest
+	if l.Severities {
+		look, request = reviewLookSeverities, reviewRequestSeverities
+	}
 	return fmt.Sprintf(`You are a reviewer run by agent-kernel. Lane %s, run %d.
 
 Another worker made a change for the task below. Review the change with fresh eyes: you get the task and the change, not how it was made.
@@ -118,7 +126,7 @@ Another worker made a change for the task below. Review the change with fresh ey
 
 ## What to look for
 
-Bugs and wrong behaviour, parts of the task left undone, new behaviour without tests, and security problems. Leave out style and taste the repo does not enforce. Report a finding only if you would block the change on it.
+%s
 
 ## Reporting
 
@@ -126,9 +134,23 @@ Report through the ak MCP tools. If they are unavailable, "$AK_BIN" worker -h li
 
 - progress: a short note on what you are doing now. Pass wait_minutes when you expect a long stretch with no tool calls, such as a slow test run.
 - approve: the change does the task and nothing must change. Give a short summary of what you checked, then end your turn.
-- request_changes: what the worker must fix. For each finding: file:line, what is wrong, and why. The worker gets them as you write them. Then end your turn.
+%s
 - blocked: you cannot review (a broken environment, say). Say why, then end your turn.
 
 Every call carries this run's token. If a call says the token is stale, another run has replaced you: stop at once and change nothing.
-`, l.ID, incarnation, strings.TrimSpace(l.Task), l.Repo, l.Worktree, l.StartAt, l.BaseBranch, l.BaseBranch)
+`, l.ID, incarnation, strings.TrimSpace(l.Task), l.Repo, l.Worktree, l.StartAt, l.BaseBranch, l.BaseBranch, look, request)
 }
+
+const (
+	reviewLook = "Bugs and wrong behaviour, parts of the task left undone, new behaviour without tests, and security problems. " +
+		"Leave out style and taste the repo does not enforce. Report a finding only if you would block the change on it."
+	reviewRequest = "- request_changes: what the worker must fix. For each finding: file:line, what is wrong, and why. " +
+		"The worker gets them as you write them. Then end your turn."
+
+	reviewLookSeverities = "Bugs and wrong behaviour, parts of the task left undone, new behaviour without tests, and security problems. " +
+		"Leave out style and taste the repo does not enforce."
+	reviewRequestSeverities = "- request_changes: your findings, each with where (file:line), what is wrong and why, and a severity: " +
+		"blocking (the change must not ship with it), should_fix (worth fixing, but not worth another round on its own) " +
+		"or nit (minor). Only blocking findings go back to the worker; with none, the change is delivered as if you " +
+		"had approved. Then end your turn."
+)

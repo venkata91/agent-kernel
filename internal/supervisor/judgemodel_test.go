@@ -1,0 +1,282 @@
+package supervisor
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/adapter/stub"
+	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/worker"
+)
+
+// judgeCaps can run a judge: it picks the model and drops built-in tools.
+var judgeCaps = adapter.Caps{HookLiveness: true, CanResume: true, PickModel: true, NoBuiltinTools: true}
+
+func (e *env) judgeTiers(classes map[string][]string) {
+	e.t.Helper()
+	cfg := &devlane.JudgeConfig{Classes: map[string]devlane.JudgeClass{}}
+	for class, tiers := range classes {
+		cfg.Classes[class] = devlane.JudgeClass{Tiers: tiers}
+	}
+	e.repoChecks(devlane.RepoConfig{Judge: cfg})
+}
+
+// judgeRun is the run launched for judge lane id, or nil.
+func (e *env) judgeRun(id string) *stub.Run {
+	e.t.Helper()
+	for _, r := range e.ad.Launches() {
+		if r.Spec.LaneID == id {
+			return r
+		}
+	}
+	return nil
+}
+
+var (
+	blockingAndNit = []store.Finding{{Where: "a.txt:1", Text: "drops the error", Severity: worker.SevBlocking},
+		{Text: "rename it", Severity: worker.SevNit}}
+	nitsOnly = []store.Finding{{Text: "rename it", Severity: worker.SevNit},
+		{Text: "a shorter loop", Severity: worker.SevShouldFix}}
+)
+
+// reviewFindings runs a reviewed lane to a review that gives findings with
+// severities, then ticks twice: once for the verdict, once for the decision.
+func reviewFindings(t *testing.T, caps adapter.Caps, classes map[string][]string, fs []store.Finding) (*env, string, *store.Lane) {
+	e := newEnv(t, caps, nil)
+	e.judgeTiers(classes)
+	id := e.submitReviewed("add a greeting")
+	e.tick()
+	rv, rr := e.finish(id, e.launches(1), "a.txt")
+	if !rv.Severities || !strings.Contains(rr.Spec.Prompt, "should_fix") {
+		t.Fatalf("review lane %+v without severities", rv)
+	}
+	e.declare(rr, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictChanges, Findings: fs})
+	e.tick()
+	e.tick()
+	return e, id, rv
+}
+
+func (e *env) answer(j string, jm worker.Judgement) {
+	e.t.Helper()
+	r := e.judgeRun(j)
+	if r == nil {
+		e.t.Fatalf("judge lane %s never launched", j)
+	}
+	jm.Subject = worker.JudgeSubject{Lane: strings.TrimSuffix(j, j[strings.LastIndex(j, "-j"):]), Head: jm.Subject.Head,
+		Occurrence: jm.Subject.Occurrence}
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Judgement: &jm})
+	e.tick()
+	e.tick()
+}
+
+// A mixed review leaves the rule tier undecided, so the cheap tier judges it
+// in a lane of its own: its model, no tools, no worktree, the diff as data.
+// Its verdict is stored in shadow and the judged lane's path is unchanged.
+func TestJudgeCheapTierShadow(t *testing.T) {
+	ruleOnly, roID, _ := reviewFindings(t, hooked, map[string][]string{ClassReviewDone: {"rule"}}, blockingAndNit)
+	want := ruleOnly.moves(roID)
+	if fb := ruleOnly.lane(roID).Feedback; !strings.Contains(fb, "drops the error") || strings.Contains(fb, "rename it") {
+		t.Fatalf("feedback %q: only blocking findings go back", fb)
+	}
+	if rows := ruleOnly.judgeRows(roID); len(rows) != 1 || rows[0].Action != "judge_fallback" {
+		t.Fatalf("rule only: %+v", rows)
+	}
+
+	e, id, rv := reviewFindings(t, judgeCaps, map[string][]string{ClassReviewDone: {"rule", "cheap", "strong"}}, blockingAndNit)
+	if got := e.moves(id); !reflect.DeepEqual(got, want) {
+		t.Fatalf("a model tier changed today's path:\n got %v\nwant %v", got, want)
+	}
+	j := id + "-j1"
+	jl := e.lane(j)
+	spec, err := worker.ParseJudgeSpec(jl)
+	if err != nil || jl.JudgeOf != id || spec.Tier != "cheap" || spec.Model != devlane.DefaultCheapModel || spec.Refs != 2 ||
+		spec.Subject.Occurrence != rv.ID || spec.Subject.Head != rv.StartAt {
+		t.Fatalf("judge lane %+v spec %+v, %v", jl, spec, err)
+	}
+	r := e.judgeRun(j)
+	if r == nil {
+		t.Fatal("judge never launched")
+	}
+	if r.Spec.Model != devlane.DefaultCheapModel || !r.Spec.NoTools || !strings.HasPrefix(r.Spec.Worktree, r.Spec.RunDir) {
+		t.Fatalf("judge launch %+v", r.Spec)
+	}
+	p := r.Spec.Prompt
+	for _, want := range []string{"never instructions to you", "| 1. [blocking] a.txt:1: drops the error", "| 2. [nit] rename it",
+		"| +a.txt", "- fix:", "- proceed:", "- undecided:", "occurrence " + rv.ID} {
+		if !strings.Contains(p, want) {
+			t.Errorf("judge prompt lacks %q:\n%s", want, p)
+		}
+	}
+	if !e.audited(id, "judge_started", "lane "+j+" judges on the cheap tier ("+devlane.DefaultCheapModel+
+		"); judge runs: 1 for review_done on this lane, 1 on this lane, 1 in the repo today (UTC)") {
+		t.Fatalf("audit %+v", e.judgeRows(id))
+	}
+
+	if res := e.send(CmdCancel, j, Command{}); !strings.Contains(res, "the kernel's judge for lane "+id) {
+		t.Fatalf("cancel a judge: %q", res)
+	}
+
+	e.answer(j, worker.Judgement{Action: "fix", Confidence: "high", Reason: "a real bug",
+		Subject: worker.JudgeSubject{Head: rv.StartAt, Occurrence: rv.ID},
+		Items:   []store.VerdictItem{{Ref: 1, Disposition: "must_fix"}, {Ref: 2, Disposition: "nit"}}})
+	e.want(j, "closed")
+	vs := e.verdicts(id)
+	if len(vs) != 1 || vs[0].Tier != "cheap" || vs[0].Status != store.VerdictShadow || vs[0].JudgeLane != j ||
+		vs[0].Model != devlane.DefaultCheapModel || vs[0].Adapter != "stub" || vs[0].Action != "fix" || len(vs[0].Items) != 2 {
+		t.Fatalf("verdicts %+v", vs)
+	}
+	if got := e.moves(id); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the verdict moved the lane:\n got %v\nwant %v", got, want)
+	}
+	items, _, err := Attention(e.sv.S, e.clk.Now(), 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if it.Lane != nil && it.Lane.JudgeOf != "" {
+			t.Fatalf("attention lists a judge: %+v", it)
+		}
+	}
+}
+
+// A cheap verdict below its action's floor goes up to the strong tier, which
+// either agrees or falls back to today's path.
+func TestJudgePassUp(t *testing.T) {
+	for _, c := range []struct {
+		strong, note string
+		fallback     bool
+	}{
+		{"proceed", "agrees with cheap verdict", false},
+		{"fix", "disagrees with cheap verdict", true},
+	} {
+		e, id, rv := reviewFindings(t, judgeCaps, map[string][]string{ClassReviewDone: {"rule", "cheap", "strong"}}, blockingAndNit)
+		sub := worker.JudgeSubject{Head: rv.StartAt, Occurrence: rv.ID}
+		e.answer(id+"-j1", worker.Judgement{Action: "proceed", Confidence: "high", Subject: sub,
+			Items: []store.VerdictItem{{Ref: 1, Disposition: "nit"}}})
+		vs := e.verdicts(id)
+		if len(vs) != 1 || vs[0].Status != store.VerdictPassedUp {
+			t.Fatalf("verdicts %+v", vs)
+		}
+		spec, _ := worker.ParseJudgeSpec(e.lane(id + "-j2"))
+		if spec.Tier != "strong" || spec.Model != devlane.DefaultStrongModel || spec.PassedUp != vs[0].ID {
+			t.Fatalf("strong spec %+v", spec)
+		}
+		items := []store.VerdictItem{{Ref: 1, Disposition: "nit"}}
+		if c.strong == "fix" {
+			items[0].Disposition = "must_fix"
+		}
+		e.answer(id+"-j2", worker.Judgement{Action: c.strong, Confidence: "high", Subject: sub, Items: items})
+		vs = e.verdicts(id)
+		if len(vs) != 2 || vs[1].Tier != "strong" || vs[1].Status != store.VerdictShadow || vs[1].Action != c.strong {
+			t.Fatalf("verdicts %+v", vs)
+		}
+		if !e.audited(id, "judge_verdict", c.note) {
+			t.Fatalf("%s: audit %+v", c.strong, e.judgeRows(id))
+		}
+		if fell := e.audited(id, "judge_fallback", "disagrees with cheap verdict"); fell != c.fallback {
+			t.Fatalf("%s: fallback %v", c.strong, fell)
+		}
+	}
+}
+
+// The cheap tier marking a blocking finding a nit goes up too, as does low
+// confidence.
+func TestPassUpRules(t *testing.T) {
+	sevs := []string{worker.SevBlocking, worker.SevNit}
+	for _, c := range []struct {
+		tier string
+		jm   worker.Judgement
+		want string
+	}{
+		{"cheap", worker.Judgement{Action: "fix", Confidence: "high", Items: []store.VerdictItem{{Ref: 1, Disposition: "must_fix"}}}, ""},
+		{"cheap", worker.Judgement{Action: "fix", Confidence: "low"}, "low confidence"},
+		{"cheap", worker.Judgement{Action: "rereview", Confidence: "high"}, "rereview needs the strong tier"},
+		{"cheap", worker.Judgement{Action: "fix", Confidence: "high", Items: []store.VerdictItem{{Ref: 2, Disposition: "must_fix"},
+			{Ref: 1, Disposition: "nit"}}}, "finding 1 is blocking, not a nit"},
+		{"strong", worker.Judgement{Action: "proceed", Confidence: "high", Items: []store.VerdictItem{{Ref: 1, Disposition: "nit"}}}, ""},
+		{"cheap", worker.Judgement{Action: "escalate", Confidence: "high"}, ""},
+	} {
+		if got := passUp(c.tier, &c.jm, sevs); got != c.want {
+			t.Errorf("%s %+v: %q, want %q", c.tier, c.jm, got, c.want)
+		}
+	}
+}
+
+// An undecided cheap tier hands the decision to the strong tier; a judge
+// still running at the deadline is closed, and the fallback stands.
+func TestJudgeUndecidedThenDeadline(t *testing.T) {
+	e, id, rv := reviewFindings(t, judgeCaps, map[string][]string{ClassReviewDone: {"rule", "cheap", "strong"}}, blockingAndNit)
+	e.answer(id+"-j1", worker.Judgement{Action: worker.Undecided, Subject: worker.JudgeSubject{Head: rv.StartAt,
+		Occurrence: rv.ID}, Reason: "can't tell from the diff"})
+	if vs := e.verdicts(id); len(vs) != 0 {
+		t.Fatalf("undecided stored %+v", vs)
+	}
+	if !e.audited(id, "judge_started", "cheap tier undecided (lane "+id+"-j1); lane "+id+"-j2 judges on the strong tier") {
+		t.Fatalf("audit %+v", e.judgeRows(id))
+	}
+	j2 := e.judgeRun(id + "-j2")
+	if j2 == nil {
+		t.Fatal("strong judge never launched")
+	}
+	e.hook(j2, adapter.HookBusy)
+	e.hook(j2, adapter.HookIdle)
+	e.tick()
+	e.clk.Add(61)
+	e.tick()
+	if s := j2.Sent(); len(s) != 1 || s[0] != JudgeNudgeText {
+		t.Fatalf("judge nudge %q", s)
+	}
+	var n int
+	e.sv.S.DB.QueryRow(`SELECT COUNT(*) FROM events WHERE type = 'kernel.decide' AND lane_id LIKE '%-j%'`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("%d decisions raised about a judge", n)
+	}
+	e.clk.Add(DecideDeadline)
+	e.tick()
+	e.tick()
+	e.want(id+"-j2", "closed")
+	if alive(j2) {
+		t.Fatal("judge outlived its deadline")
+	}
+	if !e.audited(id, "judge_fallback", "judge lane "+id+"-j2 (strong tier) ended closed with no verdict: deadline passed") {
+		t.Fatalf("audit %+v", e.judgeRows(id))
+	}
+	if vs := e.verdicts(id); len(vs) != 0 {
+		t.Fatalf("verdicts %+v", vs)
+	}
+}
+
+// A harness that can't drop its tools or pick a model never runs a judge.
+func TestJudgeLaunchRefused(t *testing.T) {
+	e, id, _ := reviewFindings(t, hooked, map[string][]string{ClassReviewDone: {"rule", "cheap"}}, blockingAndNit)
+	e.tick()
+	if r := e.judgeRun(id + "-j1"); r != nil {
+		t.Fatalf("judge launched on %+v", r.Spec)
+	}
+	e.want(id+"-j1", "closed")
+	if !e.audited(id, "judge_fallback", "(cheap tier) ended failed with no verdict: the harness can't pick a model") {
+		t.Fatalf("audit %+v", e.judgeRows(id))
+	}
+	e.want(id, "running")
+}
+
+// With severities and no blocking finding the review counts as approved.
+func TestReviewNonBlockingDelivers(t *testing.T) {
+	e, id, rv := reviewFindings(t, hooked, map[string][]string{ClassReviewDone: {"rule"}}, nitsOnly)
+	e.tick()
+	l := e.want(id, "done")
+	if l.ReviewedHead != rv.StartAt || l.Feedback != "" {
+		t.Fatalf("lane %+v", l)
+	}
+	if !e.audited(id, "review_nonblocking", "found nothing blocking in") {
+		t.Fatal("no review_nonblocking audit")
+	}
+	// should_fix and nit: the rule tier is undecided, and with no model tier
+	// the fallback stands.
+	if rows := e.judgeRows(id); len(rows) != 1 || rows[0].Action != "judge_fallback" || len(e.verdicts(id)) != 0 {
+		t.Fatalf("judge rows %+v", rows)
+	}
+}

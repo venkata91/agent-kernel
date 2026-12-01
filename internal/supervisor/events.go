@@ -76,7 +76,7 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 	}
 	kind := strings.TrimPrefix(ev.Type, "worker.")
 	le := lane.Event(kind)
-	report := kind == worker.Complete && (l.Pack == lane.KindReport || l.Pack == lane.KindReview)
+	report := kind == worker.Complete && (l.Pack == lane.KindReport || l.Pack == lane.KindReview || l.Pack == lane.KindJudge)
 	if report {
 		le = lane.Report
 	}
@@ -134,7 +134,15 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 		case worker.Complete:
 			if report {
 				// Nothing to verify or deliver: the findings are the result.
-				l.Report, l.Feedback, l.Verdict = d.Note, "", d.Verdict
+				l.Report, l.Feedback, l.Verdict, l.Findings = d.Note, "", d.Verdict, d.Findings
+				if d.Judgement != nil {
+					b, err := json.Marshal(d.Judgement)
+					if err != nil {
+						return err
+					}
+					l.Report, l.Verdict = string(b), d.Judgement.Action
+					detail = d.Judgement.Action + ": " + d.Judgement.Reason
+				}
 				if d.Verdict != "" {
 					detail = d.Verdict + ": " + d.Note
 				}

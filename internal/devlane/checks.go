@@ -36,11 +36,6 @@ type RepoConfig struct {
 	Judge          *JudgeConfig `json:"judge,omitempty"`
 }
 
-// JudgeConfig turns on decisions for the judge lane (docs/design/judge-lane.md).
-// Rollout step 1 has no settings: with the block present, the rule tier
-// judges every decision in shadow and nothing acts on its verdicts.
-type JudgeConfig struct{}
-
 func (c RepoConfig) IsZero() bool {
 	return c.Checks == nil && !c.NoChecks && !c.Review && c.TimeoutMinutes == 0 && c.Judge == nil
 }

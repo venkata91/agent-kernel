@@ -838,7 +838,7 @@ func TestSocketsBeforeFailingStep(t *testing.T) {
 	if err := e.sv.Tick(); err == nil {
 		t.Fatal("tick passed without a timers table")
 	}
-	if _, err := (worker.Relay{RunDir: r.Spec.RunDir, Token: r.Spec.Token}).Review(); err != nil {
+	if _, err := (worker.Relay{RunDir: r.Spec.RunDir, Token: r.Spec.Token}).Role(); err != nil {
 		t.Fatalf("inherited run's socket: %v", err)
 	}
 }
@@ -850,7 +850,7 @@ func TestCrashRelaunchAndStaleTokens(t *testing.T) {
 	r1 := e.launches(1)
 	e.hook(r1, adapter.HookBusy)
 	e.tick()
-	if _, err := (worker.Relay{RunDir: r1.Spec.RunDir, Token: r1.Spec.Token}).Review(); err != nil {
+	if _, err := (worker.Relay{RunDir: r1.Spec.RunDir, Token: r1.Spec.Token}).Role(); err != nil {
 		t.Fatalf("live run's socket: %v", err)
 	}
 
@@ -872,7 +872,7 @@ func TestCrashRelaunchAndStaleTokens(t *testing.T) {
 	if exists(filepath.Join(r1.Spec.RunDir, worker.SocketName)) || !exists(filepath.Join(r1.Spec.RunDir, worker.EndedName)) {
 		t.Fatal("the ended run's socket is still up, or its run dir isn't marked")
 	}
-	if _, err := (worker.Relay{RunDir: r1.Spec.RunDir, Token: r1.Spec.Token, Wait: time.Minute}).Review(); !errors.Is(err, worker.ErrStale) {
+	if _, err := (worker.Relay{RunDir: r1.Spec.RunDir, Token: r1.Spec.Token, Wait: time.Minute}).Role(); !errors.Is(err, worker.ErrStale) {
 		t.Fatalf("ended run's socket: %v", err)
 	}
 
@@ -885,7 +885,7 @@ func TestCrashRelaunchAndStaleTokens(t *testing.T) {
 		r2.Spec.HarnessSessionID != r1.Spec.HarnessSessionID {
 		t.Fatalf("relaunch spec %+v", r2.Spec)
 	}
-	if _, err := (worker.Relay{RunDir: r2.Spec.RunDir, Token: r2.Spec.Token}).Review(); err != nil {
+	if _, err := (worker.Relay{RunDir: r2.Spec.RunDir, Token: r2.Spec.Token}).Role(); err != nil {
 		t.Fatalf("relaunched run's socket: %v", err)
 	}
 

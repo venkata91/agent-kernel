@@ -16,7 +16,7 @@ The checks run the worker's tree, so a detected or saved `make test` uses the wo
 
 ## Review by a fresh worker
 
-Review is off unless you ask for it, per lane or for every lane of a repo, because each round costs a second Claude Code session and a worker slot. With it on, once the checks pass the kernel starts a review lane `<lane>-r<round>`: a new session in a new worktree at the commit under review. Its prompt has the task and the git commands that show the change, and nothing from the first worker's session or report. It answers with `approve` or `request_changes`. The kernel then closes the review lane and removes its worktree and branch.
+Review is off unless you ask for it, per lane or for every lane of a repo, because each round costs a second Claude Code session and a worker slot. With it on, once the checks pass the kernel starts a review lane `<lane>-r<round>`: a new session in a new worktree at the commit under review. Its prompt has the task and the git commands that show the change, and nothing from the first worker's session or report. It answers with `approve` or `request_changes` (see [judge verdicts](#judge-verdicts-in-shadow) for findings with severities). The kernel then closes the review lane and removes its worktree and branch.
 
 Review lanes launch ahead of queued lanes but count against `-max-live` (`AK_MAX_LIVE`). They show in `ak status` and stay out of `needs_attention` and the catch-up. Commands to a review lane are refused. To stop one, turn the review off on the lane it reviews, or cancel that lane.
 
@@ -34,13 +34,24 @@ Two failures aren't the worker's to fix, so they fail the lane at once without c
 
 ## Judge verdicts in shadow
 
-A repo whose `repos.json` entry has `"judge": {}` runs step 1 of the [judge lane](design/judge-lane.md). There's no tool for it yet, so add it by hand. `repo_checks` keeps it when it saves other settings.
+A repo whose `repos.json` entry has a `judge` block runs steps 1 and 2 of the [judge lane](design/judge-lane.md). There's no tool for it yet, so add it by hand. `repo_checks` keeps it when it saves other settings. A repo with no `judge` block works as before.
 
 ```json
-"/path/to/repo": {"review": true, "judge": {}}
+"/path/to/repo": {"review": true, "judge": {
+  "models": {"cheap": "claude-haiku-5-5", "strong": "claude-opus-5-5"},
+  "classes": {"review_done": {"tiers": ["rule", "cheap", "strong"]}}
+}}
 ```
 
-When a review asks for changes, an idle check nudges or parks a worker, or a worker asks a question, the kernel raises a decision and runs the rule tier on it. A review's request for changes gets `fix`, stored as `shadow`, or `late` if it came after the 2-minute deadline. The rule tier has no rule for the other two, so they get a `judge_fallback` row naming what the kernel does instead. `show_lane` and `ak show` list both with the lane's other moves. Nothing acts on a verdict, and the lane goes where it would without the block.
+When a review asks for changes, an idle check nudges or parks a worker, or a worker asks a question, the kernel raises a decision of class `review_done`, `worker_stuck` or `worker_question`. Each class runs the tiers `classes` lists for it, in the order rule, cheap, strong. A class not listed runs the rule tier only, so `"judge": {}` is step 1. `models` names each model tier's model, for the block or per class, and defaults to the two above.
+
+The rule tier gives a review's request for changes `fix` when every finding is `blocking`, as each is without severities, and `proceed` when every one is a nit. It has no rule for the other cases, which go to the next tier. A model tier runs in a judge lane `<lane>-j<n>`: a Claude Code session on the tier's model, with no built-in tools, an empty directory instead of a worktree, and only its answer tools over MCP. Its prompt holds the decision, and for `review_done` the reviewer's findings and the change's diff (cut at 40000 bytes), both marked as data to judge and not instructions to follow. A harness that can't drop its tools or pick a model can't run a judge, and the lane fails at launch. Judge lanes launch first and count against `-max-live`, and like review lanes they stay out of `needs_attention` and the catch-up and refuse commands.
+
+A cheap verdict below the action's lowest tier, with low confidence, or that calls a `blocking` finding a nit is stored as `passed_up` and goes to the strong tier. An answer of `undecided` goes to the next tier too. A judge that hasn't answered within 2 minutes of the decision is closed. When no tier decides, or the strong tier disagrees with a passed-up cheap verdict, a `judge_fallback` row names what the kernel does instead. `judge_started` rows give the run counts so far, for the class on the lane, the lane and the repo that day, but nothing caps them yet.
+
+Each verdict is stored as `shadow`, or `late` if it came after the deadline. `show_lane` and `ak show` list verdicts with the lane's other moves. Nothing acts on a verdict, and the lane goes where it would without the block.
+
+A `review_done` entry also changes the review. The reviewer gives each finding a severity, `blocking`, `should_fix` or `nit`, and only the `blocking` ones go back to the worker. A review with none counts as approved, and the lane's audit says `review_nonblocking`.
 
 ## Handing off to no-mistakes
 

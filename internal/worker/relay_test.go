@@ -55,8 +55,8 @@ func TestRelay(t *testing.T) {
 	if err := k.Hook("idle", "Stop", ""); err != nil {
 		t.Fatal(err)
 	}
-	if review, err := k.Review(); err != nil || review {
-		t.Fatalf("review: %v %v", review, err)
+	if role, err := k.Role(); err != nil || role.Review || role.Judge != nil {
+		t.Fatalf("role: %+v %v", role, err)
 	}
 
 	l2 := &store.Lane{ID: "l2", Pack: "dev", State: "running"}

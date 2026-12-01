@@ -5,6 +5,8 @@ import (
 	"errors"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/venkata91/agent-kernel/internal/store"
 )
 
 type ProgressIn struct {
@@ -42,6 +44,32 @@ type FindingsIn struct {
 	Findings string `json:"findings" jsonschema:"what the worker must fix: for each finding, file:line, what is wrong, and why"`
 }
 
+type SeverityFindingsIn struct {
+	Findings []store.Finding `json:"findings" jsonschema:"every finding, each with its severity"`
+}
+
+type VerdictIn struct {
+	Subject    JudgeSubject        `json:"subject" jsonschema:"the decision you were given"`
+	Items      []store.VerdictItem `json:"items,omitempty" jsonschema:"a disposition for numbered items from your brief"`
+	Reason     string              `json:"reason" jsonschema:"why, in at most 300 characters"`
+	Confidence string              `json:"confidence" jsonschema:"high, or low if you are unsure"`
+}
+
+type UndecidedIn struct {
+	Subject JudgeSubject `json:"subject" jsonschema:"the decision you were given"`
+	Reason  string       `json:"reason,omitempty" jsonschema:"what you could not settle, in at most 300 characters"`
+}
+
+// judgeTools describes each action a judge can take.
+var judgeTools = map[string]string{
+	"fix":      "Send the change back to its worker with the items you mark must_fix.",
+	"proceed":  "Send the change on as approved: nothing must be fixed. Mark no item must_fix.",
+	"rereview": "Have a fresh reviewer review the same change again.",
+	"escalate": "Leave the decision to the captain, with your reason.",
+	"wait":     "The worker is busy: look again later.",
+	"nudge":    "Remind the idle worker to report.",
+}
+
 type Ack struct {
 	Accepted bool   `json:"accepted"`
 	Event    int64  `json:"event"`
@@ -66,7 +94,7 @@ func NewServer(k Kernel, version string) (*mcp.Server, error) {
 	// A reviewer gets verdicts in place of complete, and no questions. A
 	// server that can't tell fails rather than offer the wrong tools, but a
 	// stale run's tools each tell the model to stop.
-	review, err := k.Review()
+	role, err := k.Role()
 	if err != nil && !errors.Is(err, ErrStale) {
 		return nil, err
 	}
@@ -79,6 +107,26 @@ func NewServer(k Kernel, version string) (*mcp.Server, error) {
 		return nil, Ack{Accepted: true, Event: id, Next: next}, nil
 	}
 	const endTurn = "End your turn now. The kernel takes it from here."
+	if len(role.Judge) > 0 {
+		// A judge has its verdict tools and nothing else.
+		for _, action := range role.Judge {
+			if action == Undecided {
+				mcp.AddTool(srv, &mcp.Tool{Name: Undecided, Description: "You can't decide this from what you were given."},
+					func(_ context.Context, _ *mcp.CallToolRequest, in UndecidedIn) (*mcp.CallToolResult, Ack, error) {
+						return declare(Declaration{Kind: Complete, Judgement: &Judgement{Action: Undecided, Subject: in.Subject,
+							Reason: in.Reason}}, endTurn)
+					})
+				continue
+			}
+			mcp.AddTool(srv, &mcp.Tool{Name: action, Description: judgeTools[action]},
+				func(_ context.Context, _ *mcp.CallToolRequest, in VerdictIn) (*mcp.CallToolResult, Ack, error) {
+					return declare(Declaration{Kind: Complete, Judgement: &Judgement{Action: action, Subject: in.Subject,
+						Items: in.Items, Reason: in.Reason, Confidence: in.Confidence}}, endTurn)
+				})
+		}
+		return srv, nil
+	}
+	review := role.Review
 	mcp.AddTool(srv, &mcp.Tool{Name: Progress, Description: "Report what you are doing now. Use wait_minutes before a long stretch with no tool calls."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in ProgressIn) (*mcp.CallToolResult, Ack, error) {
 			return declare(Declaration{Kind: Progress, Note: in.Note, WaitMinutes: in.WaitMinutes}, "Carry on.")
@@ -88,10 +136,17 @@ func NewServer(k Kernel, version string) (*mcp.Server, error) {
 			func(_ context.Context, _ *mcp.CallToolRequest, in ApproveIn) (*mcp.CallToolResult, Ack, error) {
 				return declare(Declaration{Kind: Complete, Verdict: VerdictApprove, Note: in.Summary}, endTurn)
 			})
-		mcp.AddTool(srv, &mcp.Tool{Name: "request_changes", Description: "Send the change back to its worker with the findings it must fix."},
-			func(_ context.Context, _ *mcp.CallToolRequest, in FindingsIn) (*mcp.CallToolResult, Ack, error) {
-				return declare(Declaration{Kind: Complete, Verdict: VerdictChanges, Note: in.Findings}, endTurn)
-			})
+		if role.Severities {
+			mcp.AddTool(srv, &mcp.Tool{Name: "request_changes", Description: "Report your findings, each with its severity. Only blocking ones send the change back."},
+				func(_ context.Context, _ *mcp.CallToolRequest, in SeverityFindingsIn) (*mcp.CallToolResult, Ack, error) {
+					return declare(Declaration{Kind: Complete, Verdict: VerdictChanges, Findings: in.Findings}, endTurn)
+				})
+		} else {
+			mcp.AddTool(srv, &mcp.Tool{Name: "request_changes", Description: "Send the change back to its worker with the findings it must fix."},
+				func(_ context.Context, _ *mcp.CallToolRequest, in FindingsIn) (*mcp.CallToolResult, Ack, error) {
+					return declare(Declaration{Kind: Complete, Verdict: VerdictChanges, Note: in.Findings}, endTurn)
+				})
+		}
 		mcp.AddTool(srv, &mcp.Tool{Name: Blocked, Description: "Report that you cannot review (a broken environment, say)."},
 			func(_ context.Context, _ *mcp.CallToolRequest, in ReasonIn) (*mcp.CallToolResult, Ack, error) {
 				return declare(Declaration{Kind: Blocked, Note: in.Reason}, endTurn)

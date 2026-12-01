@@ -51,6 +51,12 @@ type Declaration struct {
 	// held. Each confirmed note its brief showed counts as reinforced, so it
 	// does not age out.
 	MemoryUsed []int64 `json:"memory_used,omitempty"`
+	// Findings (complete, verdict changes): a reviewer's findings with
+	// severities, on a review lane that takes them. validate renders them
+	// into Note.
+	Findings []store.Finding `json:"findings,omitempty"`
+	// Judgement (complete): a judge lane's verdict.
+	Judgement *Judgement `json:"judgement,omitempty"`
 }
 
 // ErrStale means the token does not belong to the lane's current, unended
@@ -102,7 +108,18 @@ func validate(d *Declaration) error {
 		if d.NoChange && d.Note == "" {
 			return errors.New("complete with no_change needs a summary saying why no change is needed")
 		}
+		if len(d.Findings) > 0 {
+			if d.Verdict != VerdictChanges {
+				return errors.New("only request_changes takes findings")
+			}
+			if err := checkFindings(d.Findings); err != nil {
+				return err
+			}
+			d.Note = RenderFindings(d.Findings)
+		}
 		switch {
+		case d.Judgement != nil && (d.Verdict != "" || d.NoChange || len(d.MemoryUsed) > 0):
+			return errors.New("a judgement takes nothing else")
 		case d.Verdict != "" && d.Verdict != VerdictApprove && d.Verdict != VerdictChanges:
 			return fmt.Errorf("unknown verdict %q", d.Verdict)
 		case d.Verdict == VerdictChanges && d.Note == "":
@@ -126,13 +143,22 @@ func Declare(s *store.Store, now int64, token string, d Declaration) (int64, err
 	if err != nil {
 		return 0, err
 	}
+	l, err := store.GetLane(s.DB, r.LaneID)
+	if err != nil {
+		return 0, err
+	}
+	review, judge := l.Pack == lane.KindReview, l.Pack == lane.KindJudge
+	if judge && (d.Kind != Complete || d.Judgement == nil) {
+		return 0, errors.New("you are judging: call one of your verdict tools, or undecided")
+	}
 	if d.Kind == Complete || d.Kind == NeedsDecision || d.Kind == Fail {
-		l, err := store.GetLane(s.DB, r.LaneID)
-		if err != nil {
-			return 0, err
-		}
-		review := l.Pack == lane.KindReview
 		switch {
+		case !judge && d.Judgement != nil:
+			return 0, errors.New("only a judge lane gives a judgement")
+		case review && l.Severities && d.Verdict == VerdictChanges && len(d.Findings) == 0:
+			return 0, errors.New("this review takes findings with severities: pass each finding with its severity")
+		case review && !l.Severities && len(d.Findings) > 0:
+			return 0, errors.New("this review takes its findings as text")
 		case review && d.Kind == NeedsDecision:
 			return 0, errors.New("you are reviewing: put what is unclear in request_changes, or call blocked")
 		case review && d.Kind == Fail:
@@ -143,6 +169,15 @@ func Declare(s *store.Store, now int64, token string, d Declaration) (int64, err
 			return 0, errors.New("only a reviewer gives a verdict; call complete")
 		case d.Kind == Complete && d.Note == "" && l.Pack == lane.KindReport:
 			return 0, errors.New("this is a report task: pass your findings in full as the summary")
+		}
+		if judge {
+			spec, err := ParseJudgeSpec(l)
+			if err != nil {
+				return 0, err
+			}
+			if err := spec.Check(d.Judgement); err != nil {
+				return 0, err
+			}
 		}
 	}
 	key := fmt.Sprintf("worker:%d:%s", r.ID, d.Kind)
@@ -237,8 +272,11 @@ func Propose(s *store.Store, now int64, token string, n Learning) (int64, error)
 	if err != nil {
 		return 0, err
 	}
-	if l.Pack == lane.KindReview {
+	switch l.Pack {
+	case lane.KindReview:
 		return 0, errors.New("you are reviewing, and a reviewer saves no notes: put what you found in your verdict")
+	case lane.KindJudge:
+		return 0, errors.New("you are judging, and a judge saves no notes")
 	}
 	// The supervisor checks again when it saves the note; this tells the
 	// worker now. The repo key only names the budget in the refusal.

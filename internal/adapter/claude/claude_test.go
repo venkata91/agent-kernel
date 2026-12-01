@@ -575,3 +575,38 @@ func TestExitNoPIDSweepsToken(t *testing.T) {
 		}
 	}
 }
+
+// A judge's launch names its model and drops every built-in tool. --tools
+// takes several values, so its empty one must reach claude as its own
+// argument and the prompt must not be taken for a tool.
+func TestLaunchModelNoTools(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude")
+	os.WriteFile(bin, []byte("#!/bin/sh\nprintf '[%s]\\n' \"$@\"\n"), 0o755)
+	os.WriteFile(filepath.Join(dir, "prompt.md"), []byte("Judge it."), 0o600)
+	a := &Adapter{Bin: bin}
+	if c := a.Caps(); !c.PickModel || !c.NoBuiltinTools {
+		t.Fatalf("caps %+v", c)
+	}
+	script := a.launchScript(adapter.LaunchSpec{LaneID: "l1-j1", RunDir: dir, Worktree: dir, HarnessSessionID: "s",
+		Model: "claude-haiku-5-5", NoTools: true})
+	i := strings.Index(script, "\nexec ")
+	if i < 0 {
+		t.Fatalf("no exec line:\n%s", script)
+	}
+	line := strings.SplitN(script[i+1:], "\n", 2)[0]
+	out, err := exec.Command("bash", "-c", line).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	want := strings.Join([]string{"--mcp-config", filepath.Join(dir, "mcp.json"), "--strict-mcp-config", "--session-id",
+		"s", "--model", "claude-haiku-5-5", "--tools", "", "--dangerously-skip-permissions", "--settings",
+		filepath.Join(dir, "settings.json"), "Judge it."}, "]\n[")
+	if string(out) != "["+want+"]\n" {
+		t.Fatalf("args:\n%s\nwant:\n[%s]", out, want)
+	}
+	if plain := a.launchScript(adapter.LaunchSpec{RunDir: dir, Worktree: dir}); strings.Contains(plain, "--model") ||
+		strings.Contains(plain, "--tools") {
+		t.Fatalf("a worker's launch changed:\n%s", plain)
+	}
+}

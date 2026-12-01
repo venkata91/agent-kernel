@@ -348,9 +348,10 @@ func TestReviewRule(t *testing.T) {
 			}
 		}
 	}
+	sv := &Supervisor{}
 	for _, class := range []string{ClassWorkerStuck, ClassWorkerQuestion} {
-		if _, ok := ruleTier(class); ok {
-			t.Fatalf("rule tier decided %s", class)
+		if _, ok, err := sv.ruleTier(decision{p: decidePayload{Class: class}}); ok || err != nil {
+			t.Fatalf("rule tier decided %s: %v", class, err)
 		}
 	}
 }

@@ -35,7 +35,7 @@ An event is acked in the same transaction as the state change it causes. A faili
 
 ## The worker protocol
 
-Workers talk back through five calls: `progress`, `needs_decision`, `blocked`, `complete` and `fail`, served over MCP (`ak mcp`) and as `ak worker <call>`. Every one except `progress` ends the run and keeps the worktree. Two more don't end it: `read_messages` fetches messages from you, and `remember` saves a note ([memory](memory.md)). A reviewer's calls are only `progress`, `approve`, `request_changes` and `blocked`. Each run gets a fresh token in `AK_TOKEN`, and a call from an ended or replaced run is refused (the CLI exits 3). The token isn't security, it only keeps a replaced run from changing state by mistake.
+Workers talk back through five calls: `progress`, `needs_decision`, `blocked`, `complete` and `fail`, served over MCP (`ak mcp`) and as `ak worker <call>`. Every one except `progress` ends the run and keeps the worktree. Two more don't end it: `read_messages` fetches messages from you, and `remember` saves a note ([memory](memory.md)). A reviewer's calls are only `progress`, `approve`, `request_changes` and `blocked`. A judge's are its answer tools, one per action it may take plus `undecided`, and each ends the run. Each run gets a fresh token in `AK_TOKEN`, and a call from an ended or replaced run is refused (the CLI exits 3). The token isn't security, it only keeps a replaced run from changing state by mistake.
 
 ## Liveness
 

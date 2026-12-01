@@ -21,6 +21,22 @@ type Caps struct {
 	// NeedsTrustPrep: the harness asks before working in a new directory, so
 	// trust must be recorded before launch.
 	NeedsTrustPrep bool
+	// PickModel: a launch can name the model (LaunchSpec.Model).
+	PickModel bool
+	// NoBuiltinTools: a launch can drop every built-in tool, so the session
+	// has only its MCP tools (LaunchSpec.NoTools). A judge lane needs it.
+	NoBuiltinTools bool
+}
+
+// Refuses says why an adapter with these caps can't launch s, or "".
+func (c Caps) Refuses(s LaunchSpec) string {
+	switch {
+	case s.Model != "" && !c.PickModel:
+		return "the harness can't pick a model, and this run names " + s.Model
+	case s.NoTools && !c.NoBuiltinTools:
+		return "the harness can't start without its built-in tools, which a judge lane needs"
+	}
+	return ""
 }
 
 type LaunchSpec struct {
@@ -38,6 +54,11 @@ type LaunchSpec struct {
 	Resume           bool
 	AKBin            string
 	AKHome           string
+	// Model is the model to run, as the provider names it; "" is the
+	// harness's default.
+	Model string
+	// NoTools starts the session with none of the harness's built-in tools.
+	NoTools bool
 }
 
 // Handle identifies a live run. The kernel persists it in the runs table, so

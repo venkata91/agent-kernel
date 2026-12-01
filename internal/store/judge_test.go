@@ -1,0 +1,110 @@
+package store
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestFindingsRoundTrip(t *testing.T) {
+	s := open(t)
+	l := &Lane{ID: "l1-r1", Pack: "review", Title: "t", Task: "do", Repo: "/r", BaseBranch: "main", WorktreeState: "none",
+		State: "running", Delivery: "none", Severities: true}
+	if err := InsertLane(s.DB, l); err != nil {
+		t.Fatal(err)
+	}
+	l.Findings = []Finding{{Where: "a.go:3", Text: "nil deref", Severity: "blocking"}, {Text: "naming", Severity: "nit"}}
+	if err := SaveLane(s.DB, l, 2); err != nil {
+		t.Fatal(err)
+	}
+	got, err := GetLane(s.DB, l.ID)
+	if err != nil || !got.Severities || !reflect.DeepEqual(got.Findings, l.Findings) {
+		t.Fatalf("%+v, %v", got, err)
+	}
+}
+
+func TestGetVerdict(t *testing.T) {
+	s := open(t)
+	v := &Verdict{LaneID: "l1", EventID: 4, JudgeLane: "l1-j1", Class: "review_done", Tier: "cheap", Model: "haiku",
+		SubjectOccurrence: "l1-r1", Action: "fix", Items: []VerdictItem{{Ref: 2, Disposition: "nit", Note: "style"}},
+		Status: VerdictPassedUp}
+	if err := InsertVerdict(s.DB, v); err != nil {
+		t.Fatal(err)
+	}
+	got, err := GetVerdict(s.DB, v.ID)
+	if err != nil || got.JudgeLane != "l1-j1" || got.Model != "haiku" || got.Status != VerdictPassedUp ||
+		!reflect.DeepEqual(got.Items, v.Items) {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if _, err := GetVerdict(s.DB, 99); err != ErrNotFound {
+		t.Fatalf("missing verdict: %v", err)
+	}
+}
+
+func TestJudgeRuns(t *testing.T) {
+	s := open(t)
+	add := func(id, of, class, repo string, at int64) {
+		t.Helper()
+		if err := InsertLane(s.DB, &Lane{ID: id, Pack: "judge", Title: "t", Task: "x", Repo: repo, WorktreeState: "none",
+			State: "done", Delivery: "none", JudgeOf: of, Judge: `{"class":"` + class + `"}`, CreatedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("a-j1", "a", "review_done", "/r", 10)
+	add("a-j2", "a", "worker_stuck", "/r", 20)
+	add("b-j1", "b", "review_done", "/r", 5)
+	add("c-j1", "c", "review_done", "/other", 30)
+	lane, class, repo, err := JudgeRuns(s.DB, "a", "review_done", "/r", 10)
+	if err != nil || lane != 2 || class != 1 || repo != 2 {
+		t.Fatalf("lane %d class %d repo %d, %v", lane, class, repo, err)
+	}
+}
+
+// An ak from before judge_epoch bumps the epoch as below. It may not lead
+// while a judge lane, a review with severities, or a judge event is open.
+func TestPreJudgeLeaderRefused(t *testing.T) {
+	const old = `INSERT INTO leader (id, epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch, verify_epoch)
+		VALUES (1, 1, 9, 's', 'b', 'h', 1, 1, 1)
+		ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, kinds_epoch = epoch + 1, verify_epoch = epoch + 1,
+		pid = excluded.pid`
+	refused := func(err error) bool { return err != nil && strings.Contains(err.Error(), "judge lanes") }
+	for _, tweak := range []func(*Lane){
+		func(l *Lane) { l.Pack, l.Delivery, l.JudgeOf = "judge", "none", "x" },
+		func(l *Lane) { l.Pack, l.Delivery, l.Severities = "review", "none", true },
+	} {
+		s := open(t)
+		l := &Lane{ID: "l1", Pack: "dev", Title: "t", Task: "do", Repo: "/r", BaseBranch: "main", Branch: "ak/l1",
+			WorktreeState: "none", State: "running", Delivery: "pr"}
+		tweak(l)
+		if err := InsertLane(s.DB, l); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(old); !refused(err) {
+			t.Fatalf("%+v: %v", l, err)
+		}
+		l.State = "done"
+		if err := SaveLane(s.DB, l, 2); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(old); err != nil {
+			t.Fatalf("done lane: %v", err)
+		}
+	}
+	for _, typ := range []string{"kernel.decide", "kernel.judged", "timer.judge_deadline"} {
+		s := open(t)
+		if _, _, err := InsertEvent(s.DB, 1, NewEvent{Source: "kernel", Type: typ, DedupKey: "k",
+			Payload: json.RawMessage(`{}`)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(old); !refused(err) {
+			t.Fatalf("%s pending: %v", typ, err)
+		}
+		if _, err := BumpEpoch(s.DB, Leader{PID: 2}); err != nil {
+			t.Fatal(err)
+		}
+		if ld, _ := CurrentLeader(s.DB); !ld.Judge {
+			t.Fatalf("%+v", ld)
+		}
+	}
+}

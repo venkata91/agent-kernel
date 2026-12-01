@@ -36,12 +36,18 @@ const (
 const ReviewNudgeText = "agent-kernel: you are idle without reporting. If you have reviewed the change, call approve " +
 	"or request_changes with your findings. If you are stuck, call blocked. Otherwise continue."
 
+// JudgeNudgeText is typed into an idle judge.
+const JudgeNudgeText = "agent-kernel: you are idle without answering. Call exactly one of your answer tools, " +
+	"or undecided if you can't tell."
+
 func nudgeText(l *store.Lane) string {
 	switch l.Pack {
 	case lane.KindReport:
 		return ReportNudgeText
 	case lane.KindReview:
 		return ReviewNudgeText
+	case lane.KindJudge:
+		return JudgeNudgeText
 	}
 	return NudgeText
 }
@@ -292,10 +298,18 @@ func (sv *Supervisor) launchQueued() error {
 		return err
 	}
 	live := len(runs)
-	// A review holds up a lane that is otherwise finished, so it goes first.
-	sort.SliceStable(lanes, func(i, j int) bool {
-		return lanes[i].Pack == lane.KindReview && lanes[j].Pack != lane.KindReview
-	})
+	// A judge has a deadline, and a review holds up a lane that is otherwise
+	// finished, so they go first.
+	first := func(l *store.Lane) int {
+		switch l.Pack {
+		case lane.KindJudge:
+			return 0
+		case lane.KindReview:
+			return 1
+		}
+		return 2
+	}
+	sort.SliceStable(lanes, func(i, j int) bool { return first(&lanes[i]) < first(&lanes[j]) })
 	if err := sv.recheckWaits(lanes); err != nil {
 		return err
 	}
@@ -547,17 +561,20 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 			return false, err
 		}
 	}
-	if why := devlane.OriginMoved(l); why != "" {
-		return refuse(why + ", then retry the lane")
-	}
-	if err := devlane.EnsureWorktree(l.Repo, l.Worktree, l.Branch, l.BaseBranch, l.StartAt); err != nil {
-		return refuse("worktree: " + err.Error())
-	}
-	// Saved now: a launch that dies before its run is recorded leaves the
-	// worktree, and cleanup must know it is there.
-	l.WorktreeState = "present"
-	if err := store.SaveLane(sv.S.DB, l, sv.now()); err != nil {
-		return false, err
+	judge := l.Pack == lane.KindJudge
+	if !judge {
+		if why := devlane.OriginMoved(l); why != "" {
+			return refuse(why + ", then retry the lane")
+		}
+		if err := devlane.EnsureWorktree(l.Repo, l.Worktree, l.Branch, l.BaseBranch, l.StartAt); err != nil {
+			return refuse("worktree: " + err.Error())
+		}
+		// Saved now: a launch that dies before its run is recorded leaves the
+		// worktree, and cleanup must know it is there.
+		l.WorktreeState = "present"
+		if err := store.SaveLane(sv.S.DB, l, sv.now()); err != nil {
+			return false, err
+		}
 	}
 
 	inc, err := store.MaxIncarnation(sv.S.DB, l.ID)
@@ -568,6 +585,21 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	spec := adapter.LaunchSpec{LaneID: l.ID, Incarnation: inc, Token: randHex(16), Worktree: l.Worktree,
 		RunDir: sv.runDir(l.ID, inc), SessionName: fmt.Sprintf("ak-%s-%d", l.ID, inc), HarnessSessionID: newUUID(),
 		AKBin: sv.cfg.AKBin, AKHome: sv.cfg.Home}
+	if judge {
+		// Its prompt holds all it reads, so it gets an empty dir, no worktree,
+		// and no built-in tools to look further.
+		js, err := worker.ParseJudgeSpec(l)
+		if err != nil {
+			return refuse(err.Error())
+		}
+		spec.Worktree, spec.Model, spec.NoTools = filepath.Join(spec.RunDir, "work"), js.Model, true
+		if why := a.Caps().Refuses(spec); why != "" {
+			return refuse(why)
+		}
+		if err := os.MkdirAll(spec.Worktree, 0o700); err != nil {
+			return false, err
+		}
+	}
 	// Resume only a conversation the harness is known to hold: the last run
 	// took a prompt. One that saw only an exiting hook (a resume that found no
 	// conversation, say) starts fresh, or every relaunch fails the same way.
@@ -594,7 +626,7 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	// A reviewer's brief has no memory section, so its run loads none.
 	var mem string
 	var memIDs, memDropped []int64
-	if l.Pack != lane.KindReview {
+	if l.Pack != lane.KindReview && !judge {
 		if mem, memIDs, memDropped, err = sv.memoryFor(l); err != nil {
 			return false, err
 		}
@@ -907,6 +939,8 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 		return sv.reviewed(ev)
 	case "kernel.decide":
 		return sv.decide(ev)
+	case "kernel.judged":
+		return sv.judged(ev)
 	}
 	return outcome{}, reject("unknown kernel event %q", ev.Type)
 }
@@ -914,6 +948,9 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 // handleTimer runs the stale ladder: launch grace, then idle nudges, then
 // park. Busy without hooks is only shown as an overlay in status.
 func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
+	if ev.Type == "timer.judge_deadline" {
+		return sv.judgeDeadline(ev)
+	}
 	r, err := store.GetRun(sv.S.DB, ev.RunID)
 	if errors.Is(err, store.ErrNotFound) {
 		return outcome{}, reject("no run %d", ev.RunID)

@@ -24,7 +24,8 @@ func (sv *Supervisor) startReview(ev *store.Event, l *store.Lane, head string) (
 	id := fmt.Sprintf("%s-r%d", l.ID, round)
 	c := &store.Lane{ID: id, Pack: lane.KindReview, Title: clipLine("review: "+l.Title, 72), Task: l.Task,
 		Repo: l.Repo, BaseBranch: l.BaseBranch, Branch: "ak/" + id, Worktree: filepath.Join(sv.cfg.Home, "worktrees", id),
-		WorktreeState: "none", Delivery: devlane.DeliverNone, CreatedAt: sv.now(), ReviewOf: l.ID, StartAt: head}
+		WorktreeState: "none", Delivery: devlane.DeliverNone, CreatedAt: sv.now(), ReviewOf: l.ID, StartAt: head,
+		Severities: sv.judgeConfig(l).Severities()}
 	return outcome{"review started in lane " + id, func(tx *sql.Tx) error {
 		l.VerifyStep, l.VerifyRound, l.ReviewLane = StepReview, round, id
 		if err := store.SaveLane(tx, l, sv.now()); err != nil {
@@ -86,6 +87,25 @@ func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
 		return outcome{}, err
 	}
 	state, verdict, findings, why := lane.State(c.State), c.Verdict, c.Report, c.OutcomeReason
+	// With severities only blocking findings go back; with none, the review
+	// counts as approved.
+	blocking := c.Findings[:0:0]
+	for _, f := range c.Findings {
+		if f.Severity == worker.SevBlocking {
+			blocking = append(blocking, f)
+		}
+	}
+	if c.Severities && verdict == worker.VerdictChanges {
+		findings = worker.RenderFindings(blocking)
+	}
+	judge := func(apply func(tx *sql.Tx) error) func(tx *sql.Tx) error {
+		if verdict != worker.VerdictChanges || !sv.judging(l) {
+			return apply
+		}
+		return then(apply, func(tx *sql.Tx) error {
+			return sv.raiseDecision(tx, l, ev.RunID, ClassReviewDone, c.StartAt, c.ID)
+		})
+	}
 	byWorker, err := ReasonByWorker(sv.S.DB, c)
 	if err != nil {
 		return outcome{}, err
@@ -97,28 +117,30 @@ func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
 	if l.State != string(lane.Verifying) || l.VerifyStep != StepReview || l.ReviewLane != c.ID || ev.RunID != l.CurrentRunID {
 		return outcome{"stale: lane " + l.ID + " no longer waits on this review; review lane closed", drop}, nil
 	}
+	nonBlocking := c.Severities && verdict == worker.VerdictChanges && len(blocking) == 0
 	switch {
-	case state == lane.Done && verdict == worker.VerdictApprove:
-		return outcome{"review approved by lane " + c.ID, then(drop, func(tx *sql.Tx) error {
+	case state == lane.Done && (verdict == worker.VerdictApprove || nonBlocking):
+		result, action, said := "review approved by lane "+c.ID, "review_approved", "approved"
+		if nonBlocking {
+			result, action, said = fmt.Sprintf("review by lane %s found nothing blocking", c.ID), "review_nonblocking",
+				"found nothing blocking in"
+			findings = c.Report
+		}
+		return outcome{result, then(drop, judge(func(tx *sql.Tx) error {
 			l.ReviewedHead, l.VerifyStep = c.StartAt, ""
 			if err := store.SaveLane(tx, l, sv.now()); err != nil {
 				return err
 			}
-			if err := sv.audit(tx, l, ev.RunID, ev.ID, "review_approved",
-				fmt.Sprintf("lane %s approved %s: %s", c.ID, c.StartAt, clipLine(findings, 300))); err != nil {
+			if err := sv.audit(tx, l, ev.RunID, ev.ID, action,
+				fmt.Sprintf("lane %s %s %s: %s", c.ID, said, c.StartAt, clipLine(findings, 300))); err != nil {
 				return err
 			}
 			return sv.queueDeliver(tx, l)
-		})}, nil
+		}))}, nil
 	case state == lane.Done && verdict == worker.VerdictChanges:
 		out, err := sv.verifyReject(ev, l, reviewFeedback(findings),
 			fmt.Sprintf("review by lane %s asked for changes: %s", c.ID, clipLine(findings, 200)))
-		out.apply = then(drop, out.apply)
-		if sv.judging(l) {
-			out.apply = then(out.apply, func(tx *sql.Tx) error {
-				return sv.raiseDecision(tx, l, ev.RunID, ClassReviewDone, c.StartAt, c.ID)
-			})
-		}
+		out.apply = judge(then(drop, out.apply))
 		return out, err
 	}
 	ended := string(state)

@@ -134,6 +134,8 @@ func ReportHeading(l *store.Lane) string {
 		return "review asked for changes"
 	case l.Pack == lane.KindReview:
 		return "review " + l.Verdict
+	case l.Pack == lane.KindJudge:
+		return "judge's verdict"
 	}
 	return "no change needed"
 }
@@ -199,8 +201,9 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 		if kind == "" && unread {
 			kind, unread = AttnUnread, false
 		}
-		// A review lane is the kernel's: the lane it reviews reports its end.
-		if kind == "" || v.ReviewOf != "" {
+		// A review or judge lane is the kernel's: the lane it serves reports
+		// its end.
+		if kind == "" || v.ReviewOf != "" || v.JudgeOf != "" {
 			continue
 		}
 		var key string

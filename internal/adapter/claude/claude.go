@@ -49,7 +49,8 @@ func (a *Adapter) term() term.Host { return term.Host{Backend: a.Backend, Others
 func (a *Adapter) Name() string { return "claude-code" }
 
 func (a *Adapter) Caps() adapter.Caps {
-	return adapter.Caps{HookLiveness: true, CanResume: true, CanInterrupt: true, NeedsTrustPrep: true}
+	return adapter.Caps{HookLiveness: true, CanResume: true, CanInterrupt: true, NeedsTrustPrep: true, PickModel: true,
+		NoBuiltinTools: true}
 }
 
 func (a *Adapter) bin() string {
@@ -161,6 +162,14 @@ func (a *Adapter) launchScript(s adapter.LaunchSpec) string {
 	sessionFlag := "--session-id " + shq(s.HarnessSessionID)
 	if s.Resume {
 		sessionFlag = "--resume " + shq(s.HarnessSessionID)
+	}
+	if s.Model != "" {
+		sessionFlag += " --model " + shq(s.Model)
+	}
+	if s.NoTools {
+		// --tools sets which built-in tools exist, not which are approved,
+		// so it holds under --dangerously-skip-permissions. Variadic too.
+		sessionFlag += " --tools ''"
 	}
 	run := func(name string) string { return shq(filepath.Join(s.RunDir, name)) }
 	// --mcp-config is variadic, so the prompt must not follow it directly;

@@ -1,12 +1,17 @@
 package store
 
-import "encoding/json"
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+)
 
-// Verdict statuses. Rollout step 1 of docs/design/judge-lane.md writes only
-// shadow and late.
+// Verdict statuses. Rollout steps 1 and 2 of docs/design/judge-lane.md apply
+// no verdict, so they write only these.
 const (
-	VerdictShadow = "shadow"
-	VerdictLate   = "late"
+	VerdictShadow   = "shadow"
+	VerdictLate     = "late"
+	VerdictPassedUp = "passed_up"
 )
 
 // Verdict is one tier's answer to a kernel.decide event.
@@ -33,9 +38,9 @@ type Verdict struct {
 
 // VerdictItem gives one numbered input item, such as a finding, a disposition.
 type VerdictItem struct {
-	Ref         int    `json:"ref"`
-	Disposition string `json:"disposition"`
-	Note        string `json:"note,omitempty"`
+	Ref         int    `json:"ref" jsonschema:"the item's number in your brief"`
+	Disposition string `json:"disposition" jsonschema:"must_fix or nit"`
+	Note        string `json:"note,omitempty" jsonschema:"at most 200 characters"`
 }
 
 func InsertVerdict(q Q, v *Verdict) error {
@@ -82,4 +87,33 @@ func Verdicts(q Q, laneID string) ([]Verdict, error) {
 		out = append(out, v)
 	}
 	return out, rows.Err()
+}
+
+// GetVerdict reads one verdict.
+func GetVerdict(q Q, id int64) (*Verdict, error) {
+	var v Verdict
+	var items string
+	err := q.QueryRow(`SELECT id, lane_id, event_id, judge_lane, class, tier, adapter, model, subject_head,
+		subject_occurrence, action, items, reason, confidence, status, rule, created_at, decided_at
+		FROM verdicts WHERE id = ?`, id).Scan(&v.ID, &v.LaneID, &v.EventID, &v.JudgeLane, &v.Class, &v.Tier, &v.Adapter,
+		&v.Model, &v.SubjectHead, &v.SubjectOccurrence, &v.Action, &items, &v.Reason, &v.Confidence, &v.Status, &v.Rule,
+		&v.CreatedAt, &v.DecidedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &v, json.Unmarshal([]byte(items), &v.Items)
+}
+
+// JudgeRuns counts judge lanes: those made for lane laneID, those of them
+// for class, and those made for any lane of repo since since.
+func JudgeRuns(q Q, laneID, class, repo string, since int64) (forLane, forClass, forRepo int, err error) {
+	err = q.QueryRow(`SELECT
+		COUNT(CASE WHEN judge_of = ? THEN 1 END),
+		COUNT(CASE WHEN judge_of = ? AND json_extract(judge, '$.class') = ? THEN 1 END),
+		COUNT(CASE WHEN repo = ? AND created_at >= ? THEN 1 END)
+		FROM lanes WHERE pack = 'judge'`, laneID, laneID, class, repo, since).Scan(&forLane, &forClass, &forRepo)
+	return
 }
