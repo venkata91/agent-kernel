@@ -107,7 +107,6 @@ It's a v0 prototype.
 | Software development: a task goes from worktree to tests, lint, optional review and an opened PR | built. It stops at the PR. Iterating on PR review comments until it merges isn't built |
 | Curated daily feed: interesting Slack discussions, design docs, PRs and ideas | planned, not built |
 | Personal daily feed: journal articles, engineering blogs, X, LinkedIn, Reddit and Hacker News threads | planned, not built |
-| Agent swarms: workers that coordinate through a shared discussion board (like Hugging Face's) to work on a long-horizon problem on their own | planned, not built |
 
 The development app is compiled into the kernel today (`internal/devlane`, called from the supervisor). There's no separate application interface yet.
 
