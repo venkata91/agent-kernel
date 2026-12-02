@@ -7,8 +7,8 @@ A task in plain words becomes a lane.
 Each lane gets a worktree, a worker and the repo's checks, and it ends in a branch or PR the user reviews.
 The kernel owns exactly one thing: the bookkeeping between the user and their workers, kept durable and accurate.
 
-Some of this runs ahead of the code: gated merging ([#205](https://github.com/venkata91/agent-kernel/issues/205)), running unsandboxed with a warning ([#206](https://github.com/venkata91/agent-kernel/issues/206)), remote workers pushing their own branch ([#207](https://github.com/venkata91/agent-kernel/issues/207)), lanes that stay open after the PR ([#208](https://github.com/venkata91/agent-kernel/issues/208)) and a stalled lane never blocking the others ([#209](https://github.com/venkata91/agent-kernel/issues/209)).
-Until those issues close, the code and `docs/` describe what the kernel does today, so build to them for those parts.
+Parts of this aren't built yet, like gated merging ([#205](https://github.com/venkata91/agent-kernel/issues/205)), running unsandboxed with a warning ([#206](https://github.com/venkata91/agent-kernel/issues/206)), remote workers pushing their own branch ([#207](https://github.com/venkata91/agent-kernel/issues/207)), lanes that stay open after the PR ([#210](https://github.com/venkata91/agent-kernel/issues/210)) and a stalled lane never blocking the others ([#209](https://github.com/venkata91/agent-kernel/issues/209)).
+Wherever this file and the code or `docs/` disagree, the code and `docs/` say what the kernel does today. Build to them unless the task is to change that behavior, and this rule wins over the accept/resist test below.
 
 ## The user sets the bar, and the kernel merges only behind it
 
@@ -26,14 +26,14 @@ A dev lane can stay open after its PR.
 Its worker keeps addressing review comments and red CI until CI is green and no new comments come in.
 If the user sets an allowlist of reviewer handles, only those reviewers' comments reach the worker.
 When the kernel can't do something safely, it refuses with advice and leaves the state as it was instead of forcing it.
-Past delivering the lane's own branch or PR, nothing outward-facing happens just because a worker said so.
+Past delivering the lane's own branch or PR and replying on that PR's review threads, nothing outward-facing happens just because a worker said so.
 A side finding goes on a local list, the user decides what to do with it on their next turn, and the kernel remembers that choice for next time.
 
 ## Hybrid supervision: rules first, models where the rules run out
 
 The supervisor is a Go program.
 It decides every unambiguous case from hooks and process checks, with no model call.
-A model runs only where the rules can't settle a case, and its job there is to steer the worker better.
+A model runs only where the rules can't settle a case, and its job there is to steer the worker better or to recommend a call the kernel then gates.
 It returns a typed verdict, which the kernel checks against hard rules before acting on it.
 If the decision is still ambiguous after that, it goes to the user.
 Every model-driven step ships in shadow first.
@@ -78,5 +78,5 @@ Agent swarms are out of scope for now.
 If swarms come back, swarm workers that act on each other's words and open PRs need a GitHub identity of their own, like a bot or a burner account, never the user's.
 Windows is out of scope too.
 
-A change aligns when it moves unambiguous bookkeeping into deterministic code, keeps worker text quoted to the user, survives a restart at every external call, delivers only the lane's own branch or PR, merges only behind the user's gates, and leaves every other outward-facing action (comments, issues, closing PRs) with the user.
+A change aligns when it moves unambiguous bookkeeping into deterministic code, keeps worker text quoted to the user, survives a restart at every external call, delivers only the lane's own branch or PR (and replies on its review threads), merges only behind the user's gates, and leaves every other outward-facing action (other comments, issues, closing PRs) with the user.
 A change should be resisted when it lets the kernel merge without standing approval or past a failed gate, lets it delete the user's data on its own, lets worker words shape the kernel's advice, spends a model call on a case a rule decides, or hides a missing safeguard from the user.
