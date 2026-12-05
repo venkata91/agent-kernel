@@ -20,6 +20,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/session"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
+	"github.com/venkata91/agent-kernel/internal/testenv"
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
@@ -28,6 +29,7 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
+	testenv.ScrubGit()
 	os.Exit(raceChildren(m))
 }
 
