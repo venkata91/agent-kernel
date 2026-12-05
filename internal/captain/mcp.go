@@ -173,7 +173,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 	mcp.AddTool(srv, &mcp.Tool{Name: "repo_checks", Annotations: change,
 		Description: "Show, or change, the checks the kernel runs on a repo's dev lanes before delivery: saved commands, off, or detected (make, go, node, python), and whether a fresh worker reviews each change. With no setting it only shows them, with what detection finds now. The setting is the user's, kept in the kernel's home, not in the repo; a lane's own setting (submit_task or set_lane_checks) wins over it."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in RepoChecksArg) (*mcp.CallToolResult, any, error) {
-			return text(RepoChecks(c.Home, in.Repo, RepoChange{Checks: in.Checks, Auto: in.Auto, Off: in.Off,
+			return text(RepoChecks(c.S, c.Home, c.now(), in.Repo, RepoChange{Checks: in.Checks, Auto: in.Auto, Off: in.Off,
 				TimeoutMinutes: in.TimeoutMinutes, Review: in.Review}))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "set_lane_checks", Annotations: change,

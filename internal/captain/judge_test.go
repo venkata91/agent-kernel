@@ -12,7 +12,7 @@ import (
 // fallbacks among the lane's moves; the lanes end as they would without it.
 func TestShowLaneJudge(t *testing.T) {
 	home, repo, s := kernel(t)
-	if err := devlane.SaveRepoConfig(home, repo, devlane.RepoConfig{Judge: &devlane.JudgeConfig{}}); err != nil {
+	if err := devlane.SaveRepoConfig(s, 1, repo, devlane.RepoConfig{Judge: &devlane.JudgeConfig{}}); err != nil {
 		t.Fatal(err)
 	}
 	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second})
@@ -38,7 +38,7 @@ func TestShowLaneJudge(t *testing.T) {
 // the reviewer's words quoted as data, and a green PR to merge by hand.
 func TestForgeItems(t *testing.T) {
 	home, repo, s := kernel(t)
-	if err := devlane.SaveRepoConfig(home, repo, devlane.RepoConfig{Judge: &devlane.JudgeConfig{Forge: true}}); err != nil {
+	if err := devlane.SaveRepoConfig(s, 1, repo, devlane.RepoConfig{Judge: &devlane.JudgeConfig{Forge: true}}); err != nil {
 		t.Fatal(err)
 	}
 	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second})

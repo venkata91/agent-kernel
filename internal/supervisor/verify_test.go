@@ -42,7 +42,13 @@ func (e *env) waitChecks() {
 
 func (e *env) repoChecks(c devlane.RepoConfig) {
 	e.t.Helper()
-	if err := devlane.SaveRepoConfig(e.cfg.Home, e.repo, c); err != nil {
+	// Its own store, so it works while the supervisor is closed.
+	s, err := store.Open(DBPath(e.cfg.Home))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer s.Close()
+	if err := devlane.SaveRepoConfig(s, 1, e.repo, c); err != nil {
 		e.t.Fatal(err)
 	}
 }
@@ -250,12 +256,12 @@ func TestChecksRestartAndCancel(t *testing.T) {
 	}
 }
 
-// A repo settings file that cannot be read holds the delivery, which goes
+// Repo settings that cannot be read hold the delivery, which goes
 // dead for the captain to fix and redrive.
 func TestChecksBadRepoConfig(t *testing.T) {
 	e := newEnv(t, hooked, func(c *Config) { c.MaxAttempts = 1 })
-	os.MkdirAll(e.cfg.Home, 0o700)
-	os.WriteFile(devlane.RepoConfigPath(e.cfg.Home), []byte("{"), 0o600)
+	e.repoChecks(devlane.RepoConfig{})
+	store.SetRepoConfig(e.sv.S.DB, e.repo, "{")
 	id := e.submit("task")
 	e.tick()
 	r := e.launches(1)
@@ -264,7 +270,7 @@ func TestChecksBadRepoConfig(t *testing.T) {
 	e.tick()
 	e.want(id, "verifying")
 	dead, _ := store.ListEvents(e.sv.S.DB, "dead", id, 10)
-	if len(dead) != 1 || !strings.Contains(dead[0].LastError, "repos.json") {
+	if len(dead) != 1 || !strings.Contains(dead[0].LastError, "bad settings in the registry") {
 		t.Fatalf("dead %+v", dead)
 	}
 	items, _, _ := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale)

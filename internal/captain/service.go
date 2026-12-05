@@ -197,7 +197,7 @@ func (c *Service) Submit(cmd supervisor.Command) (string, error) {
 		out += fmt.Sprintf("\nlane %s: %s onto %s, branch %s, delivery %s.\nchecks before delivery: %s\n"+
 			"next: a worker picks it up in the background and %s "+
 			"Call wait_attention to hear when the worker asks a question or the work is ready, or show_lane to follow it.",
-			l.ID, l.Repo, l.BaseBranch, l.Branch, l.Delivery, supervisor.ChecksText(c.Home, l), onFinish[l.Delivery])
+			l.ID, l.Repo, l.BaseBranch, l.Branch, l.Delivery, supervisor.ChecksText(c.S.DB, l), onFinish[l.Delivery])
 	}
 	if l, err := store.GetLane(c.S.DB, id); err == nil {
 		out += c.briefNotes(l.Repo)
@@ -891,7 +891,7 @@ func (c *Service) Show(laneID string) (string, error) {
 	}
 	fmt.Fprintf(&b, "task: %s\n", clip(l.Task, 400))
 	if l.Pack == lane.KindDev {
-		fmt.Fprintf(&b, "checks: %s\n", supervisor.ChecksText(c.Home, l))
+		fmt.Fprintf(&b, "checks: %s\n", supervisor.ChecksText(c.S.DB, l))
 	}
 	if l.ReviewLane != "" {
 		fmt.Fprintf(&b, "latest review: lane %s\n", l.ReviewLane)

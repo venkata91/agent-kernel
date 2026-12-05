@@ -3,6 +3,7 @@ package devlane
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/proc"
+	"github.com/venkata91/agent-kernel/internal/store"
 )
 
 // DefaultCheckTimeout bounds one verification's checks, all commands together.
@@ -26,8 +28,9 @@ const DefaultCheckTimeout = 15 * time.Minute
 // MaxTimeoutMinutes is the longest time limit a repo can set: a day.
 const MaxTimeoutMinutes = 24 * 60
 
-// RepoConfig is a repo's verification settings. They live in AK_HOME, not in
-// the repo, so a worker's commits never carry or change them.
+// RepoConfig is a repo's verification settings. They live in the kernel's
+// repo registry, not in the repo, so a worker's commits never carry or change
+// them.
 type RepoConfig struct {
 	Checks         []string     `json:"checks,omitempty"`    // nil: detect them
 	NoChecks       bool         `json:"no_checks,omitempty"` // run none
@@ -40,85 +43,65 @@ func (c RepoConfig) IsZero() bool {
 	return c.Checks == nil && !c.NoChecks && !c.Review && c.TimeoutMinutes == 0 && c.Judge == nil
 }
 
-// RepoConfigPath is the file holding every repo's RepoConfig, keyed by the
-// repo's top-level path.
-func RepoConfigPath(home string) string { return filepath.Join(home, "repos.json") }
-
-// RepoConfigs reads every repo's settings. A missing file is no settings.
-func RepoConfigs(home string) (map[string]RepoConfig, error) {
-	b, err := os.ReadFile(RepoConfigPath(home))
-	if errors.Is(err, os.ErrNotExist) {
-		return map[string]RepoConfig{}, nil
+// LoadRepoConfig returns the settings of the repo whose checkout is at repo,
+// zero if it isn't registered.
+func LoadRepoConfig(q store.Q, repo string) (RepoConfig, error) {
+	r, err := store.RepoAt(q, repo)
+	if errors.Is(err, store.ErrNotFound) {
+		return RepoConfig{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return RepoConfig{}, err
 	}
-	m := map[string]RepoConfig{}
-	if err := json.Unmarshal(b, &m); err != nil {
-		return nil, fmt.Errorf("%s: %w", RepoConfigPath(home), err)
-	}
-	return m, nil
+	return ParseRepoConfig(r)
 }
 
-// LoadRepoConfig returns repo's settings, zero if it has none.
-func LoadRepoConfig(home, repo string) (RepoConfig, error) {
-	m, err := RepoConfigs(home)
-	return m[repo], err
+// ParseRepoConfig reads r's settings.
+func ParseRepoConfig(r *store.Repo) (RepoConfig, error) {
+	var c RepoConfig
+	if err := json.Unmarshal([]byte(r.Config), &c); err != nil {
+		return RepoConfig{}, fmt.Errorf("repo %s: bad settings in the registry: %w", r.Name, err)
+	}
+	return c, nil
 }
 
-// SaveRepoConfig sets repo's settings; zero settings remove its entry.
-func SaveRepoConfig(home, repo string, c RepoConfig) error {
-	_, err := UpdateRepoConfig(home, repo, func(rc *RepoConfig) { *rc = c })
+// SaveRepoConfig sets the settings of the repo at repo.
+func SaveRepoConfig(s *store.Store, now int64, repo string, c RepoConfig) error {
+	_, err := UpdateRepoConfig(s, now, repo, func(rc *RepoConfig) { *rc = c })
 	return err
 }
 
-// UpdateRepoConfig applies change to repo's settings and saves them, holding
-// a lock so two updates at once both land. The file is replaced whole, so a
-// reader never sees half of it.
-func UpdateRepoConfig(home, repo string, change func(*RepoConfig)) (RepoConfig, error) {
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		return RepoConfig{}, err
-	}
-	lf, err := os.OpenFile(RepoConfigPath(home)+".lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return RepoConfig{}, err
-	}
-	defer lf.Close() // closing releases the lock
-	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
-		return RepoConfig{}, err
-	}
-	m, err := RepoConfigs(home)
-	if err != nil {
-		return RepoConfig{}, err
-	}
-	c := m[repo]
-	change(&c)
-	if c.IsZero() {
-		delete(m, repo)
-	} else {
-		m[repo] = c
-	}
-	return c, writeRepoConfigs(home, m)
-}
-
-func writeRepoConfigs(home string, m map[string]RepoConfig) error {
-	b, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(home, "repos.json.*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(append(b, '\n')); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), RepoConfigPath(home))
+// UpdateRepoConfig applies change to the settings of the repo at repo and
+// saves them in one transaction, so two updates at once both land. A repo
+// not yet registered is, under a name made from its directory.
+func UpdateRepoConfig(s *store.Store, now int64, repo string, change func(*RepoConfig)) (RepoConfig, error) {
+	var c RepoConfig
+	err := s.Tx(func(tx *sql.Tx) error {
+		r, err := store.RepoAt(tx, repo)
+		if errors.Is(err, store.ErrNotFound) {
+			name, err := store.FreeRepoName(tx, filepath.Base(repo))
+			if err != nil {
+				return err
+			}
+			origin, _, _ := Remotes(repo)
+			r = &store.Repo{Name: name, Path: repo, Origin: origin, CreatedAt: now}
+			if err := store.InsertRepo(tx, r); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+		if c, err = ParseRepoConfig(r); err != nil {
+			return err
+		}
+		change(&c)
+		b, err := json.Marshal(c)
+		if err != nil {
+			return err
+		}
+		return store.SetRepoConfig(tx, repo, string(b))
+	})
+	return c, err
 }
 
 // LaneChecks are a lane's own check settings, which win over the repo's.

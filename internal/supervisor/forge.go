@@ -50,7 +50,7 @@ func (j *forgeJob) ended() bool {
 
 // forgeOn reports whether l's repo turns the poller on.
 func (sv *Supervisor) forgeOn(l *store.Lane) bool {
-	rc, err := devlane.LoadRepoConfig(sv.cfg.Home, l.Repo)
+	rc, err := devlane.LoadRepoConfig(sv.S.DB, l.Repo)
 	if err != nil {
 		sv.logf("lane %s: no forge reads: %v", l.ID, err)
 	}

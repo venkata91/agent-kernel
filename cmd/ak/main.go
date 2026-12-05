@@ -507,7 +507,12 @@ func repoChecks(args []string) error {
 	if fs.NArg() > 0 {
 		return errors.New("usage: ak checks [-repo DIR] [-set CMD]... [-auto] [-off] [-timeout MIN] [-review on|off]")
 	}
-	out, err := captain.RepoChecks(home(), *repo, captain.RepoChange{Checks: set, Auto: *auto, Off: *off, TimeoutMinutes: *timeout,
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	out, err := captain.RepoChecks(s, home(), now(), *repo, captain.RepoChange{Checks: set, Auto: *auto, Off: *off, TimeoutMinutes: *timeout,
 		Review: *review})
 	if err != nil {
 		return err
@@ -661,7 +666,7 @@ func show(args []string) error {
 		}
 	}
 	if l.Pack == lane.KindDev {
-		fmt.Printf("checks    %s\n", supervisor.ChecksText(home(), l))
+		fmt.Printf("checks    %s\n", supervisor.ChecksText(s.DB, l))
 	}
 	for _, kv := range [][2]string{{"pr", l.PRURL}, {"reason", l.OutcomeReason}, {"feedback", l.Feedback}} {
 		if kv[1] != "" {

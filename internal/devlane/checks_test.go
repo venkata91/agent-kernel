@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/proc"
+	"github.com/venkata91/agent-kernel/internal/store"
 )
 
 // Only a regular file marks a stack. A FIFO or a directory under a marker's
@@ -174,54 +175,60 @@ func TestResolve(t *testing.T) {
 	}
 }
 
-// A judge block alone keeps the repo's entry, and changing checks keeps it.
+func regStore(t *testing.T) *store.Store {
+	t.Helper()
+	s, err := store.Open(filepath.Join(t.TempDir(), "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+// Changing checks keeps a repo's judge block.
 func TestRepoConfigJudge(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "home")
-	os.MkdirAll(home, 0o700)
-	os.WriteFile(RepoConfigPath(home), []byte(`{"/r": {"judge": {}}}`), 0o600)
-	if c, err := LoadRepoConfig(home, "/r"); err != nil || c.Judge == nil || c.IsZero() {
+	s := regStore(t)
+	store.InsertRepo(s.DB, &store.Repo{Name: "r", Path: "/r", Config: `{"judge": {}}`})
+	if c, err := LoadRepoConfig(s.DB, "/r"); err != nil || c.Judge == nil || c.IsZero() {
 		t.Fatalf("%+v %v", c, err)
 	}
-	if _, err := UpdateRepoConfig(home, "/r", func(rc *RepoConfig) { rc.NoChecks = true }); err != nil {
+	if _, err := UpdateRepoConfig(s, 1, "/r", func(rc *RepoConfig) { rc.NoChecks = true }); err != nil {
 		t.Fatal(err)
 	}
-	if c, _ := LoadRepoConfig(home, "/r"); c.Judge == nil || !c.NoChecks {
+	if c, _ := LoadRepoConfig(s.DB, "/r"); c.Judge == nil || !c.NoChecks {
 		t.Fatalf("judge block lost: %+v", c)
-	}
-	if _, err := UpdateRepoConfig(home, "/r", func(rc *RepoConfig) { rc.NoChecks = false }); err != nil {
-		t.Fatal(err)
-	}
-	if m, _ := RepoConfigs(home); m["/r"].Judge == nil {
-		t.Fatalf("judge-only entry removed: %+v", m)
 	}
 }
 
 func TestRepoConfigRoundTrip(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "home")
-	if c, err := LoadRepoConfig(home, "/r"); err != nil || !c.IsZero() {
+	s := regStore(t)
+	if c, err := LoadRepoConfig(s.DB, "/src/r"); err != nil || !c.IsZero() {
 		t.Fatalf("%+v %v", c, err)
 	}
 	want := RepoConfig{Checks: []string{"make test"}, Review: true, TimeoutMinutes: 5}
-	if err := SaveRepoConfig(home, "/r", want); err != nil {
+	if err := SaveRepoConfig(s, 7, "/src/r", want); err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveRepoConfig(home, "/other", RepoConfig{NoChecks: true}); err != nil {
+	if err := SaveRepoConfig(s, 7, "/other/r", RepoConfig{NoChecks: true}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := LoadRepoConfig(home, "/r")
+	got, err := LoadRepoConfig(s.DB, "/src/r")
 	if err != nil || !slices.Equal(got.Checks, want.Checks) || !got.Review || got.TimeoutMinutes != 5 {
 		t.Fatalf("%+v %v", got, err)
 	}
-	if err := SaveRepoConfig(home, "/r", RepoConfig{}); err != nil {
+	// Saving settings registers the repo under its directory's name.
+	if r, err := store.RepoAt(s.DB, "/other/r"); err != nil || r.Name != "r-2" || r.CreatedAt != 7 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if err := SaveRepoConfig(s, 7, "/src/r", RepoConfig{}); err != nil {
 		t.Fatal(err)
 	}
-	m, err := RepoConfigs(home)
-	if err != nil || len(m) != 1 || !m["/other"].NoChecks {
-		t.Fatalf("%+v %v", m, err)
+	if c, err := LoadRepoConfig(s.DB, "/src/r"); err != nil || !c.IsZero() {
+		t.Fatalf("%+v %v", c, err)
 	}
-	os.WriteFile(RepoConfigPath(home), []byte("{"), 0o600)
-	if _, err := RepoConfigs(home); err == nil || !strings.Contains(err.Error(), "repos.json") {
-		t.Fatalf("bad file: %v", err)
+	store.SetRepoConfig(s.DB, "/src/r", "{")
+	if _, err := LoadRepoConfig(s.DB, "/src/r"); err == nil || !strings.Contains(err.Error(), "repo r: bad settings") {
+		t.Fatalf("bad settings: %v", err)
 	}
 }
 
@@ -393,20 +400,21 @@ func TestRunLaneChecksRestores(t *testing.T) {
 
 // Updates at once all land.
 func TestUpdateRepoConfigConcurrent(t *testing.T) {
-	home := t.TempDir()
+	s := regStore(t)
 	var wg sync.WaitGroup
 	for i := range 20 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := UpdateRepoConfig(home, fmt.Sprintf("/r%d", i), func(c *RepoConfig) { c.TimeoutMinutes = i + 1 }); err != nil {
+			if _, err := UpdateRepoConfig(s, 1, fmt.Sprintf("/r%d", i), func(c *RepoConfig) { c.TimeoutMinutes = i + 1 }); err != nil {
 				t.Error(err)
 			}
 		}()
 	}
 	wg.Wait()
-	if m, err := RepoConfigs(home); err != nil || len(m) != 20 || m["/r7"].TimeoutMinutes != 8 {
-		t.Fatalf("%d settings: %v %v", len(m), m, err)
+	list, err := store.ListRepos(s.DB)
+	if c, _ := LoadRepoConfig(s.DB, "/r7"); err != nil || len(list) != 20 || c.TimeoutMinutes != 8 {
+		t.Fatalf("%d repos: %v", len(list), err)
 	}
 }
 

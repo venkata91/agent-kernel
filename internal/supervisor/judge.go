@@ -53,11 +53,11 @@ type decidePayload struct {
 	Deadline   int64  `json:"deadline"`
 }
 
-// judgeConfig is l's repo's judge block, or nil without one. An unreadable
-// repos.json counts as none, so today's path runs as it did.
+// judgeConfig is l's repo's judge block, or nil without one. Unreadable
+// settings count as none, so today's path runs as it did.
 // A block that doesn't validate runs the rule tier alone.
 func (sv *Supervisor) judgeConfig(l *store.Lane) *devlane.JudgeConfig {
-	rc, err := devlane.LoadRepoConfig(sv.cfg.Home, l.Repo)
+	rc, err := devlane.LoadRepoConfig(sv.S.DB, l.Repo)
 	if err != nil {
 		sv.logf("lane %s: no judge decisions: %v", l.ID, err)
 		return nil
