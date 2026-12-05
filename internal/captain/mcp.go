@@ -32,13 +32,13 @@ agent-kernel runs each task as a lane: its own git worktree and branch, a Claude
 Memory: the kernel keeps notes between tasks; every worker's brief carries the user's notes and its repo's, so leave them out of tasks. Follow the notes yourself too. Before the first submit_task on a repo in a conversation, call list_memory with that repo. When the user asks you to remember something, or states a lasting preference, save it with add_memory (no repo for a user note). Show a worker's unreviewed note to the user, then confirm_memory or forget_memory as they say.`
 
 type RepoTask struct {
-	Repo  string `json:"repo" jsonschema:"path of a local git checkout with an origin remote; prefer an absolute path (a relative one resolves against the assistant's working directory)"`
+	Repo  string `json:"repo" jsonschema:"a registered repo's name (list_repos), or the path of a local git checkout with an origin remote; prefer an absolute path (a relative one resolves against the assistant's working directory)"`
 	Task  string `json:"task" jsonschema:"the full task for the worker, as you would brief a colleague: goal, constraints, how to verify"`
 	Title string `json:"title,omitempty" jsonschema:"PR title; default is the task's first line"`
 	Kind  string `json:"kind,omitempty" jsonschema:"dev (default) to change the code; report to answer a question or investigate, with findings and no commit, push or PR"`
-	Base  string `json:"base,omitempty" jsonschema:"base branch; default is origin's default branch"`
+	Base  string `json:"base,omitempty" jsonschema:"base branch; default is the registered repo's base, else origin's default branch"`
 	// Delivery is checked by Service.Submit, which refuses anything else.
-	Delivery   string   `json:"delivery,omitempty" jsonschema:"dev lanes only; how the finished branch is delivered: pr (default) pushes it and opens a PR; push pushes it with no PR; local pushes nothing and leaves the branch in the repo for the user to merge; no-mistakes pushes it to the repo's no-mistakes gate, whose pipeline reviews, tests, pushes and opens the PR (the repo must be set up with no-mistakes init)"`
+	Delivery   string   `json:"delivery,omitempty" jsonschema:"dev lanes only; how the finished branch is delivered: pr (default) pushes it and opens a PR; push pushes it with no PR; local pushes nothing and leaves the branch in the repo for the user to merge; no-mistakes pushes it to the repo's no-mistakes gate, whose pipeline reviews, tests, pushes and opens the PR (the repo must be set up with no-mistakes init); a registered repo may allow only one, and then it's the default"`
 	Checks     []string `json:"checks,omitempty" jsonschema:"dev lanes only; shell commands that must pass in the lane's worktree before delivery, in order (such as \"make test\"); default: the repo's saved checks, else detected ones"`
 	SkipChecks bool     `json:"skip_checks,omitempty" jsonschema:"dev lanes only; run no checks before delivery for this lane"`
 	Review     string   `json:"review,omitempty" jsonschema:"dev lanes only; on to have a fresh worker review the change before delivery, off for no review; default: the repo's setting (repo_checks), else off"`

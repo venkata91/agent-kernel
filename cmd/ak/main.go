@@ -392,7 +392,7 @@ func supervise(args []string) error {
 
 func submit(args []string) error {
 	fs := flag.NewFlagSet("submit", flag.ExitOnError)
-	repo := fs.String("repo", ".", "target repository checkout")
+	repo := fs.String("repo", ".", "a registered repo's name (ak repo list), or a checkout's path")
 	base := fs.String("base", "", "base branch (default: origin's default)")
 	title := fs.String("title", "", "PR title (default: first line of the task)")
 	kind := fs.String("kind", "dev", "dev: change the code and deliver it; report: investigate or answer, ending with findings and no commit")

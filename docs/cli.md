@@ -33,6 +33,8 @@ The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` 
 
 ## submit
 
+`-repo` takes a name from `ak repo list` as well as a path, and a registered repo's base and enforced delivery apply ([repos](repos.md)).
+
 `-kind report` asks a question instead of asking for a change. `-pr N` (or the PR's URL) makes the report about a PR on the repo's origin: the lane starts at the PR's head, and the kernel writes the PR's `gh pr view` JSON, diff and review comments into the run dir's `pr/` for the worker. A submit whose task or title looks like it holds a token or private key is refused. `-deliver` picks what happens to a dev lane's branch: `pr` (the default) pushes it and opens a PR, `push` pushes it and opens nothing, `local` pushes nothing and leaves the branch in your repo, and `no-mistakes` hands it to the repo's no-mistakes gate. `ak show` says where a local branch is and prints the `git merge` that lands it.
 
 `-check CMD` (repeatable) sets the lane's own checks, `-no-checks` runs none, and `-review` or `-no-review` overrides the repo's review setting.

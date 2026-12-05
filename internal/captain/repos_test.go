@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/venkata91/agent-kernel/internal/store"
 )
@@ -122,5 +123,20 @@ func TestRepoNameFromURL(t *testing.T) {
 		if got := repoNameFromURL(in); got != want {
 			t.Errorf("%s: %q", in, got)
 		}
+	}
+}
+
+func TestSubmitTaskByName(t *testing.T) {
+	home, repo, s := kernel(t)
+	c := connect(t, &Service{S: s, Home: home, Wait: 10 * time.Second})
+	c.ok("add_repo", map[string]any{"path": repo, "name": "app", "delivery": "local"}, "registered repo app.")
+	c.ok("submit_task", map[string]any{"repo": "app", "task": "add hello.txt"}, "queued lane", repo, "delivery local")
+	if out, isErr := c.call("submit_task", map[string]any{"repo": "app", "task": "x", "delivery": "pr"}); !isErr ||
+		!strings.Contains(out, "delivery local only") {
+		t.Fatalf("%v %s", isErr, out)
+	}
+	if out, isErr := c.call("submit_task", map[string]any{"repo": "nope", "task": "x"}); !isErr ||
+		!strings.Contains(out, "no repo named nope") {
+		t.Fatalf("%v %s", isErr, out)
 	}
 }

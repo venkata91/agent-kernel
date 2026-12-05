@@ -181,6 +181,9 @@ func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 			"and the kernel keeps task text in briefs, logs and history; name where the secret lives instead, " +
 			"such as an environment variable")
 	}
+	if err := ApplyRegistry(s.DB, &c); err != nil {
+		return "", 0, err
+	}
 	var err error
 	if c.Kind, c.Delivery, err = KindDelivery(c.Kind, c.Delivery); err != nil {
 		return "", 0, err
@@ -630,6 +633,10 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	}
 	if strings.TrimSpace(c.Task) == "" {
 		return outcome{}, reject("empty task")
+	}
+	// Again here, for a client from before the registry.
+	if err := ApplyRegistry(sv.S.DB, &c); err != nil {
+		return outcome{}, reject("%v", err)
 	}
 	kind, delivery, err := KindDelivery(c.Kind, c.Delivery)
 	if err != nil {

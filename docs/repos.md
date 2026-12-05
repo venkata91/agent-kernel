@@ -22,6 +22,17 @@ The kernel keeps a registry of the repos its lanes run on, in the `repos` table 
 
 `remove_repo` (`ak repo remove NAME`) takes a repo and its saved checks out of the registry. It deletes a clone the kernel made and never touches your own checkout. It's refused while any lane of the repo isn't closed, or a submit for it is waiting: land and `cleanup_lane` each lane, or `discard_lane` it. For a kernel clone it's also refused while the clone has uncommitted changes, other worktrees, or commits no remote has.
 
+## Submitting by name
+
+`submit_task` and `ak submit -repo` take a registered name as well as a path. A name that's registered wins over a directory of the same name; one that isn't, with no such directory, is refused.
+
+Whether a submit names the repo or gives its path, the registry applies:
+
+- **base**: used when the submit gives none.
+- **delivery**: when set, a dev lane that gives none gets it, and one that asks for another is refused. A report lane delivers nothing, so it's not affected.
+
+The supervisor applies them again when it takes the submit, so a client from before the registry can't get around them.
+
 `repo_checks` with a setting registers a repo it doesn't know yet, by path, under a name made from its directory.
 
 ## Moving from repos.json

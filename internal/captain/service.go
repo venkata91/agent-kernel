@@ -158,7 +158,10 @@ func (c *Service) verdict(id int64) (res string, done bool, err error) {
 // base, kind, delivery and the check settings.
 func (c *Service) Submit(cmd supervisor.Command) (string, error) {
 	if strings.TrimSpace(cmd.Repo) == "" {
-		return "", errors.New("repo is required: the path of a local git checkout")
+		return "", errors.New("repo is required: a registered repo's name, or the path of a local git checkout")
+	}
+	if err := supervisor.ApplyRegistry(c.S.DB, &cmd); err != nil {
+		return "", err
 	}
 	k, d, err := supervisor.KindDelivery(cmd.Kind, cmd.Delivery)
 	if err != nil {
