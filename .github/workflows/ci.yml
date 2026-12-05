@@ -16,14 +16,18 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      # The tests drive real tmux and git, and jq runs the recorded gh filters.
-      - run: sudo apt-get update && sudo apt-get install -y tmux git jq
+      # The tests drive real tmux, git and git-lfs, and jq runs the recorded gh filters.
+      - run: sudo apt-get update && sudo apt-get install -y tmux git git-lfs jq
       - name: gofmt
         run: |
           out=$(gofmt -l .)
           if [ -n "$out" ]; then echo "gofmt needed on:"; echo "$out"; exit 1; fi
       - run: CGO_ENABLED=0 go vet ./...
-      - run: CGO_ENABLED=0 go test ./...
+      # testskips fails the run on a skip not in .github/expected-skips, so a
+      # test that stops running (git-lfs missing, an old git) gets noticed.
+      - name: go test
+        shell: bash
+        run: CGO_ENABLED=0 go test -json ./... | go run ./scripts/testskips -allow .github/expected-skips
 
   race:
     runs-on: ubuntu-latest
@@ -32,6 +36,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: sudo apt-get update && sudo apt-get install -y tmux git jq
+      - run: sudo apt-get update && sudo apt-get install -y tmux git git-lfs jq
       # docs/development.md: the race detector needs cgo and a C compiler.
-      - run: CGO_ENABLED=1 go test -race -timeout 20m ./...
+      - name: go test -race
+        shell: bash
+        run: CGO_ENABLED=1 go test -race -timeout 20m -json ./... | go run ./scripts/testskips -allow .github/expected-skips
