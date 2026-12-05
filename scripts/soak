@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Runs the long chaos and load tests (TestChaosSupervisorKill, TestLoadLanes)
+# under -race, COUNT times each (default 3). Fake workers only: no models, no
+# network. Needs tmux, git and a C compiler.
+#
+#   scripts/soak [COUNT] [go test flags...]
+#
+# AK_CHAOS_SEED or AK_LOAD_SEED replays a failed run (each failure prints its
+# seed); the AK_CHAOS_* and AK_LOAD_* knobs in cmd/ak/{chaos,load}_test.go
+# size it.
+set -euo pipefail
+count=${1:-3}
+shift || true
+cd "$(dirname "$0")/.."
+# A GIT_CONFIG_* override from the calling shell would reach the test repos.
+unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+AK_SOAK=1 CGO_ENABLED=1 exec go test -race ./cmd/ak \
+  -run '^(TestChaosSupervisorKill|TestLoadLanes|TestFleetInvariantsCatchFaults)$' \
+  -count "$count" -timeout 60m -v "$@"
