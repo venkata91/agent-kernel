@@ -6,6 +6,8 @@
 
 `CGO_ENABLED=1 go test -race ./...` runs the suite under the race detector, which needs cgo and a C compiler. The `ak` binaries that the `cmd/ak` tests build get `-race` too, and their race reports go to files that fail the run, since their stderr ends up in tmux panes and logs that no test reads.
 
+Two `cmd/ak` tests run many fake lanes at once. `TestChaosSupervisorKill` SIGKILLs `ak supervise` at random points and restarts it. `TestLoadLanes` runs lanes under a `-max-live` cap while the captain answers, steers, pauses and cancels them from the CLI and MCP. Both then check that every lane ended where it should, with one push and one PR per delivered lane and no stuck event, duplicate effect, leftover worker or tmux session. `go test ./...` runs short versions. `scripts/soak [COUNT]` runs the long ones under `-race` (`AK_SOAK=1`), and the Soak workflow runs it nightly. Each run logs its seed, and a failure says how to replay it with `AK_CHAOS_SEED` or `AK_LOAD_SEED`. The seed fixes the schedule, not the processes' timing, so a replay isn't exact.
+
 The hc backend is tested against a fake `hc`. `TestHcLive` and `TestEndToEndHc` need a real core and skip unless `AK_HC_LIVE_SESSION` and `AK_HC_LIVE_SOCKET` name one. Use a throwaway core with its own XDG dirs, never one you work in.
 
 ## Trying real Claude Code
