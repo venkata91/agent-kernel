@@ -18,6 +18,7 @@ import (
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
+	"github.com/venkata91/agent-kernel/internal/memory"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
@@ -63,6 +64,9 @@ type Command struct {
 	// Harness names the adapter that runs the lane, such as agy; empty means
 	// the supervisor's default.
 	Harness string `json:"harness,omitempty"`
+	// PR is the number of a PR on the repo's origin for a report lane to
+	// review; see store.Lane.PR.
+	PR int `json:"pr,omitempty"`
 }
 
 // Review settings; see Command.Review.
@@ -171,6 +175,12 @@ func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 	if c.Task == "" {
 		return "", 0, errors.New("empty task")
 	}
+	// The task goes into the brief, the run logs and the lane's history.
+	if memory.HasSecret(c.Task) || memory.HasSecret(c.Title) {
+		return "", 0, errors.New("not submitted: the task looks like it holds a secret (a token or private key), " +
+			"and the kernel keeps task text in briefs, logs and history; name where the secret lives instead, " +
+			"such as an environment variable")
+	}
 	var err error
 	if c.Kind, c.Delivery, err = KindDelivery(c.Kind, c.Delivery); err != nil {
 		return "", 0, err
@@ -224,7 +234,40 @@ func submitChecks(c *Command, kind string) error {
 	if kind == lane.KindReport && hasVerify(*c) {
 		return errors.New("a report lane delivers nothing, so it runs no checks or review; drop those settings")
 	}
+	switch {
+	case c.PR < 0:
+		return fmt.Errorf("bad PR number %d", c.PR)
+	case c.PR > 0 && kind != lane.KindReport:
+		return errors.New("only a report lane reviews a PR; submit it with kind report")
+	}
 	return nil
+}
+
+// ParsePR reads a PR given as a number or as its URL, which must be on the
+// origin of the repo at dir.
+func ParsePR(s, dir string) (int, error) {
+	s = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "#"))
+	if s == "" {
+		return 0, nil
+	}
+	if n, err := strconv.Atoi(s); err == nil {
+		if n <= 0 {
+			return 0, fmt.Errorf("bad PR number %d", n)
+		}
+		return n, nil
+	}
+	host, repo, n, err := devlane.ParsePRURL(s)
+	if err != nil {
+		return 0, errors.New("pr: give a PR number or its URL")
+	}
+	key, err := memory.RepoKey(dir)
+	if err != nil {
+		return 0, err
+	}
+	if !strings.EqualFold(key, host+"/"+repo) {
+		return 0, fmt.Errorf("PR %s is not on the repo's origin (%s); pass the checkout of %s/%s", s, key, host, repo)
+	}
+	return n, nil
 }
 
 var newLaneID = func() string { return "l" + randHex(3) }
@@ -476,6 +519,9 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 			// No landed check: there is nothing to land. RemoveWorktree also
 			// deletes the branch, so anything the worker left must stop it.
 			changes, err := devlane.Changes(devlane.LaneWorktree(l), l.BaseBranch)
+			if l.PR > 0 && l.StartAt != "" {
+				changes, err = devlane.ChangesSince(devlane.LaneWorktree(l), l.StartAt, fmt.Sprintf("PR #%d's head as fetched", l.PR))
+			}
 			if err != nil {
 				return outcome{}, reject("%v; fix that, or discard the lane to remove it anyway", err)
 			}
@@ -618,8 +664,11 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	l := &store.Lane{ID: ev.LaneID, Pack: kind, Title: c.Title, Task: c.Task, Repo: root, BaseBranch: base,
 		Branch: "ak/" + ev.LaneID, Worktree: filepath.Join(sv.cfg.Home, "worktrees", ev.LaneID),
 		WorktreeState: "none", Delivery: delivery, CreatedAt: sv.now(), Checks: c.Checks, NoChecks: c.NoChecks,
-		Review: c.Review, OriginURL: fetchURL, PushURL: pushURL, HandoffURL: handoff, Harness: c.Harness}
+		Review: c.Review, OriginURL: fetchURL, PushURL: pushURL, HandoffURL: handoff, Harness: c.Harness, PR: c.PR}
 	detail := fmt.Sprintf("%s lane, %s onto %s, delivery %s", kind, root, base, delivery)
+	if c.PR > 0 {
+		detail += fmt.Sprintf(", PR #%d", c.PR)
+	}
 	if c.Harness != "" {
 		detail += ", harness " + c.Harness
 	}

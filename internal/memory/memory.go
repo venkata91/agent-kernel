@@ -168,7 +168,8 @@ var (
 	withDigits = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}|(?i:\bbearer)\s+[A-Za-z0-9._~+/-]{20,}`)
 )
 
-func hasSecret(s string) bool {
+// HasSecret reports whether s looks like it holds a token or private key.
+func HasSecret(s string) bool {
 	// Stored notes may predate unseen, and Expired checks them as stored.
 	s = unseen(s)
 	if secret.MatchString(s) {
@@ -215,7 +216,7 @@ func CheckText(s string) (string, error) {
 		return "", refuse("the note is empty")
 	case len(s) > MaxText:
 		return "", refuse("the note is %d bytes; keep one note under %d bytes: one fact, stated briefly", len(s), MaxText)
-	case hasSecret(s):
+	case HasSecret(s):
 		return "", refuse("the note looks like it holds a secret (a token or private key), and notes go into every " +
 			"later brief; name where the secret lives instead, such as an environment variable")
 	}
@@ -254,7 +255,7 @@ func CheckUntil(s string) (string, error) {
 	switch {
 	case len(s) > MaxUntil:
 		return "", refuse("until is %d bytes; say when the note stops holding in under %d", len(s), MaxUntil)
-	case hasSecret(s):
+	case HasSecret(s):
 		return "", refuse("until looks like it holds a secret (a token or private key); say when the note stops holding")
 	}
 	return s, nil
@@ -701,7 +702,7 @@ func Expired(m *store.Memory, now int64) string {
 	case strings.TrimSpace(m.Text) == "":
 		// Saved before invisible characters were dropped, it held only those.
 		return "holds no visible text"
-	case hasSecret(m.Text) || hasSecret(m.Until):
+	case HasSecret(m.Text) || HasSecret(m.Until):
 		// Saved before the check knew its format. Pinned or not, it would
 		// go into every brief.
 		return "holds a secret (a token or private key)"

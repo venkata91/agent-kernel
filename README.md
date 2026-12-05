@@ -126,6 +126,8 @@ Other things that aren't there yet:
 
 There isn't a credential boundary yet. Workers run as your OS user with all your credentials: git and SSH keys, the `gh` login, registry tokens and Claude Code's own login. They launch with `--dangerously-skip-permissions`. Nothing in v0 stops a worker from reading those, pushing somewhere else or writing to `ak.db`. The one rule the kernel enforces is on itself: it never merges. [docs/sandbox.md](docs/sandbox.md) has the plan for a sandbox.
 
+The captain's chat runs as you too. Captain mode (`claude --agent agent-kernel:captain`) takes away its Edit, Write and Bash and its integrations' write tools ([captain mode](docs/design/captain-mode.md)). Don't put the captain's process in an OS box, or turn on Copilot CLI's sandbox in a captain: the supervisor it starts would be boxed with it and couldn't push or open PRs.
+
 The kernel also adds a workspace trust entry for each lane worktree to `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), since nobody is there to answer Claude Code's trust dialog. The entries stay after cleanup.
 
 ## Contributing

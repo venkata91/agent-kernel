@@ -112,7 +112,7 @@ Three modes, picked with one setting (say `AK_SANDBOX`):
 - **`read-only`**: nothing writable except the lane's agent config dir, a private `/tmp` and private caches. The reviewer always runs this way when sandboxing is on, whatever the lane's mode. It doesn't need to write. The kernel runs checks itself, before the review when the lane has any (`internal/supervisor/verify.go:300`), and the reviewer reports through MCP.
 - **`workspace-write`**: the worktree and the git metadata a commit needs are writable. Everything else is read-only or hidden.
 
-The default is strict. Once [phase 5](#plan) lands on your OS, an unset `AK_SANDBOX` means `workspace-write`, and the network is proxy-only (the captain's call, 2026-11-30). A second setting (say `AK_SANDBOX_NET`) picks `proxy` or `on` (see [network](#network)). A repo can also opt out to network on ([dependencies](#dependencies)). An explicit `AK_SANDBOX_NET=proxy` wins over that opt-out, which applies only when `AK_SANDBOX_NET` is unset, and there's no per-lane form. It defaults to `proxy` once [phase 4](#plan) brings proxy-only network to your OS, and to `on` until then, so a lane that asks for a mode isn't refused for a network the kernel can't build yet. The default gets no softer treatment than a mode you name. If it can't be enforced, lanes don't launch (see [failing closed](#failing-closed)).
+The default is strict. Once [phase 5](#plan) lands on your OS, an unset `AK_SANDBOX` means `workspace-write`, and the network is proxy-only (the captain's call, 2026-11-30). A second setting (say `AK_SANDBOX_NET`) picks `proxy` or `on` (see [network](#network)). A repo can also opt out to network on ([dependencies](#dependencies)). An explicit `AK_SANDBOX_NET=proxy` wins over that opt-out, which applies only when `AK_SANDBOX_NET` is unset. A setting per lane kind gives report lanes a public-web posture instead ([report lanes](#report-lanes)), which reverses the earlier "no per-lane form" (the captain's call, 2026-12-05). It defaults to `proxy` once [phase 4](#plan) brings proxy-only network to your OS, and to `on` until then, so a lane that asks for a mode isn't refused for a network the kernel can't build yet. The default gets no softer treatment than a mode you name. If it can't be enforced, lanes don't launch (see [failing closed](#failing-closed)).
 
 Checks run inside the lane's box in `workspace-write`, with the sandbox's environment plus `CI=true` and friends, not the supervisor's environment. They're code the worker wrote, so they get the worker's limits. A bonus: when the box has its own PID namespace, killing it kills everything the checks started, even a daemon that called `setsid`.
 
@@ -127,7 +127,7 @@ A non-off mode either runs fully or the lane doesn't launch, and that includes t
 - **Fail at launch too.** The launch path checks again. If `bwrap` can't set up a namespace or a mount, it exits non-zero before it ever execs the agent, and the lane fails with `sandbox: <why>`. A `--resume` relaunch follows the same rule. It never comes back unconfined.
 - **No fallback backend.** On Linux the backend is `bwrap` and nothing else (the captain's call, 2026-11-30). When it can't run, a non-off mode refuses to launch, and the message tells you to set `AK_SANDBOX=off` if you want lanes to run unconfined. A lane never runs unsandboxed unless you've said so. A Landlock fallback was [considered and rejected](#considered-and-rejected-a-landlock-fallback).
 - **The network fails closed too.** If proxy-only can't be set up, say the box can't get its own network namespace, the login proxy isn't up, or the repo lists registries and the egress proxy for them isn't up, the lane doesn't launch. It never falls back to network on.
-- **A host with no backend.** Where no backend works, the default refuses like any other mode. That's a Linux host where `bwrap` can't run, like this one. No lane launches, and `check_setup`, `ak doctor` and `needs_attention` say which backend failed and that `AK_SANDBOX=off` runs lanes unconfined, as today. So a lane only runs without a box when you've said so. Native Windows doesn't come into it, since `ak` doesn't run there ([out of scope](#windows-out-of-scope)).
+- **A host with no backend.** Where no backend works, the default refuses like any other mode. That's a Linux host where `bwrap` can't run, like this one. No lane launches, and `check_setup`, `ak doctor` and `needs_attention` say which backend failed and that `AK_SANDBOX=off` runs lanes unconfined, as today. For this host the fix is the container: whoever builds the image turns on what bwrap needs (unprivileged user namespaces and mount propagation). Until then lanes here run with `AK_SANDBOX=off` (the captain's call, 2026-12-05). So a lane only runs without a box when you've said so. Native Windows doesn't come into it, since `ak` doesn't run there ([out of scope](#windows-out-of-scope)).
 
 ## Network
 
@@ -150,6 +150,10 @@ Go, npm and pip fetch dependencies during builds and tests, and proxy-only alone
 - **Each listed registry is still a way out.** The Go module proxy fetches whatever public module path it's asked for, so a request could carry data to a host the worker picks (unverified). Keep the list to the registries the repo needs.
 - **A repo can turn the allowlist off.** An explicit per-repo setting in `repos.json` gives that repo's checks and lanes network on instead of the allowlist. The setting is unset by default, and nothing sets it for you. It's network on rather than an any-host proxy because some fetches, such as git over SSH, ignore proxy variables. It's for a repo whose builds need more than a short list of registries. It gives up everything proxy-only buys for that repo: the worker can send what it can read to any host, and it reaches host loopback services, cloud metadata endpoints and, before ABI 6, abstract sockets (option 2 above).
 
+### Report lanes
+
+Report lanes research as well as read code, so proxy-only would cut them off from docs and issue trackers. They get a public-web posture on the egress proxy instead (the captain's call, 2026-12-05): the public internet is allowed, and loopback, private ranges, link-local and metadata addresses are refused. A network setting per lane kind picks it, and dev lanes stay proxy-only. A report on a PR reads its PR from the files the kernel writes into the run dir before launch, not with `gh` ([captain mode](design/captain-mode.md)). None of this is built: the setting comes with [phase 2](#plan) and the posture with phase 4.
+
 ## Agent login and config dirs
 
 Claude Code keeps its state in `~/.claude.json` and `~/.claude/`, both relocated by `CLAUDE_CONFIG_DIR` (`trust.go:27`). It writes there constantly: transcripts under `projects/`, settings and its startup counters. Each sandboxed lane gets its own config dir, say `$AK_HOME/agents/<lane>`, writable by that lane only.
@@ -164,7 +168,11 @@ Claude Code keeps its state in `~/.claude.json` and `~/.claude/`, both relocated
 - **Launchers.** `AK_CLAUDE=maigent-claude` starts the local proxy if it isn't up. Inside a box, a proxy it starts would die with the box or fail to bind. So the supervisor starts the login proxy outside the box and checks it's up before each launch, and the box only execs Claude Code pointed at it. Unverified.
 - **Other agents.** Antigravity (#66) and evener as a worker (#67) keep their logins elsewhere. Each adapter declares its config paths, trust store, config dir variable and login variables in `Profile` (`internal/adapter/adapter.go:107`), and the sandbox takes them from there. agy's is `~/.gemini/antigravity-cli` with no variable to move it (`internal/adapter/agy/trust.go:24`); whether agy keeps its login there is unverified.
 
-Claude Code has its own sandbox setting for its Bash tool. I'd treat it as a bonus, not a replacement. As far as I know it doesn't confine the in-process file tools or MCP servers, and it only exists for one agent (unverified).
+Claude Code has its own sandbox, and it's a bonus, not a replacement. It covers Bash, PowerShell and Monitor commands and their children only: "Claude's file tools, MCP servers, and hooks run outside it", a `denyRead` entry doesn't stop the Read tool, and it's off by default. When it can't start it runs commands unsandboxed unless `failIfUnavailable` is set, and Claude can retry a command outside it unless `allowUnsandboxedCommands` is false (https://code.claude.com/docs/en/sandboxing). On Linux it uses bubblewrap too, so on a host like this one it probably can't run either (inferred, not tested). It also exists for one agent only.
+
+## The captain's session
+
+The box is for lanes, never for the captain's own process. The supervisor that the captain's ak MCP server starts inherits that process's box, and it needs `gh` and SSH to push and open PRs ([what has to stay reachable](#what-has-to-stay-reachable)). So boxing the captain, or turning on Copilot CLI's local sandbox in a captain, which covers local MCP servers, breaks delivery. Captain mode limits the captain with its tool list instead ([captain mode](design/captain-mode.md)).
 
 ## Git metadata
 
@@ -344,3 +352,8 @@ None are left open. Decided by the captain, 2026-11-30:
 - `$HOME` is an allowlist, with three proposals to make setup easier (see [allowlist](#home-is-an-allowlist)).
 - Checks and builds fetch dependencies through a per-repo registry allowlist on an egress proxy outside the box, empty by default. A repo can opt out to network on (see [dependencies](#dependencies)).
 - Windows is out of scope.
+
+Decided by the captain, 2026-12-05 ([captain mode](design/captain-mode.md#decisions)):
+
+- A host that can't run bwrap, like this one, needs a container fix that the image's builder owns. Lanes there run with `AK_SANDBOX=off` until then (see [failing closed](#failing-closed)).
+- Report lanes get a public-web egress posture, picked through a network setting per lane kind, which reverses "no per-lane form" (see [report lanes](#report-lanes)).

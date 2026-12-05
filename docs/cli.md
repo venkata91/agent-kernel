@@ -23,11 +23,13 @@ bin/ak lane-checks <lane> -off     # no checks for this one lane
 bin/ak memory add "Write commit subjects in the imperative"
 ```
 
+`ak session-context` is the plugin's SessionStart hook: it prints the routing rule and your notes as Claude Code hook output.
+
 The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` and `events`. Each command is written to the database as an event, and the CLI waits for the supervisor's verdict. With no supervisor running it stays queued. `catchup`, `mode` and `memory` write to the database directly and need no supervisor.
 
 ## submit
 
-`-kind report` asks a question instead of asking for a change. `-deliver` picks what happens to a dev lane's branch: `pr` (the default) pushes it and opens a PR, `push` pushes it and opens nothing, `local` pushes nothing and leaves the branch in your repo, and `no-mistakes` hands it to the repo's no-mistakes gate. `ak show` says where a local branch is and prints the `git merge` that lands it.
+`-kind report` asks a question instead of asking for a change. `-pr N` (or the PR's URL) makes the report about a PR on the repo's origin: the lane starts at the PR's head, and the kernel writes the PR's `gh pr view` JSON, diff and review comments into the run dir's `pr/` for the worker. A submit whose task or title looks like it holds a token or private key is refused. `-deliver` picks what happens to a dev lane's branch: `pr` (the default) pushes it and opens a PR, `push` pushes it and opens nothing, `local` pushes nothing and leaves the branch in your repo, and `no-mistakes` hands it to the repo's no-mistakes gate. `ak show` says where a local branch is and prints the `git merge` that lands it.
 
 `-check CMD` (repeatable) sets the lane's own checks, `-no-checks` runs none, and `-review` or `-no-review` overrides the repo's review setting.
 

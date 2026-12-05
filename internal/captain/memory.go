@@ -675,9 +675,9 @@ func plural(n int, word string) string {
 	return fmt.Sprintf("%d %ss", n, word)
 }
 
-// userNotes lists the user's notes for the server's instructions, in at most
-// budget bytes; notes that don't fit are left to list_memory.
-func userNotes(s *store.Store, now int64, budget int) string {
+// userNotes lists the user's notes as of when, in at most budget bytes;
+// notes that don't fit are left to list_memory.
+func userNotes(s *store.Store, now int64, budget int, when string) string {
 	var set memory.Set
 	err := memoryView(s, now, func(tx *sql.Tx) (err error) {
 		set, err = memory.Load(tx, "")
@@ -686,13 +686,13 @@ func userNotes(s *store.Store, now int64, budget int) string {
 	if err != nil {
 		return ""
 	}
-	return fitNotes(set.User, budget)
+	return fitNotes(set.User, budget, when)
 }
 
 // fitNotes puts notes that name agent-kernel first: the routing rule reads the
 // opt-in from this list, and a note about routing is rarely reinforced, so in
 // reinforcement order it would sink below the cut.
-func fitNotes(notes []store.Memory, budget int) string {
+func fitNotes(notes []store.Memory, budget int, when string) string {
 	if len(notes) == 0 {
 		return ""
 	}
@@ -701,7 +701,7 @@ func fitNotes(notes []store.Memory, budget int) string {
 		return cmp.Compare(routing(b.Text), routing(a.Text))
 	})
 	var b strings.Builder
-	b.WriteString("\n\nThe user's notes when this server started (list_memory has the current ones):\n")
+	b.WriteString("\n\nThe user's notes when " + when + " (list_memory has the current ones):\n")
 	for i, m := range notes {
 		until := ""
 		if m.Tier == memory.Perishable {

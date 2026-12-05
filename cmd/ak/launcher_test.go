@@ -521,3 +521,70 @@ func TestLauncher(t *testing.T) {
 		must(t, c.tools(), "submit_task")
 	})
 }
+
+// The plugin's SessionStart hook runs an ak that is already there, in the
+// launcher's order, and never fails the session: no ak, an older ak without
+// session-context, or a worker's session prints nothing.
+func TestSessionStartHook(t *testing.T) {
+	var hooks struct {
+		Hooks map[string][]struct {
+			Matcher string
+			Hooks   []struct{ Command string }
+		}
+	}
+	b, err := os.ReadFile("../../plugins/agent-kernel/hooks/hooks.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &hooks); err != nil {
+		t.Fatal(err)
+	}
+	ss := hooks.Hooks["SessionStart"]
+	if len(ss) != 1 || ss[0].Matcher != "startup|resume|clear|compact" || len(ss[0].Hooks) != 1 ||
+		!strings.Contains(ss[0].Hooks[0].Command, "${CLAUDE_PLUGIN_ROOT}/scripts/ak-session-start") {
+		t.Fatalf("hooks.json: %s", b)
+	}
+	script, _ := filepath.Abs("../../plugins/agent-kernel/scripts/ak-session-start")
+	dir := t.TempDir()
+	fake := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte("#!/bin/sh\ncat >/dev/null\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	fake("home/bin/ak", `echo "managed $1"`)
+	onPath := fake("path/ak", `echo "path $1"`)
+	old := fake("old/ak", `echo 'ak: unknown command "session-context"' >&2; exit 2`)
+	base := []string{"HOME=" + dir, "PATH=" + filepath.Dir(onPath) + ":/usr/bin:/bin", "AK_TOKEN=", "AK_BIN=", "AK_HOME="}
+	run := func(env ...string) string {
+		t.Helper()
+		cmd := exec.Command("bash", script)
+		cmd.Env = append(append(os.Environ(), base...), env...)
+		cmd.Stdin = strings.NewReader(`{"source":"startup"}`)
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil || stderr.Len() > 0 {
+			t.Fatalf("%v: %v, stderr %q", env, err, stderr.String())
+		}
+		return string(out)
+	}
+	for _, c := range []struct {
+		env  []string
+		want string
+	}{
+		{nil, "path session-context\n"},
+		{[]string{"AK_HOME=" + filepath.Join(dir, "home")}, "managed session-context\n"},
+		{[]string{"AK_HOME=" + filepath.Join(dir, "home"), "AK_BIN=" + onPath}, "path session-context\n"},
+		{[]string{"AK_BIN=" + old}, ""},
+		{[]string{"AK_BIN=" + filepath.Join(dir, "none")}, ""},
+		{[]string{"PATH=/usr/bin:/bin"}, ""},
+		{[]string{"AK_HOME=" + filepath.Join(dir, "home"), "AK_TOKEN=tok"}, ""},
+	} {
+		if got := run(c.env...); got != c.want {
+			t.Fatalf("%v: got %q, want %q", c.env, got, c.want)
+		}
+	}
+}

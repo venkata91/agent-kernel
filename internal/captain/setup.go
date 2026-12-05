@@ -71,7 +71,7 @@ type Check struct {
 	Detail string `json:"detail"`
 	Fix    string `json:"fix,omitempty"`
 	// Scope says which submits the check matters to: ScopeAll, ScopePR (dev
-	// lanes delivered as a PR) or ScopeInfo (none).
+	// lanes delivered as a PR, and reports on a PR) or ScopeInfo (none).
 	Scope string `json:"-"`
 }
 
@@ -153,7 +153,7 @@ func (s *Setup) run(live, pr bool) []Check {
 				// leave pushing and PRs working (one bad host entry, no network).
 				if err := s.GHAuth(); err != nil {
 					cs = append(cs, Check{"gh login", Warn, err.Error(),
-						"run `gh auth login` (or export GH_TOKEN); pr lanes open their PR with gh. push and local lanes and reports don't need it", ScopePR})
+						"run `gh auth login` (or export GH_TOKEN); pr lanes open their PR with gh, and reports on a PR read it with gh. push and local lanes and other reports don't need it", ScopePR})
 				} else {
 					cs = append(cs, Check{"gh login", Pass, "logged in", "", ScopePR})
 				}

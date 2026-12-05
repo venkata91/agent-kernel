@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# The plugin's SessionStart hook: `ak session-context` prints the routing rule
+# and the user's notes for the session. It uses an ak that is already there
+# ($AK_BIN, the plugin's build in $AK_HOME/bin, then PATH) and never builds
+# one: ak-mcp does that. With no ak, or an older one, it prints nothing and
+# the session starts as usual. Bash 3.2 (macOS) compatible.
+set -u
+
+# A lane's worker or judge: the routing rule is for the user's own sessions.
+[ -z "${AK_TOKEN:-}" ] || exit 0
+
+ak=
+if [ -n "${AK_BIN:-}" ]; then
+  [ -x "$AK_BIN" ] && [ ! -d "$AK_BIN" ] && ak=$AK_BIN
+elif [ -x "${AK_HOME:-$HOME/.agent-kernel}/bin/ak" ]; then
+  ak=${AK_HOME:-$HOME/.agent-kernel}/bin/ak
+else
+  ak=$(command -v ak 2>/dev/null)
+fi
+if [ -z "$ak" ]; then
+  cat >/dev/null
+  exit 0
+fi
+out=$("$ak" session-context 2>/dev/null) && printf '%s\n' "$out"
+exit 0
