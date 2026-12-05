@@ -6,6 +6,10 @@
 
 `CGO_ENABLED=1 go test -race ./...` runs the suite under the race detector, which needs cgo and a C compiler. The `ak` binaries that the `cmd/ak` tests build get `-race` too, and their race reports go to files that fail the run, since their stderr ends up in tmux panes and logs that no test reads.
 
+The tests' `TestMain`s call `testenv.ScrubGit`, which drops `GIT_DIR`, the other repo-local git variables and config injected through `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`, `GIT_CONFIG_VALUE_n` or `GIT_CONFIG_PARAMETERS`, so a hook or agent harness that sets them can't change what the tests' git does. A new test package that runs git should do the same.
+
+CI pipes `go test -json` through `scripts/testskips`, which lists every skipped test and fails on one missing from `.github/expected-skips`. The `Race repeat` workflow runs the supervisor, captain, Claude adapter and `cmd/ak` tests under `-race -count=5` every day to catch timing flakes.
+
 The hc backend is tested against a fake `hc`. `TestHcLive` and `TestEndToEndHc` need a real core and skip unless `AK_HC_LIVE_SESSION` and `AK_HC_LIVE_SOCKET` name one. Use a throwaway core with its own XDG dirs, never one you work in.
 
 ## Trying real Claude Code

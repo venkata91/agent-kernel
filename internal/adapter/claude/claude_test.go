@@ -17,6 +17,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/adapter/term"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/session"
+	"github.com/venkata91/agent-kernel/internal/testenv"
 )
 
 func gitT(t *testing.T, dir string, args ...string) {
@@ -196,7 +197,10 @@ func TestHookKind(t *testing.T) {
 	}
 }
 
-func TestMain(m *testing.M) { os.Exit(privateTmux(m)) }
+func TestMain(m *testing.M) {
+	testenv.ScrubGit()
+	os.Exit(privateTmux(m))
+}
 
 // privateTmux gives this package's tmux servers their own socket directory:
 // tmux leaves a server's socket file behind after kill-server.

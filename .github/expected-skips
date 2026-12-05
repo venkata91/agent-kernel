@@ -1,0 +1,10 @@
+# Tests allowed to skip in CI; scripts/testskips fails the run on any other
+# skip. "<package> <test>", package relative to the module.
+
+# Helper processes the tests start as children; they skip when run directly.
+internal/devlane TestDeliverCrashChild
+internal/lock TestHelperHoldLock
+
+# Need a real hc core (AK_HC_LIVE_SESSION, AK_HC_LIVE_SOCKET).
+cmd/ak TestEndToEndHc
+internal/session TestHcLive
