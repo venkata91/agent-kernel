@@ -1,0 +1,8 @@
+api repos/open-telemetry/opentelemetry-go/pulls/9722	pull.json
+api repos/open-telemetry/opentelemetry-go/actions/runs?per_page=100&head_sha=92ea5ea74bad59080d9dffd7455055e9e6d02252	runs.json
+api repos/open-telemetry/opentelemetry-go/commits/92ea5ea74bad59080d9dffd7455055e9e6d02252/check-runs?per_page=100	check-runs.json
+api repos/open-telemetry/opentelemetry-go/commits/92ea5ea74bad59080d9dffd7455055e9e6d02252/statuses?per_page=100	statuses.json
+api repos/open-telemetry/opentelemetry-go/branches/main	branch.json
+api repos/open-telemetry/opentelemetry-go/rules/branches/main?per_page=100	rules.json
+api repos/open-telemetry/opentelemetry-go/pulls/9722/reviews?per_page=100	reviews.json
+api repos/open-telemetry/opentelemetry-go/pulls/9722/comments?per_page=100	comments.json

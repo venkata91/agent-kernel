@@ -1,0 +1,9 @@
+api repos/cli/cli/pulls/15248	pull.json
+api repos/cli/cli/actions/runs?per_page=100&head_sha=4698bcb1b7f7cb2c0a05128b39ba297fc174e21a	runs.json
+api repos/cli/cli/commits/4698bcb1b7f7cb2c0a05128b39ba297fc174e21a/check-runs?per_page=100	check-runs.json
+api repos/cli/cli/commits/4698bcb1b7f7cb2c0a05128b39ba297fc174e21a/statuses?per_page=100	statuses.json
+api repos/cli/cli/branches/trunk	branch.json
+api repos/cli/cli/rules/branches/trunk?per_page=100	rules.json
+api repos/cli/cli/pulls/15248/reviews?per_page=100	reviews.json
+api repos/cli/cli/pulls/15248/comments?per_page=100	comments.1.json comments.2.json
+pr list --head trunk	pr-list-forks.json
