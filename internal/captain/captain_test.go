@@ -304,15 +304,15 @@ func TestToolList(t *testing.T) {
 		}
 		destructive := tl.Annotations != nil && !tl.Annotations.ReadOnlyHint &&
 			(tl.Annotations.DestructiveHint == nil || *tl.Annotations.DestructiveHint)
-		wantDestructive := tl.Name == "cleanup_lane" || tl.Name == "discard_lane"
+		wantDestructive := tl.Name == "cleanup_lane" || tl.Name == "discard_lane" || tl.Name == "remove_repo"
 		if destructive != wantDestructive || wantDestructive != strings.HasPrefix(tl.Description, "DESTRUCTIVE") {
 			t.Errorf("%s: destructive hint %v, description %q", tl.Name, destructive, tl.Description)
 		}
 	}
 	sort.Strings(names)
-	want := "add_memory,answer_question,cancel_lane,catch_up,check_setup,cleanup_lane,confirm_memory,discard_lane," +
-		"forget_memory,list_lanes,list_memory,needs_attention,pause_lane,recent_events,redrive_event," +
-		"repo_checks,resume_lane,retry_lane,revise_memory,set_lane_checks,set_mode,show_lane,steer_lane," +
+	want := "add_memory,add_repo,answer_question,cancel_lane,catch_up,check_setup,cleanup_lane,confirm_memory,discard_lane," +
+		"forget_memory,list_lanes,list_memory,list_repos,needs_attention,pause_lane,recent_events,redrive_event," +
+		"remove_repo,repo_checks,resume_lane,retry_lane,revise_memory,set_lane_checks,set_mode,show_lane,steer_lane," +
 		"submit_task,wait_attention"
 	if got := strings.Join(names, ","); got != want {
 		t.Fatalf("tools %s", got)

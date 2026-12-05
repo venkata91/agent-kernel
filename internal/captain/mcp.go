@@ -55,6 +55,18 @@ type RepoChecksArg struct {
 	Review         string   `json:"review,omitempty" jsonschema:"on to review every dev lane of this repo with a fresh worker before delivery; off (the default) to review only lanes that ask"`
 }
 
+type RepoAddArg struct {
+	Path     string `json:"path,omitempty" jsonschema:"the user's own local checkout (with an origin remote) to register; give this or origin"`
+	Origin   string `json:"origin,omitempty" jsonschema:"a git URL the kernel clones into its home and manages; give this or path"`
+	Name     string `json:"name,omitempty" jsonschema:"short name submit_task can use instead of a path: letters, digits, '.', '_' and '-'; default: the checkout's directory or the URL's last part"`
+	Delivery string `json:"delivery,omitempty" jsonschema:"pr, push, local or no-mistakes: the only delivery this repo's dev lanes may use, and their default; any to stop enforcing one"`
+	Base     string `json:"base,omitempty" jsonschema:"default base branch for this repo's lanes; default: origin's default branch"`
+}
+
+type RepoNameArg struct {
+	Name string `json:"name" jsonschema:"the repo's name, from list_repos"`
+}
+
 type LaneChecksArg struct {
 	Lane       string   `json:"lane" jsonschema:"lane id"`
 	Checks     []string `json:"checks,omitempty" jsonschema:"shell commands this lane must pass before delivery, in order"`
@@ -175,6 +187,22 @@ func NewServer(c *Service, version string) *mcp.Server {
 		func(_ context.Context, _ *mcp.CallToolRequest, in RepoChecksArg) (*mcp.CallToolResult, any, error) {
 			return text(RepoChecks(c.S, c.Home, c.now(), in.Repo, RepoChange{Checks: in.Checks, Auto: in.Auto, Off: in.Off,
 				TimeoutMinutes: in.TimeoutMinutes, Review: in.Review}))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "add_repo", Annotations: change,
+		Description: "Register a repo so submit_task can name it: the user's own checkout by path, or a git URL by origin, which the kernel clones into its home and manages. delivery enforces one delivery for every dev lane of the repo (a submit asking for another is refused); base sets its lanes' default base branch. With the path of a repo already registered, it changes the name, delivery or base and keeps the repo's checks. Use when the user asks to add, register or clone a repo for agent-kernel."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in RepoAddArg) (*mcp.CallToolResult, any, error) {
+			return text(c.AddRepo(ctx, RepoAdd{Name: in.Name, Path: in.Path, Origin: in.Origin, Delivery: in.Delivery,
+				Base: in.Base}))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "list_repos", Annotations: readOnly,
+		Description: "List the repos the kernel knows: each one's name, path (the user's checkout or the kernel's clone), origin, enforced delivery, base branch, checks, and lanes not yet closed. submit_task takes a name from here as its repo."},
+		func(_ context.Context, _ *mcp.CallToolRequest, _ NoArgs) (*mcp.CallToolResult, any, error) {
+			return text(c.ListRepos())
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "remove_repo", Annotations: destroy,
+		Description: "DESTRUCTIVE: takes a repo out of the registry with its saved checks. A clone the kernel made is deleted; the user's own checkout is left alone. Refused while any lane of the repo isn't closed (land and cleanup_lane it, or discard_lane it) or a submit for it is waiting, and for a kernel clone that holds uncommitted changes, other worktrees or commits no remote has. Only when the user asks to remove the repo."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in RepoNameArg) (*mcp.CallToolResult, any, error) {
+			return text(c.RemoveRepo(in.Name))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "set_lane_checks", Annotations: change,
 		Description: "Change the checks one dev lane runs before delivery: its own commands, skip_checks, or auto (the repo's), and its review (on, off, or repo). Give at most one checks setting. Works until the lane is done; checks running now are stopped and run again with the new setting, and a review running now stops if the review is turned off. A delivery running now starts over with the new setting, unless it has begun pushing; then it finishes."},

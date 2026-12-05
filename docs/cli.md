@@ -21,11 +21,15 @@ bin/ak checks -repo ~/src/app      # the checks this repo's lanes run, and wheth
 bin/ak checks -repo ~/src/app -set 'make ci' -review on
 bin/ak lane-checks <lane> -off     # no checks for this one lane
 bin/ak memory add "Write commit subjects in the imperative"
+bin/ak repo add -path ~/src/app -delivery local   # register a repo; its dev lanes stay local
+bin/ak repo add -origin git@github.com:o/web.git  # the kernel clones and manages it
+bin/ak repo list
+bin/ak repo remove web
 ```
 
 `ak session-context` is the plugin's SessionStart hook: it prints the routing rule and your notes as Claude Code hook output.
 
-The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` and `events`. Each command is written to the database as an event, and the CLI waits for the supervisor's verdict. With no supervisor running it stays queued. `catchup`, `mode` and `memory` write to the database directly and need no supervisor.
+The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` and `events`. Each command is written to the database as an event, and the CLI waits for the supervisor's verdict. With no supervisor running it stays queued. `catchup`, `mode`, `memory` and `repo` write to the database directly and need no supervisor.
 
 ## submit
 
@@ -38,6 +42,10 @@ The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` 
 ## checks and lane-checks
 
 `ak checks` shows a repo's settings, with what detection finds right now, and changes them with `-set CMD` (repeatable), `-off`, `-auto` (back to detection), `-timeout MIN` and `-review on|off`. `ak lane-checks <lane>` takes `-set`, `-off`, `-auto` and `-review on|off|repo`.
+
+## repo
+
+`ak repo add` takes `-path DIR` (your checkout) or `-origin URL` (a clone the kernel makes), plus `-name`, `-delivery` and `-base`. `ak repo remove NAME` deletes a kernel clone but never your checkout, and is refused while a lane of the repo isn't closed. See [repos](repos.md).
 
 ## attention and catchup
 

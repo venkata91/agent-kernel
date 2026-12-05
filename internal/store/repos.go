@@ -89,6 +89,20 @@ func ListRepos(q Q) ([]Repo, error) {
 	return out, rows.Err()
 }
 
+// UpdateRepo renames the repo named name and sets its delivery and base.
+func UpdateRepo(q Q, name, newName, delivery, base string) error {
+	if !ValidRepoName(newName) {
+		return fmt.Errorf("bad repo name %q", newName)
+	}
+	if newName != name {
+		if _, err := GetRepo(q, newName); err == nil {
+			return fmt.Errorf("name %s: %w", newName, ErrRepoExists)
+		}
+	}
+	_, err := q.Exec(`UPDATE repos SET name = ?, delivery = ?, base = ? WHERE name = ?`, newName, delivery, base, name)
+	return err
+}
+
 func DeleteRepo(q Q, name string) error {
 	_, err := q.Exec(`DELETE FROM repos WHERE name = ?`, name)
 	return err

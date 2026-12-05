@@ -1,0 +1,126 @@
+package captain
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+// repoKit is a store and a checkout of a bare origin, without a supervisor.
+func repoKit(t *testing.T) (c *client, s *store.Store, home, origin, repo string) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_NAME", "ak test")
+	t.Setenv("GIT_COMMITTER_NAME", "ak test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "ak@example.invalid")
+	t.Setenv("GIT_COMMITTER_EMAIL", "ak@example.invalid")
+	tmp, _ := filepath.EvalSymlinks(t.TempDir())
+	origin, repo, home = filepath.Join(tmp, "web.git"), filepath.Join(tmp, "app"), filepath.Join(tmp, "home")
+	git(t, tmp, "init", "-q", "--bare", "-b", "main", origin)
+	git(t, tmp, "clone", "-q", origin, repo)
+	git(t, repo, "commit", "-q", "--allow-empty", "-m", "init")
+	git(t, repo, "push", "-q", "origin", "HEAD:main")
+	os.MkdirAll(home, 0o700)
+	s, err := store.Open(filepath.Join(home, "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return connect(t, &Service{S: s, Home: home}), s, home, origin, repo
+}
+
+func TestAddListRemoveRepo(t *testing.T) {
+	c, s, home, origin, repo := repoKit(t)
+	c.ok("list_repos", nil, "no repos registered")
+	c.ok("add_repo", map[string]any{"path": filepath.Join(repo, "."), "delivery": "local", "base": "dev"},
+		"registered repo app.", repo+" (your checkout)", "delivery: local, enforced", "base: dev")
+	if out, isErr := c.call("add_repo", map[string]any{"path": repo, "origin": origin}); !isErr ||
+		!strings.Contains(out, "not both") {
+		t.Fatalf("%v %s", isErr, out)
+	}
+	if out, isErr := c.call("add_repo", map[string]any{"path": repo, "delivery": "fax"}); !isErr {
+		t.Fatalf("bad delivery taken: %s", out)
+	}
+	// The same path again renames it and clears enforcement, keeping base.
+	c.ok("add_repo", map[string]any{"path": repo, "name": "front", "delivery": "any"},
+		"updated repo front.", "delivery: any", "base: dev")
+
+	c.ok("add_repo", map[string]any{"origin": origin}, "cloned and registered repo web.", "(a clone the kernel made)")
+	clone := ManagedDir(home, "web")
+	if _, err := os.Stat(filepath.Join(clone, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if out, isErr := c.call("add_repo", map[string]any{"origin": origin, "name": "web3"}); !isErr ||
+		!strings.Contains(out, "already cloned as repo web") {
+		t.Fatalf("%v %s", isErr, out)
+	}
+	if out, isErr := c.call("add_repo", map[string]any{"origin": origin + "x", "name": "front"}); !isErr ||
+		!strings.Contains(out, "taken") {
+		t.Fatalf("%v %s", isErr, out)
+	}
+	out := c.ok("list_repos", nil, "front  "+repo, "web  "+clone, "origin: "+origin)
+	if strings.Index(out, "front") > strings.Index(out, "web  ") {
+		t.Fatalf("not sorted:\n%s", out)
+	}
+
+	// A lane not yet closed blocks removal; a closed one doesn't.
+	l := &store.Lane{ID: "l1", Repo: clone, Pack: "dev", Title: "t", Task: "t", BaseBranch: "main", Branch: "ak/l1",
+		State: "parked"}
+	if err := store.InsertLane(s.DB, l); err != nil {
+		t.Fatal(err)
+	}
+	c.ok("list_repos", nil, "lanes: l1 parked")
+	if out, isErr := c.call("remove_repo", map[string]any{"name": "web"}); !isErr || !strings.Contains(out, "l1 parked") {
+		t.Fatalf("%v %s", isErr, out)
+	}
+	s.DB.Exec(`UPDATE lanes SET state = 'closed' WHERE id = 'l1'`)
+
+	// So does work in the clone no remote has.
+	git(t, clone, "commit", "-q", "--allow-empty", "-m", "local only")
+	if out, isErr := c.call("remove_repo", map[string]any{"name": "web"}); !isErr ||
+		!strings.Contains(out, "commits no remote has") {
+		t.Fatalf("%v %s", isErr, out)
+	}
+	git(t, clone, "reset", "-q", "--hard", "origin/main")
+	os.WriteFile(filepath.Join(clone, "x"), []byte("x"), 0o644)
+	if out, isErr := c.call("remove_repo", map[string]any{"name": "web"}); !isErr ||
+		!strings.Contains(out, "uncommitted changes") {
+		t.Fatalf("%v %s", isErr, out)
+	}
+	os.Remove(filepath.Join(clone, "x"))
+
+	c.ok("remove_repo", map[string]any{"name": "web"}, "deleted the kernel's clone")
+	if _, err := os.Stat(clone); !os.IsNotExist(err) {
+		t.Fatalf("clone still there: %v", err)
+	}
+	c.ok("remove_repo", map[string]any{"name": "front"}, "untouched")
+	if _, err := os.Stat(repo); err != nil {
+		t.Fatal(err)
+	}
+	if out, isErr := c.call("remove_repo", map[string]any{"name": "front"}); !isErr || !strings.Contains(out, "no repo named") {
+		t.Fatalf("%v %s", isErr, out)
+	}
+}
+
+func TestRemoveRepoWaitsForSubmit(t *testing.T) {
+	c, s, _, _, repo := repoKit(t)
+	c.ok("add_repo", map[string]any{"path": repo})
+	store.InsertEvent(s.DB, 1, store.NewEvent{Source: "captain", Type: "captain.submit", DedupKey: "s1",
+		Payload: map[string]string{"repo": repo}})
+	if out, isErr := c.call("remove_repo", map[string]any{"name": "app"}); !isErr ||
+		!strings.Contains(out, "not handled yet") {
+		t.Fatalf("%v %s", isErr, out)
+	}
+}
+
+func TestRepoNameFromURL(t *testing.T) {
+	for in, want := range map[string]string{"git@github.com:o/web.git": "web", "https://x/o/api/": "api",
+		"/srv/git/tools.git": "tools", "host:proj": "proj"} {
+		if got := repoNameFromURL(in); got != want {
+			t.Errorf("%s: %q", in, got)
+		}
+	}
+}

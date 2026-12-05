@@ -1,0 +1,300 @@
+package captain
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+// cloneTimeout bounds add_repo's clone.
+const cloneTimeout = 10 * time.Minute
+
+// RepoAdd registers a repo: the user's checkout at Path, or a clone of
+// Origin the kernel makes. Delivery "any" clears an enforced delivery.
+type RepoAdd struct {
+	Name, Path, Origin, Delivery, Base string
+}
+
+// ManagedDir is where the kernel clones a repo added by its origin.
+func ManagedDir(home, name string) string { return filepath.Join(home, "repos", name) }
+
+// AddRepo registers a repo, or with the path of one already registered,
+// changes its name, delivery or base.
+func (c *Service) AddRepo(ctx context.Context, in RepoAdd) (string, error) {
+	in.Path, in.Origin = strings.TrimSpace(in.Path), strings.TrimSpace(in.Origin)
+	switch {
+	case in.Path != "" && in.Origin != "":
+		return "", errors.New("give path for your own checkout, or origin for a clone the kernel makes, not both")
+	case in.Path == "" && in.Origin == "":
+		return "", errors.New("give path (your own checkout) or origin (a URL the kernel clones)")
+	case in.Name != "" && !store.ValidRepoName(in.Name):
+		return "", fmt.Errorf("bad name %q: use letters, digits, '.', '_' and '-', starting with a letter or digit", in.Name)
+	case in.Base != "" && !devlane.ValidBranch(in.Base):
+		return "", fmt.Errorf("bad base branch %q", in.Base)
+	}
+	if in.Delivery != "" && in.Delivery != "any" {
+		if _, err := devlane.ParseDelivery(in.Delivery); err != nil {
+			return "", err
+		}
+	}
+	if in.Path != "" {
+		return c.addCheckout(in)
+	}
+	return c.addClone(ctx, in)
+}
+
+func (c *Service) addCheckout(in RepoAdd) (string, error) {
+	path, err := filepath.Abs(in.Path)
+	if err != nil {
+		return "", err
+	}
+	root, err := devlane.RepoRoot(path)
+	if err != nil {
+		return "", err
+	}
+	origin, _, err := devlane.Remotes(root)
+	if err != nil {
+		return "", err
+	}
+	var name, verb string
+	err = c.S.Tx(func(tx *sql.Tx) error {
+		r, err := store.RepoAt(tx, root)
+		if err == nil {
+			// Already registered, perhaps by repo_checks or from repos.json.
+			name, verb = firstOf(in.Name, r.Name), "updated"
+			delivery, base := r.Delivery, firstOf(in.Base, r.Base)
+			if in.Delivery != "" {
+				delivery = strings.TrimPrefix(in.Delivery, "any")
+			}
+			if err := store.UpdateRepo(tx, r.Name, name, delivery, base); err != nil {
+				return err
+			}
+			return store.SetRepoOrigin(tx, name, origin)
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if name, err = c.newName(tx, in.Name, filepath.Base(root)); err != nil {
+			return err
+		}
+		verb = "registered"
+		return store.InsertRepo(tx, &store.Repo{Name: name, Path: root, Origin: origin,
+			Delivery: strings.TrimPrefix(in.Delivery, "any"), Base: in.Base, CreatedAt: c.now()})
+	})
+	if err != nil {
+		return "", err
+	}
+	return c.repoAdded(name, verb)
+}
+
+// newName is want if it's free, or with no want, a free name made from dir.
+func (c *Service) newName(q store.Q, want, dir string) (string, error) {
+	if want == "" {
+		return store.FreeRepoName(q, dir)
+	}
+	if r, err := store.GetRepo(q, want); err == nil {
+		return "", fmt.Errorf("the name %s is taken by %s", want, r.Path)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	return want, nil
+}
+
+func (c *Service) addClone(ctx context.Context, in RepoAdd) (string, error) {
+	repos, err := store.ListRepos(c.S.DB)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range repos {
+		if r.Managed && r.Origin == in.Origin {
+			return "", fmt.Errorf("%s is already cloned as repo %s at %s", in.Origin, r.Name, r.Path)
+		}
+	}
+	name, err := c.newName(c.S.DB, in.Name, repoNameFromURL(in.Origin))
+	if err != nil {
+		return "", err
+	}
+	dir := ManagedDir(c.Home, name)
+	ctx, cancel := context.WithTimeout(ctx, cloneTimeout)
+	defer cancel()
+	if err := devlane.Clone(ctx, in.Origin, dir); err != nil {
+		return "", fmt.Errorf("clone %s: %w", in.Origin, err)
+	}
+	origin, _, err := devlane.Remotes(dir)
+	if err == nil {
+		err = store.InsertRepo(c.S.DB, &store.Repo{Name: name, Path: dir, Origin: origin, Managed: true,
+			Delivery: strings.TrimPrefix(in.Delivery, "any"), Base: in.Base, CreatedAt: c.now()})
+	}
+	if err != nil {
+		os.RemoveAll(dir)
+		return "", err
+	}
+	return c.repoAdded(name, "cloned and registered")
+}
+
+// repoNameFromURL is the last part of a git URL, without .git.
+func repoNameFromURL(u string) string {
+	u = strings.TrimSuffix(strings.TrimRight(u, "/"), ".git")
+	if i := strings.LastIndexAny(u, "/:"); i >= 0 {
+		u = u[i+1:]
+	}
+	return u
+}
+
+func (c *Service) repoAdded(name, verb string) (string, error) {
+	r, err := store.GetRepo(c.S.DB, name)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s repo %s.\n", verb, name)
+	c.writeRepo(&b, r)
+	fmt.Fprintf(&b, "next: submit_task with repo %q runs a lane on it; repo_checks sets its checks.", name)
+	return b.String(), nil
+}
+
+// ListRepos lists the registry.
+func (c *Service) ListRepos() (string, error) {
+	repos, err := store.ListRepos(c.S.DB)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	if c.S.RepoFileErr != nil {
+		fmt.Fprintf(&b, "warning: %v\n", c.S.RepoFileErr)
+	}
+	if len(repos) == 0 {
+		b.WriteString("no repos registered. add_repo registers your checkout by path, or clones one by its origin URL.")
+		return b.String(), nil
+	}
+	for i := range repos {
+		r := &repos[i]
+		if r.Origin == "" { // moved in from repos.json, which had none
+			if o, _, err := devlane.Remotes(r.Path); err == nil && store.SetRepoOrigin(c.S.DB, r.Name, o) == nil {
+				r.Origin = o
+			}
+		}
+		c.writeRepo(&b, r)
+	}
+	return strings.TrimRight(b.String(), "\n"), nil
+}
+
+func (c *Service) writeRepo(b *strings.Builder, r *store.Repo) {
+	where := "your checkout"
+	if r.Managed {
+		where = "a clone the kernel made"
+	}
+	if _, err := os.Stat(r.Path); err != nil {
+		where += "; missing"
+	}
+	fmt.Fprintf(b, "%s  %s (%s)\n", r.Name, r.Path, where)
+	if r.Origin != "" {
+		fmt.Fprintf(b, "  origin: %s\n", r.Origin)
+	}
+	if r.Delivery != "" {
+		fmt.Fprintf(b, "  delivery: %s, enforced for every dev lane\n", r.Delivery)
+	} else {
+		b.WriteString("  delivery: any (pr unless the submit asks for another)\n")
+	}
+	fmt.Fprintf(b, "  base: %s\n", firstOf(r.Base, "origin's default branch"))
+	fmt.Fprintf(b, "  checks: %s\n", repoChecksLine(r))
+	lanes, submits, err := store.RepoWork(c.S.DB, r.Path)
+	switch {
+	case err != nil:
+		fmt.Fprintf(b, "  lanes: unknown: %v\n", err)
+	case len(lanes)+len(submits) > 0:
+		fmt.Fprintf(b, "  lanes: %s\n", workText(lanes, submits))
+	}
+}
+
+func repoChecksLine(r *store.Repo) string {
+	rc, err := devlane.ParseRepoConfig(r)
+	if err != nil {
+		return err.Error()
+	}
+	s := "detected in each lane's worktree"
+	switch {
+	case rc.NoChecks:
+		s = "off"
+	case len(rc.Checks) > 0:
+		s = strings.Join(rc.Checks, "; ")
+	}
+	if rc.Review {
+		s += "; review on"
+	}
+	if rc.Judge != nil {
+		s += "; judge on"
+	}
+	return s
+}
+
+func workText(lanes []store.Lane, submits []int64) string {
+	var parts []string
+	for _, l := range lanes {
+		parts = append(parts, l.ID+" "+l.State)
+	}
+	for _, id := range submits {
+		parts = append(parts, fmt.Sprintf("submit event %d not handled yet", id))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// RemoveRepo takes a repo out of the registry, with its settings. A clone
+// the kernel made is deleted; the user's checkout is left alone. Refused
+// while a lane of the repo isn't closed, or a clone holds work.
+func (c *Service) RemoveRepo(name string) (string, error) {
+	r, err := store.GetRepo(c.S.DB, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", fmt.Errorf("no repo named %s; list_repos shows them", name)
+	} else if err != nil {
+		return "", err
+	}
+	refuse := func(lanes []store.Lane, submits []int64) error {
+		return fmt.Errorf("not removed: repo %s has work that isn't closed: %s. Wait for submits to be handled, "+
+			"then land each lane and cleanup_lane it, or discard_lane what the user wants thrown away", name,
+			workText(lanes, submits))
+	}
+	if lanes, submits, err := store.RepoWork(c.S.DB, r.Path); err != nil {
+		return "", err
+	} else if len(lanes)+len(submits) > 0 {
+		return "", refuse(lanes, submits)
+	}
+	if _, err := os.Stat(r.Path); r.Managed && err == nil {
+		why, err := devlane.ClonedWork(r.Path)
+		if err != nil {
+			return "", fmt.Errorf("not removed: can't tell whether the clone at %s holds work: %w", r.Path, err)
+		}
+		if why != "" {
+			return "", fmt.Errorf("not removed: the clone at %s has %s. Push or drop that first", r.Path, why)
+		}
+	}
+	// Checked again under the write lock, so a submit can't slip in.
+	err = c.S.Tx(func(tx *sql.Tx) error {
+		if lanes, submits, err := store.RepoWork(tx, r.Path); err != nil {
+			return err
+		} else if len(lanes)+len(submits) > 0 {
+			return refuse(lanes, submits)
+		}
+		return store.DeleteRepo(tx, name)
+	})
+	if err != nil {
+		return "", err
+	}
+	if !r.Managed {
+		return fmt.Sprintf("removed repo %s and its settings from the registry. Your checkout at %s is untouched.",
+			name, r.Path), nil
+	}
+	if err := os.RemoveAll(r.Path); err != nil {
+		return "", fmt.Errorf("removed repo %s from the registry, but deleting its clone failed: %w; delete %s by hand",
+			name, err, r.Path)
+	}
+	return fmt.Sprintf("removed repo %s and its settings from the registry, and deleted the kernel's clone at %s.",
+		name, r.Path), nil
+}

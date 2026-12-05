@@ -82,6 +82,8 @@ Captain:
                             (saved in AK_HOME; default: detected checks, no review)
   lane-checks LANE [-set CMD]... [-auto] [-off] [-review on|off|repo]
                             change one lane's checks or review
+  repo list|add|remove [flags] [NAME]
+                            the repos submit -repo can name; ak repo -h says more
   memory list|add|confirm|forget|revise [flags] [args]
                             notes kept between tasks, which every worker's
                             brief carries; ak memory -h says more
@@ -123,7 +125,7 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	flush := func() {}
 	switch cmd {
-	case "status", "show", "attention", "events", "catchup", "mode", "memory":
+	case "status", "show", "attention", "events", "catchup", "mode", "memory", "repo":
 		flush = cleanStdout()
 	}
 	var err error
@@ -153,6 +155,8 @@ func main() {
 		err = laneChecks(args)
 	case "memory":
 		err = memoryCmd(args)
+	case "repo":
+		err = repoCmd(args)
 	case "worker":
 		err = workerCmd(args)
 	case "mcp":
@@ -1068,6 +1072,69 @@ func memoryCmd(args []string) error {
 		return err
 	}
 	fmt.Print(strings.TrimSuffix(out, "\n") + "\n")
+	return nil
+}
+
+const repoUsage = `usage: ak repo COMMAND [flags] [args]
+
+  list                      the registered repos: path, origin, delivery, base,
+                            checks and lanes not yet closed
+  add -path DIR [-name N] [-delivery D] [-base B]
+                            register your own checkout; with a registered path,
+                            change its name, delivery or base
+  add -origin URL [-name N] [-delivery D] [-base B]
+                            clone URL into AK_HOME/repos/NAME and register it
+  remove NAME               unregister a repo and its checks; deletes the clone
+                            if the kernel made it, never your checkout; refused
+                            while a lane of it isn't closed
+
+-delivery (pr, push, local, no-mistakes) is enforced for every dev lane of the
+repo; any stops enforcing one. submit -repo takes a name as well as a path.
+`
+
+func repoCmd(args []string) error {
+	if len(args) == 0 {
+		fmt.Fprint(os.Stderr, repoUsage)
+		return errors.New("ak repo needs a command")
+	}
+	sub, args := args[0], args[1:]
+	if sub == "-h" || sub == "-help" || sub == "--help" || sub == "help" {
+		fmt.Print(repoUsage)
+		return nil
+	}
+	fs := flag.NewFlagSet("repo "+sub, flag.ExitOnError)
+	fs.Usage = func() { fmt.Fprint(os.Stderr, repoUsage) }
+	var in captain.RepoAdd
+	if sub == "add" {
+		fs.StringVar(&in.Path, "path", "", "your own checkout")
+		fs.StringVar(&in.Origin, "origin", "", "a git URL the kernel clones and manages")
+		fs.StringVar(&in.Name, "name", "", "the repo's name (default: the directory or URL's last part)")
+		fs.StringVar(&in.Delivery, "delivery", "", "pr, push, local or no-mistakes, enforced; any to stop enforcing")
+		fs.StringVar(&in.Base, "base", "", "default base branch (default: origin's default branch)")
+	}
+	fs.Parse(args)
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	svc := &captain.Service{S: s, Home: home(), CLI: true}
+	var out string
+	switch {
+	case sub == "list" && fs.NArg() == 0:
+		out, err = svc.ListRepos()
+	case sub == "add" && fs.NArg() == 0:
+		out, err = svc.AddRepo(context.Background(), in)
+	case sub == "remove" && fs.NArg() == 1:
+		out, err = svc.RemoveRepo(fs.Arg(0))
+	default:
+		fmt.Fprint(os.Stderr, repoUsage)
+		return fmt.Errorf("bad ak repo command: %s", strings.Join(append([]string{sub}, args...), " "))
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Print(captain.ForCLI(strings.TrimSuffix(out, "\n") + "\n"))
 	return nil
 }
 

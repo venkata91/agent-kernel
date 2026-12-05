@@ -28,6 +28,9 @@ If the only agent-kernel tool is `check_setup`, the plugin is still getting its 
 | "skip checks for this one" | `submit_task` with `skip_checks: true`, or `set_lane_checks` on a submitted lane |
 | "also review it", "have someone review it" | `submit_task` or `set_lane_checks` with `review: "on"` |
 | "always run X in this repo", "stop running checks here", "review everything in this repo" | `repo_checks` (`checks`, `off`, `auto`, `review`) |
+| "add ~/src/app to agent-kernel", "clone <url> for agent-kernel", "this repo only ever ships locally" | `add_repo` (`path` or `origin`, `name`, `delivery`, `base`) |
+| "which repos do you know?" | `list_repos` |
+| "remove the web repo" | `remove_repo`, only at the user's word |
 | "ship it through no-mistakes" | `submit_task` with `delivery: no-mistakes` |
 | "how are my tasks going?", "anything need me?" | `needs_attention` |
 | "tell me when it's done" | `wait_attention`, again after each result |

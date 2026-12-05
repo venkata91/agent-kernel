@@ -3,11 +3,26 @@
 The kernel keeps a registry of the repos its lanes run on, in the `repos` table of `$AK_HOME/ak.db`. Each entry has:
 
 - **name**: a short name, such as `app`. Letters, digits, `.`, `_` and `-`, starting with a letter or digit, and never a slash, so it can't be confused with a path.
-- **path**: the top level of the checkout lanes branch from.
+- **path**: the top level of the checkout lanes branch from: your own checkout, or a clone the kernel made in `$AK_HOME/repos/<name>`.
 - **origin**: the checkout's `origin` remote.
+- **delivery**: if set, the only delivery the repo's dev lanes may use, and their default.
+- **base**: the default base branch for its lanes; empty means origin's default branch.
 - **checks**: the check, review and judge settings `repo_checks` and `ak checks` save ([checks and review](checks-and-review.md)).
 
-`repo_checks` with a setting registers a repo it doesn't know yet, under a name made from its directory (`app`, then `app-2` if that's taken).
+## Adding, listing and removing
+
+`add_repo` (`ak repo add`) registers a repo one of two ways:
+
+- `path`: your own checkout. The kernel only branches lane worktrees from it, as it does for any submit.
+- `origin`: a git URL. The kernel clones it into `$AK_HOME/repos/<name>` and owns that clone. Lanes still fetch origin before they branch, so the clone doesn't go stale.
+
+`name` defaults to the checkout's directory or the URL's last part (`app`, then `app-2` if that's taken). `delivery` takes `pr`, `push`, `local` or `no-mistakes`; `any` stops enforcing one. Calling `add_repo` again with a registered path changes its name, delivery or base and keeps its checks.
+
+`list_repos` (`ak repo list`) shows each repo with its settings and the lanes of it that aren't closed.
+
+`remove_repo` (`ak repo remove NAME`) takes a repo and its saved checks out of the registry. It deletes a clone the kernel made and never touches your own checkout. It's refused while any lane of the repo isn't closed, or a submit for it is waiting: land and `cleanup_lane` each lane, or `discard_lane` it. For a kernel clone it's also refused while the clone has uncommitted changes, other worktrees, or commits no remote has.
+
+`repo_checks` with a setting registers a repo it doesn't know yet, by path, under a name made from its directory.
 
 ## Moving from repos.json
 
