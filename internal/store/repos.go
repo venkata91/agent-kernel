@@ -1,0 +1,218 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// Repo is one entry in the repo registry.
+type Repo struct {
+	Name      string
+	Path      string // the checkout's top level
+	Origin    string
+	Managed   bool   // the kernel cloned Path and removes it with the entry
+	Delivery  string // the only delivery a dev lane may use; "" for any
+	Base      string // default base branch; "" for origin's default
+	Config    string // devlane.RepoConfig as JSON
+	CreatedAt int64
+}
+
+const repoCols = `name, path, origin, managed, delivery, base, config, created_at`
+
+var repoNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// ValidRepoName reports whether name can name a repo. A name has no slash,
+// so a submit can tell it from a path.
+func ValidRepoName(name string) bool { return repoNameRe.MatchString(name) }
+
+var ErrRepoExists = errors.New("repo already registered")
+
+func InsertRepo(q Q, r *Repo) error {
+	if !ValidRepoName(r.Name) {
+		return fmt.Errorf("bad repo name %q: use letters, digits, '.', '_' and '-', starting with a letter or digit", r.Name)
+	}
+	if r.Config == "" {
+		r.Config = "{}"
+	}
+	res, err := q.Exec(`INSERT INTO repos (`+repoCols+`) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+		r.Name, r.Path, r.Origin, r.Managed, r.Delivery, r.Base, r.Config, r.CreatedAt)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrRepoExists
+	}
+	return nil
+}
+
+func scanRepo(row interface{ Scan(...any) error }) (*Repo, error) {
+	var r Repo
+	err := row.Scan(&r.Name, &r.Path, &r.Origin, &r.Managed, &r.Delivery, &r.Base, &r.Config, &r.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &r, err
+}
+
+// GetRepo returns the repo named name, or ErrNotFound.
+func GetRepo(q Q, name string) (*Repo, error) {
+	return scanRepo(q.QueryRow(`SELECT `+repoCols+` FROM repos WHERE name = ?`, name))
+}
+
+// RepoAt returns the repo whose checkout is at path, or ErrNotFound.
+func RepoAt(q Q, path string) (*Repo, error) {
+	return scanRepo(q.QueryRow(`SELECT `+repoCols+` FROM repos WHERE path = ?`, path))
+}
+
+// ListRepos returns every registered repo by name.
+func ListRepos(q Q) ([]Repo, error) {
+	rows, err := q.Query(`SELECT ` + repoCols + ` FROM repos ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Repo
+	for rows.Next() {
+		r, err := scanRepo(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *r)
+	}
+	return out, rows.Err()
+}
+
+func DeleteRepo(q Q, name string) error {
+	_, err := q.Exec(`DELETE FROM repos WHERE name = ?`, name)
+	return err
+}
+
+// SetRepoConfig saves the settings of the repo at path.
+func SetRepoConfig(q Q, path, config string) error {
+	_, err := q.Exec(`UPDATE repos SET config = ? WHERE path = ?`, config, path)
+	return err
+}
+
+func SetRepoOrigin(q Q, name, origin string) error {
+	_, err := q.Exec(`UPDATE repos SET origin = ? WHERE name = ?`, origin, name)
+	return err
+}
+
+// FreeRepoName is a valid name, not yet taken, made from want: want itself,
+// else want-2, want-3 and so on.
+func FreeRepoName(q Q, want string) (string, error) {
+	want = strings.Trim(badNameChars.ReplaceAllString(want, "-"), "-._")
+	if len(want) > 56 {
+		want = want[:56]
+	}
+	if want == "" {
+		want = "repo"
+	}
+	for i := 1; ; i++ {
+		name := want
+		if i > 1 {
+			name = fmt.Sprintf("%s-%d", want, i)
+		}
+		if _, err := GetRepo(q, name); errors.Is(err, ErrNotFound) {
+			return name, nil
+		} else if err != nil {
+			return "", err
+		}
+	}
+}
+
+var badNameChars = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// RepoWork lists what keeps the repo at path from leaving the registry: its
+// lanes that aren't closed, and submits for it the supervisor hasn't handled.
+// A submit records the path it was given, which may be under the top level.
+func RepoWork(q Q, path string) (lanes []Lane, submits []int64, err error) {
+	all, err := ListLanes(q, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, l := range all {
+		if l.Repo == path && l.State != "closed" {
+			lanes = append(lanes, l)
+		}
+	}
+	rows, err := q.Query(`SELECT id FROM events WHERE type = 'captain.submit' AND status IN ('pending', 'claimed')
+		AND (json_extract(payload, '$.repo') = ?1 OR substr(json_extract(payload, '$.repo'), 1, length(?1) + 1) = ?1 || '/')`,
+		path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, nil, err
+		}
+		submits = append(submits, id)
+	}
+	return lanes, submits, rows.Err()
+}
+
+// RepoFile is the file that held each repo's settings before the registry,
+// keyed by the checkout's top level.
+const RepoFile = "repos.json"
+
+// migrateRepoFile moves the settings in dir's repos.json into the registry,
+// one entry per repo, named after its directory, then renames the file
+// repos.json.migrated so it's read only once. A path already registered keeps
+// its entry. A file that doesn't parse stays where it is.
+func (s *Store) migrateRepoFile(dir string) error {
+	path := filepath.Join(dir, RepoFile)
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	m := map[string]json.RawMessage{}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	var at int64
+	if fi, err := os.Stat(path); err == nil {
+		at = fi.ModTime().Unix()
+	}
+	paths := make([]string, 0, len(m))
+	for p := range m {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	err = s.Tx(func(tx *sql.Tx) error {
+		for _, p := range paths {
+			if _, err := RepoAt(tx, p); err == nil {
+				continue
+			} else if !errors.Is(err, ErrNotFound) {
+				return err
+			}
+			name, err := FreeRepoName(tx, filepath.Base(p))
+			if err != nil {
+				return err
+			}
+			if err := InsertRepo(tx, &Repo{Name: name, Path: p, Config: string(m[p]), CreatedAt: at}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	// Another Open may have renamed it first.
+	if err := os.Rename(path, path+".migrated"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}

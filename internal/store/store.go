@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	_ "modernc.org/sqlite"
@@ -29,6 +30,9 @@ type Q interface {
 
 type Store struct {
 	DB *sql.DB
+	// RepoFileErr is why Open couldn't move an old repos.json into the
+	// registry. The file stays, and the next Open tries again.
+	RepoFileErr error
 }
 
 // Open opens (creating if needed) the database at path. Every pooled
@@ -49,6 +53,9 @@ func Open(path string) (*Store, error) {
 	if err := s.addColumns(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("upgrade schema: %w", err)
+	}
+	if err := s.migrateRepoFile(filepath.Dir(path)); err != nil {
+		s.RepoFileErr = fmt.Errorf("repo settings not moved into the registry: %w", err)
 	}
 	return s, nil
 }
