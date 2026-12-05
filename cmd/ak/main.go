@@ -98,6 +98,8 @@ Worker side (run by the kernel inside a session):
   worker read               print and acknowledge the captain's messages
   mcp                       worker MCP server on stdio
   hook claude EVENT         Claude Code hook entry point
+  session-context           the plugin's SessionStart hook: prints the routing
+                            rule and the user's notes as hook output
 
 Environment: AK_HOME (default ~/.agent-kernel),
 AK_CLAUDE (claude, or a launcher that execs it, such as maigent-claude; a launcher
@@ -159,6 +161,8 @@ func main() {
 		err = mcpCaptain(args)
 	case "hook":
 		hook(args) // never fails the harness
+	case "session-context":
+		sessionContext(os.Stdin, os.Stdout) // never fails the session
 	case "doctor":
 		err = doctor(args)
 	case "version":
@@ -396,6 +400,7 @@ func submit(args []string) error {
 	review := fs.Bool("review", false, "dev lanes: a fresh worker reviews the change after its checks pass (default: the repo's setting)")
 	noReview := fs.Bool("no-review", false, "dev lanes: no review, whatever the repo's setting")
 	harness := fs.String("harness", "", "the worker harness: agy, or claude-code (default)")
+	pr := fs.String("pr", "", "report lanes: a PR on the repo's origin to review, by number or URL; the kernel fetches its head and context for the worker")
 	wait := fs.Duration("wait", 30*time.Second, "how long to wait for the supervisor to accept it")
 	fs.Parse(args)
 	task := strings.Join(fs.Args(), " ")
@@ -427,13 +432,17 @@ func submit(args []string) error {
 	case *noReview:
 		rv = supervisor.ReviewOff
 	}
+	n, err := supervisor.ParsePR(*pr, *repo)
+	if err != nil {
+		return err
+	}
 	s, err := openStore()
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 	id, ev, err := supervisor.Submit(s, now(), supervisor.Command{Title: *title, Task: task, Repo: *repo, Base: *base,
-		Kind: *kind, Delivery: *deliver, Checks: checks, NoChecks: *noChecks, Review: rv, Harness: *harness})
+		Kind: *kind, Delivery: *deliver, Checks: checks, NoChecks: *noChecks, Review: rv, Harness: *harness, PR: n})
 	if err != nil {
 		return err
 	}
@@ -1298,6 +1307,33 @@ func hook(args []string) {
 	k.Hook(kind, args[1], detail)
 }
 
+// sessionContext writes the plugin's SessionStart hook output. Inside a
+// lane's worker or judge (AK_TOKEN set) it writes nothing: the routing rule
+// is for the user's own sessions. It never creates the kernel home.
+func sessionContext(in io.Reader, out io.Writer) {
+	io.Copy(io.Discard, io.LimitReader(in, 1<<20))
+	if os.Getenv("AK_TOKEN") != "" {
+		return
+	}
+	var s *store.Store
+	if db := supervisor.DBPath(home()); isFile(db) {
+		if st, err := store.Open(db); err == nil {
+			defer st.Close()
+			s = st
+		}
+	}
+	b, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]string{
+		"hookEventName": "SessionStart", "additionalContext": captain.SessionContext(s, now())}})
+	if err == nil {
+		out.Write(append(b, '\n'))
+	}
+}
+
+func isFile(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.Mode().IsRegular()
+}
+
 // newSetup builds the setup checks for home h and a supervisor on backend.
 func newSetup(h, backend, self string) *captain.Setup {
 	pass, _ := claude.PassPatterns(os.Getenv("AK_PASS_ENV"))
@@ -1315,7 +1351,7 @@ func newSetup(h, backend, self string) *captain.Setup {
 		GHAuth:           func() error { return ghAuth(gh) },
 		Tools: []captain.Tool{{Name: "git", Bin: "git", Fix: "install git"},
 			{Name: "gh", Bin: gh, Scope: captain.ScopePR,
-				Fix: "install the GitHub CLI (https://cli.github.com) and run `gh auth login`; pr lanes open their PR with it. push and local lanes and reports don't need it"},
+				Fix: "install the GitHub CLI (https://cli.github.com) and run `gh auth login`; pr lanes open their PR with it, and reports on a PR read it with it. push and local lanes and other reports don't need it"},
 			sb}}
 }
 

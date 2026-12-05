@@ -499,9 +499,9 @@ func TestFitNotes(t *testing.T) {
 	}
 	notes = append(notes, store.Memory{ID: 7, Tier: memory.Pinned, Text: "Send reviews to agent-kernel."})
 	more := regexp.MustCompile(`- (\d+) notes? more: call list_memory\.\n$`)
-	full := len(fitNotes(notes, 1<<20))
+	full := len(fitNotes(notes, 1<<20, "now"))
 	for budget := 0; budget <= full+5; budget++ {
-		out := fitNotes(notes, budget)
+		out := fitNotes(notes, budget, "now")
 		if len(out) > budget {
 			t.Fatalf("budget %d: %d bytes:\n%s", budget, len(out), out)
 		}

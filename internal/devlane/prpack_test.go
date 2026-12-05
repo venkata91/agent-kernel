@@ -1,0 +1,70 @@
+package devlane
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The PR head comes from origin's refs/pull, which no branch names, and a
+// branch already there (a relaunch) is kept as it is.
+func TestFetchPR(t *testing.T) {
+	f := newFixture(t)
+	must(t, f.seed, "checkout", "-qb", "feature")
+	head := commit(t, f.seed, "f.txt", "f")
+	must(t, f.seed, "push", "-q", "origin", "HEAD:refs/pull/3/head")
+	if _, err := FetchPR(f.repo, "ak/p", 4); err == nil {
+		t.Fatal("fetched a PR origin doesn't have")
+	}
+	if got, err := FetchPR(f.repo, "ak/p", 3); err != nil || got != head {
+		t.Fatalf("FetchPR: %q %v, want %s", got, err, head)
+	}
+	commit(t, f.seed, "g.txt", "g")
+	must(t, f.seed, "push", "-q", "-f", "origin", "HEAD:refs/pull/3/head")
+	if got, err := FetchPR(f.repo, "ak/p", 3); err != nil || got != head {
+		t.Fatalf("FetchPR again: %q %v, want %s", got, err, head)
+	}
+}
+
+// Each part of the pack is read on its own: one gh failure is noted in
+// errors.txt and the others are still written, read-only.
+func TestWritePRPack(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "gh")
+	write(t, bin, `#!/bin/sh
+case "$1 $2" in
+"pr view") echo "{\"number\":$3}" ;;
+"pr diff") echo "diff --git a/x b/x" ;;
+*) echo "HTTP 403: rate limit" >&2; exit 1 ;;
+esac
+`)
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "pr")
+	if err := (GH{Bin: bin}).WritePRPack(t.Context(), t.TempDir(), 9, out); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(out, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi, _ := os.Stat(filepath.Join(out, name)); fi.Mode().Perm()&0o222 != 0 {
+			t.Fatalf("%s is writable: %v", name, fi.Mode())
+		}
+		return string(b)
+	}
+	if got := read(PRPackView); got != "{\"number\":9}\n" {
+		t.Fatalf("pr.json %q", got)
+	}
+	if got := read(PRPackDiff); !strings.HasPrefix(got, "diff --git") {
+		t.Fatalf("pr.diff %q", got)
+	}
+	if got := read(PRPackErrors); !strings.Contains(got, PRPackComments) || !strings.Contains(got, "rate limit") {
+		t.Fatalf("errors.txt %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(out, PRPackComments)); err == nil {
+		t.Fatal("wrote the comments gh failed to read")
+	}
+}

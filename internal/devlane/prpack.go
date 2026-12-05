@@ -1,0 +1,89 @@
+package devlane
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// PRPacker writes what a report lane reviewing a PR reads, so its worker
+// needs no forge access of its own.
+type PRPacker interface {
+	// WritePRPack writes PR n of the repo at dir into out. It is best-effort:
+	// what it could not read goes into out/errors.txt, and only a failure to
+	// write out itself is returned.
+	WritePRPack(ctx context.Context, dir string, n int, out string) error
+}
+
+// PR pack file names, in the run dir's pr/.
+const (
+	PRPackDir        = "pr"
+	PRPackView       = "pr.json"
+	PRPackDiff       = "pr.diff"
+	PRPackComments   = "review-comments.jsonl"
+	PRPackErrors     = "errors.txt"
+	prPackTimeout    = 2 * time.Minute
+	prViewFields     = "number,url,title,body,state,author,baseRefName,headRefName,headRefOid,isDraft,labels,files,commits,comments,reviews,reviewDecision,statusCheckRollup,additions,deletions"
+	prCommentsFields = `.[] | {path, line, original_line, side, author: .user.login, body, in_reply_to_id, commit_id, created_at}`
+)
+
+// FetchPR puts PR n's head (GitHub's refs/pull/N/head on origin) on branch,
+// unless branch exists already, and returns the commit branch is on.
+func FetchPR(repo, branch string, n int) (string, error) {
+	ref := "refs/heads/" + branch
+	if !gitOK(repo, "show-ref", "--verify", "--quiet", ref) {
+		// Into the branch, not FETCH_HEAD, which other fetches in repo share.
+		if _, err := git(repo, "fetch", "--no-tags", "origin", fmt.Sprintf("refs/pull/%d/head:%s", n, ref)); err != nil {
+			return "", err
+		}
+	}
+	return git(repo, "rev-parse", "--verify", ref+"^{commit}")
+}
+
+func (g GH) WritePRPack(ctx context.Context, dir string, n int, out string) error {
+	ctx, cancel := context.WithTimeout(ctx, prPackTimeout)
+	defer cancel()
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		return err
+	}
+	num := fmt.Sprint(n)
+	var errs []string
+	for _, f := range []struct {
+		name string
+		args []string
+	}{
+		{PRPackView, []string{"pr", "view", num, "--json", prViewFields}},
+		{PRPackDiff, []string{"pr", "diff", num}},
+		{PRPackComments, []string{"api", "--paginate", "--jq", prCommentsFields, "repos/{owner}/{repo}/pulls/" + num + "/comments"}},
+	} {
+		s, err := g.run(ctx, dir, f.args...)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", f.name, err))
+			continue
+		}
+		if err := writeReadOnly(filepath.Join(out, f.name), s+"\n"); err != nil {
+			return err
+		}
+	}
+	if len(errs) > 0 {
+		return writeReadOnly(filepath.Join(out, PRPackErrors), strings.Join(errs, "\n")+"\n")
+	}
+	return nil
+}
+
+// writeReadOnly writes a file the worker reads but should not change.
+func writeReadOnly(path, s string) error {
+	return os.WriteFile(path, []byte(s), 0o400)
+}
+
+// WritePRPackError records that no pack could be read, for a forge with no
+// PRPacker.
+func WritePRPackError(out, why string) error {
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		return err
+	}
+	return writeReadOnly(filepath.Join(out, PRPackErrors), why+"\n")
+}

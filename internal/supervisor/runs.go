@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
@@ -69,6 +70,16 @@ func RunDir(home, laneID string, inc int) string {
 }
 
 func (sv *Supervisor) runDir(laneID string, inc int) string { return RunDir(sv.cfg.Home, laneID, inc) }
+
+// writePRPack writes the context of the PR a report lane reviews into dir.
+// What the forge can't give is noted in the pack for the worker to report.
+func (sv *Supervisor) writePRPack(l *store.Lane, dir string) error {
+	p, ok := sv.cfg.Forge.(devlane.PRPacker)
+	if !ok {
+		return devlane.WritePRPackError(dir, "this kernel's forge cannot read PRs")
+	}
+	return p.WritePRPack(context.Background(), l.Repo, l.PR, dir)
+}
 
 func firstOf(a, b string) string {
 	if a != "" {
@@ -566,6 +577,18 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		if why := devlane.OriginMoved(l); why != "" {
 			return refuse(why + ", then retry the lane")
 		}
+		// The kernel fetches it, so the worker needs no forge access. Once
+		// fetched, the lane keeps that commit as its start.
+		if l.PR > 0 && l.StartAt == "" {
+			head, err := devlane.FetchPR(l.Repo, l.Branch, l.PR)
+			if err != nil {
+				return refuse(fmt.Sprintf("PR #%d: %v", l.PR, err))
+			}
+			l.StartAt = head
+			if err := store.SaveLane(sv.S.DB, l, sv.now()); err != nil {
+				return false, err
+			}
+		}
 		if err := devlane.EnsureWorktree(l.Repo, l.Worktree, l.Branch, l.BaseBranch, l.StartAt); err != nil {
 			return refuse("worktree: " + err.Error())
 		}
@@ -632,7 +655,14 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 			return false, err
 		}
 	}
-	spec.Prompt = devlane.Brief(l, inc, answered, unread, mem)
+	prDir := ""
+	if l.PR > 0 {
+		prDir = filepath.Join(spec.RunDir, devlane.PRPackDir)
+		if err := sv.writePRPack(l, prDir); err != nil {
+			return refuse(fmt.Sprintf("PR #%d context: %v", l.PR, err))
+		}
+	}
+	spec.Prompt = devlane.BriefPR(l, inc, answered, unread, mem, prDir)
 	if err := a.Prepare(spec); err != nil {
 		return refuse("prepare: " + err.Error())
 	}

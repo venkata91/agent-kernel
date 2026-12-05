@@ -167,7 +167,7 @@ func (c *Service) Submit(cmd supervisor.Command) (string, error) {
 	if err := supervisor.VerifyOptions(&cmd, false); err != nil {
 		return "", err
 	}
-	warn, err := c.preflight(k == lane.KindDev && d == devlane.DeliverPR)
+	warn, err := c.preflight(k == lane.KindDev && d == devlane.DeliverPR || k == lane.KindReport && cmd.PR > 0)
 	if err != nil {
 		return "", err
 	}
@@ -186,9 +186,13 @@ func (c *Service) Submit(cmd supervisor.Command) (string, error) {
 			"the lane commands do not know it.", id, ev), nil
 	}
 	if l, err := store.GetLane(c.S.DB, id); err == nil && l.Pack == lane.KindReport {
+		at := l.BaseBranch
+		if l.PR > 0 {
+			at = fmt.Sprintf("PR #%d", l.PR)
+		}
 		out += fmt.Sprintf("\nlane %s: a report on %s at %s.\nnext: a worker investigates in the background and "+
 			"reports its findings; nothing is pushed. Call wait_attention to hear when the findings are ready, "+
-			"or show_lane to follow it.", l.ID, l.Repo, l.BaseBranch)
+			"or show_lane to follow it.", l.ID, l.Repo, at)
 	} else if err == nil {
 		out += fmt.Sprintf("\nlane %s: %s onto %s, branch %s, delivery %s.\nchecks before delivery: %s\n"+
 			"next: a worker picks it up in the background and %s "+
@@ -854,6 +858,9 @@ func (c *Service) Show(laneID string) (string, error) {
 	switch l.Pack {
 	case lane.KindReport:
 		delivery = "a report: nothing is delivered"
+		if l.PR > 0 {
+			delivery = fmt.Sprintf("a report on PR #%d: nothing is delivered", l.PR)
+		}
 	case lane.KindReview:
 		delivery = fmt.Sprintf("the kernel's review of lane %s at %s", l.ReviewOf, l.StartAt)
 	case lane.KindJudge:

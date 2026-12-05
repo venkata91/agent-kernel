@@ -12,7 +12,7 @@ If the only agent-kernel tool is `check_setup`, the plugin is still getting its 
 ## When to use agent-kernel instead of working inline
 
 - The user asks for background, parallel or worker execution, or names agent-kernel: always.
-- The user's notes (in the server instructions, or `list_memory` for the current ones) say to send dev work or reviews to agent-kernel: then that is the default for any code change, review (a PR, branch or diff) or investigation in a repo with a local checkout. Submit it rather than doing it in this session or with another skill such as `code-review`. A change is a dev lane, and a review, question or investigation is `kind: report`. For a PR review, name the PR (number or URL) in the task, and the worker reads it with `gh`. Work inline only when the user asks for that ("do it here", "inline").
+- The user's notes (in the server instructions, or `list_memory` for the current ones) say to send dev work or reviews to agent-kernel: then that is the default for any code change, review (a PR, branch or diff) or investigation in a repo with a local checkout. Submit it rather than doing it in this session or with another skill such as `code-review`. A change is a dev lane, and a review, question or investigation is `kind: report`. For a PR review, pass the PR (number or URL) as `pr` and name it in the task too: the kernel checks out its head and gives the worker its description, diff and review comments, so the worker needs no `gh`. Work inline only when the user asks for that ("do it here", "inline").
 - No such note: do the work as usual, inline.
 - The user asks to make it their default ("send dev work and reviews to agent-kernel from now on"): save a user note with `add_memory` (no `repo`), such as "Send dev work and reviews on local repos to agent-kernel unless I ask for it inline." Turning it off is `forget_memory` on that note. New sessions see it at start.
 
@@ -21,7 +21,8 @@ If the only agent-kernel tool is `check_setup`, the plugin is still getting its 
 | The user says | You call |
 |---|---|
 | "start a task on ~/src/app to ...", "have a worker fix X" | `submit_task` (a dev lane) |
-| "find out why X", "explain", "review", "review PR #N", any question with no change wanted | `submit_task` with `kind: report` |
+| "find out why X", "explain", "review", any question with no change wanted | `submit_task` with `kind: report` |
+| "review PR #N" | `submit_task` with `kind: report` and `pr: N` |
 | "no PR, just push it" / "keep it local, nothing leaves the machine" | `submit_task` with `delivery: push` / `local` |
 | "make sure tests pass before you open the PR" | `submit_task` as usual, then tell the user which checks it reports. If none, ask for the command and pass it in `checks` |
 | "skip checks for this one" | `submit_task` with `skip_checks: true`, or `set_lane_checks` on a submitted lane |

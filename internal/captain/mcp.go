@@ -18,7 +18,7 @@ import (
 // than the client's UTF-16 units.
 const maxInstructions = 4096
 
-const instructions = `Routing: use agent-kernel (submit_task) when the user wants work done in the background, in parallel or by a worker, or names agent-kernel. If the user's notes below say to send dev work or reviews to agent-kernel, that is their default: a code change, a review of a PR, branch or diff, or an investigation in a repo with a local checkout goes to submit_task, not inline work and not another review skill such as code-review. A change is a dev lane (the default kind); a review, question or investigation is kind "report". For a PR review, name the PR in the task. With that note, work inline only when the user asks for that ("do it here", "inline"). Without such a note, use agent-kernel only when asked.
+const instructions = `Routing: use agent-kernel (submit_task) when the user wants work done in the background, in parallel or by a worker, or names agent-kernel. If the user's notes below say to send dev work or reviews to agent-kernel, that is their default: a code change, a review of a PR, branch or diff, or an investigation in a repo with a local checkout goes to submit_task, not inline work and not another review skill such as code-review. A change is a dev lane (the default kind); a review, question or investigation is kind "report". For a PR review, pass the PR as pr and name it in the task too. With that note, work inline only when the user asks for that ("do it here", "inline"). Without such a note, use agent-kernel only when asked.
 
 agent-kernel runs each task as a lane: its own git worktree and branch, a Claude Code worker, and when the worker finishes and the repo's checks pass, delivery of the branch (a PR by default). It never merges. A report lane ends with findings and delivers nothing. Follow the agent-kernel skill and the "next:" line in each result.
 
@@ -43,6 +43,7 @@ type RepoTask struct {
 	SkipChecks bool     `json:"skip_checks,omitempty" jsonschema:"dev lanes only; run no checks before delivery for this lane"`
 	Review     string   `json:"review,omitempty" jsonschema:"dev lanes only; on to have a fresh worker review the change before delivery, off for no review; default: the repo's setting (repo_checks), else off"`
 	Harness    string   `json:"harness,omitempty" jsonschema:"the worker's harness: agy for Google Antigravity, if the supervisor found it; default: claude-code. Only when the user asks for one"`
+	PR         string   `json:"pr,omitempty" jsonschema:"report lanes only; a PR on the repo's origin to review, by number or URL. The worktree starts at its head, and the kernel gives the worker its description, diff and review comments, so the worker needs no gh"`
 }
 
 type RepoChecksArg struct {
@@ -154,7 +155,7 @@ func ptr(b bool) *bool { return &b }
 // no token: it speaks for the user who runs it.
 func NewServer(c *Service, version string) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "agent-kernel", Version: version},
-		&mcp.ServerOptions{Instructions: instructions + userNotes(c.S, c.now(), maxInstructions-len(instructions))})
+		&mcp.ServerOptions{Instructions: instructions + userNotes(c.S, c.now(), maxInstructions-len(instructions), "this server started")})
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)}
 	change := &mcp.ToolAnnotations{DestructiveHint: ptr(false), OpenWorldHint: ptr(false)}
 	destroy := &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(false)}
@@ -162,8 +163,12 @@ func NewServer(c *Service, version string) *mcp.Server {
 	mcp.AddTool(srv, &mcp.Tool{Name: "submit_task", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false)},
 		Description: "Start a background task (a lane) on a local git repo. A worker does it on its own branch and worktree. For a dev lane (the default), when it is done the kernel delivers the branch by the delivery option: by default it pushes the branch and opens a PR; it never merges. For kind=report the worker investigates or answers a question and finishes with its findings; nothing is committed, pushed or opened. Returns the lane id at once; use needs_attention later for questions and results. Starts the kernel's supervisor if none is running. Before the first submit on a repo in a conversation, call list_memory with the repo: a note there may set delivery or base. The worker's brief carries those notes, so leave them out of task."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in RepoTask) (*mcp.CallToolResult, any, error) {
+			pr, err := supervisor.ParsePR(in.PR, in.Repo)
+			if err != nil {
+				return text("", err)
+			}
 			return text(c.Submit(supervisor.Command{Repo: in.Repo, Task: in.Task, Title: in.Title, Base: in.Base, Kind: in.Kind,
-				Delivery: in.Delivery, Checks: in.Checks, NoChecks: in.SkipChecks, Review: in.Review, Harness: in.Harness}))
+				Delivery: in.Delivery, Checks: in.Checks, NoChecks: in.SkipChecks, Review: in.Review, Harness: in.Harness, PR: pr}))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "repo_checks", Annotations: change,
 		Description: "Show, or change, the checks the kernel runs on a repo's dev lanes before delivery: saved commands, off, or detected (make, go, node, python), and whether a fresh worker reviews each change. With no setting it only shows them, with what detection finds now. The setting is the user's, kept in the kernel's home, not in the repo; a lane's own setting (submit_task or set_lane_checks) wins over it."},
