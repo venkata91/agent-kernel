@@ -26,7 +26,7 @@ Once the full tool set is there, `check_setup` covers these too. Before that, or
 | `git --version` | everything | install git |
 | `tmux -V` | everything: each worker runs in a tmux session | install tmux (`brew install tmux`, `apt install tmux`) |
 | `claude --version` | everything: workers are Claude Code | install Claude Code |
-| `gh auth status` | PR lanes only | install the GitHub CLI and have the user run `gh auth login` (it's interactive). Push and local lanes and reports work without it |
+| `gh auth status` | PR lanes, and reports on a PR | install the GitHub CLI and have the user run `gh auth login` (it's interactive). Push and local lanes and other reports work without it |
 | `go version` | building `ak` | Go 1.26 or newer |
 
 Install a missing tool with the user's package manager once they say yes.

@@ -112,7 +112,7 @@ flowchart LR
 
 | Box | Status | Where |
 |---|---|---|
-| Your assistant chat | built | The plugin's skills under `plugins/agent-kernel/skills/` tell your own Claude Code or Copilot CLI chat how to drive the kernel. There's no separate manager session, so your chat decomposes work and relays results. |
+| Your assistant chat | built | The plugin's skills under `plugins/agent-kernel/skills/` tell your own Claude Code or Copilot CLI chat how to drive the kernel. There's no separate manager session, so your chat decomposes work and relays results. The plugin's SessionStart hook adds the routing rule and your notes to each session, and its captain agent (`claude --agent agent-kernel:captain`) delegates by default with no Edit, Write or Bash ([captain mode](design/captain-mode.md)). |
 | Worker lanes | built | `internal/adapter/claude` launches Claude Code, and `internal/adapter/agy` launches Google Antigravity's `agy` for a lane submitted with that harness. `internal/session` runs it in tmux (default) or [hc](hc-backend.md). Each lane gets `$AK_HOME/worktrees/<lane>` on branch `ak/<lane>` (`internal/supervisor/captain.go`). |
 | Review lane | built, opt-in | `internal/supervisor/review.go` starts a fresh worker that sees only the task and the change. See [checks and review](checks-and-review.md). |
 | Codex, OpenCode, Copilot workers and model profiles | planned | Claude Code (`internal/adapter/claude`) and agy (`internal/adapter/agy`) are the only worker adapters. The adapter interface in `internal/adapter/adapter.go` names a model (`LaunchSpec.Model`) only for a judge lane, and has no profiles. Copilot CLI works only as the captain's chat. |

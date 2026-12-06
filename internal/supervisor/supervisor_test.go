@@ -49,6 +49,14 @@ type forge struct {
 	stallCreate bool
 }
 
+// WritePRPack writes only pr.json, with the PR's number.
+func (f *forge) WritePRPack(ctx context.Context, dir, repo string, n int, out string) error {
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(out, devlane.PRPackView), []byte(fmt.Sprintf(`{"number":%d}`, n)), 0o400)
+}
+
 func (f *forge) FindPR(ctx context.Context, dir, branch string) (*devlane.PR, error) {
 	f.mu.Lock()
 	held := f.hold[branch]
@@ -2255,5 +2263,109 @@ func TestScreenTailSplitsEveryLineBreak(t *testing.T) {
 	got := ScreenTail("a\nb c\u0085d\re\n\n", 4)
 	if got != "b\nc\nd\ne" {
 		t.Fatalf("%q", got)
+	}
+}
+
+// Task text reaches briefs, logs and history, so a token in it is refused
+// before any event is recorded.
+func TestSubmitRejectsSecret(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	tok := "gh" + "p_" + strings.Repeat("a1", 18)
+	for _, c := range []Command{{Task: "push with " + tok, Repo: e.repo}, {Task: "x", Title: tok, Repo: e.repo}} {
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "holds a secret") {
+			t.Fatalf("submit %+v: %v", c, err)
+		}
+	}
+	if evs, err := store.ListEvents(e.sv.S.DB, "", "", 10); err != nil || len(evs) != 0 {
+		t.Fatalf("events %v %v", evs, err)
+	}
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "use the token in $GH_TOKEN", Repo: e.repo}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Steer text and answers reach briefs, logs and history too, so a token in
+// either is refused, unechoed, before anything is queued.
+func TestSendRejectsSecret(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	before, err := store.ListEvents(e.sv.S.DB, "", "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := "gh" + "p_" + strings.Repeat("a1", 18)
+	for kind, c := range map[string]Command{CmdSteer: {Text: "push with " + tok}, CmdAnswer: {Answer: tok}} {
+		if _, err := Send(e.sv.S, e.clk.Now(), kind, id, c); err == nil || !strings.Contains(err.Error(), "holds a secret") || strings.Contains(err.Error(), tok) {
+			t.Fatalf("%s: %v", kind, err)
+		}
+	}
+	if evs, err := store.ListEvents(e.sv.S.DB, "", "", 100); err != nil || len(evs) != len(before) {
+		t.Fatalf("events %d, want %d: %v", len(evs), len(before), err)
+	}
+	for kind, c := range map[string]Command{CmdSteer: {Text: "use the token in $GH_TOKEN"}, CmdAnswer: {Answer: "yes"}} {
+		if _, err := Send(e.sv.S, e.clk.Now(), kind, id, c); err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+	}
+}
+
+// A report lane on a PR starts at the PR's head, which the kernel fetches, and
+// its brief points at the PR's context in the run dir. Cleanup counts only
+// commits beyond that head.
+func TestReportLanePR(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	git(t, e.repo, "checkout", "-qb", "feature")
+	os.WriteFile(filepath.Join(e.repo, "f.txt"), []byte("f\n"), 0o644)
+	git(t, e.repo, "add", ".")
+	git(t, e.repo, "commit", "-qm", "feature")
+	head := git(t, e.repo, "rev-parse", "HEAD")
+	git(t, e.repo, "push", "-q", "origin", "HEAD:refs/pull/7/head")
+	git(t, e.repo, "checkout", "-q", "main")
+	git(t, e.repo, "branch", "-qD", "feature")
+
+	for _, c := range []Command{{Task: "x", Repo: e.repo, PR: 7}, {Task: "x", Repo: e.repo, Kind: lane.KindReport, PR: -1}} {
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil {
+			t.Fatalf("submit %+v accepted", c)
+		}
+	}
+	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "Review it", Repo: e.repo, Kind: lane.KindReport, PR: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	l := e.want(id, "running")
+	r := e.launches(1)
+	if l.PR != 7 || l.StartAt != head || git(t, l.Worktree, "rev-parse", "HEAD") != head {
+		t.Fatalf("lane %+v", l)
+	}
+	dir := filepath.Join(r.Spec.RunDir, devlane.PRPackDir)
+	for _, want := range []string{"at the head of PR #7", "## Pull request", dir, devlane.PRPackDiff} {
+		if !strings.Contains(r.Spec.Prompt, want) {
+			t.Fatalf("prompt lacks %q:\n%s", want, r.Spec.Prompt)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, devlane.PRPackView)); err != nil || string(b) != `{"number":7}` {
+		t.Fatalf("pack: %q %v", b, err)
+	}
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "looks fine"})
+	e.tick()
+	e.want(id, "done")
+	if res := e.send(CmdCleanup, id, Command{}); res != "worktree removed; lane closed" {
+		t.Fatalf("cleanup: %q", res)
+	}
+}
+
+func TestParsePR(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	git(t, e.repo, "remote", "set-url", "origin", "git@github.com:o/r.git")
+	for in, want := range map[string]int{"": 0, "7": 7, "#7": 7, " https://github.com/O/r/pull/7 ": 7} {
+		if n, err := ParsePR(in, e.repo); err != nil || n != want {
+			t.Fatalf("ParsePR(%q) = %d %v, want %d", in, n, err, want)
+		}
+	}
+	for _, in := range []string{"0", "-1", "seven", "https://github.com/o/other/pull/7", "https://github.com/o/r/issues/7"} {
+		if _, err := ParsePR(in, e.repo); err == nil {
+			t.Fatalf("ParsePR(%q) accepted", in)
+		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -318,6 +319,52 @@ func TestToolList(t *testing.T) {
 	}
 	if c.cs.InitializeResult().Instructions == "" {
 		t.Fatal("no server instructions")
+	}
+	captainAgentTools(t, names)
+}
+
+// captainAgentTools checks the plugin's captain agent: it has every
+// agent-kernel tool, by the name Claude Code gives a plugin server's tools,
+// and no tool that edits, runs commands, spawns agents or writes to an
+// integration.
+func captainAgentTools(t *testing.T, server []string) {
+	b, err := os.ReadFile("../../plugins/agent-kernel/agents/captain.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^tools: (.*)$`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("captain.md has no tools line")
+	}
+	have := map[string]bool{}
+	for _, tl := range strings.Split(string(m[1]), ", ") {
+		have[tl] = true
+	}
+	const prefix = "mcp__plugin_agent-kernel_agent-kernel__"
+	for _, n := range server {
+		if !have[prefix+n] {
+			t.Errorf("captain.md lacks %s", prefix+n)
+		}
+	}
+	// By the verb a name starts with, after slack_ or jira_.
+	write := regexp.MustCompile(`^(add|assign|batch|complete|create|delete|download|edit|link|mark|merge|move|prepare|recover|remove|resolve|restore|retire|retry|save|schedule|send|share|submit|transition|unshare|update|upload|upsert)_|_write$`)
+	for tl := range have {
+		srv, name, ok := strings.Cut(strings.TrimPrefix(tl, "mcp__"), "__")
+		switch {
+		case tl == "Read" || tl == "Grep" || tl == "Glob":
+		case !ok || !strings.HasPrefix(tl, "mcp__"):
+			t.Errorf("captain.md allows %s", tl)
+		case prefix+name == tl:
+			if !slices.Contains(server, name) {
+				t.Errorf("captain.md names %s, which the server lacks", tl)
+			}
+		case srv == "slack" || srv == "jira" || srv == "linear" || srv == "datadog":
+			if write.MatchString(strings.TrimPrefix(name, srv+"_")) {
+				t.Errorf("captain.md allows the write tool %s", tl)
+			}
+		default:
+			t.Errorf("captain.md allows %s", tl)
+		}
 	}
 }
 

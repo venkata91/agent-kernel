@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -274,6 +275,11 @@ func Precheck(ctx context.Context, l *store.Lane) (head string, reject Reject, e
 // naming them, since the worker chose the names. It does not fetch, so it
 // needs no network.
 func Changes(w Worktree, base string) (string, error) {
+	return ChangesSince(w, "origin/"+base, "origin/"+base)
+}
+
+// ChangesSince is Changes counting commits beyond from, which what names.
+func ChangesSince(w Worktree, from, what string) (string, error) {
 	dirty, err := Dirty(w)
 	if err != nil {
 		return "", err
@@ -281,12 +287,14 @@ func Changes(w Worktree, base string) (string, error) {
 	if dirty != "" {
 		return "uncommitted changes (" + dirtyCount(dirty) + ")", nil
 	}
-	ahead, err := Ahead(w, base)
+	out, err := w.git("rev-list", "--count", from+"..HEAD")
 	if err != nil {
 		return "", err
 	}
-	if ahead > 0 {
-		return fmt.Sprintf("%d commit(s) beyond origin/%s", ahead, base), nil
+	if ahead, err := strconv.Atoi(out); err != nil {
+		return "", err
+	} else if ahead > 0 {
+		return fmt.Sprintf("%d commit(s) beyond %s", ahead, what), nil
 	}
 	return "", nil
 }

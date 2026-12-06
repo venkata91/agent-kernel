@@ -997,3 +997,43 @@ func TestClipRuneBoundary(t *testing.T) {
 		t.Errorf("ghAuth: %v", err)
 	}
 }
+
+// The SessionStart hook gives the routing rule even before the kernel has a
+// home, adds the user's notes once it has one, and stays silent in a worker.
+func TestSessionContext(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "ak")
+	env := []string{"AK_HOME=" + home, "AK_TOKEN="}
+	hookOut := func(env []string) string {
+		t.Helper()
+		out, stderr, code := ak(t, env, `{"source":"compact"}`, "session-context")
+		if code != 0 || stderr != "" {
+			t.Fatalf("session-context: code %d, stderr %q", code, stderr)
+		}
+		if out == "" {
+			return ""
+		}
+		var v struct {
+			HookSpecificOutput struct{ HookEventName, AdditionalContext string }
+		}
+		if err := json.Unmarshal([]byte(out), &v); err != nil || v.HookSpecificOutput.HookEventName != "SessionStart" {
+			t.Fatalf("hook output %q: %v", out, err)
+		}
+		return v.HookSpecificOutput.AdditionalContext
+	}
+	if got := hookOut(env); !strings.Contains(got, "Routing: use agent-kernel") || strings.Contains(got, "notes when") {
+		t.Fatalf("no home: %q", got)
+	}
+	if _, err := os.Stat(home); err == nil {
+		t.Fatal("the hook made the kernel home")
+	}
+	if _, stderr, code := ak(t, env, "", "memory", "add", "Send dev work to agent-kernel."); code != 0 {
+		t.Fatal(stderr)
+	}
+	if got := hookOut(env); !strings.Contains(got, "The user's notes when this session started") ||
+		!strings.Contains(got, "#1 Send dev work to agent-kernel.") {
+		t.Fatalf("with a note: %q", got)
+	}
+	if got := hookOut(append(env, "AK_TOKEN=tok")); got != "" {
+		t.Fatalf("in a worker: %q", got)
+	}
+}

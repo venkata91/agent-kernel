@@ -1,6 +1,6 @@
 # Cost compared with firstmate
 
-firstmate's supervisor is a model session, so each supervision event costs a model turn. agent-kernel's supervisor is a Go program that ticks every 2 seconds (`cmd/ak/main.go:282`) and makes no model calls unless a repo turns on the [judge lane](design/judge-lane.md)'s model tiers, which spend model runs on corner cases only. Without them supervision costs no tokens.
+firstmate's supervisor is a model session, so each supervision event costs a model turn. agent-kernel's supervisor is a Go program that ticks every 2 seconds (`cmd/ak/main.go:286`) and makes no model calls unless a repo turns on the [judge lane](design/judge-lane.md)'s model tiers, which spend model runs on corner cases only. Without them supervision costs no tokens.
 
 We measured one firstmate fleet from its Claude Code transcripts over 18 days, from 2026-11-12 00:00 to 2026-11-30 00:00 UTC (432 hours). A supervision turn is a model turn firstmate takes for a monitoring event (a scheduled wake or a worker notification), not for a message from you.[^method] Each call is priced by its own model at Anthropic's [API prices](https://platform.claude.com/docs/en/about-claude/pricing), read 2026-11-30.
 
