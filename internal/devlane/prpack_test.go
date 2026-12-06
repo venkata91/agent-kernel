@@ -71,3 +71,36 @@ esac
 		t.Fatal("wrote the comments gh failed to read")
 	}
 }
+
+// gh logs in to real hosts, so an SSH origin's host alias is read through
+// ssh -G (as gh does), and other origins keep their host.
+func TestGHRepo(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "ssh")
+	write(t, bin, `#!/bin/sh
+case "$2" in
+github-work) printf 'user git\nhostname github.com\nport 22\n' ;;
+*) printf 'hostname %s\n' "$2" ;;
+esac
+`)
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := sshBin
+	sshBin = bin
+	t.Cleanup(func() { sshBin = old })
+	for _, c := range []struct{ url, key, want string }{
+		{"git@github-work:o/r.git", "github-work/o/r", "github.com/o/r"},
+		{"ssh://git@github-work/o/r.git", "github-work/o/r", "github.com/o/r"},
+		{"git@ghe.example:o/r.git", "ghe.example/o/r", "ghe.example/o/r"},
+		{"https://github-work/o/r", "github-work/o/r", "github-work/o/r"},
+		{"/srv/git/r", "/srv/git/r", "/srv/git/r"},
+	} {
+		if got := GHRepo(c.url, c.key); got != c.want {
+			t.Errorf("GHRepo(%q, %q) = %q, want %q", c.url, c.key, got, c.want)
+		}
+	}
+	sshBin = filepath.Join(t.TempDir(), "missing")
+	if got := GHRepo("git@github-work:o/r.git", "github-work/o/r"); got != "github-work/o/r" {
+		t.Errorf("with no ssh: %q", got)
+	}
+}

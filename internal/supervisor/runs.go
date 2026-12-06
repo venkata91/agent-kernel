@@ -78,11 +78,11 @@ func (sv *Supervisor) writePRPack(l *store.Lane, dir string) error {
 	if !ok {
 		return devlane.WritePRPackError(dir, "this kernel's forge cannot read PRs")
 	}
-	repo, err := memory.RepoKey(l.Repo)
+	top, u, err := devlane.Origin(l.Repo)
 	if err != nil {
 		return devlane.WritePRPackError(dir, fmt.Sprintf("could not read the repo's origin: %v", err))
 	}
-	return p.WritePRPack(context.Background(), l.Repo, repo, l.PR, dir)
+	return p.WritePRPack(context.Background(), l.Repo, devlane.GHRepo(u, memory.OriginKey(u, top)), l.PR, dir)
 }
 
 func firstOf(a, b string) string {

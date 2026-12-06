@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -41,6 +42,32 @@ func FetchPR(repo, branch string, n int) (string, error) {
 		}
 	}
 	return git(repo, "rev-parse", "--verify", ref+"^{commit}")
+}
+
+var sshBin = "ssh"
+
+// GHRepo is origin's key (host/owner/repo) as gh names the repo. An SSH
+// origin's host may be an alias in ssh's config, which gh has no login for,
+// so it becomes the real hostname, as gh's own remote resolution does.
+func GHRepo(originURL, key string) string {
+	ssh := strings.HasPrefix(originURL, "ssh://") ||
+		!strings.Contains(originURL, "://") && !filepath.IsAbs(originURL) && strings.Contains(originURL, ":")
+	host, rest, ok := strings.Cut(key, "/")
+	if !ssh || !ok {
+		return key
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, sshBin, "-G", host).Output()
+	if err != nil {
+		return key
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if h, ok := strings.CutPrefix(line, "hostname "); ok && strings.TrimSpace(h) != "" {
+			return strings.ToLower(strings.TrimSpace(h)) + "/" + rest
+		}
+	}
+	return key
 }
 
 func (g GH) WritePRPack(ctx context.Context, dir, repo string, n int, out string) error {
