@@ -6,6 +6,6 @@ api repos/venkata91/agent-kernel/branches/main	branch.json
 api repos/venkata91/agent-kernel/rules/branches/main?per_page=100	rules.json
 api repos/venkata91/agent-kernel/pulls/211/reviews?per_page=100	reviews.json
 api repos/venkata91/agent-kernel/pulls/211/comments?per_page=100	comments.json
-pr list --head fm/ak-captain-mode	pr-list-open.json
-pr list --head fm/ak-judge-tripwire	pr-list-merged.json
+pr list --head fm/ak-captain-mode --state all	pr-list-open.json
+pr list --head fm/ak-judge-tripwire --state all	pr-list-merged.json
 api repos/venkata91/agent-kernel/pulls/203	pull-merged.json

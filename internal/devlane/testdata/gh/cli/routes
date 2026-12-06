@@ -6,4 +6,4 @@ api repos/cli/cli/branches/trunk	branch.json
 api repos/cli/cli/rules/branches/trunk?per_page=100	rules.json
 api repos/cli/cli/pulls/15248/reviews?per_page=100	reviews.json
 api repos/cli/cli/pulls/15248/comments?per_page=100	comments.1.json comments.2.json
-pr list --head trunk	pr-list-forks.json
+pr list --head trunk --state all	pr-list-forks.json

@@ -1,7 +1,6 @@
 package devlane
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -139,24 +138,16 @@ func TestPRStatusRecordedStatuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile("testdata/gh/kubernetes/statuses.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var raw []struct{ Context, State string }
-	if err := json.Unmarshal(b, &raw); err != nil {
-		t.Fatal(err)
-	}
-	var want []CICheck
-	seen := map[string]bool{}
-	for _, s := range raw {
-		if !seen[s.Context] {
-			seen[s.Context] = true
-			want = append(want, CICheck{Name: s.Context, Result: statusResult(s.State)})
-		}
-	}
-	if len(want) == len(raw) || !reflect.DeepEqual(st.Checks, want) {
-		t.Fatalf("got  %+v\nwant %+v (from %d statuses)", st.Checks, want, len(raw))
+	// Read by hand from statuses.json: 35 statuses over 13 contexts, newest
+	// first; each Prow job went pending, pending, success and tide is pending.
+	pass := func(n string) CICheck { return CICheck{Name: n, Result: CIPass} }
+	want := []CICheck{pass("pull-kubernetes-e2e-gce"), pass("pull-kubernetes-node-e2e-containerd"),
+		pass("pull-kubernetes-integration"), pass("pull-kubernetes-e2e-kind"), pass("pull-kubernetes-verify"),
+		pass("pull-kubernetes-unit"), pass("pull-kubernetes-conformance-kind-ga-only-parallel"),
+		pass("pull-kubernetes-linter-hints"), pass("pull-kubernetes-cmd"), pass("pull-kubernetes-typecheck"),
+		pass("pull-kubernetes-dependencies"), {Name: "tide", Result: CIPending}, pass("EasyCLA")}
+	if !reflect.DeepEqual(st.Checks, want) {
+		t.Fatalf("got  %+v\nwant %+v", st.Checks, want)
 	}
 	// EasyCLA is required from one app; Prow's contexts from any source.
 	var cla RequiredCheck
@@ -255,11 +246,11 @@ func TestReplayGHRunsFilters(t *testing.T) {
 	if out, err := gh.run(t.Context(), dir, "api", "--paginate", "--jq", ".workflow_run[] | .name", path); err == nil {
 		t.Fatalf("typo'd filter ran: %q", out)
 	}
-	if _, err := gh.run(t.Context(), dir, "pr", "list", "--head", "fm/ak-captain-mode", "--json", "number,headSha"); err == nil ||
+	if _, err := gh.run(t.Context(), dir, "pr", "list", "--head", "fm/ak-captain-mode", "--state", "all", "--json", "number,headSha"); err == nil ||
 		!strings.Contains(err.Error(), `Unknown JSON field: "headSha"`) {
 		t.Fatalf("unknown field: %v", err)
 	}
-	if _, err := gh.run(t.Context(), dir, "pr", "list", "--head", "fm/ak-captain-mode", "--json", "number,title"); err == nil ||
+	if _, err := gh.run(t.Context(), dir, "pr", "list", "--head", "fm/ak-captain-mode", "--state", "all", "--json", "number,title"); err == nil ||
 		!strings.Contains(err.Error(), "fixture lacks field title") {
 		t.Fatalf("unrecorded field: %v", err)
 	}

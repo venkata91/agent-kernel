@@ -7,8 +7,8 @@ and runs the caller's own `--json` field list and `--jq` filter on them with
 `replayGH` in `ghfixture_test.go` points a `GH` at one scenario.
 
 Each scenario directory has a `routes` file of tab-separated lines: the gh
-arguments with `--jq`, `--json`, `--paginate`, `--hostname`, `--limit` and
-`--state` taken out, then the files that answer them. More than one file is
+arguments with `--jq`, `--json`, `--paginate`, `--hostname` and `--limit` taken
+out, then the files that answer them. More than one file is
 pages: `--paginate` reads all of them, running the filter on each as gh does,
 and a call without it reads the first. An unrouted call fails like gh's 404.
 

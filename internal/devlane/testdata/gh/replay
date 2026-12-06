@@ -11,7 +11,7 @@ while [ $# -gt 0 ]; do
     --jq) filter=$2; shift 2 ;;
     --json) fields=$2; shift 2 ;;
     --paginate) paginate=1; shift ;;
-    --hostname|--limit|--state) shift 2 ;;
+    --hostname|--limit) shift 2 ;;
     *) key+=("$1"); shift ;;
   esac
 done

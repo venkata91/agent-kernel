@@ -50,7 +50,7 @@ scenario() {
 # prlist scenario repo head file: what FindPR's gh pr list prints.
 prlist() {
   gh pr list -R "$2" --head "$3" --state all --json "$pr_list_fields" --limit 20 > "$here/$1/$4"
-  printf '%s\t%s\n' "pr list --head $3" "$4" >> "$here/$1/routes"
+  printf '%s\t%s\n' "pr list --head $3 --state all" "$4" >> "$here/$1/routes"
 }
 
 # agent-kernel: an open PR from the repo itself with Actions CI, a protected
