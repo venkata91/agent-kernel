@@ -1,0 +1,8 @@
+api repos/kubernetes/kubernetes/pulls/144698	pull.json
+api repos/kubernetes/kubernetes/actions/runs?per_page=100&head_sha=123132e3eb2783484b4de12662b2a58989b1e788	runs.json
+api repos/kubernetes/kubernetes/commits/123132e3eb2783484b4de12662b2a58989b1e788/check-runs?per_page=100	check-runs.json
+api repos/kubernetes/kubernetes/commits/123132e3eb2783484b4de12662b2a58989b1e788/statuses?per_page=100	statuses.json
+api repos/kubernetes/kubernetes/branches/master	branch.json
+api repos/kubernetes/kubernetes/rules/branches/master?per_page=100	rules.json
+api repos/kubernetes/kubernetes/pulls/144698/reviews?per_page=100	reviews.json
+api repos/kubernetes/kubernetes/pulls/144698/comments?per_page=100	comments.json

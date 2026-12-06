@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Records the gh fixtures in this directory from public GitHub repos. It only
+# reads. Rerun it, for all scenarios or the ones named, when a filter or
+# --json field list starts asking for data the recordings lack; the tests'
+# expected values then need updating too. Review the diff before committing.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+
+# FindPR's --json fields (forge.go). The replay gh fails a request for a
+# field not recorded here.
+pr_list_fields=number,url,state,headRefOid,isCrossRepository
+
+# gh lists a command's valid --json fields when given none.
+fields() {
+  gh "$@" --json 2>&1 >/dev/null | sed -n 's/^  //p' || true
+}
+record_fields() {
+  mkdir -p "$here/fields"
+  fields pr list -R cli/cli > "$here/fields/pr-list"
+  fields pr view 1 -R cli/cli > "$here/fields/pr-view"
+}
+
+# scenario name repo pr: the raw API responses PRStatus reads for one PR.
+scenario() {
+  local repo=$2 n=$3 d=$here/$1
+  rm -rf "$d" && mkdir -p "$d"
+  local r=repos/$repo
+  gh api "$r/pulls/$n" > "$d/pull.json"
+  local head base
+  head=$(jq -r .head.sha "$d/pull.json")
+  base=$(jq -r .base.ref "$d/pull.json")
+  gh api "$r/actions/runs?per_page=100&head_sha=$head" > "$d/runs.json"
+  gh api "$r/commits/$head/check-runs?per_page=100" > "$d/check-runs.json"
+  gh api "$r/commits/$head/statuses?per_page=100" > "$d/statuses.json"
+  gh api "$r/branches/$base" > "$d/branch.json"
+  gh api "$r/rules/branches/$base?per_page=100" > "$d/rules.json"
+  gh api "$r/pulls/$n/reviews?per_page=100" > "$d/reviews.json"
+  gh api "$r/pulls/$n/comments?per_page=100" > "$d/comments.json"
+  printf '%s\t%s\n' \
+    "api $r/pulls/$n" pull.json \
+    "api $r/actions/runs?per_page=100&head_sha=$head" runs.json \
+    "api $r/commits/$head/check-runs?per_page=100" check-runs.json \
+    "api $r/commits/$head/statuses?per_page=100" statuses.json \
+    "api $r/branches/$base" branch.json \
+    "api $r/rules/branches/$base?per_page=100" rules.json \
+    "api $r/pulls/$n/reviews?per_page=100" reviews.json \
+    "api $r/pulls/$n/comments?per_page=100" comments.json > "$d/routes"
+}
+
+# prlist scenario repo head file: what FindPR's gh pr list prints.
+prlist() {
+  gh pr list -R "$2" --head "$3" --state all --json "$pr_list_fields" --limit 20 > "$here/$1/$4"
+  printf '%s\t%s\n' "pr list --head $3 --state all" "$4" >> "$here/$1/routes"
+}
+
+# agent-kernel: an open PR from the repo itself with Actions CI, a protected
+# base with no required checks, and rulesets without status checks.
+record_agent-kernel() {
+  scenario agent-kernel venkata91/agent-kernel 211
+  prlist agent-kernel venkata91/agent-kernel fm/ak-captain-mode pr-list-open.json
+  prlist agent-kernel venkata91/agent-kernel fm/ak-judge-tripwire pr-list-merged.json
+  gh api repos/venkata91/agent-kernel/pulls/203 > "$here/agent-kernel/pull-merged.json"
+  printf '%s\t%s\n' "api repos/venkata91/agent-kernel/pulls/203" pull-merged.json >> "$here/agent-kernel/routes"
+}
+
+# cli: reviews with inline comments, and required checks from branch
+# protection. The comments are also recorded in two pages, so --paginate
+# runs the filter on each page as gh does.
+record_cli() {
+  scenario cli cli/cli 15248
+  gh api "repos/cli/cli/pulls/15248/comments?per_page=4&page=1" > "$here/cli/comments.1.json"
+  gh api "repos/cli/cli/pulls/15248/comments?per_page=4&page=2" > "$here/cli/comments.2.json"
+  sed -i 's|\tcomments.json$|\tcomments.1.json comments.2.json|' "$here/cli/routes"
+  rm "$here/cli/comments.json"
+  # trunk is the head of many fork PRs and of none from cli/cli itself.
+  prlist cli cli/cli trunk pr-list-forks.json
+}
+
+# kubernetes: commit statuses (Prow) rather than check runs.
+record_kubernetes() {
+  scenario kubernetes kubernetes/kubernetes 144698
+}
+
+# otel: required checks from two rulesets, with app ids, and none from
+# branch protection.
+record_otel() {
+  scenario otel open-telemetry/opentelemetry-go 9722
+}
+
+for s in "${@:-fields agent-kernel cli kubernetes otel}"; do
+  for t in $s; do "record_$t"; done
+done

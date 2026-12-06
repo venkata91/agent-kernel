@@ -8,6 +8,8 @@
 
 The hc backend is tested against a fake `hc`. `TestHcLive` and `TestEndToEndHc` need a real core and skip unless `AK_HC_LIVE_SESSION` and `AK_HC_LIVE_SOCKET` name one. Use a throwaway core with its own XDG dirs, never one you work in.
 
+The forge poller's and `FindPR`'s gh calls also run against real GitHub responses recorded in `internal/devlane/testdata/gh`, through a replay `gh` that applies their real `--jq` filters and `--json` field lists with `jq`. Those tests need `jq`; they skip without it, except in CI. [`testdata/gh/README.md`](../internal/devlane/testdata/gh/README.md) says how to record more.
+
 ## Trying real Claude Code
 
 To try real Claude Code without a GitHub repo, use a scratch repo with a local bare origin and `demo/fake-gh`:

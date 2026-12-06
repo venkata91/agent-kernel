@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# A gh that replays the output recorded in $GH_FIXTURE (see README.md) and
+# runs the caller's real --json projection and --jq filter on it with jq.
+set -euo pipefail
+fx=${GH_FIXTURE:?GH_FIXTURE must be set}
+printf '%s\n' "$*" >> "${GH_FIXTURE_LOG:-/dev/null}"
+
+filter='' fields='' paginate='' key=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --jq) filter=$2; shift 2 ;;
+    --json) fields=$2; shift 2 ;;
+    --paginate) paginate=1; shift ;;
+    --hostname|--limit) shift 2 ;;
+    *) key+=("$1"); shift ;;
+  esac
+done
+
+files=$(awk -F'\t' -v k="${key[*]}" '$1 == k { print $2; exit }' "$fx/routes")
+[ -n "$files" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+read -ra files <<< "$files"
+# Without --paginate gh reads the first page only.
+[ -n "$paginate" ] || files=("${files[0]}")
+
+if [ -n "$fields" ]; then
+  # gh rejects a field it doesn't know; the list is gh's own, recorded.
+  known=$fx/../fields/${key[0]}-${key[1]}
+  for f in ${fields//,/ }; do
+    grep -qxF "$f" "$known" || { echo "Unknown JSON field: \"$f\"" >&2; exit 1; }
+  done
+fi
+
+for f in "${files[@]}"; do
+  out=$(cat "$fx/$f")
+  if [ -n "$fields" ]; then
+    out=$(jq -c --arg fs "$fields" '($fs | split(",")) as $fs
+      | def pick: . as $o | reduce $fs[] as $k ({};
+          if $o | has($k) then .[$k] = $o[$k] else error("fixture lacks field \($k): rerun testdata/gh/record") end);
+        if type == "array" then map(pick) else pick end' <<< "$out")
+  fi
+  # gh prints a string result raw and anything else as JSON with sorted keys.
+  if [ -n "$filter" ]; then jq -r -c -S "$filter" <<< "$out"; else printf '%s\n' "$out"; fi
+done
