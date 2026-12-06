@@ -27,6 +27,11 @@ func TestKnownJudgeNotesFollowTheirFinding(t *testing.T) {
 	if strings.Contains(fb, "not worth it, leave it") {
 		t.Errorf("the nit's note reached the worker; feedback:\n%s", fb)
 	}
+	for _, line := range strings.Split(fb, "\n") {
+		if strings.Contains(line, "check the error first") && strings.Contains(line, "2") {
+			t.Errorf("the must_fix note names finding 2, but the worker sees one finding: %q", line)
+		}
+	}
 }
 
 // F14: an applied answer must be text the judge was shown. The options
