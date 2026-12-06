@@ -73,6 +73,11 @@ func GHRepo(originURL, key string) string {
 func (g GH) WritePRPack(ctx context.Context, dir, repo string, n int, out string) error {
 	ctx, cancel := context.WithTimeout(ctx, prPackTimeout)
 	defer cancel()
+	// A refused launch's retry reuses the run dir: its read-only files can't
+	// be rewritten, and its errors.txt may no longer hold.
+	if err := os.RemoveAll(out); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(out, 0o700); err != nil {
 		return err
 	}

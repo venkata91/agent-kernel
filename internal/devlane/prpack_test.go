@@ -104,3 +104,37 @@ esac
 		t.Errorf("with no ssh: %q", got)
 	}
 }
+
+// A launch refused after the pack was written is retried in the same run
+// dir: the pack is written again, and an earlier attempt's errors.txt goes.
+func TestWritePRPackAgain(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "gh")
+	write(t, bin, `#!/bin/sh
+case "$1" in
+api) [ -f "$0.ok" ] || { echo "HTTP 502" >&2; exit 1; }; echo '{"body":"nit"}' ;;
+*) echo "{}" ;;
+esac
+`)
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "pr")
+	gh := GH{Bin: bin}
+	if err := gh.WritePRPack(t.Context(), dir, "github.com/o/r", 9, out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(out, PRPackErrors)); err != nil {
+		t.Fatalf("first pack has no errors.txt: %v", err)
+	}
+	write(t, bin+".ok", "")
+	if err := gh.WritePRPack(t.Context(), dir, "github.com/o/r", 9, out); err != nil {
+		t.Fatalf("second pack into the same dir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(out, PRPackErrors)); err == nil {
+		t.Fatal("kept the first attempt's errors.txt")
+	}
+	if b, err := os.ReadFile(filepath.Join(out, PRPackComments)); err != nil || !strings.Contains(string(b), "nit") {
+		t.Fatalf("comments %q %v", b, err)
+	}
+}
