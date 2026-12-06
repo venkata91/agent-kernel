@@ -50,7 +50,7 @@ type forge struct {
 }
 
 // WritePRPack writes only pr.json, with the PR's number.
-func (f *forge) WritePRPack(ctx context.Context, dir string, n int, out string) error {
+func (f *forge) WritePRPack(ctx context.Context, dir, repo string, n int, out string) error {
 	if err := os.MkdirAll(out, 0o700); err != nil {
 		return err
 	}
@@ -2281,6 +2281,31 @@ func TestSubmitRejectsSecret(t *testing.T) {
 	}
 	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "use the token in $GH_TOKEN", Repo: e.repo}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Steer text and answers reach briefs, logs and history too, so a token in
+// either is refused, unechoed, before anything is queued.
+func TestSendRejectsSecret(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	before, err := store.ListEvents(e.sv.S.DB, "", "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := "gh" + "p_" + strings.Repeat("a1", 18)
+	for kind, c := range map[string]Command{CmdSteer: {Text: "push with " + tok}, CmdAnswer: {Answer: tok}} {
+		if _, err := Send(e.sv.S, e.clk.Now(), kind, id, c); err == nil || !strings.Contains(err.Error(), "holds a secret") || strings.Contains(err.Error(), tok) {
+			t.Fatalf("%s: %v", kind, err)
+		}
+	}
+	if evs, err := store.ListEvents(e.sv.S.DB, "", "", 100); err != nil || len(evs) != len(before) {
+		t.Fatalf("events %d, want %d: %v", len(evs), len(before), err)
+	}
+	for kind, c := range map[string]Command{CmdSteer: {Text: "use the token in $GH_TOKEN"}, CmdAnswer: {Answer: "yes"}} {
+		if _, err := Send(e.sv.S, e.clk.Now(), kind, id, c); err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
 	}
 }
 

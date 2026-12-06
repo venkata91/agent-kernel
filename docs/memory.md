@@ -37,7 +37,7 @@ When you save text that matches a live note in the same scope, that note is conf
 
 The kernel refuses a note that looks like it holds a token or private key, since every later brief would carry it. The check is best-effort: it knows common formats (GitHub, GitLab, AWS, Slack, npm, PyPI, Stripe, Google and age keys, API keys starting with sk-, JWTs, Slack and Discord webhook URLs, bearer tokens, passwords in URLs, PEM, SSH2, PGP and PuTTY private keys), not every secret. It also turns other line breaks (such as \r, U+2028 and U+2029) into newlines, so quoting marks every line, and drops control characters other than newline and tab, plus invisible ones such as zero-width spaces, soft hyphens, bidi controls and variation selectors. A note saved before then is cleaned the same way where it is stored, the next time the kernel reads or changes memory, and one left with no visible text is archived. A note saved before the check knew its format, pinned or not, is archived with the reason "holds a secret" the next time the kernel reads or changes memory, so it leaves briefs.
 
-`submit_task` and `ak submit` run the same secret check on a task's text and title, since the kernel keeps them in the brief, the run logs and the lane's history, and refuse one that looks like it holds a secret.
+`submit_task` and `ak submit` run the same secret check on a task's text and title, and `steer_lane`, `answer_question`, `ak steer` and `ak answer` run it on the message or answer, since the kernel keeps them in the brief, the run logs and the lane's history; each refuses text that looks like it holds a secret.
 
 Aging and budgets are applied whenever a worker launches and whenever you change notes. None of it needs a supervisor.
 

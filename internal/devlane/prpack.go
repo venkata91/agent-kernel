@@ -12,10 +12,10 @@ import (
 // PRPacker writes what a report lane reviewing a PR reads, so its worker
 // needs no forge access of its own.
 type PRPacker interface {
-	// WritePRPack writes PR n of the repo at dir into out. It is best-effort:
-	// what it could not read goes into out/errors.txt, and only a failure to
-	// write out itself is returned.
-	WritePRPack(ctx context.Context, dir string, n int, out string) error
+	// WritePRPack writes PR n of repo (host/owner/repo, origin's key) into
+	// out. It is best-effort: what it could not read goes into
+	// out/errors.txt, and only a failure to write out itself is returned.
+	WritePRPack(ctx context.Context, dir, repo string, n int, out string) error
 }
 
 // PR pack file names, in the run dir's pr/.
@@ -43,11 +43,15 @@ func FetchPR(repo, branch string, n int) (string, error) {
 	return git(repo, "rev-parse", "--verify", ref+"^{commit}")
 }
 
-func (g GH) WritePRPack(ctx context.Context, dir string, n int, out string) error {
+func (g GH) WritePRPack(ctx context.Context, dir, repo string, n int, out string) error {
 	ctx, cancel := context.WithTimeout(ctx, prPackTimeout)
 	defer cancel()
 	if err := os.MkdirAll(out, 0o700); err != nil {
 		return err
+	}
+	host, nwo, ok := strings.Cut(repo, "/")
+	if !ok || host == "" || strings.Count(nwo, "/") != 1 {
+		return writeReadOnly(filepath.Join(out, PRPackErrors), fmt.Sprintf("origin %q is not a GitHub repo\n", repo))
 	}
 	num := fmt.Sprint(n)
 	var errs []string
@@ -55,9 +59,9 @@ func (g GH) WritePRPack(ctx context.Context, dir string, n int, out string) erro
 		name string
 		args []string
 	}{
-		{PRPackView, []string{"pr", "view", num, "--json", prViewFields}},
-		{PRPackDiff, []string{"pr", "diff", num}},
-		{PRPackComments, []string{"api", "--paginate", "--jq", prCommentsFields, "repos/{owner}/{repo}/pulls/" + num + "/comments"}},
+		{PRPackView, []string{"pr", "view", num, "-R", repo, "--json", prViewFields}},
+		{PRPackDiff, []string{"pr", "diff", num, "-R", repo}},
+		{PRPackComments, []string{"api", "--hostname", host, "--paginate", "--jq", prCommentsFields, "repos/" + nwo + "/pulls/" + num + "/comments"}},
 	} {
 		s, err := g.run(ctx, dir, f.args...)
 		if err != nil {

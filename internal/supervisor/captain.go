@@ -281,6 +281,10 @@ func Send(s *store.Store, now int64, kind, laneID string, c Command) (int64, err
 		return 0, errors.New("empty message")
 	case kind == CmdAnswer && strings.TrimSpace(c.Answer) == "":
 		return 0, errors.New("empty answer")
+	case kind == CmdSteer && memory.HasSecret(c.Text), kind == CmdAnswer && memory.HasSecret(c.Answer):
+		return 0, errors.New("not sent: the text looks like it holds a secret (a token or private key), " +
+			"and the kernel keeps it in briefs, logs and history; name where the secret lives instead, " +
+			"such as an environment variable")
 	case kind == CmdSetChecks:
 		if err := VerifyOptions(&c, true); err != nil {
 			return 0, err
@@ -518,9 +522,12 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		if l.WorktreeState == "present" && l.Pack == lane.KindReport {
 			// No landed check: there is nothing to land. RemoveWorktree also
 			// deletes the branch, so anything the worker left must stop it.
-			changes, err := devlane.Changes(devlane.LaneWorktree(l), l.BaseBranch)
+			var changes string
+			var err error
 			if l.PR > 0 && l.StartAt != "" {
 				changes, err = devlane.ChangesSince(devlane.LaneWorktree(l), l.StartAt, fmt.Sprintf("PR #%d's head as fetched", l.PR))
+			} else {
+				changes, err = devlane.Changes(devlane.LaneWorktree(l), l.BaseBranch)
 			}
 			if err != nil {
 				return outcome{}, reject("%v; fix that, or discard the lane to remove it anyway", err)

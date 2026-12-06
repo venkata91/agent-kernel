@@ -28,21 +28,24 @@ func TestFetchPR(t *testing.T) {
 }
 
 // Each part of the pack is read on its own: one gh failure is noted in
-// errors.txt and the others are still written, read-only.
+// errors.txt and the others are still written, read-only. Every read names
+// origin's repo, so gh's own remote choice (upstream before origin) can't
+// pick another repo's PR.
 func TestWritePRPack(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "gh")
 	write(t, bin, `#!/bin/sh
-case "$1 $2" in
-"pr view") echo "{\"number\":$3}" ;;
-"pr diff") echo "diff --git a/x b/x" ;;
-*) echo "HTTP 403: rate limit" >&2; exit 1 ;;
+case "$*" in
+"pr view 9 -R ghe.example/fork/r --json "*) echo "{\"number\":$3}" ;;
+"pr diff 9 -R ghe.example/fork/r") echo "diff --git a/x b/x" ;;
+"api --hostname ghe.example "*" repos/fork/r/pulls/9/comments") echo "HTTP 403: rate limit" >&2; exit 1 ;;
+*) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 `)
 	if err := os.Chmod(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	out := filepath.Join(t.TempDir(), "pr")
-	if err := (GH{Bin: bin}).WritePRPack(t.Context(), t.TempDir(), 9, out); err != nil {
+	if err := (GH{Bin: bin}).WritePRPack(t.Context(), t.TempDir(), "ghe.example/fork/r", 9, out); err != nil {
 		t.Fatal(err)
 	}
 	read := func(name string) string {
