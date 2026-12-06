@@ -38,7 +38,7 @@ func TestScrubGit(t *testing.T) {
 	if out, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v %s", err, out)
 	}
-	out, _ := exec.Command("git", "-C", dir, "config", "--local", "--get", "core.hooksPath").Output()
+	out, _ := exec.Command("git", "-C", dir, "config", "--get", "core.hooksPath").Output()
 	if s := strings.TrimSpace(string(out)); s != "" {
 		t.Errorf("core.hooksPath = %q after scrub", s)
 	}
