@@ -106,8 +106,20 @@ func run(in io.Reader, out io.Writer, allow map[key]bool, module string) int {
 			failed = true
 			if e.Test != "" {
 				fmt.Fprint(out, strings.Join(logs[k], ""))
+				delete(logs, k)
+				break
 			}
-			delete(logs, k)
+			var open []key
+			for lk := range logs {
+				if lk.pkg == k.pkg {
+					open = append(open, lk)
+				}
+			}
+			sort.Slice(open, func(i, j int) bool { return open[i].test < open[j].test })
+			for _, lk := range open {
+				fmt.Fprint(out, strings.Join(logs[lk], ""))
+				delete(logs, lk)
+			}
 		case "skip":
 			if e.Test != "" {
 				skips[k] = reason(logs[k])

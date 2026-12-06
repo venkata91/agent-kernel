@@ -43,6 +43,11 @@ func TestRun(t *testing.T) {
 		{name: "failure prints its output", code: 1,
 			in:   ev("output", "p", "TestBad", "    x_test.go:9: boom\n") + ev("fail", "p", "TestBad", "") + ev("output", "p", "", "FAIL\texample.com/m/p\n") + ev("fail", "p", "", ""),
 			want: []string{"x_test.go:9: boom", "FAIL\texample.com/m/p"}},
+		{name: "panic prints the running test's output", code: 1,
+			in: ev("run", "p", "TestHang", "") + ev("output", "p", "TestHang", "=== RUN   TestHang\n") +
+				ev("output", "p", "TestHang", "panic: test timed out after 2m0s\n\trunning tests:\n\t\tTestHang (2m0s)\n") +
+				ev("output", "p", "", "FAIL\texample.com/m/p\t120.0s\n") + ev("fail", "p", "", ""),
+			want: []string{"panic: test timed out after 2m0s", "TestHang (2m0s)"}},
 		{name: "build failure", code: 1,
 			in:   `{"ImportPath":"example.com/m/p [example.com/m/p.test]","Action":"build-output","Output":"p/x.go:1: undefined: y\n"}` + "\n" + `{"ImportPath":"example.com/m/p [example.com/m/p.test]","Action":"build-fail"}` + "\n",
 			want: []string{"undefined: y"}},
