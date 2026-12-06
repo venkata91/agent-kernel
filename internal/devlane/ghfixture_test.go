@@ -128,6 +128,10 @@ func TestPRStatusRecordedReviews(t *testing.T) {
 	if got := lines(reply.Comments); reply.Body != "" || !reflect.DeepEqual(got, []int{486}) {
 		t.Fatalf("reply %+v", reply)
 	}
+	// These two replies' comments are on the second page (comments.2.json).
+	if a, b := lines(st.Reviews[2].Comments), lines(st.Reviews[3].Comments); !reflect.DeepEqual(a, []int{534}) || !reflect.DeepEqual(b, []int{620}) {
+		t.Fatalf("second page comment lines %v %v", a, b)
+	}
 }
 
 // Commit statuses come newest first with many per context; each context
