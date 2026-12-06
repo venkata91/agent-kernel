@@ -22,7 +22,7 @@ record_fields() {
 
 # scenario name repo pr: the raw API responses PRStatus reads for one PR.
 scenario() {
-  local name=$1 repo=$2 n=$3 d=$here/$1
+  local repo=$2 n=$3 d=$here/$1
   rm -rf "$d" && mkdir -p "$d"
   local r=repos/$repo
   gh api "$r/pulls/$n" > "$d/pull.json"
@@ -88,5 +88,5 @@ record_otel() {
 }
 
 for s in "${@:-fields agent-kernel cli kubernetes otel}"; do
-  for s in $s; do "record_$s"; done
+  for t in $s; do "record_$t"; done
 done
