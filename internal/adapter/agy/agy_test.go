@@ -15,6 +15,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/adapter/term"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/session"
+	"github.com/venkata91/agent-kernel/internal/testenv"
 )
 
 func gitT(t *testing.T, dir string, args ...string) {
@@ -39,6 +40,7 @@ func scratch(t *testing.T) (repo, wt string) {
 }
 
 func TestMain(m *testing.M) {
+	testenv.ScrubGit()
 	// tmux leaves a server's socket file behind after kill-server.
 	dir, err := os.MkdirTemp("", "aktmux")
 	if err != nil {

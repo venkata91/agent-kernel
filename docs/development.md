@@ -8,6 +8,10 @@
 
 Two `cmd/ak` tests run many fake lanes at once. `TestChaosSupervisorKill` SIGKILLs `ak supervise` at random points and restarts it. `TestLoadLanes` runs lanes under a `-max-live` cap while the captain answers, steers, pauses and cancels them from the CLI and MCP. Both then check that every lane ended where it should, with one push and one PR per delivered lane and no stuck event, duplicate effect, leftover worker or tmux session. `go test ./...` runs short versions. `scripts/soak [COUNT]` runs the long ones under `-race` (`AK_SOAK=1`), and the Soak workflow runs it nightly. Each run logs its seed, and a failure says how to replay it with `AK_CHAOS_SEED` or `AK_LOAD_SEED`. The seed fixes the schedule, not the processes' timing, so a replay isn't exact.
 
+The tests' `TestMain`s call `testenv.ScrubGit`, which drops `GIT_DIR`, the other repo-local git variables and config injected through `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`, `GIT_CONFIG_VALUE_n` or `GIT_CONFIG_PARAMETERS`, so a hook or agent harness that sets them can't change what the tests' git does. A new test package that runs git should do the same.
+
+CI pipes `go test -json` through `scripts/testskips`, which lists every skipped test and fails on one missing from `.github/expected-skips`. The `Race repeat` workflow runs the supervisor, captain, Claude adapter and `cmd/ak` tests under `-race -count=5` every day to catch timing flakes.
+
 The hc backend is tested against a fake `hc`. `TestHcLive` and `TestEndToEndHc` need a real core and skip unless `AK_HC_LIVE_SESSION` and `AK_HC_LIVE_SOCKET` name one. Use a throwaway core with its own XDG dirs, never one you work in.
 
 The forge poller's and `FindPR`'s gh calls also run against real GitHub responses recorded in `internal/devlane/testdata/gh`, through a replay `gh` that applies their real `--jq` filters and `--json` field lists with `jq`. Those tests need `jq`; they skip without it, except in CI. [`testdata/gh/README.md`](../internal/devlane/testdata/gh/README.md) says how to record more.
