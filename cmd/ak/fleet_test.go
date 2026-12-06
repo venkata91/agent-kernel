@@ -313,7 +313,7 @@ func census(ls map[string]store.Lane) string {
 
 // settle waits until no lane can move without the captain: each is done,
 // failed, cancelled or closed, or parked for something other than an open
-// question (answer, the caller's job, settles those).
+// question or a pause (answer and resume, the caller's job, settle those).
 func (f *fleet) settle(ids []string, timeout time.Duration) map[string]store.Lane {
 	f.t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -324,7 +324,7 @@ func (f *fleet) settle(ids []string, timeout time.Duration) map[string]store.Lan
 			switch l := ls[id]; l.State {
 			case "done", "failed", "cancelled", "closed":
 			case "parked":
-				if l.ParkedReason == "decision" {
+				if l.ParkedReason == "decision" || l.ParkedReason == "paused" {
 					moving++
 				}
 			default:
