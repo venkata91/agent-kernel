@@ -301,3 +301,20 @@ CREATE TABLE IF NOT EXISTS memory (
 );
 CREATE INDEX IF NOT EXISTS memory_scope ON memory(scope, repo, status);
 CREATE INDEX IF NOT EXISTS memory_lane ON memory(lane_id);
+
+-- The repo registry: the repos lanes run on, each under a short name a submit
+-- can use instead of a path. path is the top level of the checkout lanes branch
+-- from: the user's own, or a clone the kernel made (managed = 1) and removes with
+-- the entry. delivery, when set, is the only delivery a dev lane of the repo may
+-- use; base is the default base branch. config holds the check, review and judge
+-- settings as JSON (devlane.RepoConfig), which used to live in repos.json.
+CREATE TABLE IF NOT EXISTS repos (
+  name       TEXT    PRIMARY KEY,
+  path       TEXT    NOT NULL UNIQUE,
+  origin     TEXT    NOT NULL DEFAULT '',
+  managed    INTEGER NOT NULL DEFAULT 0,
+  delivery   TEXT    NOT NULL DEFAULT '',
+  base       TEXT    NOT NULL DEFAULT '',
+  config     TEXT    NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL
+);

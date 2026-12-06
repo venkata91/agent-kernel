@@ -64,4 +64,4 @@ The server also sends each new attention item as an MCP log message, but only to
 
 ## What's in AK_HOME
 
-`ak.db` (lanes, events and memory notes), `leader.lock`, `supervise.log`, `repos.json` (each repo's check and review settings), `worktrees/<lane>`, `runs/<lane>/<n>` (each run's launch script, settings, MCP config, prompt, `checks.log`, `pr/` for a report on a PR, and `ak.sock` while the run is live) and the plugin's `bin/`.
+`ak.db` (lanes, events, memory notes and the repo registry), `leader.lock`, `supervise.log`, `repos/<name>` (repo clones the kernel made with `add_repo`), `worktrees/<lane>`, `runs/<lane>/<n>` (each run's launch script, settings, MCP config, prompt, `checks.log`, `pr/` for a report on a PR, and `ak.sock` while the run is live) and the plugin's `bin/`.

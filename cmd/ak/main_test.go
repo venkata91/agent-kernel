@@ -712,8 +712,14 @@ func TestChecksCLI(t *testing.T) {
 		!strings.Contains(out, "time limit: 5m0s") || !strings.Contains(out, "(ak lane-checks)") {
 		t.Fatalf("checks -set: code %d\n%s", code, out)
 	}
-	if b, err := os.ReadFile(filepath.Join(home, "repos.json")); err != nil || !strings.Contains(string(b), `"make lint"`) {
-		t.Fatalf("repos.json %s %v", b, err)
+	if s, err := store.Open(supervisor.DBPath(home)); err != nil {
+		t.Fatal(err)
+	} else {
+		r, err := store.RepoAt(s.DB, repo)
+		s.Close()
+		if err != nil || !strings.Contains(r.Config, `"make lint"`) {
+			t.Fatalf("registry %+v %v", r, err)
+		}
 	}
 	if _, stderr, code := ak(t, env, "", "checks", "-repo", repo, "-off", "-auto"); code == 0 || !strings.Contains(stderr, "only one of") {
 		t.Fatalf("checks -off -auto: code %d %q", code, stderr)

@@ -1,7 +1,6 @@
 package supervisor
 
 import (
-	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -325,13 +324,14 @@ func TestJudgeRejectsBadDecisions(t *testing.T) {
 	}
 }
 
-// An unreadable repos.json raises nothing and leaves today's path alone.
+// Unreadable repo settings raise nothing and leaves today's path alone.
 func TestJudgeBadRepoConfig(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	id := e.submitReviewed("x")
 	e.tick()
 	_, rr := e.finish(id, e.launches(1), "a.txt")
-	if err := os.WriteFile(devlane.RepoConfigPath(e.cfg.Home), []byte("{"), 0o644); err != nil {
+	e.repoChecks(devlane.RepoConfig{})
+	if err := store.SetRepoConfig(e.sv.S.DB, e.repo, "{"); err != nil {
 		t.Fatal(err)
 	}
 	e.declare(rr, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictChanges, Note: "wrong"})

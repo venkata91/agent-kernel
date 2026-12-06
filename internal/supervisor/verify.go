@@ -33,13 +33,13 @@ const (
 )
 
 // plan is what verification runs for l.
-func (sv *Supervisor) plan(l *store.Lane) (devlane.Plan, error) { return CheckPlan(sv.cfg.Home, l) }
+func (sv *Supervisor) plan(l *store.Lane) (devlane.Plan, error) { return CheckPlan(sv.S.DB, l) }
 
 // CheckPlan is what verification would run for l now: the lane's settings
-// over the repo's (in AK_HOME), else what its worktree shows, or before it
-// has one, the repo checkout.
-func CheckPlan(home string, l *store.Lane) (devlane.Plan, error) {
-	rc, err := devlane.LoadRepoConfig(home, l.Repo)
+// over the repo's (in the registry), else what its worktree shows, or before
+// it has one, the repo checkout.
+func CheckPlan(q store.Q, l *store.Lane) (devlane.Plan, error) {
+	rc, err := devlane.LoadRepoConfig(q, l.Repo)
 	if err != nil {
 		return devlane.Plan{}, err
 	}
@@ -51,8 +51,8 @@ func CheckPlan(home string, l *store.Lane) (devlane.Plan, error) {
 }
 
 // ChecksText says in one line which checks l runs before delivery, and why.
-func ChecksText(home string, l *store.Lane) string {
-	p, err := CheckPlan(home, l)
+func ChecksText(q store.Q, l *store.Lane) string {
+	p, err := CheckPlan(q, l)
 	if err != nil {
 		return "unknown: " + err.Error()
 	}
@@ -150,7 +150,7 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 			return outcome{}, err
 		}
 	}
-	result := "checks: " + ChecksText(sv.cfg.Home, l)
+	result := "checks: " + ChecksText(sv.S.DB, l)
 	if restart {
 		result += fmt.Sprintf("; the running %s stopped, and verification goes on with these settings", step)
 	}

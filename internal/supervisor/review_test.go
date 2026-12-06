@@ -226,8 +226,8 @@ func TestReviewSettings(t *testing.T) {
 	id := e.submit("x")
 	e.tick()
 	_, rr := e.finish(id, e.launches(1), "a.txt")
-	if !strings.Contains(ChecksText(e.cfg.Home, e.lane(id)), "review by a fresh worker (on for this repo)") {
-		t.Fatalf("checks text %q", ChecksText(e.cfg.Home, e.lane(id)))
+	if !strings.Contains(ChecksText(e.sv.S.DB, e.lane(id)), "review by a fresh worker (on for this repo)") {
+		t.Fatalf("checks text %q", ChecksText(e.sv.S.DB, e.lane(id)))
 	}
 	e.declare(rr, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictApprove})
 	e.tick()

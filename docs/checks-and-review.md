@@ -5,7 +5,7 @@
 A dev lane's work has to pass the repo's checks before the kernel delivers it. When the worker reports `complete`, the kernel runs each check command in the lane's worktree with `/bin/sh` and stops at the first failure. The commands come from the first of these that's set:
 
 1. The lane's own, from `submit_task` (`checks`, or `skip_checks` for none) or `set_lane_checks`.
-2. The repo's, saved with `repo_checks` or `ak checks`. They live in `$AK_HOME/repos.json`, keyed by the repo's path, so a worker's commits can't change them. A worker runs as you, though, so it could still edit that file.
+2. The repo's, saved with `repo_checks` or `ak checks`. They live in the repo registry in `$AK_HOME/ak.db` (see [repos](repos.md)), so a worker's commits can't change them. A worker runs as you, though, so it could still edit that database.
 3. What the kernel finds at the top of the worktree. A Makefile with `test` or `lint` targets gives `make test` and `make lint`, and nothing else is looked at. Without one, a `go.mod` gives `go vet ./...` and `go test ./...`, `package.json` gives its `test` and `lint` scripts (run with npm, pnpm, yarn or bun, going by the lockfile), and ruff config gives `ruff check .`. Pytest config gives `uv run pytest -q` next to a `uv.lock`, `poetry run pytest -q` next to a `poetry.lock`, and plain `pytest -q` otherwise. A stack whose tool isn't on the supervisor's PATH is skipped with a note saying so.
 
 `submit_task` says which checks the lane will run, as found in the repo checkout with the caller's PATH (the supervisor looks again in the worktree when the lane verifies). If you asked for passing tests and it found nothing, the assistant asks you for the command.
@@ -34,7 +34,7 @@ Two failures aren't the worker's to fix, so they fail the lane at once without c
 
 ## The judge
 
-A repo whose `repos.json` entry has a `judge` block runs steps 1 to 3 of the [judge lane](design/judge-lane.md). There's no tool for it yet, so add it by hand. `repo_checks` keeps it when it saves other settings. A repo with no `judge` block works as before.
+A repo whose settings have a `judge` block runs steps 1 to 3 of the [judge lane](design/judge-lane.md). There's no tool for it yet, so add it by hand in the registry, for example `sqlite3 ~/.agent-kernel/ak.db "UPDATE repos SET config = json_set(config, '$.judge', json('{\"forge\": true}')) WHERE name = 'app'"`. `repo_checks` keeps it when it saves other settings. A repo with no `judge` block works as before.
 
 ```json
 "/path/to/repo": {"review": true, "judge": {

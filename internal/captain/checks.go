@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
 
@@ -19,9 +20,10 @@ type RepoChange struct {
 }
 
 // RepoChecks shows a repo's check settings, after applying ch. The settings
-// live in AK_HOME, keyed by the repo's top-level path, and apply to each lane
-// that verifies from then on unless the lane has its own.
-func RepoChecks(home, repo string, ch RepoChange) (string, error) {
+// live in the repo registry, keyed by the repo's top-level path, and apply to
+// each lane that verifies from then on unless the lane has its own. Changing
+// them registers a repo that isn't yet.
+func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChange) (string, error) {
 	if strings.TrimSpace(repo) == "" {
 		return "", errors.New("repo is required: the path of a local git checkout")
 	}
@@ -43,7 +45,7 @@ func RepoChecks(home, repo string, ch RepoChange) (string, error) {
 	changed := set || ch.TimeoutMinutes > 0 || ch.Review != ""
 	var rc devlane.RepoConfig
 	if changed {
-		rc, err = devlane.UpdateRepoConfig(home, root, func(rc *devlane.RepoConfig) {
+		rc, err = devlane.UpdateRepoConfig(s, now, root, func(rc *devlane.RepoConfig) {
 			switch {
 			case c.Auto:
 				rc.Checks, rc.NoChecks = nil, false
@@ -60,14 +62,18 @@ func RepoChecks(home, repo string, ch RepoChange) (string, error) {
 			}
 		})
 	} else {
-		rc, err = devlane.LoadRepoConfig(home, root)
+		rc, err = devlane.LoadRepoConfig(s.DB, root)
 	}
 	if err != nil {
 		return "", err
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "repo %s\n", root)
+	if r, err := store.RepoAt(s.DB, root); err == nil {
+		fmt.Fprintf(&b, "repo %s (%s)\n", r.Name, root)
+	} else {
+		fmt.Fprintf(&b, "repo %s\n", root)
+	}
 	switch {
 	case rc.NoChecks:
 		b.WriteString("saved setting: no checks\n")
@@ -87,7 +93,9 @@ func RepoChecks(home, repo string, ch RepoChange) (string, error) {
 	} else {
 		b.WriteString("review: off, except for lanes that ask for one\n")
 	}
-	fmt.Fprintf(&b, "settings file: %s\n", devlane.RepoConfigPath(home))
+	if s.RepoFileErr != nil {
+		fmt.Fprintf(&b, "warning: %v\n", s.RepoFileErr)
+	}
 	if changed {
 		b.WriteString("saved. Lanes of this repo that verify from now on use it, unless the lane has its own setting " +
 			"(set_lane_checks).\n")

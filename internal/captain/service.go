@@ -158,7 +158,10 @@ func (c *Service) verdict(id int64) (res string, done bool, err error) {
 // base, kind, delivery and the check settings.
 func (c *Service) Submit(cmd supervisor.Command) (string, error) {
 	if strings.TrimSpace(cmd.Repo) == "" {
-		return "", errors.New("repo is required: the path of a local git checkout")
+		return "", errors.New("repo is required: a registered repo's name, or the path of a local git checkout")
+	}
+	if err := supervisor.ApplyRegistry(c.S.DB, &cmd); err != nil {
+		return "", err
 	}
 	k, d, err := supervisor.KindDelivery(cmd.Kind, cmd.Delivery)
 	if err != nil {
@@ -197,7 +200,7 @@ func (c *Service) Submit(cmd supervisor.Command) (string, error) {
 		out += fmt.Sprintf("\nlane %s: %s onto %s, branch %s, delivery %s.\nchecks before delivery: %s\n"+
 			"next: a worker picks it up in the background and %s "+
 			"Call wait_attention to hear when the worker asks a question or the work is ready, or show_lane to follow it.",
-			l.ID, l.Repo, l.BaseBranch, l.Branch, l.Delivery, supervisor.ChecksText(c.Home, l), onFinish[l.Delivery])
+			l.ID, l.Repo, l.BaseBranch, l.Branch, l.Delivery, supervisor.ChecksText(c.S.DB, l), onFinish[l.Delivery])
 	}
 	if l, err := store.GetLane(c.S.DB, id); err == nil {
 		out += c.briefNotes(l.Repo)
@@ -694,6 +697,7 @@ var cliNames = strings.NewReplacer("answer_question", "ak answer", "check_setup"
 	"pause_lane", "ak pause", "resume_lane", "ak resume", "retry_lane", "ak retry",
 	"show_lane", "ak show", "steer_lane", "ak steer", "catch_up", "ak catchup", "set_mode", "ak mode",
 	"repo_checks", "ak checks", "set_lane_checks", "ak lane-checks",
+	"add_repo", "ak repo add", "list_repos", "ak repo list", "remove_repo", "ak repo remove",
 	"list_memory", "ak memory list", "add_memory", "ak memory add",
 	"forget_memory", "ak memory forget", "confirm_memory", "ak memory confirm", "revise_memory", "ak memory revise")
 
@@ -891,7 +895,7 @@ func (c *Service) Show(laneID string) (string, error) {
 	}
 	fmt.Fprintf(&b, "task: %s\n", clip(l.Task, 400))
 	if l.Pack == lane.KindDev {
-		fmt.Fprintf(&b, "checks: %s\n", supervisor.ChecksText(c.Home, l))
+		fmt.Fprintf(&b, "checks: %s\n", supervisor.ChecksText(c.S.DB, l))
 	}
 	if l.ReviewLane != "" {
 		fmt.Fprintf(&b, "latest review: lane %s\n", l.ReviewLane)
