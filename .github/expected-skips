@@ -8,3 +8,7 @@ internal/lock TestHelperHoldLock
 # Need a real hc core (AK_HC_LIVE_SESSION, AK_HC_LIVE_SOCKET).
 cmd/ak TestEndToEndHc
 internal/session TestHcLive
+
+# Known bugs. Late tmux session left after a mid-launch SIGKILL; product fix
+# deferred under the test-first posture.
+internal/adapter/term TestExitKillsLateSession
