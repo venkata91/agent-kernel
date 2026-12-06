@@ -12,3 +12,23 @@ internal/session TestHcLive
 # Known bugs. Late tmux session left after a mid-launch SIGKILL; product fix
 # deferred under the test-first posture.
 internal/adapter/term TestExitKillsLateSession
+
+# Known bugs from the ak-adversarial report; skip unless AK_KNOWN_BUGS=1
+# (docs/development.md).
+internal/devlane TestKnownStartupFailureIsNotAFailure
+internal/supervisor TestKnownAnswerIsWhatTheJudgeSaw
+internal/supervisor TestKnownCancelEndsJudge
+internal/supervisor TestKnownCheapFixKeepsEveryBlockingFinding
+internal/supervisor TestKnownDismissedRequestStaysGone
+internal/supervisor TestKnownEndedLaneOpenPRKeepsItem
+internal/supervisor TestKnownForgeClassInClasses
+internal/supervisor TestKnownJudgeNotesFollowTheirFinding
+internal/supervisor TestKnownOldLeaderKeepsNewSocket
+internal/supervisor TestKnownOptionCantForgeNumbering
+internal/supervisor TestKnownOtherChecksItemRetires
+internal/supervisor TestKnownReviewerStuckEscalationShows
+internal/supervisor TestKnownSecondFailureSameHeadIsNew
+internal/supervisor TestKnownStuckItemRetires
+internal/supervisor TestKnownStuckNoSlotHoldsAtMostRule8
+internal/supervisor TestKnownTripwireNormalizes
+internal/worker TestKnownIdleConnDoesNotStallEnd
