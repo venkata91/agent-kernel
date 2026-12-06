@@ -96,6 +96,9 @@ func TestKnownDismissedRequestStaysGone(t *testing.T) {
 		{ID: 2, Author: "a", State: "CHANGES_REQUESTED", CommitID: head, Body: "fix y"}}
 	pf.set(l.PRURL, st)
 	e.forgeTick()
+	if !strings.Contains(strings.Join(itemText(e.forgeItems()), "\n"), "requesting changes") {
+		t.Fatalf("setup: no item names the open changes requests: %q", itemText(e.forgeItems()))
+	}
 	st.Reviews[1].State = "DISMISSED"
 	pf.set(l.PRURL, st)
 	e.clk.Add(e.sv.cfg.ForgeEvery)

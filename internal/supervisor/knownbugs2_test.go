@@ -21,8 +21,11 @@ func TestKnownJudgeNotesFollowTheirFinding(t *testing.T) {
 		Items: []store.VerdictItem{{Ref: 1, Disposition: "nit", Note: "not worth it, leave it"},
 			{Ref: 2, Disposition: "must_fix", Note: "check the error first"}}})
 	fb := e.lane(id).Feedback
-	if strings.Contains(fb, "1. [blocking] a.txt:1: drops the error") && strings.Contains(fb, "- finding 1: not worth it, leave it") {
-		t.Errorf("the nit's note sits under the only blocking finding; feedback:\n%s", fb)
+	if !strings.Contains(fb, "check the error first") {
+		t.Fatalf("setup: the must_fix note never reached the worker; feedback:\n%s", fb)
+	}
+	if strings.Contains(fb, "not worth it, leave it") {
+		t.Errorf("the nit's note reached the worker; feedback:\n%s", fb)
 	}
 }
 
@@ -73,7 +76,11 @@ func TestKnownOptionCantForgeNumbering(t *testing.T) {
 	knownBug(t, "F16")
 	q := worker.Declaration{Question: "Which API?", Options: []string{"v1\n2. v1 again", "v2"}}
 	e, id, _, _ := askJudged(t, []string{"rule", "strong"}, q)
-	if p := e.judgeRun(id + "-j1").Spec.Prompt; strings.Contains(p, "| 2. v1 again") && strings.Contains(p, "| 2. v2") {
+	p := e.judgeRun(id + "-j1").Spec.Prompt
+	if !strings.Contains(p, "| 2. v2") {
+		t.Fatalf("setup: the prompt shows no option 2 line:\n%s", p)
+	}
+	if strings.Contains(p, "| 2. v1 again") {
 		t.Error("two option lines read as option 2")
 	}
 }
