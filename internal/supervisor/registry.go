@@ -66,3 +66,14 @@ func ApplyRegistry(q store.Q, c *Command) error {
 	}
 	return nil
 }
+
+// RepoDir returns the checkout a submit's repo names: a registered repo's
+// path, or repo as given. ParsePR needs it before Submit resolves the name.
+func RepoDir(q store.Q, repo string) string {
+	if name := strings.TrimSpace(repo); store.ValidRepoName(name) {
+		if r, err := store.GetRepo(q, name); err == nil {
+			return r.Path
+		}
+	}
+	return repo
+}

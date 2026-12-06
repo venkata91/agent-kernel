@@ -175,7 +175,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 	mcp.AddTool(srv, &mcp.Tool{Name: "submit_task", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false)},
 		Description: "Start a background task (a lane) on a local git repo. A worker does it on its own branch and worktree. For a dev lane (the default), when it is done the kernel delivers the branch by the delivery option: by default it pushes the branch and opens a PR; it never merges. For kind=report the worker investigates or answers a question and finishes with its findings; nothing is committed, pushed or opened. Returns the lane id at once; use needs_attention later for questions and results. Starts the kernel's supervisor if none is running. Before the first submit on a repo in a conversation, call list_memory with the repo: a note there may set delivery or base. The worker's brief carries those notes, so leave them out of task."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in RepoTask) (*mcp.CallToolResult, any, error) {
-			pr, err := supervisor.ParsePR(in.PR, in.Repo)
+			pr, err := supervisor.ParsePR(in.PR, supervisor.RepoDir(c.S.DB, in.Repo))
 			if err != nil {
 				return text("", err)
 			}

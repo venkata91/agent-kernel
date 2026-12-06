@@ -58,3 +58,22 @@ func TestSubmitByRegistry(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// A report on a PR URL can name a registered repo: ParsePR checks the URL
+// against the registered checkout's origin.
+func TestParsePRByRegistry(t *testing.T) {
+	e := newEnv(t, adapter.Caps{HookLiveness: true}, nil)
+	git(t, e.repo, "remote", "set-url", "origin", "git@github.com:o/r.git")
+	if err := store.InsertRepo(e.sv.S.DB, &store.Repo{Name: "web", Path: e.repo}); err != nil {
+		t.Fatal(err)
+	}
+	if d := RepoDir(e.sv.S.DB, " web "); d != e.repo {
+		t.Fatalf("RepoDir(web) = %q", d)
+	}
+	if d := RepoDir(e.sv.S.DB, e.repo); d != e.repo {
+		t.Fatalf("RepoDir(path) = %q", d)
+	}
+	if n, err := ParsePR("https://github.com/o/r/pull/7", RepoDir(e.sv.S.DB, "web")); err != nil || n != 7 {
+		t.Fatalf("ParsePR = %d %v", n, err)
+	}
+}

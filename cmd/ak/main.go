@@ -436,15 +436,15 @@ func submit(args []string) error {
 	case *noReview:
 		rv = supervisor.ReviewOff
 	}
-	n, err := supervisor.ParsePR(*pr, *repo)
-	if err != nil {
-		return err
-	}
 	s, err := openStore()
 	if err != nil {
 		return err
 	}
 	defer s.Close()
+	n, err := supervisor.ParsePR(*pr, supervisor.RepoDir(s.DB, *repo))
+	if err != nil {
+		return err
+	}
 	id, ev, err := supervisor.Submit(s, now(), supervisor.Command{Title: *title, Task: task, Repo: *repo, Base: *base,
 		Kind: *kind, Delivery: *deliver, Checks: checks, NoChecks: *noChecks, Review: rv, Harness: *harness, PR: n})
 	if err != nil {
