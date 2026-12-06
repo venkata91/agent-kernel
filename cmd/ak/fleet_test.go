@@ -57,10 +57,21 @@ func seed(t *testing.T, name string) *rand.Rand {
 	t.Logf("seed %d", s)
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("replay with %s=%d go test ./cmd/ak -run '^%s$' -v", name, s, t.Name())
+			t.Logf("replay with %s%s=%d go test%s ./cmd/ak -run '^%s$' -v", replayEnv(), name, s, map[bool]string{true: " -race"}[raceEnabled], t.Name())
 		}
 	})
 	return rand.New(rand.NewPCG(s, s))
+}
+
+// replayEnv is the AK_SOAK and knob settings that sized this run.
+func replayEnv() string {
+	var b strings.Builder
+	for _, k := range []string{"AK_SOAK", "AK_CHAOS_LANES", "AK_CHAOS_KILLS", "AK_LOAD_LANES", "AK_LOAD_MAX_LIVE"} {
+		if v := os.Getenv(k); v != "" {
+			fmt.Fprintf(&b, "%s=%s ", k, v)
+		}
+	}
+	return b.String()
 }
 
 // fleet is a demo home driven by many lanes at once.
