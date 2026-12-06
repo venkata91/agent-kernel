@@ -37,6 +37,8 @@ The supervisor applies them again when it takes the submit, so a client from bef
 
 ## Moving from repos.json
 
-Before the registry, the check settings lived in `$AK_HOME/repos.json`. The first time any `ak` command opens `ak.db`, each entry in that file becomes a registry entry named after its directory, and the file is renamed `repos.json.migrated`. Nothing reads `repos.json` after that; an older `ak` that writes a new `repos.json` gets its new paths moved in on the next open, but a path already registered keeps the registry's settings.
+Before the registry, the check settings lived in `$AK_HOME/repos.json`. The first time any `ak` command opens `ak.db`, each entry in that file becomes a registry entry named after its directory. This happens once: the file stays where it is, but the new `ak` never reads it again, and changes an older `ak` makes to it are not picked up.
+
+After upgrading, restart any running supervisor. One started before the upgrade still reads `repos.json`, so it doesn't see settings changed after the upgrade, which live only in `ak.db`.
 
 A `repos.json` that doesn't parse stays where it is, and the next open tries again. `repo_checks` shows the error until you fix or remove the file.

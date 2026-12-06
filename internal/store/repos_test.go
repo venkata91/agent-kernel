@@ -95,25 +95,32 @@ func TestMigrateRepoFile(t *testing.T) {
 		list[1].Name != "web-2" || list[1].Path != "/x/web" {
 		t.Fatalf("%+v", list)
 	}
-	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("repos.json still there: %v", err)
-	}
-	if _, err := os.Stat(file + ".migrated"); err != nil {
-		t.Fatal(err)
+	// An older supervisor still running reads the file until it restarts.
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("repos.json gone: %v", err)
 	}
 
-	// A file written again later adds only paths not yet registered.
-	os.WriteFile(file, []byte(`{"/src/web": {"no_checks": true}, "/new": {}}`), 0o600)
+	// Later opens don't import it again: a removed repo stays removed, and
+	// a file an older ak changes adds nothing.
+	if err := DeleteRepo(s.DB, "web-2"); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(file, []byte(`{"/src/web": {"no_checks": true}, "/x/web": {}, "/new": {}}`), 0o600)
 	s2, err := Open(filepath.Join(dir, "ak.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s2.Close()
+	if s2.RepoFileErr != nil {
+		t.Fatal(s2.RepoFileErr)
+	}
 	if r, _ := RepoAt(s2.DB, "/src/web"); r == nil || strings.Contains(r.Config, "no_checks") {
 		t.Fatalf("%+v", r)
 	}
-	if r, err := RepoAt(s2.DB, "/new"); err != nil || r.Name != "new" {
-		t.Fatalf("%+v %v", r, err)
+	for _, p := range []string{"/x/web", "/new"} {
+		if r, err := RepoAt(s2.DB, p); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("%s: %+v %v", p, r, err)
+		}
 	}
 }
 

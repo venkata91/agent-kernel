@@ -178,11 +178,18 @@ func RepoWork(q Q, path string) (lanes []Lane, submits []int64, err error) {
 // keyed by the checkout's top level.
 const RepoFile = "repos.json"
 
-// migrateRepoFile moves the settings in dir's repos.json into the registry,
-// one entry per repo, named after its directory, then renames the file
-// repos.json.migrated so it's read only once. A path already registered keeps
-// its entry. A file that doesn't parse stays where it is.
+// RepoFileMeta is set in meta once repos.json has been copied into the
+// registry, so it's read only once.
+const RepoFileMeta = "repo_file_migrated"
+
+// migrateRepoFile copies the settings in dir's repos.json into the registry,
+// one entry per repo, named after its directory. The file stays in place: a
+// supervisor started before the registry still reads it until it restarts.
+// A path already registered keeps its entry.
 func (s *Store) migrateRepoFile(dir string) error {
+	if done, err := Meta(s.DB, RepoFileMeta); err != nil || done {
+		return err
+	}
 	path := filepath.Join(dir, RepoFile)
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -204,7 +211,10 @@ func (s *Store) migrateRepoFile(dir string) error {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-	err = s.Tx(func(tx *sql.Tx) error {
+	return s.Tx(func(tx *sql.Tx) error {
+		if done, err := Meta(tx, RepoFileMeta); err != nil || done {
+			return err
+		}
 		for _, p := range paths {
 			if _, err := RepoAt(tx, p); err == nil {
 				continue
@@ -219,14 +229,6 @@ func (s *Store) migrateRepoFile(dir string) error {
 				return err
 			}
 		}
-		return nil
+		return SetMeta(tx, RepoFileMeta, "1")
 	})
-	if err != nil {
-		return err
-	}
-	// Another Open may have renamed it first.
-	if err := os.Rename(path, path+".migrated"); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
 }
