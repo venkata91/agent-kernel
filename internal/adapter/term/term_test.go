@@ -8,6 +8,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/session"
 )
 
 func TestSendEnv(t *testing.T) {
@@ -56,5 +59,40 @@ func TestSendEnv(t *testing.T) {
 	defer quit.Wait()
 	if err := SendEnv(pipe, make([]byte, 1<<20), quit.Process.Pid, 5*time.Second); err == nil {
 		t.Fatal("a write nobody read succeeded")
+	}
+}
+
+// lateSession is a backend whose one session appears just after the first
+// probe, as when a supervisor SIGKILLed mid-launch leaves its `tmux
+// new-session` to finish after the next supervisor's reconcile has looked.
+type lateSession struct {
+	session.Tmux
+	probes int
+	exists bool
+}
+
+func (b *lateSession) Has(string) bool {
+	if b.probes++; b.probes == 2 {
+		b.exists = true
+	}
+	return b.exists
+}
+
+func (b *lateSession) Kill(name string) error {
+	if b.Has(name) {
+		b.exists = false
+	}
+	return nil
+}
+
+// Found by TestChaosSupervisorKill (AK_SOAK=1, seed 1796508619150657235): the
+// restarted supervisor's reconcile failed with "session ak-lb8313d-1 still
+// exists after kill: kill reported success" and `ak supervise` exited.
+func TestExitKillsLateSession(t *testing.T) {
+	t.Skip("known bug: Exit of a run with no pid gives up on a session that appears during it, and reconcile then fails the supervisor's start")
+	b := &lateSession{}
+	err := Host{Backend: b}.Exit(adapter.Handle{SessionName: "ak-l1-1"}, time.Second, "worker")
+	if err != nil || b.exists {
+		t.Fatalf("Exit: %v; session left: %v", err, b.exists)
 	}
 }

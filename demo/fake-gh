@@ -37,6 +37,16 @@ case $sub in
       echo '[]'
     fi ;;
   create)
+    # Concurrent creates, such as a killed supervisor's orphan and its
+    # successor's, must not both open a PR or share a number.
+    # The lock is a symlink to the holder's pid, so it never exists without one.
+    until ln -s "$$" "$dir/lock" 2>/dev/null; do
+      # A holder killed with SIGKILL leaves its lock behind.
+      pid=$(readlink "$dir/lock" 2>/dev/null) && [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null &&
+        [ "$(readlink "$dir/lock" 2>/dev/null)" = "$pid" ] && rm -f "$dir/lock"
+      sleep 0.05
+    done
+    trap 'rm -f "$dir/lock"' EXIT
     [ ! -f "$dir/prs/$key" ] || { echo "fake-gh: a pull request for branch \"$head\" already exists" >&2; exit 1; }
     git ls-remote --exit-code origin "refs/heads/$head" >/dev/null || { echo "fake-gh: $head not pushed" >&2; exit 1; }
     num=$(( $(find "$dir/prs" -type f ! -name "*.title" ! -name "*.body" | wc -l) + 1 ))

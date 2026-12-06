@@ -136,9 +136,9 @@ Issues and PRs are welcome. CI runs these on every PR, and a PR should pass them
 
 ```sh
 CGO_ENABLED=0 go vet ./...
-CGO_ENABLED=0 go test ./...        # offline, fake claude and gh over real tmux
-CGO_ENABLED=1 go test -race ./...  # race detector, needs a C compiler
-gofmt -l .                         # should print nothing
+CGO_ENABLED=0 go test ./...                    # offline, fake claude and gh over real tmux
+CGO_ENABLED=1 go test -race -timeout 20m ./... # race detector, needs a C compiler
+gofmt -l .                                     # should print nothing
 ```
 
 `go test ./cmd/ak -run EndToEnd` is the quickest demo. [docs/development.md](docs/development.md) covers what the tests cover, the live hc tests and trying real Claude Code against a scratch repo.
