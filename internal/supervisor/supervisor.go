@@ -38,6 +38,7 @@ type Config struct {
 	MaxLive          int   // lanes running at once
 	LaunchGrace      int64 // seconds a launch may go without any hook
 	IdleAfter        int64 // seconds idle before a nudge
+	JudgeIdleAfter   int64 // IdleAfter for a judge run's first nudge
 	MaxNudges        int
 	RingEvery        int64 // seconds between doorbells for an unread captain message
 	MaxRings         int   // doorbells before an unread message goes to the captain
@@ -78,6 +79,7 @@ func (c *Config) defaults() {
 	}
 	def(&c.LaunchGrace, 120)
 	def(&c.IdleAfter, 60)
+	def(&c.JudgeIdleAfter, 5)
 	def(&c.BusyStale, 30*60)
 	def(&c.Visibility, 600)
 	def(&c.RelaunchBackoff, 30)

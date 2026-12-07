@@ -213,7 +213,16 @@ func (sv *Supervisor) handleHook(ev *store.Event) (outcome, error) {
 			return err
 		}
 		if kind == adapter.HookIdle {
-			return sv.armIdle(tx, r, ev.ID, ev.CreatedAt+sv.cfg.IdleAfter, "")
+			after := sv.cfg.IdleAfter
+			if l.Pack == lane.KindJudge && r.Nudges == 0 {
+				// Claude Code sends a judge's prompt before its ak MCP server
+				// connects, so the first turn often ends with the answer as
+				// text and no tool to give it with. A quick nudge gets a turn
+				// that has them; later nudges keep the full wait, for a server
+				// slow to connect.
+				after = sv.cfg.JudgeIdleAfter
+			}
+			return sv.armIdle(tx, r, ev.ID, ev.CreatedAt+after, "")
 		}
 		return nil
 	}}, nil

@@ -257,6 +257,52 @@ func TestPassUpRules(t *testing.T) {
 	}
 }
 
+// A judge's first turn can end before its MCP tools load, so its first idle
+// check comes after JudgeIdleAfter, not IdleAfter. Later ones wait the full
+// IdleAfter, for a server slow to connect.
+func TestJudgeFirstNudgeIsQuick(t *testing.T) {
+	e, id, _ := reviewFindings(t, judgeCaps, map[string][]string{ClassReviewDone: {"rule", "cheap"}}, blockingAndNit)
+	j := e.judgeRun(id + "-j1")
+	if j == nil {
+		t.Fatal("cheap judge never launched")
+	}
+	e.hook(j, adapter.HookBusy)
+	e.hook(j, adapter.HookIdle)
+	e.tick()
+	e.clk.Add(e.sv.cfg.JudgeIdleAfter)
+	e.tick()
+	if s := j.Sent(); len(s) != 1 || s[0] != JudgeNudgeText {
+		t.Fatalf("judge nudge after %ds: %q", e.sv.cfg.JudgeIdleAfter, s)
+	}
+	e.hook(j, adapter.HookBusy)
+	e.hook(j, adapter.HookIdle)
+	e.tick()
+	e.clk.Add(e.sv.cfg.JudgeIdleAfter)
+	e.tick()
+	if s := j.Sent(); len(s) != 1 {
+		t.Fatalf("second nudge came early: %q", s)
+	}
+	e.clk.Add(e.sv.cfg.IdleAfter)
+	e.tick()
+	if s := j.Sent(); len(s) != 2 {
+		t.Fatalf("second nudge: %q", s)
+	}
+
+	// A worker's first idle check still waits the full IdleAfter.
+	e = newEnv(t, judgeCaps, nil)
+	e.submit("task")
+	e.tick()
+	w := e.launches(1)
+	e.hook(w, adapter.HookBusy)
+	e.hook(w, adapter.HookIdle)
+	e.tick()
+	e.clk.Add(e.sv.cfg.JudgeIdleAfter)
+	e.tick()
+	if s := w.Sent(); len(s) != 0 {
+		t.Fatalf("worker nudged after %ds: %q", e.sv.cfg.JudgeIdleAfter, s)
+	}
+}
+
 // An undecided cheap tier hands the decision to the strong tier; a judge
 // still running at the deadline is closed, and the fallback stands.
 func TestJudgeUndecidedThenDeadline(t *testing.T) {
