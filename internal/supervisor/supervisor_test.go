@@ -851,6 +851,43 @@ func TestSocketsBeforeFailingStep(t *testing.T) {
 	}
 }
 
+// A harness that exits often says why only on its screen, so the run_lost
+// row carries the end of it, and the screen is saved before the session goes.
+func TestRunLostKeepsScreenTail(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.ad.Screen = "Welcome\n\nError: listen tcp 127.0.0.1:8080: address already in use\n  proxy failed to start\n\n"
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	crash(t, r1)
+	e.tick()
+	e.tick()
+	e.want(id, "queued")
+	want := "harness process exited; screen ends: Welcome | Error: listen tcp 127.0.0.1:8080: address already in use | " +
+		"proxy failed to start; relaunch 1 of"
+	if !e.audited(id, "run_lost", want) {
+		rows, _ := store.AuditLog(e.sv.S.DB, id, 100)
+		t.Fatalf("no run_lost row with %q: %+v", want, rows)
+	}
+	if b, _ := os.ReadFile(filepath.Join(r1.Spec.RunDir, ExitCapture)); string(b) != e.ad.Screen {
+		t.Fatalf("saved screen %q", b)
+	}
+}
+
+func TestExitTail(t *testing.T) {
+	long := strings.Repeat("x", 500)
+	for _, c := range []struct{ in, want string }{
+		{"", ""},
+		{"\n  \n", ""},
+		{"a\nb\n\n\nc  d\ne\nf\ng\n\n", "b | c d | e | f | g"},
+		{"top\n" + long, "..." + long[len(long)-397:]},
+	} {
+		if got := exitTail(c.in); got != c.want {
+			t.Errorf("exitTail(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
 func TestCrashRelaunchAndStaleTokens(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")

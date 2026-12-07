@@ -169,6 +169,31 @@ func ScreenTail(screen string, n int) string {
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")
 }
 
+// Lines of a dead harness's screen kept in its run_lost reason, and that
+// reason's cap on them.
+const (
+	exitTailLines = 5
+	exitTailRunes = 400
+)
+
+// exitTail is the end of a dead harness's screen on one line, for its
+// run_lost reason: its last few non-blank lines joined with " | ".
+func exitTail(screen string) string {
+	var keep []string
+	for _, line := range strings.Split(ScreenTail(screen, 3*exitTailLines), "\n") {
+		if line = strings.Join(strings.Fields(line), " "); line != "" {
+			keep = append(keep, line)
+		}
+	}
+	keep = keep[max(0, len(keep)-exitTailLines):]
+	r := []rune(strings.Join(keep, " | "))
+	if len(r) > exitTailRunes {
+		// The end is where the error is, so cut the front.
+		r = append([]rune("..."), r[len(r)-exitTailRunes+3:]...)
+	}
+	return string(r)
+}
+
 // loginScreen reports whether the adapter reads screen as a login failure.
 func loginScreen(a adapter.Adapter, screen string) (string, bool) {
 	if ls, ok := a.(adapter.LoginScreen); ok {
@@ -943,7 +968,10 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 		if r.Phase == store.PhaseExited {
 			return outcome{result: "run already ended"}, nil
 		}
-		// The process is gone; make sure its session is too.
+		// The process is gone; make sure its session is too, keeping its
+		// screen first: why the harness exited is often only there.
+		screen, saved := sv.checkScreen(r, ExitCapture)
+		sv.keepChecked(r, ExitCapture, screen, saved)
 		if err := sv.adapterOf(r).Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
 			return outcome{}, err
 		}
@@ -954,6 +982,9 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 		cause := "harness process exited"
 		if r.LastHook != "" {
 			cause += " (last hook " + r.LastHook + ")"
+		}
+		if tail := exitTail(screen); tail != "" {
+			cause += "; screen ends: " + tail
 		}
 		return outcome{cause, func(tx *sql.Tx) error { return sv.runLost(tx, l, r, ev.ID, cause) }}, nil
 
