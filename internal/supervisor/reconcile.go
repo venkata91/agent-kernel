@@ -51,7 +51,7 @@ func (sv *Supervisor) reconcile() error {
 			}
 			if err := sv.S.Tx(func(tx *sql.Tx) error {
 				if stuckLaunch(r) {
-					return sv.runLost(tx, l, r, 0, r.EndCause)
+					return sv.runLost(tx, l, r, 0, r.EndCause, "")
 				}
 				return sv.launchInterrupted(tx, l, r)
 			}); err != nil {

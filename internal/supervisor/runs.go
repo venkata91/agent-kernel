@@ -169,9 +169,10 @@ func ScreenTail(screen string, n int) string {
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")
 }
 
-// Lines of a dead harness's screen kept in its run_lost reason, and that
-// reason's cap on them.
+// Lines of a dead harness's screen kept in its run_lost row, and that
+// row's cap on them.
 const (
+	screenEnds    = "; screen ends: "
 	exitTailLines = 5
 	exitTailRunes = 400
 )
@@ -252,21 +253,30 @@ func (sv *Supervisor) endRun(q store.Q, r *store.Run, cause string) error {
 
 // runLost ends a run that died or was given up on, and requeues its lane with
 // backoff while the relaunch budget lasts.
-func (sv *Supervisor) runLost(q store.Q, l *store.Lane, r *store.Run, eventID int64, cause string) error {
+// tail, if set, is the end of the run's screen. It is the worker's text, so
+// it goes only at the end of audit details, where SplitWords quotes it.
+func (sv *Supervisor) runLost(q store.Q, l *store.Lane, r *store.Run, eventID int64, cause, tail string) error {
 	if err := sv.endRun(q, r, cause); err != nil {
 		return err
 	}
 	if l.State != string(lane.Running) || l.CurrentRunID != r.ID {
-		return sv.audit(q, l, r.ID, eventID, "run_ended", cause)
+		return sv.audit(q, l, r.ID, eventID, "run_ended", withTail(cause, tail))
 	}
 	if l.Relaunches < sv.cfg.MaxRelaunches {
 		l.Relaunches++
 		l.NotBefore = sv.now() + sv.cfg.RelaunchBackoff<<(l.Relaunches-1)
 		return sv.move(q, l, lane.RunLost, lane.Kernel, eventID, r.ID,
-			fmt.Sprintf("%s; relaunch %d of %d", cause, l.Relaunches, sv.cfg.MaxRelaunches))
+			withTail(fmt.Sprintf("%s; relaunch %d of %d", cause, l.Relaunches, sv.cfg.MaxRelaunches), tail))
 	}
 	l.OutcomeReason = cause + "; relaunch budget spent"
-	return sv.move(q, l, lane.RunLostFinal, lane.Kernel, eventID, r.ID, l.OutcomeReason)
+	return sv.move(q, l, lane.RunLostFinal, lane.Kernel, eventID, r.ID, withTail(l.OutcomeReason, tail))
+}
+
+func withTail(detail, tail string) string {
+	if tail == "" {
+		return detail
+	}
+	return detail + screenEnds + tail
 }
 
 // A run ends with cutShort when its supervisor died between recording it and
@@ -300,7 +310,7 @@ func (sv *Supervisor) launchInterrupted(q store.Q, l *store.Lane, r *store.Run) 
 		}
 	}
 	if n >= maxCutShort || l.State != string(lane.Running) || l.CurrentRunID != r.ID {
-		return sv.runLost(q, l, r, 0, cutShort)
+		return sv.runLost(q, l, r, 0, cutShort, "")
 	}
 	if err := sv.endRun(q, r, cutShort); err != nil {
 		return err
@@ -750,7 +760,7 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 			})
 		}
 		return false, sv.S.Tx(func(tx *sql.Tx) error {
-			return sv.runLost(tx, l, r, 0, cause)
+			return sv.runLost(tx, l, r, 0, cause, "")
 		})
 	}
 	r.PID, r.PIDStart, r.Phase, r.StartedAt = h.PID, h.PIDStart, store.PhaseLive, sv.now()
@@ -948,7 +958,7 @@ func (sv *Supervisor) retryStuck(r *store.Run) error {
 	}
 	delete(sv.stuckTried, r.ID)
 	sv.logf("lane %s: killed the session left by run %d's failed launch", l.ID, r.ID)
-	return sv.S.Tx(func(tx *sql.Tx) error { return sv.runLost(tx, l, r, 0, r.EndCause) })
+	return sv.S.Tx(func(tx *sql.Tx) error { return sv.runLost(tx, l, r, 0, r.EndCause, "") })
 }
 
 func (sv *Supervisor) triedStuck(id int64) {
@@ -983,10 +993,7 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 		if r.LastHook != "" {
 			cause += " (last hook " + r.LastHook + ")"
 		}
-		if tail := exitTail(screen); tail != "" {
-			cause += "; screen ends: " + tail
-		}
-		return outcome{cause, func(tx *sql.Tx) error { return sv.runLost(tx, l, r, ev.ID, cause) }}, nil
+		return outcome{cause, func(tx *sql.Tx) error { return sv.runLost(tx, l, r, ev.ID, cause, exitTail(screen)) }}, nil
 
 	case "kernel.ring":
 		return sv.ring(ev)
@@ -1085,7 +1092,7 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 			return sv.loginFailed(l, r, ev.ID, reason, path), nil
 		}
 		cause := fmt.Sprintf("no hook within %ds of launch; %s", sv.cfg.LaunchGrace, savedTo(path))
-		return outcome{cause, func(tx *sql.Tx) error { return sv.runLost(tx, l, r, ev.ID, cause) }}, nil
+		return outcome{cause, func(tx *sql.Tx) error { return sv.runLost(tx, l, r, ev.ID, cause, "") }}, nil
 
 	case "timer.idle_check":
 		var p struct {

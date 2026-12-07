@@ -852,7 +852,8 @@ func TestSocketsBeforeFailingStep(t *testing.T) {
 }
 
 // A harness that exits often says why only on its screen, so the run_lost
-// row carries the end of it, and the screen is saved before the session goes.
+// row carries the end of it, quoted as the worker's, and the screen is saved
+// before the session goes.
 func TestRunLostKeepsScreenTail(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	e.ad.Screen = "Welcome\n\nError: listen tcp 127.0.0.1:8080: address already in use\n  proxy failed to start\n\n"
@@ -863,11 +864,17 @@ func TestRunLostKeepsScreenTail(t *testing.T) {
 	e.tick()
 	e.tick()
 	e.want(id, "queued")
-	want := "harness process exited; screen ends: Welcome | Error: listen tcp 127.0.0.1:8080: address already in use | " +
-		"proxy failed to start; relaunch 1 of"
+	tail := "Welcome | Error: listen tcp 127.0.0.1:8080: address already in use | proxy failed to start"
+	want := fmt.Sprintf("harness process exited; relaunch 1 of %d; screen ends: %s", e.sv.cfg.MaxRelaunches, tail)
 	if !e.audited(id, "run_lost", want) {
 		rows, _ := store.AuditLog(e.sv.S.DB, id, 100)
 		t.Fatalf("no run_lost row with %q: %+v", want, rows)
+	}
+	if lead, words := SplitWords(want, false); lead != fmt.Sprintf("harness process exited; relaunch 1 of %d", e.sv.cfg.MaxRelaunches) || words != tail {
+		t.Fatalf("split %q into %q and %q", want, lead, words)
+	}
+	if runs, _ := store.LaneRuns(e.sv.S.DB, id); runs[0].EndCause != "harness process exited" {
+		t.Fatalf("end cause %q holds the screen", runs[0].EndCause)
 	}
 	if b, _ := os.ReadFile(filepath.Join(r1.Spec.RunDir, ExitCapture)); string(b) != e.ad.Screen {
 		t.Fatalf("saved screen %q", b)
