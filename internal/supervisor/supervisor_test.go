@@ -1262,6 +1262,30 @@ func TestDiscardParkedAndRunning(t *testing.T) {
 	e.want(id2, "closed")
 }
 
+// A lane resumed from a blocked report tells the worker it was resumed and
+// why it blocked; without that it sees only the task again and blocks again.
+// A pause and resume after that is not a resume from a block.
+func TestResumeAfterBlockedTellsWorker(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	e.declare(e.launches(1), worker.Declaration{Kind: worker.Blocked, Note: "need the staging token"})
+	e.tick()
+	e.want(id, "parked/blocked")
+	e.send(CmdResume, id, Command{})
+	e.want(id, "running")
+	p := e.launches(2).Spec.Prompt
+	if !strings.Contains(p, "## Resumed by the captain") || !strings.Contains(p, "> need the staging token") {
+		t.Fatalf("resumed brief:\n%s", p)
+	}
+
+	e.send(CmdPause, id, Command{})
+	e.send(CmdResume, id, Command{})
+	if p := e.launches(3).Spec.Prompt; strings.Contains(p, "Resumed by the captain") {
+		t.Fatalf("pause and resume brief says blocked:\n%s", p)
+	}
+}
+
 func TestPauseCancelCleanupDiscard(t *testing.T) {
 	if !gitenv.MergeTreeWriteTree() {
 		t.Skip("squash-merge detection needs git 2.38 or later")

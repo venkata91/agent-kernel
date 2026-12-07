@@ -666,7 +666,15 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 			return refuse(fmt.Sprintf("PR #%d context: %v", l.PR, err))
 		}
 	}
-	spec.Prompt = devlane.BriefPR(l, inc, answered, unread, mem, prDir)
+	var unblocked *string
+	if !judge {
+		if why, ok, err := store.ResumedFromBlock(sv.S.DB, l.ID); err != nil {
+			return false, err
+		} else if ok {
+			unblocked = &why
+		}
+	}
+	spec.Prompt = devlane.BriefPR(l, inc, answered, unread, mem, prDir, unblocked)
 	if err := a.Prepare(spec); err != nil {
 		return refuse("prepare: " + err.Error())
 	}
