@@ -23,7 +23,7 @@ running ──run_lost──> queued          (at most 2 relaunches, then failed
 verifying ──verify_reject──> queued   (at most 2, then failed)
 ```
 
-plus pause, cancel, retry, cleanup and discard. In `verifying` the kernel checks the worktree is clean and has commits, runs the checks and any review, then delivers. A worker that dies is relaunched, an idle one is nudged and then parked, and one that can't log in fails the lane with that reason.
+plus pause, cancel, retry, cleanup and discard. In `verifying` the kernel checks the worktree is clean and has commits, runs the checks and any review, then delivers. A worker that dies is relaunched, an idle one is nudged and then parked, and one that can't log in fails the lane with that reason. A lane resumed after its worker reported `blocked` tells the next worker so, with the reason it gave.
 
 ## Events and the supervisor
 
@@ -41,9 +41,9 @@ Workers talk back through five calls: `progress`, `needs_decision`, `blocked`, `
 
 The kernel reads Claude Code hooks and checks the worker process by pid plus start time:
 
-- A worker process that dies is noticed within a poll interval. The kernel relaunches it after 30 seconds, then 60, resuming the same Claude Code conversation if the dead run had taken a prompt. After 2 relaunches the lane fails.
+- A worker process that dies is noticed within a poll interval. The kernel saves its screen to `exit-capture.txt`, and the `run_lost` audit row ends with the screen's last 5 non-blank lines, which the captain sees quoted. It relaunches the worker after 30 seconds, then 60, resuming the same Claude Code conversation if the dead run had taken a prompt. After 2 relaunches the lane fails.
 - No hook within 120 seconds of launch: the kernel saves the screen to `grace-capture.txt` in the run dir. If it shows a login prompt the lane fails with that reason. Otherwise the run counts as lost.
-- Idle 60 seconds after a `Stop` with no report: the kernel nudges it, up to twice, then parks the lane as stale. A repo's [judge](checks-and-review.md#the-judge) may look first and wait, at most twice per run. If the screen shows cloud credentials that didn't load, the park reason says so ([worker login](worker-login.md)). A worker expecting a long silent stretch can call `progress` with `wait_minutes` (120 at most).
+- Idle 60 seconds after a `Stop` with no report: the kernel nudges it, up to twice, then parks the lane as stale. A repo's [judge](checks-and-review.md#the-judge) may look first and wait, at most twice per run. If the screen shows cloud credentials that didn't load, the park reason says so ([worker login](worker-login.md)). A worker expecting a long silent stretch can call `progress` with `wait_minutes` (120 at most). A judge run's first nudge comes after 5 seconds, not 60: Claude Code sends a judge its prompt before the ak MCP server connects, so its first turn often ends without the tools to answer with.
 - Busy 30 minutes with no hook shows as `busy-stale` in `ak status` and becomes a `silent` attention item. The kernel doesn't stop or nudge the worker, unless its repo's [judge](checks-and-review.md#the-judge) says to nudge.
 - A launch that fails and leaves a session the kernel can't kill keeps its run unended, so the lane doesn't relaunch beside it. It holds a slot, shows as `session survives a failed launch` and becomes a `silent` item whose guidance says so. The kernel tries the kill again once a minute, and once it works the run ends as the launch failure and spends a relaunch.
 

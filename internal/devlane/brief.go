@@ -23,12 +23,14 @@ var afterComplete = map[string]string{
 // captain's messages no worker has acknowledged, mem the memory section (or
 // ""), and the lane's Feedback the reason the kernel returned the last attempt.
 func Brief(l *store.Lane, incarnation int, answered []store.Decision, messages []store.Message, mem string) string {
-	return BriefPR(l, incarnation, answered, messages, mem, "")
+	return BriefPR(l, incarnation, answered, messages, mem, "", nil)
 }
 
 // BriefPR is Brief for a lane that reviews a PR, with prDir the run's PR
-// pack (see PRPacker).
-func BriefPR(l *store.Lane, incarnation int, answered []store.Decision, messages []store.Message, mem, prDir string) string {
+// pack (see PRPacker). unblocked, if set, is the reason the worker gave for
+// the blocked report the captain resumed the lane from.
+func BriefPR(l *store.Lane, incarnation int, answered []store.Decision, messages []store.Message, mem, prDir string,
+	unblocked *string) string {
 	switch l.Pack {
 	case lane.KindReview:
 		return reviewBrief(l, incarnation)
@@ -93,6 +95,15 @@ If headRefOid is not your worktree's HEAD, the PR moved after the lane started; 
 	}
 
 	b.WriteString(mem)
+	if unblocked != nil {
+		// Without this a resumed worker sees only the task again, and reports
+		// blocked again on the same thing.
+		why := "You reported blocked."
+		if r := strings.TrimSpace(*unblocked); r != "" {
+			why = "You reported blocked:\n\n" + quote(r)
+		}
+		fmt.Fprintf(&b, "## Resumed by the captain\n\n%s\n\nThe captain has since resumed the lane, so check whether that is fixed, then go on with the task.\n\n", why)
+	}
 	if l.Feedback != "" {
 		fmt.Fprintf(&b, "## Returned by the kernel\n\nYour last attempt was not accepted:\n\n%s\n\nFix this, then report complete again.\n\n", quote(l.Feedback))
 	}

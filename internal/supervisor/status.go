@@ -38,14 +38,16 @@ func ReasonByWorker(q store.Q, l *store.Lane) (bool, error) {
 	return actor == string(lane.Worker), err
 }
 
-// reviewerWords match kernel lines that end in a reviewer's own words: its
-// findings, or why its lane ended. See reviewed. Each lead is the kernel's
-// exact prefix, so a copy of it inside the reviewer's words stays quoted.
+// reviewerWords match kernel lines that end in a reviewer's own words (its
+// findings, or why its lane ended) or in the end of a dead run's screen. See
+// reviewed. Each lead is the kernel's exact prefix, so a copy of it inside the
+// quoted words stays quoted.
 var reviewerWords = []*regexp.Regexp{
 	regexp.MustCompile(`(?s)^((?:failed verification: )?review by lane \S+ asked for changes): (.*)$`),
 	regexp.MustCompile(`(?s)^(review could not finish: review lane \S+ ended \S+): (.*)$`),
 	regexp.MustCompile(`(?s)^(review could not finish: review lane \S+ could not run): (.*)$`),
 	regexp.MustCompile(`(?s)^(lane \S+ approved \S+): (.*)$`),
+	regexp.MustCompile(`(?s)^(harness process exited(?: \(last hook [^)]*\))?(?:; relaunch (?:\d+ of \d+|budget spent))?); screen ends: (.*)$`),
 }
 
 // SplitWords splits a kernel reason or audit detail into the kernel's lead

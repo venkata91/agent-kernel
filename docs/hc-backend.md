@@ -6,6 +6,8 @@ The kernel uses a core session of its own, named `ak-` plus 8 hex digits from a 
 
 If reaching that core needs environment of its own, like a lab core's XDG dirs, put it in `AK_HC_ENV` (`NAME=VALUE` entries separated by commas or newlines). The kernel adds it to its hc calls only. Workers do inherit the core's environment, though: hc starts a core with the caller's environment on first contact, and a core someone else started keeps theirs. The launch script unsets the login and multiplexer variables and turns off Claude Code's autoupdater, but anything else in the core's environment reaches the worker.
 
+That breaks a launcher that keeps state under those dirs. In a live smoke test on 2026-12-05, a lab core's `XDG_STATE_HOME` reached `maigent-claude`, which then didn't find its running proxy and tried to start a second one on the port the first one held. The kernel doesn't strip those variables yet. Until it does, run such a launcher only on a core whose environment matches the one the launcher normally runs in, or use tmux.
+
 Each run records which backend it started on. Restart the supervisor on the other backend and old runs are adopted or stopped through the backend that launched them, while new ones start on the new one.
 
 `ak show <lane>` prints the attach command:

@@ -851,6 +851,50 @@ func TestSocketsBeforeFailingStep(t *testing.T) {
 	}
 }
 
+// A harness that exits often says why only on its screen, so the run_lost
+// row carries the end of it, quoted as the worker's, and the screen is saved
+// before the session goes.
+func TestRunLostKeepsScreenTail(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.ad.Screen = "Welcome\n\nError: listen tcp 127.0.0.1:8080: address already in use\n  proxy failed to start\n\n"
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	crash(t, r1)
+	e.tick()
+	e.tick()
+	e.want(id, "queued")
+	tail := "Welcome | Error: listen tcp 127.0.0.1:8080: address already in use | proxy failed to start"
+	want := fmt.Sprintf("harness process exited; relaunch 1 of %d; screen ends: %s", e.sv.cfg.MaxRelaunches, tail)
+	if !e.audited(id, "run_lost", want) {
+		rows, _ := store.AuditLog(e.sv.S.DB, id, 100)
+		t.Fatalf("no run_lost row with %q: %+v", want, rows)
+	}
+	if lead, words := SplitWords(want, false); lead != fmt.Sprintf("harness process exited; relaunch 1 of %d", e.sv.cfg.MaxRelaunches) || words != tail {
+		t.Fatalf("split %q into %q and %q", want, lead, words)
+	}
+	if runs, _ := store.LaneRuns(e.sv.S.DB, id); runs[0].EndCause != "harness process exited" {
+		t.Fatalf("end cause %q holds the screen", runs[0].EndCause)
+	}
+	if b, _ := os.ReadFile(filepath.Join(r1.Spec.RunDir, ExitCapture)); string(b) != e.ad.Screen {
+		t.Fatalf("saved screen %q", b)
+	}
+}
+
+func TestExitTail(t *testing.T) {
+	long := strings.Repeat("x", 500)
+	for _, c := range []struct{ in, want string }{
+		{"", ""},
+		{"\n  \n", ""},
+		{"a\nb\n\n\nc  d\ne\nf\ng\n\n", "b | c d | e | f | g"},
+		{"top\n" + long, "..." + long[len(long)-397:]},
+	} {
+		if got := exitTail(c.in); got != c.want {
+			t.Errorf("exitTail(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
 func TestCrashRelaunchAndStaleTokens(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
@@ -1260,6 +1304,30 @@ func TestDiscardParkedAndRunning(t *testing.T) {
 		t.Fatalf("discard queued: %q", res)
 	}
 	e.want(id2, "closed")
+}
+
+// A lane resumed from a blocked report tells the worker it was resumed and
+// why it blocked; without that it sees only the task again and blocks again.
+// A pause and resume after that is not a resume from a block.
+func TestResumeAfterBlockedTellsWorker(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submit("task")
+	e.tick()
+	e.declare(e.launches(1), worker.Declaration{Kind: worker.Blocked, Note: "need the staging token"})
+	e.tick()
+	e.want(id, "parked/blocked")
+	e.send(CmdResume, id, Command{})
+	e.want(id, "running")
+	p := e.launches(2).Spec.Prompt
+	if !strings.Contains(p, "## Resumed by the captain") || !strings.Contains(p, "> need the staging token") {
+		t.Fatalf("resumed brief:\n%s", p)
+	}
+
+	e.send(CmdPause, id, Command{})
+	e.send(CmdResume, id, Command{})
+	if p := e.launches(3).Spec.Prompt; strings.Contains(p, "Resumed by the captain") {
+		t.Fatalf("pause and resume brief says blocked:\n%s", p)
+	}
 }
 
 func TestPauseCancelCleanupDiscard(t *testing.T) {

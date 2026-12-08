@@ -594,6 +594,31 @@ func MoveActor(q Q, laneID, detail string) (string, error) {
 	return actor, err
 }
 
+// ResumedFromBlock reports whether the lane's latest park was a worker's
+// blocked report that the captain then resumed, and the worker's reason.
+func ResumedFromBlock(q Q, laneID string) (reason string, ok bool, err error) {
+	var parkID int64
+	var action string
+	err = q.QueryRow(`SELECT id, action, detail FROM audit WHERE lane_id = ? AND after = 'parked' AND before != after
+		ORDER BY id DESC LIMIT 1`, laneID).Scan(&parkID, &action, &reason)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && action != "blocked") {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	var leave string
+	err = q.QueryRow(`SELECT action FROM audit WHERE lane_id = ? AND before = 'parked' AND before != after AND id > ?
+		ORDER BY id LIMIT 1`, laneID, parkID).Scan(&leave)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil || leave != "resume" {
+		return "", false, err
+	}
+	return reason, true, nil
+}
+
 // ---- messages ----
 
 type Message struct {

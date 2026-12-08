@@ -169,6 +169,32 @@ func ScreenTail(screen string, n int) string {
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")
 }
 
+// Lines of a dead harness's screen kept in its run_lost row, and that
+// row's cap on them.
+const (
+	screenEnds    = "; screen ends: "
+	exitTailLines = 5
+	exitTailRunes = 400
+)
+
+// exitTail is the end of a dead harness's screen on one line, for its
+// run_lost reason: its last few non-blank lines joined with " | ".
+func exitTail(screen string) string {
+	var keep []string
+	for _, line := range strings.Split(ScreenTail(screen, 3*exitTailLines), "\n") {
+		if line = strings.Join(strings.Fields(line), " "); line != "" {
+			keep = append(keep, line)
+		}
+	}
+	keep = keep[max(0, len(keep)-exitTailLines):]
+	r := []rune(strings.Join(keep, " | "))
+	if len(r) > exitTailRunes {
+		// The end is where the error is, so cut the front.
+		r = append([]rune("..."), r[len(r)-exitTailRunes+3:]...)
+	}
+	return string(r)
+}
+
 // loginScreen reports whether the adapter reads screen as a login failure.
 func loginScreen(a adapter.Adapter, screen string) (string, bool) {
 	if ls, ok := a.(adapter.LoginScreen); ok {
@@ -227,21 +253,30 @@ func (sv *Supervisor) endRun(q store.Q, r *store.Run, cause string) error {
 
 // runLost ends a run that died or was given up on, and requeues its lane with
 // backoff while the relaunch budget lasts.
-func (sv *Supervisor) runLost(q store.Q, l *store.Lane, r *store.Run, eventID int64, cause string) error {
+// tail, if set, is the end of the run's screen. It is the worker's text, so
+// it goes only at the end of audit details, where SplitWords quotes it.
+func (sv *Supervisor) runLost(q store.Q, l *store.Lane, r *store.Run, eventID int64, cause, tail string) error {
 	if err := sv.endRun(q, r, cause); err != nil {
 		return err
 	}
 	if l.State != string(lane.Running) || l.CurrentRunID != r.ID {
-		return sv.audit(q, l, r.ID, eventID, "run_ended", cause)
+		return sv.audit(q, l, r.ID, eventID, "run_ended", withTail(cause, tail))
 	}
 	if l.Relaunches < sv.cfg.MaxRelaunches {
 		l.Relaunches++
 		l.NotBefore = sv.now() + sv.cfg.RelaunchBackoff<<(l.Relaunches-1)
 		return sv.move(q, l, lane.RunLost, lane.Kernel, eventID, r.ID,
-			fmt.Sprintf("%s; relaunch %d of %d", cause, l.Relaunches, sv.cfg.MaxRelaunches))
+			withTail(fmt.Sprintf("%s; relaunch %d of %d", cause, l.Relaunches, sv.cfg.MaxRelaunches), tail))
 	}
 	l.OutcomeReason = cause + "; relaunch budget spent"
-	return sv.move(q, l, lane.RunLostFinal, lane.Kernel, eventID, r.ID, l.OutcomeReason)
+	return sv.move(q, l, lane.RunLostFinal, lane.Kernel, eventID, r.ID, withTail(l.OutcomeReason, tail))
+}
+
+func withTail(detail, tail string) string {
+	if tail == "" {
+		return detail
+	}
+	return detail + screenEnds + tail
 }
 
 // A run ends with cutShort when its supervisor died between recording it and
@@ -275,7 +310,7 @@ func (sv *Supervisor) launchInterrupted(q store.Q, l *store.Lane, r *store.Run) 
 		}
 	}
 	if n >= maxCutShort || l.State != string(lane.Running) || l.CurrentRunID != r.ID {
-		return sv.runLost(q, l, r, 0, cutShort)
+		return sv.runLost(q, l, r, 0, cutShort, "")
 	}
 	if err := sv.endRun(q, r, cutShort); err != nil {
 		return err
@@ -666,7 +701,15 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 			return refuse(fmt.Sprintf("PR #%d context: %v", l.PR, err))
 		}
 	}
-	spec.Prompt = devlane.BriefPR(l, inc, answered, unread, mem, prDir)
+	var unblocked *string
+	if !judge {
+		if why, ok, err := store.ResumedFromBlock(sv.S.DB, l.ID); err != nil {
+			return false, err
+		} else if ok {
+			unblocked = &why
+		}
+	}
+	spec.Prompt = devlane.BriefPR(l, inc, answered, unread, mem, prDir, unblocked)
 	if err := a.Prepare(spec); err != nil {
 		return refuse("prepare: " + err.Error())
 	}
@@ -717,7 +760,7 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 			})
 		}
 		return false, sv.S.Tx(func(tx *sql.Tx) error {
-			return sv.runLost(tx, l, r, 0, cause)
+			return sv.runLost(tx, l, r, 0, cause, "")
 		})
 	}
 	r.PID, r.PIDStart, r.Phase, r.StartedAt = h.PID, h.PIDStart, store.PhaseLive, sv.now()
@@ -915,7 +958,7 @@ func (sv *Supervisor) retryStuck(r *store.Run) error {
 	}
 	delete(sv.stuckTried, r.ID)
 	sv.logf("lane %s: killed the session left by run %d's failed launch", l.ID, r.ID)
-	return sv.S.Tx(func(tx *sql.Tx) error { return sv.runLost(tx, l, r, 0, r.EndCause) })
+	return sv.S.Tx(func(tx *sql.Tx) error { return sv.runLost(tx, l, r, 0, r.EndCause, "") })
 }
 
 func (sv *Supervisor) triedStuck(id int64) {
@@ -935,7 +978,10 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 		if r.Phase == store.PhaseExited {
 			return outcome{result: "run already ended"}, nil
 		}
-		// The process is gone; make sure its session is too.
+		// The process is gone; make sure its session is too, keeping its
+		// screen first: why the harness exited is often only there.
+		screen, saved := sv.checkScreen(r, ExitCapture)
+		sv.keepChecked(r, ExitCapture, screen, saved)
 		if err := sv.adapterOf(r).Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
 			return outcome{}, err
 		}
@@ -947,7 +993,7 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 		if r.LastHook != "" {
 			cause += " (last hook " + r.LastHook + ")"
 		}
-		return outcome{cause, func(tx *sql.Tx) error { return sv.runLost(tx, l, r, ev.ID, cause) }}, nil
+		return outcome{cause, func(tx *sql.Tx) error { return sv.runLost(tx, l, r, ev.ID, cause, exitTail(screen)) }}, nil
 
 	case "kernel.ring":
 		return sv.ring(ev)
@@ -1046,7 +1092,7 @@ func (sv *Supervisor) handleTimer(ev *store.Event) (outcome, error) {
 			return sv.loginFailed(l, r, ev.ID, reason, path), nil
 		}
 		cause := fmt.Sprintf("no hook within %ds of launch; %s", sv.cfg.LaunchGrace, savedTo(path))
-		return outcome{cause, func(tx *sql.Tx) error { return sv.runLost(tx, l, r, ev.ID, cause) }}, nil
+		return outcome{cause, func(tx *sql.Tx) error { return sv.runLost(tx, l, r, ev.ID, cause, "") }}, nil
 
 	case "timer.idle_check":
 		var p struct {
