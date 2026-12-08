@@ -379,6 +379,54 @@ func TestReportTmux(t *testing.T) {
 	}
 }
 
+// TestEndToEndCopilotTmux runs a lane on the copilot adapter, with
+// demo/fake-copilot running the hooks from the plugin the adapter wrote. The
+// run after the answer resumes the first run's Copilot session.
+func TestEndToEndCopilotTmux(t *testing.T) {
+	needTmux(t)
+	d := newDemo(t)
+	calls := filepath.Join(d.tmp, "copilot-calls")
+	d.env = append(d.env, "FAKE_COPILOT_CALLS="+calls)
+	d.supervise(t)
+	id := strings.Fields(d.run(d.bin, "submit", "-repo", d.repo, "-harness", "copilot", "ASK FIRST: add a greeting file"))[0]
+	waitState := func(want string) supervisor.LaneView {
+		t.Helper()
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+			var vs []supervisor.LaneView
+			json.Unmarshal([]byte(d.run(d.bin, "status", "-json")), &vs)
+			got := vs[0].State
+			if vs[0].ParkedReason != "" {
+				got += "/" + vs[0].ParkedReason
+			}
+			if got == want {
+				return vs[0]
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("lane is %s, want %s\n%s", got, want, d.run(d.bin, "show", id))
+			}
+		}
+	}
+	if v := waitState("parked/decision"); len(v.Questions) != 1 || v.Questions[0].Question != "Which greeting?" {
+		t.Fatalf("questions: %+v", v.Questions)
+	}
+	d.run(d.bin, "answer", id, "hi")
+	if v := waitState("done"); v.PRURL != "https://example.invalid/pull/1" {
+		t.Fatalf("PR %q", v.PRURL)
+	}
+	if got := d.run("git", "-C", d.origin, "show", "ak/"+id+":GREETING.txt"); got != "hi from lane "+id+"\n" {
+		t.Fatalf("pushed GREETING.txt is %q", got)
+	}
+	b, _ := os.ReadFile(calls)
+	runs := strings.Split(strings.TrimSpace(string(b)), "\n")
+	sid := regexp.MustCompile(`--session-id ([0-9a-f-]+) `).FindStringSubmatch(runs[0])
+	if len(runs) != 2 || sid == nil || !strings.Contains(runs[1], "--resume "+sid[1]+" ") {
+		t.Fatalf("copilot calls:\n%s", b)
+	}
+	if out, _ := exec.Command("tmux", "-L", homeTag(d.home), "list-sessions").CombinedOutput(); !strings.Contains(string(out), "no server") {
+		t.Fatalf("sessions left: %s", out)
+	}
+}
+
 // supervise runs `ak supervise` for the test and waits for it to start.
 func (d *demo) supervise(t *testing.T) {
 	t.Helper()
@@ -445,7 +493,7 @@ func newDemo(t *testing.T, extraEnv ...string) *demo {
 	buildAK(t, d.bin)
 	fakes, _ := filepath.Abs("../../demo")
 	d.env = append(noLoginEnv(os.Environ()), "AK_HOME="+d.home, "AK_CLAUDE="+fakes+"/fake-claude", "AK_GH="+fakes+"/fake-gh",
-		"FAKE_GH_DIR="+filepath.Join(tmp, "gh"), "CLAUDE_CONFIG_DIR="+tmp,
+		"AK_COPILOT="+fakes+"/fake-copilot", "FAKE_GH_DIR="+filepath.Join(tmp, "gh"), "CLAUDE_CONFIG_DIR="+tmp,
 		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=ak test", "GIT_COMMITTER_NAME=ak test",
 		"GIT_AUTHOR_EMAIL=ak@example.invalid", "GIT_COMMITTER_EMAIL=ak@example.invalid")
@@ -555,7 +603,8 @@ func TestLoginFailureTmux(t *testing.T) {
 func noLoginEnv(env []string) []string {
 	var out []string
 	for _, kv := range env {
-		if !strings.HasPrefix(kv, "ANTHROPIC_") && !strings.HasPrefix(kv, "CLAUDE_CODE_") && !strings.HasPrefix(kv, "AWS_") {
+		if !strings.HasPrefix(kv, "ANTHROPIC_") && !strings.HasPrefix(kv, "CLAUDE_CODE_") && !strings.HasPrefix(kv, "AWS_") &&
+			!strings.HasPrefix(kv, "COPILOT_") && !strings.HasPrefix(kv, "GH_TOKEN=") && !strings.HasPrefix(kv, "GITHUB_TOKEN=") {
 			out = append(out, kv)
 		}
 	}

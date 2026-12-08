@@ -36,4 +36,4 @@ bin/ak submit -repo $D/repo "Add a POSIX shell script greet.sh that prints 'Hell
 
 Export the same three variables before you start Claude Code or Copilot CLI with the plugin, and the chat path runs against that scratch repo too.
 
-The launch script unsets a parent Claude Code session's variables, so starting the supervisor from inside Claude Code is fine. A worker that inherited `CLAUDE_CODE_CHILD_SESSION` would save no transcript and couldn't `--resume`.
+The launch script unsets a parent Claude Code or Copilot CLI session's variables, so starting the supervisor from inside either is fine. A worker that inherited `CLAUDE_CODE_CHILD_SESSION` would save no transcript and couldn't `--resume`.

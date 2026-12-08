@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Stand-in for GitHub Copilot CLI, for the CLI end-to-end test. It answers
+# --version, then plays a worker like fake-claude: one commit, reported through
+# the hooks in the run's --plugin-dir and the ak worker commands. A task
+# containing "ASK FIRST" makes it ask the captain before working.
+# FAKE_COPILOT_CALLS names a file each call's arguments are appended to.
+set -euo pipefail
+if [ "$*" = "--no-auto-update --version" ]; then
+  echo "GitHub Copilot CLI 1.0.123-2."
+  echo "Run 'copilot update' to check for updates."
+  exit 0
+fi
+[ -z "${FAKE_COPILOT_CALLS:-}" ] || { printf "%q " "$@"; echo; } >> "$FAKE_COPILOT_CALLS"
+plugin= prompt=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --plugin-dir) plugin=$2; shift ;;
+    -i) prompt=$2; shift ;;
+  esac
+  shift
+done
+ak=${AK_BIN:?AK_BIN must be set}
+# Run the command the plugin registered for the event, as copilot would.
+hook() {
+  local cmd
+  cmd=$(sed -n "s/^ *\"bash\": \"\(.*hook copilot $1\)\",\{0,1\}$/\1/p" "${plugin:?no --plugin-dir}/hooks/hooks.json")
+  [ -n "$cmd" ] || { echo "fake-copilot: no $1 hook" >&2; exit 1; }
+  echo '{}' | eval "$cmd"
+}
+
+hook userPromptSubmitted
+if [[ $prompt == *"ASK FIRST"* && $prompt != *"## Captain's answers"* ]]; then
+  "$ak" worker needs_decision -question "Which greeting?" -option hello -option hi -recommend hello
+  hook agentStop
+  exec sleep 3600
+fi
+answer=$(sed -n 's/^A: //p' <<<"$prompt" | tail -n1)
+echo "${answer:-hello} from lane $AK_LANE" > GREETING.txt
+git add GREETING.txt
+hook postToolUse
+# A relaunched run may find its commit already made.
+git diff --cached --quiet || git commit -qm "Add GREETING.txt"
+"$ak" worker complete -summary "added GREETING.txt"
+hook agentStop
+exec sleep 3600

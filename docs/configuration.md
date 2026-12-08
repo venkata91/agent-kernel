@@ -5,9 +5,10 @@ State lives in `AK_HOME` (default `~/.agent-kernel`). With the plugin, the super
 | Variable | What it does |
 |---|---|
 | `AK_HOME` | state directory |
-| `AK_ALLOW_UNVERIFIED` | `1` launches Claude Code versions other than 2.1.332 and agy versions other than 1.2.0 and 1.2.1 |
+| `AK_ALLOW_UNVERIFIED` | `1` launches Claude Code versions other than 2.1.332, agy versions other than 1.2.0 and 1.2.1, and Copilot CLI versions other than 1.0.123-2 |
 | `AK_CLAUDE` | the `claude` binary, or a launcher like `maigent-claude` ([worker login](worker-login.md)) |
 | `AK_AGY` | the `agy` binary, for lanes submitted with harness `agy`. With the default, a supervisor that finds no `agy` on `PATH` runs without it |
+| `AK_COPILOT` | the `copilot` binary, for lanes submitted with harness `copilot`. With the default, a supervisor that finds no `copilot` on `PATH` runs without it |
 | `AK_GH` | the `gh` binary |
 | `AK_PASS_ENV` | extra variable names to pass to workers, comma separated, names ending in `*` match a prefix |
 | `AK_NOTIFY_CMD` | a command to run for each new attention item ([notifications](attention.md#notifications)) |
@@ -15,4 +16,4 @@ State lives in `AK_HOME` (default `~/.agent-kernel`). With the plugin, the super
 | `AK_SESSION_BACKEND` | `tmux` (default) or `hc` ([Herdr Core](hc-backend.md)) |
 | `AK_BIN`, `AK_SRC`, `AK_GO`, `AK_LAUNCH_WAIT` | the plugin's launcher ([setup](setup.md)) |
 
-Workers log in the way you do. The supervisor passes them its own login variables (`ANTHROPIC_*`, cloud provider and proxy ones) through a FIFO, so the values never touch disk. See [worker login](worker-login.md).
+Workers log in the way you do. The supervisor passes them its own login variables (`ANTHROPIC_*`, cloud provider and proxy ones, and `COPILOT_GITHUB_TOKEN` for Copilot workers) through a FIFO, so the values never touch disk. See [worker login](worker-login.md).
