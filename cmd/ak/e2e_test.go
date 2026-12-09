@@ -160,14 +160,16 @@ func endToEnd(t *testing.T, extraEnv []string, banner, sessions func(home string
 	var svLog syncBuf
 	var sv *exec.Cmd
 	startSV := func() {
+		started := strings.Count(svLog.String(), "supervising")
 		sv = exec.Command(bin, "supervise", "-interval", "200ms")
 		sv.Env, sv.Stdout, sv.Stderr = env, &svLog, &svLog
 		if err := sv.Start(); err != nil {
 			t.Fatal(err)
 		}
-		// Wait until it holds the lock, or a submit would find no supervisor.
+		// Wait until this one holds the lock, or a submit would find no
+		// supervisor. The log keeps the previous supervisor's lines.
 		deadline := time.Now().Add(10 * time.Second)
-		for !strings.Contains(svLog.String(), "supervising") {
+		for strings.Count(svLog.String(), "supervising") == started {
 			if time.Now().After(deadline) {
 				t.Fatalf("supervisor did not start:\n%s", svLog.String())
 			}
