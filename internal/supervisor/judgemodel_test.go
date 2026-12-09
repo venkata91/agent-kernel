@@ -371,7 +371,9 @@ type copilotStub struct{ *stub.Adapter }
 
 func (copilotStub) Name() string { return copilot.Name }
 
-func (copilotStub) LoginScreen(screen string) (string, bool) { return (&copilot.Adapter{}).LoginScreen(screen) }
+func (copilotStub) LoginScreen(screen string) (string, bool) {
+	return (&copilot.Adapter{}).LoginScreen(screen)
+}
 
 // A judge block that names Copilot runs its tiers there, on Copilot's names
 // for the default models and with only the verdict tools. Copilot refuses a
@@ -380,7 +382,7 @@ func TestJudgeOnCopilot(t *testing.T) {
 	cp := copilotStub{&stub.Adapter{Capability: judgeCaps}}
 	// Launch grace normally comes after the deadline: the judge launches
 	// after its decision is raised. Here both would fall on one tick.
-	e := newEnv(t, hooked, func(c *Config) { c.Harnesses, c.LaunchGrace = []adapter.Adapter{cp}, 10 * DecideDeadline })
+	e := newEnv(t, hooked, func(c *Config) { c.Harnesses, c.LaunchGrace = []adapter.Adapter{cp}, 10*DecideDeadline })
 	t.Cleanup(func() {
 		for _, r := range cp.Launches() {
 			r.Crash()
