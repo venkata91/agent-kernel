@@ -59,10 +59,11 @@ func (a *Adapter) term() term.Host { return term.Host{Backend: a.Backend, Others
 
 func (a *Adapter) Name() string { return Name }
 
-// Caps: the model and built-in tools can be set per launch (--model,
-// --available-tools) but neither was verified, so a judge can't run here.
+// Caps: --model picks the model, and --available-tools keeps only the tools
+// it names, built-in or MCP, so a judge can run here.
 func (a *Adapter) Caps() adapter.Caps {
-	return adapter.Caps{HookLiveness: true, CanResume: true, CanInterrupt: true, NeedsTrustPrep: true}
+	return adapter.Caps{HookLiveness: true, CanResume: true, CanInterrupt: true, NeedsTrustPrep: true,
+		PickModel: true, NoBuiltinTools: true}
 }
 
 func (a *Adapter) bin() string {
@@ -147,8 +148,11 @@ func hooksJSON(akBin string) ([]byte, error) {
 	return json.MarshalIndent(map[string]any{"version": 1, "hooks": hooks}, "", "  ")
 }
 
+// mcpServer names the kernel's MCP server in the run's config.
+const mcpServer = "ak"
+
 func mcpJSON(s adapter.LaunchSpec) ([]byte, error) {
-	return json.MarshalIndent(map[string]any{"mcpServers": map[string]any{"ak": map[string]any{
+	return json.MarshalIndent(map[string]any{"mcpServers": map[string]any{mcpServer: map[string]any{
 		"type": "local", "command": s.AKBin, "args": []string{"mcp"}, "tools": []string{"*"},
 		"env": map[string]string{"AK_LANE": s.LaneID, "AK_TOKEN": s.Token, "AK_RUN_DIR": s.RunDir},
 	}}}, "", "  ")
@@ -159,9 +163,20 @@ func mcpJSON(s adapter.LaunchSpec) ([]byte, error) {
 const pluginDir = "plugin"
 
 func (a *Adapter) launchScript(s adapter.LaunchSpec) string {
-	session := "--session-id " + term.Shq(s.HarnessSessionID)
+	flags := "--session-id " + term.Shq(s.HarnessSessionID)
 	if s.Resume {
-		session = "--resume " + term.Shq(s.HarnessSessionID)
+		flags = "--resume " + term.Shq(s.HarnessSessionID)
+	}
+	if s.Model != "" {
+		flags += " --model " + term.Shq(s.Model)
+	}
+	if s.NoTools {
+		// Copilot names an MCP tool <server>-<tool>. The list also hides the
+		// user's MCP servers' tools. It takes several values, so -i ends it.
+		flags += " --available-tools"
+		for _, t := range s.Tools {
+			flags += " " + term.Shq(mcpServer+"-"+t)
+		}
 	}
 	run := func(name string) string { return term.Shq(filepath.Join(s.RunDir, name)) }
 	// COPILOT_ALLOW_ALL=true, exactly, also skips the folder trust dialog,
@@ -184,7 +199,7 @@ exec %s --no-auto-update --yolo --no-ask-user --disable-mcp-server agent-kernel 
 `, s.LaneID, s.Incarnation, term.DropLine(),
 		term.UnsetScript(a.patterns()), run(term.EnvPipe), term.Shq(s.AKHome), term.Shq(s.LaneID), term.Shq(s.Token),
 		term.Shq(s.AKBin), term.Shq(s.RunDir), term.Shq(s.Worktree), term.Shq(a.bin()), run(pluginDir), run("mcp.json"),
-		session, run("prompt.md"))
+		flags, run("prompt.md"))
 }
 
 // Prepare writes the run's files. Trust needs no store: the launch script's
@@ -203,6 +218,18 @@ func (a *Adapter) Prepare(s adapter.LaunchSpec) error {
 	mcp, err := mcpJSON(s)
 	if err != nil {
 		return err
+	}
+	if s.NoTools {
+		if len(s.Tools) == 0 {
+			return errors.New("a run with no built-in tools names no kernel tools to keep")
+		}
+		if len(s.Prompt) > term.MaxArgPrompt {
+			// A longer prompt goes to a file, which a run with no tools can't read.
+			return fmt.Errorf("the prompt is %d bytes, over the %d a run with no tools can take", len(s.Prompt), term.MaxArgPrompt)
+		}
+		if _, err := term.RunWorkDir(s.AKHome, s.RunDir, s.Worktree); err != nil {
+			return err
+		}
 	}
 	files := term.PromptFiles(s.RunDir, s.Prompt)
 	files["mcp.json"], files["launch.sh"] = mcp, []byte(a.launchScript(s))
@@ -255,13 +282,23 @@ func (a *Adapter) Sessions() ([]string, error) { return a.Backend.List() }
 // be the worker's own output.
 var loginLines = []string{"Please use /login to sign in to use Copilot", " ✗ You must be logged in to send messages. Please run /login"}
 
-// LoginScreen is read at launch grace and at each idle check.
+// What Copilot shows, as a whole line, for a model it can't use. No hook
+// fires, the session stays up, and the footer names the model.
+const modelLinePrefix, modelLineSuffix = ` ✗ Execution failed: Model "`, `" is not available.`
+
+// LoginScreen is read at launch grace, at each idle check and at a judge's
+// deadline. It also reports a model Copilot can't use.
 func (a *Adapter) LoginScreen(screen string) (string, bool) {
 	for _, line := range strings.Split(screen, "\n") {
 		line = strings.TrimRight(line, " \t\r")
 		for _, l := range loginLines {
 			if line == l {
 				return "worker not logged in: the screen says " + strconv.Quote(strings.TrimPrefix(l, " ✗ ")), true
+			}
+		}
+		if m, ok := strings.CutPrefix(line, modelLinePrefix); ok {
+			if m, ok = strings.CutSuffix(m, modelLineSuffix); ok && m != "" && len(m) <= 100 && !strings.ContainsAny(m, `"`) {
+				return adapter.ModelUnavailable + ": the screen says " + strconv.Quote(strings.TrimPrefix(line, " ✗ ")), true
 			}
 		}
 	}

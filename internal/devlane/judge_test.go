@@ -38,16 +38,26 @@ func TestJudgeConfigModels(t *testing.T) {
 		"review_done":  {Tiers: []string{"rule", "cheap", "strong"}, Models: JudgeModels{Cheap: "class-cheap"}},
 		"worker_stuck": {Tiers: []string{"cheap"}},
 	}}
-	for _, c := range []struct{ class, tier, want string }{
-		{"review_done", TierCheap, "class-cheap"},
-		{"review_done", TierStrong, "block-strong"},
-		{"worker_stuck", TierCheap, DefaultCheapModel},
-		{"worker_question", TierStrong, "block-strong"},
-		{"review_done", TierRule, ""},
+	for _, c := range []struct{ class, tier, harness, want string }{
+		{"review_done", TierCheap, "", "class-cheap"},
+		{"review_done", TierStrong, "", "block-strong"},
+		{"worker_stuck", TierCheap, "", DefaultCheapModel},
+		{"worker_stuck", TierCheap, "claude-code", DefaultCheapModel},
+		{"worker_question", TierStrong, "", "block-strong"},
+		{"review_done", TierRule, "", ""},
+		// Copilot names the default models its own way; a configured model
+		// still wins.
+		{"worker_stuck", TierCheap, "copilot", "claude-haiku-5.5"},
+		{"worker_question", TierStrong, "copilot", "block-strong"},
+		{"review_done", TierCheap, "copilot", "class-cheap"},
+		{"review_done", TierRule, "copilot", ""},
 	} {
-		if got := j.Model(c.class, c.tier); got != c.want {
-			t.Errorf("%s %s: %q, want %q", c.class, c.tier, got, c.want)
+		if got := j.Model(c.class, c.tier, c.harness); got != c.want {
+			t.Errorf("%s %s on %q: %q, want %q", c.class, c.tier, c.harness, got, c.want)
 		}
+	}
+	if got := (&JudgeConfig{}).Model("review_done", TierStrong, "copilot"); got != "claude-opus-5.5" {
+		t.Errorf("copilot strong default %q", got)
 	}
 	if got := j.Tiers("worker_question"); len(got) != 1 || got[0] != TierRule {
 		t.Errorf("unlisted class tiers %v", got)
