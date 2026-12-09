@@ -11,7 +11,7 @@ if [ "$*" = "--no-auto-update --version" ]; then
   exit 0
 fi
 [ -z "${FAKE_COPILOT_CALLS:-}" ] || { printf "%q " "$@"; echo; } >> "$FAKE_COPILOT_CALLS"
-plugin= prompt=
+plugin='' prompt=''
 while [ $# -gt 0 ]; do
   case $1 in
     --plugin-dir) plugin=$2; shift ;;
