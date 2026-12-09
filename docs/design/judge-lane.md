@@ -328,7 +328,7 @@ Each class has an ordered list of tiers. The rule tier decides unless it's undec
 
 A tier is a pair of adapter and model, so a tier isn't tied to Claude. It needs `LaunchSpec` to grow a `Model` field (`adapter.go:26-41`). The Claude adapter would pass it as `--model` or as `ANTHROPIC_MODEL` in the run's environment, and an adapter that can't pick a model refuses a tier that names one. The kernel passes the model ID through as written. IDs depend on the provider (Bedrock and Vertex use their own), and `env.go:13` already passes the provider's `ANTHROPIC_*` settings to the worker.
 
-A judge runs as a lane on Claude Code, or on Copilot CLI once its worker adapter exists (#192) (decision 1). The tier names a backend, not only a model, so a later backend can call a model through an SDK directly, as decision models do, with any provider's model, and no launch at all. The verdict tools, hard rules and storage don't change with the backend. The default models are Haiku for the cheap tier and Opus for the strong tier, and a non-Claude adapter is acceptable later (decision 5).
+A judge runs as a lane on Claude Code, or on Copilot CLI once Copilot has a judge backend (decision 1). The Copilot worker adapter (#192) can't pick a model or turn off built-in tools, so a judge lane refuses Copilot today. The tier names a backend, not only a model, so a later backend can call a model through an SDK directly, as decision models do, with any provider's model, and no launch at all. The verdict tools, hard rules and storage don't change with the backend. The default models are Haiku for the cheap tier and Opus for the strong tier, and a non-Claude adapter is acceptable later (decision 5).
 
 ### Configuration
 
