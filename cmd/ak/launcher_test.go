@@ -275,6 +275,22 @@ func TestLauncher(t *testing.T) {
 		must(t, out, bin+" (AK_BIN)")
 	})
 
+	t.Run("worker", func(t *testing.T) {
+		e := newLaunchEnv(t, bin)
+		cmd := exec.Command("bash", e.script)
+		cmd.Env = append(append([]string{}, e.env...), "AK_BIN="+bin, "AK_TOKEN=tok")
+		cmd.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` + "\n")
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err == nil || len(out) > 0 || !strings.Contains(stderr.String(), "AK_TOKEN is set") {
+			t.Fatalf("launcher in a worker: %v, stdout %q, stderr %q", err, out, stderr.String())
+		}
+		if _, err := os.Stat(e.akHome); err == nil {
+			t.Fatal("launcher in a worker touched the kernel home")
+		}
+	})
+
 	t.Run("no source", func(t *testing.T) {
 		e := newLaunchEnv(t, bin)
 		c := e.start(t)

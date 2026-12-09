@@ -274,7 +274,7 @@ func TestLaunchWithTmux(t *testing.T) {
 	// The plugin's hooks ran, under the run's token.
 	tok := spec.Token
 	waitFile(t, run, "hooks", "hook copilot userPromptSubmitted "+tok+"\nhook copilot agentStop "+tok+"\n")
-	want := strings.Join([]string{"--no-auto-update", "--yolo", "--no-ask-user", "--plugin-dir", filepath.Join(run, "plugin"),
+	want := strings.Join([]string{"--no-auto-update", "--yolo", "--no-ask-user", "--disable-mcp-server", "agent-kernel", "--plugin-dir", filepath.Join(run, "plugin"),
 		"--additional-mcp-config", "@" + filepath.Join(run, "mcp.json"), "--session-id", "sid-1", "-i", spec.Prompt}, "\n") + "\n"
 	if got := read(t, run, "args"); got != want {
 		t.Fatalf("args:\n%s\nwant:\n%s", got, want)

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,8 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	testenv.ScrubGit()
+	// Run inside a lane's worker, the tests' ak mcp-captain would refuse to serve.
+	os.Unsetenv("AK_TOKEN")
 	os.Exit(raceChildren(m))
 }
 
@@ -1005,6 +1008,45 @@ func TestClipRuneBoundary(t *testing.T) {
 	err := ghAuth(gh)
 	if err == nil || !utf8.ValidString(err.Error()) || !strings.HasSuffix(err.Error(), strings.Repeat("x", 299)+"...") {
 		t.Errorf("ghAuth: %v", err)
+	}
+}
+
+// A worker that starts the captain server (a Copilot worker loads the user's
+// MCP servers, the agent-kernel plugin's among them) gets no captain tools, and
+// the server never opens the kernel home.
+func TestMCPCaptainRefusesWorker(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "ak")
+	connect := func(token string) (*mcp.ClientSession, *bytes.Buffer, error) {
+		cmd := exec.Command(os.Args[0], "mcp-captain", "-no-autostart")
+		cmd.Env = append(os.Environ(), "AK_TEST_MAIN=1", "AK_HOME="+home, "AK_TOKEN="+token)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		cs, err := mcp.NewClient(&mcp.Implementation{Name: "t"}, nil).Connect(t.Context(), &mcp.CommandTransport{Command: cmd}, nil)
+		return cs, &stderr, err
+	}
+	cs, stderr, err := connect("tok")
+	if err == nil {
+		res, lerr := cs.ListTools(t.Context(), nil)
+		cs.Close()
+		if lerr == nil && len(res.Tools) > 0 {
+			t.Fatalf("a worker got %d captain tools, %s among them", len(res.Tools), res.Tools[0].Name)
+		}
+	}
+	if !strings.Contains(stderr.String(), "this is a worker run (AK_TOKEN is set)") {
+		t.Fatalf("mcp-captain in a worker: stderr %q", stderr)
+	}
+	if _, err := os.Stat(home); err == nil {
+		t.Fatal("mcp-captain in a worker made the kernel home")
+	}
+
+	cs, stderr, err = connect("")
+	if err != nil {
+		t.Fatalf("%v: %s", err, stderr)
+	}
+	defer cs.Close()
+	res, err := cs.ListTools(t.Context(), nil)
+	if err != nil || !slices.ContainsFunc(res.Tools, func(tl *mcp.Tool) bool { return tl.Name == "set_lane_checks" }) {
+		t.Fatalf("mcp-captain for the user: %v", err)
 	}
 }
 

@@ -1324,7 +1324,10 @@ func mcpCmd() error {
 }
 
 // mcpCaptain serves the captain tools to a chat assistant. It needs no token:
-// it acts for the user who started the assistant.
+// it acts for the user who started the assistant. A worker whose harness loads
+// the user's MCP servers (Copilot CLI) would start it too, and through it could
+// turn off its own checks, answer its own question or write the user's notes,
+// so it refuses to serve one.
 func mcpCaptain(args []string) error {
 	fs := flag.NewFlagSet("mcp-captain", flag.ExitOnError)
 	noStart := fs.Bool("no-autostart", false, "never start a supervisor; commands queue until one runs")
@@ -1332,6 +1335,10 @@ func mcpCaptain(args []string) error {
 	backend := fs.String("session-backend", "", "session backend for a supervisor it starts: tmux or hc "+
 		"(default $AK_SESSION_BACKEND, else tmux)")
 	fs.Parse(args)
+	if os.Getenv("AK_TOKEN") != "" {
+		return errors.New("ak mcp-captain serves the user's own assistant, and this is a worker run (AK_TOKEN is set). " +
+			"A worker reports through its own ak server (ak mcp)")
+	}
 	h := home()
 	var svArgs []string
 	if *backend != "" {

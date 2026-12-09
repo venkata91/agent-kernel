@@ -50,7 +50,7 @@ ak stops at the PR. It doesn't answer review comments or merge, so those are sti
 
 ## Without the plugin
 
-The tools come from `ak mcp-captain`, an MCP server on stdio. It acts as whoever runs it, so it needs no token. Build `ak` and register it yourself:
+The tools come from `ak mcp-captain`, an MCP server on stdio. It acts as whoever runs it, so it needs no token. It refuses to run inside a lane's worker (`AK_TOKEN` set), so a worker that loads your MCP servers can't use it. Build `ak` and register it yourself:
 
 ```sh
 CGO_ENABLED=0 go build -o ~/.local/bin/ak ./cmd/ak
