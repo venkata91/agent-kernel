@@ -115,12 +115,18 @@ func TestProfile(t *testing.T) {
 	}
 }
 
+// The two login screens are Copilot 1.0.123-2's. A worker that quotes those
+// lines, as one working on this adapter would, is still logged in.
 func TestLoginScreen(t *testing.T) {
 	a := &Adapter{}
 	for screen, want := range map[string]string{
 		" ● No Copilot instructions found.\nPlease use /login to sign in to use Copilot\n ❯\n": `worker not logged in: the screen says "Please use /login to sign in to use Copilot"`,
-		" ✗ You must be logged in to send messages. Please run /login\n":                       `worker not logged in: the screen says "You must be logged in to send messages. Please run /login"`,
+		" ✗ You must be logged in to send messages. Please run /login  \n":                     `worker not logged in: the screen says "You must be logged in to send messages. Please run /login"`,
 		" ❯ Reply OK\n OK\n": "",
+		" ● The startup line is:\n   Please use /login to sign in to use Copilot\n":                        "",
+		" ● Copilot says Please use /login to sign in to use Copilot when it has no login.\n":              "",
+		"   │ copilot.go:251: \"You must be logged in to send messages. Please run /login\"}\n":            "",
+		" ✗ You must be logged in to send messages. Please run /login, it said, so I fixed the matcher.\n": "",
 	} {
 		got, ok := a.LoginScreen(screen)
 		if got != want || ok != (want != "") {

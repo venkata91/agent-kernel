@@ -246,16 +246,19 @@ func (a *Adapter) Capture(h adapter.Handle) string { return a.term().Capture(h, 
 
 func (a *Adapter) Sessions() ([]string, error) { return a.Backend.List() }
 
-// What Copilot shows with no login: the first at startup, the second for a
-// prompt it won't send. No hook fires.
-var loginLines = []string{"Please use /login to sign in to use Copilot", "You must be logged in to send messages"}
+// What Copilot shows with no login, each as a whole line: the first at
+// startup, the second for a prompt it won't send. No hook fires. The idle
+// check reads the screen too, and a line that only contains one of them may
+// be the worker's own output.
+var loginLines = []string{"Please use /login to sign in to use Copilot", " ✗ You must be logged in to send messages. Please run /login"}
 
-// LoginScreen is read only for a run that never sent a hook.
+// LoginScreen is read at launch grace and at each idle check.
 func (a *Adapter) LoginScreen(screen string) (string, bool) {
 	for _, line := range strings.Split(screen, "\n") {
+		line = strings.TrimRight(line, " \t\r")
 		for _, l := range loginLines {
-			if strings.Contains(line, l) {
-				return "worker not logged in: the screen says " + strconv.Quote(strings.Trim(line, " ✗●│")), true
+			if line == l {
+				return "worker not logged in: the screen says " + strconv.Quote(strings.TrimPrefix(l, " ✗ ")), true
 			}
 		}
 	}
