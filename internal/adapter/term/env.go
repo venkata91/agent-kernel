@@ -9,13 +9,17 @@ import (
 	"github.com/venkata91/agent-kernel/internal/gitenv"
 )
 
-// ParentSessionVars mark the Claude Code session the kernel was started from,
-// if any. A worker that inherits CLAUDE_CODE_CHILD_SESSION has transcript
-// saving turned off, so a later --resume finds no conversation; a claude that
-// any other harness's worker runs would think itself that session's child.
+// ParentSessionVars mark the Claude Code or Copilot CLI session the kernel was
+// started from, if any. A worker that inherits CLAUDE_CODE_CHILD_SESSION has
+// transcript saving turned off, so a later --resume finds no conversation; a
+// claude that any other harness's worker runs would think itself that
+// session's child. Copilot CLI 1.0.123-2 sets the COPILOT_ ones for its MCP
+// servers, which is how a captain in Copilot starts the supervisor.
 var ParentSessionVars = []string{"CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID",
 	"CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_CHILD_NOTES_DIR",
-	"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"}
+	"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
+	"COPILOT_AGENT_SESSION_ID", "COPILOT_SESSION_CWD", "COPILOT_LOADER_PID", "COPILOT_CLI_PATH",
+	"COPILOT_CLI_BINARY_VERSION", "COPILOT_CLI_RESOLVED_DIST_DIR"}
 
 // MultiplexerVars would point a worker's own tmux or hc calls at the kernel's
 // sessions, or at the captain's if the kernel was started inside one.

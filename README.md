@@ -24,7 +24,7 @@ Where it's weaker:
 
 - It stops at the PR. It doesn't iterate on review comments, which Claude Code's `/ship` and Copilot CLI's `/pr auto` do.
 - Rules first. A case the rules don't cover goes to you, where firstmate's model would decide, unless the repo turns on the [judge lane](docs/design/judge-lane.md) ([#187](https://github.com/venkata91/agent-kernel/issues/187)), whose model decides some of them behind the kernel's rules.
-- Claude-first. Workers are Claude Code (the `agy` adapter has only run against a fake), and Copilot CLI works only as the chat ([#192](https://github.com/venkata91/agent-kernel/issues/192)).
+- Claude-first. Workers are Claude Code unless a lane asks for `agy` or Copilot CLI, and the `agy` adapter has only run against a fake. Review lanes always run on Claude Code, and a judge can't run on the other two.
 - No credential boundary yet (see [Safety](#safety)).
 
 ### Cost compared with firstmate
@@ -81,7 +81,7 @@ The first submit starts a supervisor in the background. It logs to `~/.agent-ker
 - **Checks before delivery.** The kernel runs the repo's tests and lint before it pushes, and can add a review by a fresh worker that sees only the task and the change.
 - **A channel to you.** Through your assistant you see what needs you, answer worker questions, redirect or stop work, catch up on what you missed, and go away or quiet for a while.
 - **Memory.** Notes about you and about each repo reach later workers, and workers save what they learn.
-- **Adapters and session backends.** Agents plug in behind an adapter and run in a session backend. Today that's two adapters (Claude Code, and Google Antigravity's `agy` for lanes that ask for it) and two backends (tmux and Herdr Core).
+- **Adapters and session backends.** Agents plug in behind an adapter and run in a session backend. Today that's three adapters (Claude Code, plus Google Antigravity's `agy` and GitHub Copilot CLI for lanes that ask for them) and two backends (tmux and Herdr Core).
 
 ## Documentation
 
@@ -114,7 +114,7 @@ The development app is compiled into the kernel today (`internal/devlane`, calle
 
 Other things that aren't there yet:
 
-- Claude Code is the default agent, and only 2.1.332 is verified. The `agy` adapter has only run against a fake `agy`.
+- Claude Code is the default agent, and only 2.1.332 is verified. The `agy` adapter has only run against a fake `agy`. For Copilot CLI workers only 1.0.123-2 is verified ([known gaps](docs/known-gaps.md)).
 - The plugin needs Go. There are no prebuilt binaries.
 - The reviewer isn't sandboxed. It runs as you and could find the first worker's session on disk.
 - Check detection looks only at the top of the repo, so a monorepo needs its commands saved.

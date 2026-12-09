@@ -252,14 +252,16 @@ func TestHookKeepsStopError(t *testing.T) {
 // unfailed. A busy or activity hook tries once.
 func TestHookWaitsForSupervisor(t *testing.T) {
 	login := `{"error":"authentication_failed","last_assistant_message":"Invalid API key"}`
-	for _, c := range []struct{ event, payload, want string }{
-		{"Stop", "{}", "hook.idle"},
-		{"StopFailure", login, "hook.fatal"},
-		{"PostToolUse", "{}", ""},
+	for _, c := range []struct{ harness, event, payload, want string }{
+		{"claude", "Stop", "{}", "hook.idle"},
+		{"claude", "StopFailure", login, "hook.fatal"},
+		{"claude", "PostToolUse", "{}", ""},
+		{"copilot", "agentStop", "{}", "hook.idle"},
+		{"copilot", "postToolUse", "{}", ""},
 	} {
-		t.Run(c.event, func(t *testing.T) {
+		t.Run(c.harness+"/"+c.event, func(t *testing.T) {
 			s, runDir := runStore(t), t.TempDir()
-			cmd := exec.Command(os.Args[0], "hook", "claude", c.event)
+			cmd := exec.Command(os.Args[0], "hook", c.harness, c.event)
 			cmd.Env = append(os.Environ(), "AK_TEST_MAIN=1", "AK_RUN_DIR="+runDir, "AK_TOKEN=tok")
 			cmd.Stdin = strings.NewReader(c.payload)
 			if err := cmd.Start(); err != nil {

@@ -69,7 +69,8 @@ A lane that isn't running gets its unread messages in the next run's prompt. Don
 | `internal/supervisor` | event handling, launches, liveness, reconcile, checks and review, captain commands |
 | `internal/adapter/claude` | launch script, hook mapping, workspace trust, version check |
 | `internal/adapter/agy` | the same for agy, plus reading busy and idle off its screen |
-| `internal/adapter/term` | session plumbing both adapters share: the env FIFO, exit, trust checks |
+| `internal/adapter/copilot` | the same for Copilot CLI, whose hooks load as a plugin from the run dir |
+| `internal/adapter/term` | session plumbing the adapters share: the env FIFO, exit, trust checks |
 | `internal/session` | tmux and hc backends, each private to `AK_HOME` |
 | `internal/worker` | worker protocol, as a CLI and an MCP server |
 | `internal/devlane` | worktrees, the task brief, check detection and running, delivery, landed check, `gh` |

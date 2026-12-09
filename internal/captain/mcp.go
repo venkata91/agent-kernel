@@ -42,7 +42,7 @@ type RepoTask struct {
 	Checks     []string `json:"checks,omitempty" jsonschema:"dev lanes only; shell commands that must pass in the lane's worktree before delivery, in order (such as \"make test\"); default: the repo's saved checks, else detected ones"`
 	SkipChecks bool     `json:"skip_checks,omitempty" jsonschema:"dev lanes only; run no checks before delivery for this lane"`
 	Review     string   `json:"review,omitempty" jsonschema:"dev lanes only; on to have a fresh worker review the change before delivery, off for no review; default: the repo's setting (repo_checks), else off"`
-	Harness    string   `json:"harness,omitempty" jsonschema:"the worker's harness: agy for Google Antigravity, if the supervisor found it; default: claude-code. Only when the user asks for one"`
+	Harness    string   `json:"harness,omitempty" jsonschema:"the worker's harness: agy for Google Antigravity or copilot for GitHub Copilot CLI, if the supervisor found it; default: claude-code. Only when the user asks for one"`
 	PR         string   `json:"pr,omitempty" jsonschema:"report lanes only; a PR on the repo's origin to review, by number or URL. The worktree starts at its head, and the kernel gives the worker its description, diff and review comments, so the worker needs no gh"`
 }
 

@@ -1,0 +1,358 @@
+package copilot
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/adapter/term"
+	"github.com/venkata91/agent-kernel/internal/proc"
+	"github.com/venkata91/agent-kernel/internal/session"
+	"github.com/venkata91/agent-kernel/internal/testenv"
+)
+
+func TestMain(m *testing.M) {
+	testenv.ScrubGit()
+	// tmux leaves a server's socket file behind after kill-server.
+	dir, err := os.MkdirTemp("", "aktmux")
+	if err != nil {
+		os.Exit(m.Run())
+	}
+	os.Setenv("TMUX_TMPDIR", dir)
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+func TestParseVersion(t *testing.T) {
+	for out, want := range map[string]string{
+		"GitHub Copilot CLI 1.0.123-2.\nRun 'copilot update' to check for updates.\n": "1.0.123-2",
+		"GitHub Copilot CLI 1.1.0\n": "1.1.0",
+		"1.0.123-2\n":                "",
+		"":                           "",
+	} {
+		if got := ParseVersion([]byte(out)); got != want {
+			t.Errorf("ParseVersion(%q) = %q, want %q", out, got, want)
+		}
+	}
+}
+
+func TestHooksJSON(t *testing.T) {
+	b, err := hooksJSON("/x/a'k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Version int
+		Hooks   map[string][]struct {
+			Type, Bash string
+			TimeoutSec int
+		}
+	}
+	if err := json.Unmarshal(b, &f); err != nil || f.Version != 1 || len(f.Hooks) != len(hookEvents) {
+		t.Fatalf("%s %v", b, err)
+	}
+	for _, ev := range hookEvents {
+		if _, ok := HookKind(ev); !ok {
+			t.Errorf("%s has no kind", ev)
+		}
+		h := f.Hooks[ev]
+		if len(h) != 1 || h[0].Type != "command" || h[0].Bash != `'/x/a'\''k' hook copilot `+ev {
+			t.Errorf("%s: %+v", ev, h)
+		}
+		min := 1
+		if ev == "agentStop" {
+			min = int(adapter.HookWait/time.Second) + 1
+		}
+		if h[0].TimeoutSec < min {
+			t.Errorf("%s timeout %d, want at least %d", ev, h[0].TimeoutSec, min)
+		}
+	}
+	// Copilot fires Claude Code's names too, so none may be mapped.
+	for _, ev := range []string{"Stop", "PostToolUse", "UserPromptSubmit", "SessionEnd", "sessionStart"} {
+		if _, ok := HookKind(ev); ok {
+			t.Errorf("%s is mapped", ev)
+		}
+	}
+}
+
+func TestProfile(t *testing.T) {
+	a := &Adapter{}
+	p, err := a.Profile([]string{"HOME=/h"})
+	if err != nil || !slices.Equal(p.ConfigPaths, []string{"/h/.copilot", "/h/.cache/copilot"}) || p.TrustStore != "" ||
+		p.ConfigEnv != "COPILOT_HOME" || !slices.Equal(p.LoginVars, DefaultPassEnv) {
+		t.Fatalf("%+v %v", p, err)
+	}
+	p, err = a.Profile([]string{"HOME=/h", "COPILOT_HOME=/c", "XDG_CACHE_HOME=/x"})
+	if err != nil || !slices.Equal(p.ConfigPaths, []string{"/c", "/x/copilot"}) {
+		t.Fatalf("%+v %v", p, err)
+	}
+	p, err = a.Profile([]string{"COPILOT_HOME=/c", "COPILOT_CACHE_HOME=/k"})
+	if err != nil || !slices.Equal(p.ConfigPaths, []string{"/c", "/k"}) {
+		t.Fatalf("%+v %v", p, err)
+	}
+	for _, env := range [][]string{nil, {"COPILOT_HOME=rel", "HOME=/h"}, {"HOME=/h", "COPILOT_CACHE_HOME=rel"}} {
+		if _, err := a.Profile(env); err == nil {
+			t.Errorf("Profile(%v) accepted", env)
+		}
+	}
+	pass, _ := PassPatterns("MY_VAR")
+	if p, _ := (&Adapter{Pass: pass}).Profile([]string{"HOME=/h"}); !slices.Equal(p.LoginVars, pass) {
+		t.Fatalf("login vars %v, want %v", p.LoginVars, pass)
+	}
+	// A gh login can usually push, so it is never in the default set.
+	for _, v := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
+		if term.Matches(v, DefaultPassEnv) {
+			t.Errorf("%s passes by default", v)
+		}
+	}
+}
+
+// The two login screens are Copilot 1.0.123-2's. A worker that quotes those
+// lines, as one working on this adapter would, is still logged in.
+func TestLoginScreen(t *testing.T) {
+	a := &Adapter{}
+	for screen, want := range map[string]string{
+		" ● No Copilot instructions found.\nPlease use /login to sign in to use Copilot\n ❯\n": `worker not logged in: the screen says "Please use /login to sign in to use Copilot"`,
+		" ✗ You must be logged in to send messages. Please run /login  \n":                     `worker not logged in: the screen says "You must be logged in to send messages. Please run /login"`,
+		" ❯ Reply OK\n OK\n": "",
+		" ● The startup line is:\n   Please use /login to sign in to use Copilot\n":                        "",
+		" ● Copilot says Please use /login to sign in to use Copilot when it has no login.\n":              "",
+		"   │ copilot.go:251: \"You must be logged in to send messages. Please run /login\"}\n":            "",
+		" ✗ You must be logged in to send messages. Please run /login, it said, so I fixed the matcher.\n": "",
+	} {
+		got, ok := a.LoginScreen(screen)
+		if got != want || ok != (want != "") {
+			t.Errorf("LoginScreen(%q) = %q %v, want %q", screen, got, ok, want)
+		}
+	}
+}
+
+// fakeCopilot records how it was started, then plays turns: it runs the
+// plugin's userPromptSubmitted and agentStop hooks around each, the brief
+// first and then each line typed.
+const fakeCopilot = `#!/bin/bash
+if [ "$*" = "--no-auto-update --version" ]; then
+  [ "$COPILOT_AUTO_UPDATE" = false ] || exit 1
+  printf 'GitHub Copilot CLI 1.0.123-2.\nRun '"'"'copilot update'"'"' to check for updates.\n'; exit 0
+fi
+for a in "$@"; do printf '%s\n' "$a"; done > "$AK_RUN_DIR/args"
+pwd > "$AK_RUN_DIR/cwd"
+echo "token=$AK_TOKEN lane=$AK_LANE bin=$AK_BIN allow=${COPILOT_ALLOW_ALL-unset} update=${COPILOT_AUTO_UPDATE-unset} claudecode=${CLAUDECODE-unset} parent=${COPILOT_AGENT_SESSION_ID-unset} git=${GIT_DIR-unset} pane=${TMUX_PANE-unset}" > "$AK_RUN_DIR/env"
+printf 'token=%s proxy=%s extra=%s stale=%s gh=%s\n' "${COPILOT_GITHUB_TOKEN-unset}" "${HTTPS_PROXY-unset}" "${MY_EXTRA-unset}" "${STALE-unset}" "${GH_TOKEN-unset}" > "$AK_RUN_DIR/login"
+while [ $# -gt 0 ]; do [ "$1" = --plugin-dir ] && plugin=$2; shift; done
+hook() {
+  cmd=$(sed -n "s/^ *\"bash\": \"\(.*hook copilot $1\)\",\{0,1\}$/\1/p" "$plugin/hooks/hooks.json")
+  [ -n "$cmd" ] && echo '{}' | eval "$cmd"
+}
+draw() { printf '\033[2J\033[H'; printf '%s\n' "$@"; }
+turn() {
+  hook userPromptSubmitted
+  draw "❯ $1" "◎ Working"
+  hook agentStop
+  draw "done: $1" "❯" "← open sidebar · Interactive"
+}
+turn brief
+while read -r line; do
+  printf '%s\n' "$line" >> "$AK_RUN_DIR/sent"
+  turn "$line"
+done
+`
+
+// fakeAK records each hook with the token it ran under.
+const fakeAK = `#!/bin/bash
+cat >/dev/null
+echo "$* $AK_TOKEN" >> "$AK_RUN_DIR/hooks"
+`
+
+type fakeEnv struct {
+	a     *Adapter
+	tm    session.Tmux
+	akBin string
+	wt    string
+}
+
+func newFake(t *testing.T) *fakeEnv {
+	t.Helper()
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	dir := t.TempDir()
+	bin, akBin := filepath.Join(dir, "copilot"), filepath.Join(dir, "ak")
+	os.WriteFile(bin, []byte(fakeCopilot), 0o755)
+	os.WriteFile(akBin, []byte(fakeAK), 0o755)
+	wt, _ := filepath.EvalSymlinks(t.TempDir())
+	tm := session.Tmux{Socket: fmt.Sprintf("ak-copilot-test-%d-%s", os.Getpid(), t.Name())}
+	t.Cleanup(func() { exec.Command("tmux", "-L", tm.Socket, "kill-server").Run() })
+	return &fakeEnv{a: &Adapter{Backend: tm, Bin: bin}, tm: tm, akBin: akBin, wt: wt}
+}
+
+func (f *fakeEnv) spec(t *testing.T, inc int) adapter.LaunchSpec {
+	return adapter.LaunchSpec{LaneID: "l1", Incarnation: inc, Token: fmt.Sprintf("tok'%d-%s", os.Getpid(), t.Name()), Worktree: f.wt,
+		RunDir: filepath.Join(t.TempDir(), "run"), SessionName: fmt.Sprintf("ak-l1-%d", inc),
+		Prompt: "Do it.\nIt's \"quoted\" $(not run)", HarnessSessionID: "sid-1", AKBin: f.akBin, AKHome: "/x/home"}
+}
+
+func read(t *testing.T, dir, name string) string {
+	t.Helper()
+	b, _ := os.ReadFile(filepath.Join(dir, name))
+	return string(b)
+}
+
+// waitFile polls until the named run-dir file reads want.
+func waitFile(t *testing.T, dir, name, want string) {
+	t.Helper()
+	var got string
+	for i := 0; i < 100; i++ {
+		if got = read(t, dir, name); got == want {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("%s:\n%s\nwant:\n%s", name, got, want)
+}
+
+func TestLaunchWithTmux(t *testing.T) {
+	f := newFake(t)
+	t.Setenv("CLAUDECODE", "1")
+	t.Setenv("COPILOT_AGENT_SESSION_ID", "captain")
+	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), ".git"))
+	t.Setenv("COPILOT_GITHUB_TOKEN", "github_pat_'q'")
+	t.Setenv("HTTPS_PROXY", "http://proxy")
+	t.Setenv("MY_EXTRA", "x")
+	t.Setenv("GH_TOKEN", "")
+	os.Unsetenv("GH_TOKEN")
+	t.Setenv("STALE", "") // registers the restore
+	os.Unsetenv("STALE")
+	// A tmux server started from another environment must not hand it on.
+	keep := exec.Command("tmux", "-L", f.tm.Socket, "new-session", "-d", "-s", "keep", "sleep 600")
+	keep.Env = append(os.Environ(), "STALE=1")
+	if out, err := keep.CombinedOutput(); err != nil {
+		t.Fatalf("tmux: %v %s", err, out)
+	}
+	pass, _ := PassPatterns("MY_EXTRA,STALE,CLAUDE*,GIT_*")
+	f.a.Pass = pass
+
+	if v, err := f.a.Version(); err != nil || v != "1.0.123-2" || !f.a.Verified(v) || f.a.Verified("1.0.124-0") {
+		t.Fatalf("version %q %v", v, err)
+	}
+	spec := f.spec(t, 1)
+	if err := f.a.Prepare(spec); err != nil {
+		t.Fatal(err)
+	}
+	run := spec.RunDir
+	var mcp struct {
+		MCPServers map[string]struct {
+			Type, Command string
+			Args, Tools   []string
+			Env           map[string]string
+		}
+	}
+	if err := json.Unmarshal([]byte(read(t, run, "mcp.json")), &mcp); err != nil {
+		t.Fatal(err)
+	}
+	if s := mcp.MCPServers["ak"]; len(mcp.MCPServers) != 1 || s.Type != "local" || s.Command != f.akBin ||
+		!slices.Equal(s.Args, []string{"mcp"}) || !slices.Equal(s.Tools, []string{"*"}) ||
+		s.Env["AK_TOKEN"] != spec.Token || s.Env["AK_LANE"] != "l1" || s.Env["AK_RUN_DIR"] != run {
+		t.Fatalf("mcp.json %+v", mcp)
+	}
+	if !json.Valid([]byte(read(t, run, "plugin/.claude-plugin/plugin.json"))) {
+		t.Fatal("no plugin manifest")
+	}
+
+	h, err := f.a.Launch(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The plugin's hooks ran, under the run's token.
+	tok := spec.Token
+	waitFile(t, run, "hooks", "hook copilot userPromptSubmitted "+tok+"\nhook copilot agentStop "+tok+"\n")
+	want := strings.Join([]string{"--no-auto-update", "--yolo", "--no-ask-user", "--plugin-dir", filepath.Join(run, "plugin"),
+		"--additional-mcp-config", "@" + filepath.Join(run, "mcp.json"), "--session-id", "sid-1", "-i", spec.Prompt}, "\n") + "\n"
+	if got := read(t, run, "args"); got != want {
+		t.Fatalf("args:\n%s\nwant:\n%s", got, want)
+	}
+	if got := read(t, run, "login"); got != "token=github_pat_'q' proxy=http://proxy extra=x stale=unset gh=unset\n" {
+		t.Fatalf("login env %q", got)
+	}
+	if got := read(t, run, "env"); got != "token="+tok+" lane=l1 bin="+f.akBin+" allow=true update=false claudecode=unset parent=unset git=unset pane=unset\n" {
+		t.Fatalf("env %q", got)
+	}
+	if got := strings.TrimSpace(read(t, run, "cwd")); got != f.wt {
+		t.Fatalf("cwd %q", got)
+	}
+	for _, name := range []string{"launch.sh", "prompt.md", "mcp.json", "plugin/hooks/hooks.json"} {
+		if strings.Contains(read(t, run, name), "github_pat_") {
+			t.Errorf("%s holds a login value", name)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(run, term.EnvPipe)); !os.IsNotExist(err) {
+		t.Errorf("env pipe left behind: %v", err)
+	}
+
+	if err := f.a.Send(h, "a nudge"); err != nil {
+		t.Fatal(err)
+	}
+	waitFile(t, run, "sent", "a nudge\n")
+	if l, _ := f.a.Sessions(); strings.Join(l, ",") != "ak-l1-1,keep" {
+		t.Fatalf("sessions %v", l)
+	}
+	if err := f.a.Exit(h, 3*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if proc.Alive(h.PID, h.PIDStart) {
+		t.Fatal("still alive after Exit")
+	}
+
+	// A resumed relaunch names the earlier session.
+	spec2 := f.spec(t, 2)
+	spec2.Resume = true
+	if err := f.a.Prepare(spec2); err != nil {
+		t.Fatal(err)
+	}
+	h2, err := f.a.Launch(spec2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFile(t, spec2.RunDir, "hooks", "hook copilot userPromptSubmitted "+tok+"\nhook copilot agentStop "+tok+"\n")
+	if got := read(t, spec2.RunDir, "args"); !strings.Contains(got, "\n--resume\nsid-1\n-i\n") || strings.Contains(got, "--session-id") {
+		t.Fatalf("relaunch args %q", got)
+	}
+	if err := f.a.Exit(h2, 3*time.Second); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Escape doesn't stop a Copilot turn; Ctrl-C does.
+func TestInterrupt(t *testing.T) {
+	var calls []string
+	a := &Adapter{Backend: recBackend{&calls}}
+	if err := a.Interrupt(adapter.Handle{SessionName: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(calls, ",") != "keys:s:C-c" {
+		t.Fatalf("calls %q", calls)
+	}
+}
+
+type recBackend struct{ calls *[]string }
+
+func (b recBackend) Name() string                    { return "tmux" }
+func (b recBackend) Start(session.Spec) (int, error) { return 0, nil }
+func (b recBackend) Has(string) bool                 { return false }
+func (b recBackend) List() ([]string, error)         { return nil, nil }
+func (b recBackend) Send(string, string) error       { return nil }
+func (b recBackend) Keys(n string, k ...string) error {
+	*b.calls = append(*b.calls, "keys:"+n+":"+strings.Join(k, "+"))
+	return nil
+}
+func (b recBackend) Capture(string, int) (string, error) { return "", nil }
+func (b recBackend) Kill(string) error                   { return nil }
+func (b recBackend) Attach(string) string                { return "" }

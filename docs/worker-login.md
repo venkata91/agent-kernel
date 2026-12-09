@@ -1,6 +1,6 @@
 # Worker login
 
-Workers log in to Claude the way you do, from environment variables or Claude Code's stored login. The supervisor passes each new worker the login variables from its own environment, and that's the only way they get there. With the plugin, the supervisor's environment is your assistant's.
+Workers log in to Claude the way you do, from environment variables or Claude Code's stored login. Copilot CLI workers are [different](#copilot-cli-workers). The supervisor passes each new worker the login variables from its own environment, and that's the only way they get there. With the plugin, the supervisor's environment is your assistant's.
 
 The list is `ANTHROPIC_*`, `CLAUDE_CODE_USE_*` (Bedrock, Vertex, Foundry), `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR`, the AWS and Google Cloud variables, and the proxy ones (`HTTPS_PROXY` and friends, `NODE_EXTRA_CA_CERTS`). `DefaultPassEnv` in `internal/adapter/claude/env.go` has all of it. `AK_PASS_ENV` adds more. At start the supervisor logs the names it will pass, never the values.
 
@@ -9,6 +9,16 @@ The values never touch disk. A tmux server or hc core keeps the environment of w
 The supervisor resolves `AK_CLAUDE` (default `claude`) to an absolute path when it starts and refuses to start if it can't. Workers run with `DISABLE_AUTOUPDATER=1`.
 
 Git's repository variables (what `git rev-parse --local-env-vars` lists, like `GIT_DIR`, `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS`) never reach the kernel's `git` and `gh` calls or a worker, and `AK_PASS_ENV` can't put them back. So git config passed in the environment is dropped too. Put it in a git config file instead.
+
+## Copilot CLI workers
+
+A `-harness copilot` worker logs in the way `copilot` does. Copilot CLI takes a token from `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`, in that order, ahead of a stored login (`copilot help environment`). The stored login is what `copilot login` saved, in the system credential store or, without one, in plain text in `$COPILOT_HOME/config.json` (default `~/.copilot`). With no token and no stored login, 1.0.123-2 used the `gh` CLI's login when we tried it.
+
+The supervisor passes `COPILOT_GITHUB_TOKEN`, `COPILOT_HOME`, `COPILOT_CACHE_HOME`, `COPILOT_GH_HOST`, `GH_HOST` and the proxy variables through the same FIFO (`DefaultPassEnv` in `internal/adapter/copilot/copilot.go`). `GH_TOKEN` and `GITHUB_TOKEN` aren't on that list, because they're usually a `gh` login that can push. The launch script doesn't unset them either, though. A tmux server or hc core started from an environment that has them hands them to the worker, and Copilot then uses them ahead of the stored login.
+
+A Copilot login is a GitHub token. A `gh` login has at least the `repo` scope (`gh auth login --help`), so a worker on it can push and open PRs itself. What a `copilot login` token can do besides Copilot is unverified. `copilot login --help` also takes a fine-grained personal access token with only the "Copilot Requests" permission, which can't push. Put one in `COPILOT_GITHUB_TOKEN` to keep push rights away from workers (untried here). The [sandbox](sandbox.md) needs the same.
+
+A worker that isn't logged in shows "Please use /login to sign in to use Copilot", or "You must be logged in to send messages" for its brief, and sends no hook. The launch grace check fails the lane with `worker not logged in: the screen says "..."` after 120 seconds. Nothing checks the login before launch, and `check_setup` and `ak doctor` check only Claude Code's.
 
 ## Launchers such as maigent-claude
 

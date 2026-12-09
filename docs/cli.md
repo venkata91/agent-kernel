@@ -39,7 +39,7 @@ The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` 
 
 `-check CMD` (repeatable) sets the lane's own checks, `-no-checks` runs none, and `-review` or `-no-review` overrides the repo's review setting.
 
-`-harness agy` runs the lane's worker in Google Antigravity's `agy` instead of Claude Code. The supervisor must have found `agy` when it started (`AK_AGY`), or the submit is refused. A review lane always uses Claude Code.
+`-harness agy` runs the lane's worker in Google Antigravity's `agy` instead of Claude Code, and `-harness copilot` runs it in GitHub Copilot CLI. The supervisor must have found that binary when it started (`AK_AGY`, `AK_COPILOT`), or the submit is refused. A review lane always uses Claude Code.
 
 ## checks and lane-checks
 
