@@ -65,4 +65,22 @@ func TestTmux(t *testing.T) {
 	if err := tm.Kill("ak-a"); err != nil {
 		t.Fatal("killing a missing session must be a no-op")
 	}
+
+	// A session whose process exited keeps its screen until Kill.
+	if _, err := tm.Start(Spec{Name: "ak-dead", Argv: []string{"sh", "-c", "echo last words; exit 3"}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 50 && !strings.Contains(screen, "last words"); i++ {
+		time.Sleep(50 * time.Millisecond)
+		screen, _ = tm.Capture("ak-dead", 50)
+	}
+	if strings.TrimSpace(screen) != "last words" || !tm.Has("ak-dead") {
+		t.Fatalf("dead session: has %v, screen %q", tm.Has("ak-dead"), screen)
+	}
+	if l, _ := tm.List(); strings.Join(l, ",") != "ak-dead" {
+		t.Fatalf("list %v", l)
+	}
+	if err := tm.Kill("ak-dead"); err != nil || tm.Has("ak-dead") {
+		t.Fatalf("kill dead session: %v", err)
+	}
 }

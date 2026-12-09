@@ -5,7 +5,7 @@
 # "ASK FIRST" makes it ask the captain before working; "WAIT FOR CAPTAIN" makes
 # it wait for the steer doorbell and use the message; "ALREADY DONE" makes it
 # report that no change is needed; "FAKE DELAY 1.5" makes it work that many
-# seconds first. On a report lane it reports findings and
+# seconds first; "FAKE CRASH" makes it print an error and exit. On a report lane it reports findings and
 # commits nothing. FAKE_CLAUDE_LOGIN=none
 # makes it report no login; =rejected makes the API refuse it at run time.
 set -euo pipefail
@@ -31,6 +31,10 @@ if [ "${FAKE_CLAUDE_LOGIN:-}" = rejected ]; then
   echo '{"hook_event_name":"StopFailure","error":"authentication_failed","last_assistant_message":"Invalid API key · Fix external API key"}' |
     "$ak" hook claude StopFailure
   exec sleep 3600
+fi
+if [[ $prompt == *"FAKE CRASH"* ]]; then
+  echo "Error: fake crash in lane $AK_LANE"
+  exit 1
 fi
 if [[ $prompt == *"ASK FIRST"* && $prompt != *"## Captain's answers"* ]]; then
   "$ak" worker needs_decision -question "Which greeting?" -option hello -option hi -recommend hello

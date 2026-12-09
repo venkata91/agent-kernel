@@ -62,7 +62,15 @@ func (t Tmux) Start(s Spec) (int, error) {
 	if len(s.Argv) == 0 {
 		return 0, errors.New("empty command")
 	}
-	args := []string{"new-session", "-d", "-s", s.Name, "-x", "200", "-y", "50", "-P", "-F", "#{pane_pid}"}
+	// remain-on-exit keeps a pane whose process exited, so the kernel can
+	// still capture why it exited; Kill removes it. The options are set in
+	// the same queue as new-session, so even an instant exit is kept.
+	// An empty remain-on-exit-format (tmux 3.3+) stops tmux writing its
+	// "Pane is dead" line on the pane's bottom row, far below a short screen's
+	// last lines; -q lets older tmux go on without it.
+	args := []string{"start-server", ";", "set-option", "-g", "remain-on-exit", "on", ";",
+		"set-option", "-gq", "remain-on-exit-format", "", ";",
+		"new-session", "-d", "-s", s.Name, "-x", "200", "-y", "50", "-P", "-F", "#{pane_pid}"}
 	if s.Dir != "" {
 		// tmux expands formats in -c, so #(...) in a path would run.
 		args = append(args, "-c", strings.ReplaceAll(s.Dir, "#", "##"))
@@ -81,6 +89,8 @@ func (t Tmux) Start(s Spec) (int, error) {
 // target pins an exact session name; a bare name is a prefix match in tmux.
 func target(name string) string { return "=" + name + ":" }
 
+// Has and List include sessions whose process exited: they stay until Kill,
+// so reconcile still finds and kills a dead session no run owns.
 func (t Tmux) Has(name string) bool {
 	_, err := t.run("has-session", "-t", "="+name)
 	return err == nil

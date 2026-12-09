@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/session"
+	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
 
@@ -378,6 +379,44 @@ func TestReportTmux(t *testing.T) {
 		if out := d.run(d.bin, "cleanup", id); !strings.Contains(out, "worktree removed") {
 			t.Fatalf("cleanup %s: %s", id, out)
 		}
+	}
+}
+
+// A tmux pane outlives its harness, so a worker that prints why it fails and
+// exits leaves that on its run_lost row, as on hc.
+func TestRunLostScreenTailTmux(t *testing.T) {
+	needTmux(t)
+	d := newDemo(t)
+	d.supervise(t)
+	id := strings.Fields(d.run(d.bin, "submit", "-repo", d.repo, "FAKE CRASH: add a greeting file"))[0]
+	s, err := store.Open(supervisor.DBPath(d.home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	want := "harness process exited (last hook UserPromptSubmit); relaunch 1 of 2; screen ends: Error: fake crash in lane " + id
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		rows, err := store.AuditLog(s.DB, id, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(rows, func(a store.AuditRow) bool { return a.Action == "run_lost" })
+		if i >= 0 {
+			if rows[i].Detail != want {
+				t.Fatalf("run_lost detail %q, want %q", rows[i].Detail, want)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no run_lost row\n%s", d.run(d.bin, "show", id))
+		}
+	}
+	runs, _ := store.LaneRuns(s.DB, id)
+	if b, _ := os.ReadFile(filepath.Join(supervisor.RunDir(d.home, id, runs[0].Incarnation), supervisor.ExitCapture)); !strings.Contains(string(b), "Error: fake crash in lane "+id) {
+		t.Fatalf("saved screen %q", b)
+	}
+	if out, _ := exec.Command("tmux", "-L", homeTag(d.home), "list-sessions").CombinedOutput(); !strings.Contains(string(out), "no server") {
+		t.Fatalf("dead session left: %s", out)
 	}
 }
 
