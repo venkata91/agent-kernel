@@ -203,6 +203,21 @@ func loginScreen(a adapter.Adapter, screen string) (string, bool) {
 	return "", false
 }
 
+// hooklessFailure is the login or model failure on the screen of l's live
+// run, read as launch grace reads it, while the run has sent no hook; or "".
+func (sv *Supervisor) hooklessFailure(l *store.Lane) string {
+	if l.CurrentRunID == 0 {
+		return ""
+	}
+	r, err := store.GetRun(sv.S.DB, l.CurrentRunID)
+	if err != nil || r.Phase == store.PhaseExited || r.LastHookAt > 0 {
+		return ""
+	}
+	a := sv.adapterOf(r)
+	why, _ := loginScreen(a, a.Capture(handleOf(r)))
+	return why
+}
+
 func stallScreen(a adapter.Adapter, screen, stopError string) (string, bool) {
 	if ss, ok := a.(adapter.StallScreen); ok {
 		return ss.StallScreen(screen, stopError)
@@ -654,7 +669,7 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		if err != nil {
 			return refuse(err.Error())
 		}
-		spec.Worktree, spec.Model, spec.NoTools = filepath.Join(spec.RunDir, "work"), js.Model, true
+		spec.Worktree, spec.Model, spec.NoTools, spec.Tools = filepath.Join(spec.RunDir, "work"), js.Model, true, js.Tools()
 		if why := a.Caps().Refuses(spec); why != "" {
 			return refuse(why)
 		}

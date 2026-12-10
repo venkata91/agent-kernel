@@ -24,7 +24,7 @@ Where it's weaker:
 
 - It stops at the PR. It doesn't iterate on review comments, which Claude Code's `/ship` and Copilot CLI's `/pr auto` do.
 - Rules first. A case the rules don't cover goes to you, where firstmate's model would decide, unless the repo turns on the [judge lane](docs/design/judge-lane.md) ([#187](https://github.com/venkata91/agent-kernel/issues/187)), whose model decides some of them behind the kernel's rules.
-- Claude-first. Workers are Claude Code unless a lane asks for `agy` or Copilot CLI, and the `agy` adapter has only run against a fake. Review lanes always run on Claude Code, and a judge can't run on the other two.
+- Claude-first. Workers are Claude Code unless a lane asks for `agy` or Copilot CLI, and the `agy` adapter has only run against a fake. Review lanes always run on Claude Code, and a judge runs on Claude Code or Copilot CLI, not `agy`.
 - No credential boundary yet (see [Safety](#safety)).
 
 ### Cost compared with firstmate

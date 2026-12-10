@@ -55,6 +55,9 @@ type JudgeSpec struct {
 	PassedUp int64 `json:"passed_up,omitempty"`
 }
 
+// Tools are the judge's MCP tools: undecided and its actions.
+func (s JudgeSpec) Tools() []string { return append([]string{Undecided}, s.Actions...) }
+
 // ParseJudgeSpec reads a judge lane's spec.
 func ParseJudgeSpec(l *store.Lane) (JudgeSpec, error) {
 	var s JudgeSpec

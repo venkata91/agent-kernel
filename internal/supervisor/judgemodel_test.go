@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/adapter/copilot"
 	"github.com/venkata91/agent-kernel/internal/adapter/stub"
 	"github.com/venkata91/agent-kernel/internal/adapter/term"
 	"github.com/venkata91/agent-kernel/internal/devlane"
@@ -362,6 +363,71 @@ func TestJudgeLaunchRefused(t *testing.T) {
 		t.Fatalf("audit %+v", e.judgeRows(id))
 	}
 	e.want(id, "running")
+}
+
+// copilotStub is a stub named copilot that reads screens as Copilot's adapter
+// does.
+type copilotStub struct{ *stub.Adapter }
+
+func (copilotStub) Name() string { return copilot.Name }
+
+func (copilotStub) LoginScreen(screen string) (string, bool) {
+	return (&copilot.Adapter{}).LoginScreen(screen)
+}
+
+// A judge block that names Copilot runs its tiers there, on Copilot's names
+// for the default models and with only the verdict tools. Copilot refuses a
+// model with no hook, so the deadline reads why off the screen.
+func TestJudgeOnCopilot(t *testing.T) {
+	cp := copilotStub{&stub.Adapter{Capability: judgeCaps}}
+	// Launch grace normally comes after the deadline: the judge launches
+	// after its decision is raised. Here both would fall on one tick.
+	e := newEnv(t, hooked, func(c *Config) { c.Harnesses, c.LaunchGrace = []adapter.Adapter{cp}, 10*DecideDeadline })
+	t.Cleanup(func() {
+		for _, r := range cp.Launches() {
+			r.Crash()
+		}
+	})
+	e.repoChecks(devlane.RepoConfig{Judge: &devlane.JudgeConfig{Harness: copilot.Name,
+		Classes: map[string]devlane.JudgeClass{ClassReviewDone: {Tiers: []string{"rule", "cheap"}}}}})
+	id := e.submitReviewed("add a greeting")
+	e.tick()
+	_, rr := e.finish(id, e.launches(1), "a.txt")
+	e.declare(rr, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictChanges, Findings: blockingAndNit})
+	e.tick()
+	e.tick()
+	j := id + "-j1"
+	if spec, err := worker.ParseJudgeSpec(e.lane(j)); err != nil || spec.Model != "claude-haiku-5.5" {
+		t.Fatalf("judge spec %+v %v", spec, err)
+	}
+	if e.judgeRun(j) != nil || len(cp.Launches()) != 1 {
+		t.Fatalf("judge launched on the default harness, or not at all: %d on copilot", len(cp.Launches()))
+	}
+	r := cp.Launches()[0]
+	if r.Spec.LaneID != j || r.Spec.Model != "claude-haiku-5.5" || !r.Spec.NoTools ||
+		!reflect.DeepEqual(r.Spec.Tools, []string{"undecided", "fix", "proceed", "rereview", "escalate"}) {
+		t.Fatalf("judge launch %+v", r.Spec)
+	}
+
+	cp.Screen = " ❯ Judge it.\n\n ✗ Execution failed: Model \"claude-haiku-5.5\" is not available.\n\n"
+	e.clk.Add(DecideDeadline)
+	e.tick()
+	e.tick()
+	e.want(j, "closed")
+	if !e.audited(id, "judge_fallback", "(cheap tier) ended closed with no verdict: "+adapter.ModelUnavailable+
+		": the screen says \"Execution failed: Model \\\"claude-haiku-5.5\\\" is not available.\"; deadline passed; "+
+		"the cheap tier's model claude-haiku-5.5 isn't available") {
+		t.Fatalf("audit %+v", e.judgeRows(id))
+	}
+	e.want(id, "running")
+
+	// A block that names no harness runs on the supervisor's default, which
+	// picks the default models too.
+	d, did, _ := reviewFindingsWith(t, judgeCaps, func(c *Config) { c.Adapter = copilotStub{c.Adapter.(*stub.Adapter)} },
+		map[string][]string{ClassReviewDone: {"rule", "cheap"}}, blockingAndNit)
+	if r := d.judgeRun(did + "-j1"); r == nil || r.Spec.Model != "claude-haiku-5.5" {
+		t.Fatalf("judge on the default copilot harness: %+v", r)
+	}
 }
 
 // With severities and no blocking finding the review counts as approved.

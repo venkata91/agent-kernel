@@ -127,11 +127,131 @@ func TestLoginScreen(t *testing.T) {
 		" ● Copilot says Please use /login to sign in to use Copilot when it has no login.\n":              "",
 		"   │ copilot.go:251: \"You must be logged in to send messages. Please run /login\"}\n":            "",
 		" ✗ You must be logged in to send messages. Please run /login, it said, so I fixed the matcher.\n": "",
+		// Copilot 1.0.123-2 refusing --model, with no hook; the footer
+		// names the model.
+		" ❯ Judge it.\n\n ✗ Execution failed: Model \"claude-haiku-5-5\" is not available.\n\n\n ← open sidebar · Interactive   claude-haiku-5-5\n": `worker's model isn't available: the screen says "Execution failed: Model \"claude-haiku-5-5\" is not available."`,
+		" ● It printed ✗ Execution failed: Model \"m\" is not available.\n":                                                                         "",
+		"   ✗ Execution failed: Model \"m\" is not available.\n":                                                                                    "",
+		" ✗ Execution failed: Model \"m\" is not available. Try another.\n":                                                                         "",
+		" ✗ Execution failed: Model \"\" is not available.\n":                                                                                       "",
+		" ✗ Execution failed: Model \"a\" or \"b\" is not available.\n":                                                                             "",
+		" ✗ Execution failed: Model \"" + strings.Repeat("m", 101) + "\" is not available.\n":                                                       "",
 	} {
 		got, ok := a.LoginScreen(screen)
 		if got != want || ok != (want != "") {
 			t.Errorf("LoginScreen(%q) = %q %v, want %q", screen, got, ok, want)
 		}
+	}
+}
+
+// A judge's launch names its model and keeps only its verdict tools, which
+// Copilot names <server>-<tool>. --available-tools takes several values, so
+// each must reach copilot as its own argument and -i must end the list.
+func TestLaunchModelNoTools(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "copilot")
+	os.WriteFile(bin, []byte("#!/bin/sh\nprintf '[%s]\\n' \"$@\"\n"), 0o755)
+	os.WriteFile(filepath.Join(dir, "prompt.md"), []byte("Judge it."), 0o600)
+	a := &Adapter{Bin: bin}
+	if c := a.Caps(); !c.PickModel || !c.NoBuiltinTools {
+		t.Fatalf("caps %+v", c)
+	}
+	script := a.launchScript(adapter.LaunchSpec{LaneID: "l1-j1", RunDir: dir, Worktree: dir, HarnessSessionID: "s",
+		Model: "claude-haiku-5.5", NoTools: true, Tools: []string{"undecided", "fix", "it's"}})
+	i := strings.Index(script, "\nexec ")
+	if i < 0 {
+		t.Fatalf("no exec line:\n%s", script)
+	}
+	out, err := exec.Command("bash", "-c", strings.SplitN(script[i+1:], "\n", 2)[0]).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	want := strings.Join([]string{"--no-auto-update", "--yolo", "--no-ask-user", "--disable-mcp-server", "agent-kernel", "--plugin-dir", filepath.Join(dir, "plugin"),
+		"--additional-mcp-config", "@" + filepath.Join(dir, "mcp.json"), "--session-id", "s", "--model", "claude-haiku-5.5",
+		"--available-tools", "ak-undecided", "ak-fix", "ak-it's", "-i", "Judge it."}, "]\n[")
+	if string(out) != "["+want+"]\n" {
+		t.Fatalf("args:\n%s\nwant:\n[%s]", out, want)
+	}
+	if plain := a.launchScript(adapter.LaunchSpec{RunDir: dir, Worktree: dir}); strings.Contains(plain, "--model") ||
+		strings.Contains(plain, "--available-tools") {
+		t.Fatalf("a worker's launch changed:\n%s", plain)
+	}
+}
+
+// judgeSpec is a judge's launch as the supervisor builds it: an empty work
+// dir in its run dir under AK_HOME/runs, a model, and only its verdict tools.
+func judgeSpec(t *testing.T, akBin string) adapter.LaunchSpec {
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	runDir := filepath.Join(home, "runs", "l1-j1", "1")
+	work := filepath.Join(runDir, "work")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return adapter.LaunchSpec{LaneID: "l1-j1", Incarnation: 1, Token: fmt.Sprintf("tok-%d-%s", os.Getpid(), t.Name()),
+		Worktree: work, RunDir: runDir, SessionName: "ak-l1-j1-1", Prompt: "Judge it.", HarnessSessionID: "sid-j",
+		AKBin: akBin, AKHome: home, Model: "claude-haiku-5.5", NoTools: true, Tools: []string{"undecided", "wait"}}
+}
+
+// A judge runs only in its own run's work dir, on a prompt it can read
+// without tools, and keeps at least one kernel tool.
+func TestPrepareJudge(t *testing.T) {
+	a := &Adapter{Bin: "/bin/true"}
+	spec := judgeSpec(t, "/x/ak")
+	if err := a.Prepare(spec); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "work")
+	os.MkdirAll(other, 0o700)
+	for name, tweak := range map[string]func(*adapter.LaunchSpec){
+		"the run dir":          func(s *adapter.LaunchSpec) { s.Worktree = s.RunDir },
+		"another run's dir":    func(s *adapter.LaunchSpec) { s.Worktree = other },
+		"no AK_HOME":           func(s *adapter.LaunchSpec) { s.AKHome = "" },
+		"no tools to keep":     func(s *adapter.LaunchSpec) { s.Tools = nil },
+		"a prompt over 100KiB": func(s *adapter.LaunchSpec) { s.Prompt = strings.Repeat("x", term.MaxArgPrompt+1) },
+	} {
+		s := spec
+		s.RunDir = filepath.Join(filepath.Dir(spec.RunDir), name)
+		if name != "the run dir" && name != "another run's dir" {
+			s.Worktree = filepath.Join(s.RunDir, "work")
+			os.MkdirAll(s.Worktree, 0o700)
+		}
+		tweak(&s)
+		if err := a.Prepare(s); err == nil {
+			t.Errorf("%s: prepared", name)
+		} else if _, err := os.Stat(filepath.Join(s.RunDir, "launch.sh")); err == nil {
+			t.Errorf("%s: wrote a launch script", name)
+		}
+	}
+}
+
+// A judge launches from its work dir with its model and verdict tools, and
+// its plugin hooks run as a worker's do.
+func TestJudgeLaunchWithTmux(t *testing.T) {
+	f := newFake(t)
+	spec := judgeSpec(t, f.akBin)
+	if why := f.a.Caps().Refuses(spec); why != "" {
+		t.Fatal(why)
+	}
+	if err := f.a.Prepare(spec); err != nil {
+		t.Fatal(err)
+	}
+	h, err := f.a.Launch(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := spec.RunDir
+	waitFile(t, run, "hooks", "hook copilot userPromptSubmitted "+spec.Token+"\nhook copilot agentStop "+spec.Token+"\n")
+	want := strings.Join([]string{"--no-auto-update", "--yolo", "--no-ask-user", "--disable-mcp-server", "agent-kernel", "--plugin-dir", filepath.Join(run, "plugin"),
+		"--additional-mcp-config", "@" + filepath.Join(run, "mcp.json"), "--session-id", "sid-j", "--model", "claude-haiku-5.5",
+		"--available-tools", "ak-undecided", "ak-wait", "-i", "Judge it."}, "\n") + "\n"
+	if got := read(t, run, "args"); got != want {
+		t.Fatalf("args:\n%s\nwant:\n%s", got, want)
+	}
+	if got := strings.TrimSpace(read(t, run, "cwd")); got != spec.Worktree {
+		t.Fatalf("cwd %q", got)
+	}
+	if err := f.a.Exit(h, 3*time.Second); err != nil {
+		t.Fatal(err)
 	}
 }
 

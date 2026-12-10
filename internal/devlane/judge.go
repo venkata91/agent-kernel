@@ -18,7 +18,8 @@ type JudgeConfig struct {
 	// PR for CI, conflicts and reviews, and tells the captain. Its decisions
 	// get the rule tier only.
 	Forge bool `json:"forge,omitempty"`
-	// Harness runs the model tiers; "" is the supervisor's default.
+	// Harness runs the model tiers; "" is the supervisor's default. It also
+	// picks the default models, which each harness names its own way.
 	Harness string      `json:"harness,omitempty"`
 	Models  JudgeModels `json:"models,omitzero"`
 	// Classes maps a decision class to its tiers. A class missing here uses
@@ -45,11 +46,19 @@ const (
 	TierStrong = "strong"
 )
 
-// The models a tier runs when the config names none.
+// The models a tier runs when the config names none, on Claude Code and on
+// any harness HarnessModels doesn't list.
 const (
 	DefaultCheapModel  = "claude-haiku-5-5"
 	DefaultStrongModel = "claude-opus-5-5"
 )
+
+// HarnessModels are the default models on a harness that names them its own
+// way. Copilot CLI 1.0.123-2 refuses claude-haiku-5-5 and lists Claude
+// Haiku 5.5 as claude-haiku-5.5.
+var HarnessModels = map[string]JudgeModels{
+	"copilot": {Cheap: "claude-haiku-5.5", Strong: "claude-opus-5.5"},
+}
 
 // JudgeClasses are the decision classes this ak raises.
 var JudgeClasses = []string{"review_done", "worker_stuck", "worker_question", "side_finding"}
@@ -89,14 +98,15 @@ func (j *JudgeConfig) Tiers(class string) []string {
 	return []string{TierRule}
 }
 
-// Model is the model a class's model tier runs.
-func (j *JudgeConfig) Model(class, tier string) string {
+// Model is the model a class's model tier runs on the named harness.
+func (j *JudgeConfig) Model(class, tier, harness string) string {
 	c := j.Classes[class].Models
+	h := HarnessModels[harness]
 	switch tier {
 	case TierCheap:
-		return cmp.Or(c.Cheap, j.Models.Cheap, DefaultCheapModel)
+		return cmp.Or(c.Cheap, j.Models.Cheap, h.Cheap, DefaultCheapModel)
 	case TierStrong:
-		return cmp.Or(c.Strong, j.Models.Strong, DefaultStrongModel)
+		return cmp.Or(c.Strong, j.Models.Strong, h.Strong, DefaultStrongModel)
 	}
 	return ""
 }

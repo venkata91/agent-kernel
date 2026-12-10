@@ -84,7 +84,7 @@ func (k Local) Role() (Role, error) {
 			return Role{}, err
 		}
 		// Never empty, so a judge never gets a worker's tools.
-		return Role{Judge: append([]string{Undecided}, spec.Actions...)}, nil
+		return Role{Judge: spec.Tools()}, nil
 	}
 	return Role{}, nil
 }

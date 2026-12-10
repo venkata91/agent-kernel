@@ -252,7 +252,11 @@ func (sv *Supervisor) prepareJudge(d decision, after string) (*judgeStart, error
 	if err != nil {
 		return nil, err
 	}
-	spec := worker.JudgeSpec{Class: d.p.Class, Tier: tier, Model: cfg.Model(d.p.Class, tier),
+	harness := cfg.Harness
+	if a, ok := sv.adapterNamed(harness); ok {
+		harness = a.Name()
+	}
+	spec := worker.JudgeSpec{Class: d.p.Class, Tier: tier, Model: cfg.Model(d.p.Class, tier, harness),
 		Subject: worker.JudgeSubject{Lane: d.l.ID, Head: d.p.Head, Occurrence: d.p.Occurrence},
 		Refs:    in.refs, Actions: classActions[d.p.Class], Event: d.event, Run: d.run, Deadline: d.p.Deadline}
 	id := fmt.Sprintf("%s-j%d", d.l.ID, forLane+1)
@@ -502,6 +506,11 @@ func (sv *Supervisor) judgeDeadline(ev *store.Event) (outcome, error) {
 		return outcome{result: "judge already ended"}, nil
 	}
 	j.OutcomeReason = "deadline passed"
+	// The deadline comes before launch grace, so a harness that failed with
+	// no hook (Copilot refusing its model) is seen only here.
+	if why := sv.hooklessFailure(j); why != "" {
+		j.OutcomeReason = why + "; deadline passed"
+	}
 	drop, err := sv.dropJudge(ev.ID, j, j.OutcomeReason)
 	if err != nil {
 		return outcome{}, err
