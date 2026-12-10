@@ -9,6 +9,9 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/venkata91/agent-kernel/internal/proc"
 )
 
 // The test binary doubles as a fake hc when AK_FAKE_HC_DIR is set. It keeps
@@ -195,8 +198,16 @@ func fakeHC(dir string, args []string) int {
 			return fail(hcNotFound, "not_found", "no terminal "+pos[0])
 		}
 		if t.State == "live" {
-			syscall.Kill(-t.PID, syscall.SIGHUP)
-			syscall.Kill(t.PID, syscall.SIGHUP)
+			// Like hc, hang up, then escalate: a test run under a parent
+			// that ignores SIGHUP passes that on to the terminal's process.
+			start := proc.StartTime(t.PID)
+			for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGKILL} {
+				syscall.Kill(-t.PID, sig)
+				syscall.Kill(t.PID, sig)
+				if proc.WaitGone(t.PID, start, time.Second) {
+					break
+				}
+			}
 			t.State = "finished"
 		}
 		save()
