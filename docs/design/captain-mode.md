@@ -13,7 +13,7 @@ Captain mode makes a chat session delegate by default: code changes, reviews and
 
 - Chat, status and everything that manages lanes: submit, answer, steer, clean up, memory notes.
 - Small read-only questions: a few file reads, a grep, "what does this function do".
-- Work that needs the captain's own MCP servers or credentials. Workers launch with `--strict-mcp-config` and only the ak server (`internal/adapter/claude/claude.go:189`), so the captain reads Slack, Jira, Linear or Datadog and puts what the task needs in the brief.
+- Work that needs the captain's own MCP servers or credentials. Claude Code workers launch with `--strict-mcp-config` and only the ak server (`internal/adapter/claude/claude.go:189`; Copilot workers load yours, see [known gaps](../known-gaps.md)), so the captain reads Slack, Jira, Linear or Datadog and puts what the task needs in the brief.
 - Work outside a repo. A lane needs a local checkout with an `origin` remote. The captain can't edit, so it tells you what to change.
 - Fast interactive debugging, where a lane's start-up and summary-only answer get in the way.
 

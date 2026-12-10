@@ -27,6 +27,12 @@ case $wait_secs in '' | *[!0-9]*) wait_secs=5 ;; esac
 
 say() { printf 'ak-mcp: %s\n' "$*" >&2; }
 
+# A lane's worker or judge: ak mcp-captain refuses it, so don't build one.
+if [ -n "${AK_TOKEN:-}" ]; then
+  say "not serving inside a worker run (AK_TOKEN is set)"
+  exit 1
+fi
+
 valid_src() {
   [ -f "$1/go.mod" ] && [ -d "$1/cmd/ak" ] && grep -qx "module $module" "$1/go.mod" 2>/dev/null
 }
