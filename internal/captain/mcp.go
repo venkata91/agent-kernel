@@ -119,6 +119,10 @@ type ModeArg struct {
 	Instructions string `json:"instructions,omitempty" jsonschema:"away mode only: the user's own words on how to answer specific worker questions while away, recorded verbatim. Calling away again with new words replaces them"`
 }
 
+type BoardArg struct {
+	Board string `json:"board,omitempty" jsonschema:"on or off; empty reports the current setting"`
+}
+
 type MemoryListArg struct {
 	Repo     string `json:"repo,omitempty" jsonschema:"a local checkout's path, or a repo key list_memory shows: list that repo's notes in full. Omit for the user's notes and a line per repo"`
 	Archived bool   `json:"archived,omitempty" jsonschema:"also list archived notes, newest first, with why each was archived"`
@@ -265,6 +269,11 @@ func NewServer(c *Service, version string) *mcp.Server {
 		Description: "Set or report the user's presence mode, which survives supervisor restarts. away: the user stepped away; worker questions keep their lanes parked until the user answers, except that in a repo whose judge config gives worker_question a model tier, the kernel's judge may answer with one of the worker's own options when it's confident and the question trips none of the kernel's safety keywords. quiet: the user is here but wants to hear only about worker questions, failures and finished work, not routine progress. In both, a silent worker is kept out of the notify command and wait_attention (needs_attention and catch_up still list it). present: back to normal; leaving away mode returns the catch-up for the time away. Without mode it reports the current one."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in ModeArg) (*mcp.CallToolResult, any, error) {
 			return text(c.SetMode(in.Mode, in.Instructions))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "set_board", Annotations: change,
+		Description: "Turn the board on or off, or report it. The board is a tmux session named ak on the user's own tmux server with one read-only window per live worker (tmux backend only), so the user can glance at every worker at once; it survives supervisor restarts. Off by default. Without board it reports the setting and what the supervisor last found."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in BoardArg) (*mcp.CallToolResult, any, error) {
+			return text(c.SetBoard(in.Board))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "check_setup", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Check that agent-kernel can run lanes here: the ak binary, AK_HOME, git, gh and its login, the session backend (tmux), the Claude Code version, the supervisor, and whether a worker would be logged in. Each problem comes with a fix; relay every FAIL and warn line with its fix to the user. Use it when the user asks to set up or check agent-kernel, when submit_task is refused, and when a lane fails with \"worker not logged in\"."},

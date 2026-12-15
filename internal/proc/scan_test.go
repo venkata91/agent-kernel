@@ -86,3 +86,40 @@ func TestScanAndKill(t *testing.T) {
 		t.Fatal("Kill ended the wrong processes")
 	}
 }
+
+// A scan slower than the step (a loaded host) still signals what it found.
+func TestKillWithSlowScan(t *testing.T) {
+	if _, err := os.Stat("/proc/self/environ"); err != nil {
+		t.Skip("needs procfs")
+	}
+	tag := "slow-" + strconv.Itoa(os.Getpid())
+	stubborn := exec.Command("sh", "-c", `trap "" TERM; exec sleep 600`)
+	stubborn.Env = append(os.Environ(), "AK_TEST_TAG="+tag)
+	pid := start(t, stubborn)
+	find := func() []P {
+		time.Sleep(300 * time.Millisecond)
+		return WithEnv("AK_TEST_TAG", tag)
+	}
+	if left := Kill(find, 200*time.Millisecond); len(left) != 0 {
+		t.Fatalf("survived: %v", left)
+	}
+	if StartTime(pid) != "" {
+		t.Fatalf("pid %d still running", pid)
+	}
+}
+
+// A scan that finds a new process on every poll can't stretch Kill past its
+// budget of two steps.
+func TestKillKeepsItsBudget(t *testing.T) {
+	n := 0
+	find := func() []P {
+		n++
+		// A pid past pid_max has no start time, so it is never signalled.
+		return []P{{PID: 1 << 30, Start: "fake-" + strconv.Itoa(n)}}
+	}
+	start := time.Now()
+	Kill(find, 200*time.Millisecond)
+	if d := time.Since(start); d > 700*time.Millisecond {
+		t.Fatalf("Kill took %v, want about 400ms", d)
+	}
+}

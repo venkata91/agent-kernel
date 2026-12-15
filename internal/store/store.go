@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	_ "modernc.org/sqlite"
@@ -74,6 +75,41 @@ const NotifyMeta = "notify_cmd"
 // that epoch can launch, its default first. A supervisor built before lanes
 // could pick a harness never writes it; see LeaderHarnesses.
 const HarnessesMeta = "harnesses"
+
+// BoardMeta is the user's board setting, "on" or "off"; absent is off and
+// never set. The captain writes it; the supervisor reads it each tick.
+const BoardMeta = "board"
+
+// BoardStatusMeta is "<epoch>:<text>", what the leader of that epoch last
+// found keeping the board; see LeaderBoard.
+const BoardStatusMeta = "board_status"
+
+// BoardCleanupMeta is set while removing the board's windows is owed after
+// the board was switched off: the captain sets it with the setting, and a
+// supervisor clears it once the removal succeeds. A new supervisor takes up
+// a removal still owed.
+const BoardCleanupMeta = "board_cleanup"
+
+// LeaderBoard reads what the current leader last said about the board.
+// known is false when there is no leader or it said nothing.
+func LeaderBoard(q Q) (status string, known bool, err error) {
+	l, err := CurrentLeader(q)
+	if errors.Is(err, ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	v, ok, err := MetaValue(q, BoardStatusMeta)
+	if err != nil || !ok {
+		return "", false, err
+	}
+	epoch, text, _ := strings.Cut(v, ":")
+	if epoch != strconv.FormatInt(l.Epoch, 10) {
+		return "", false, nil
+	}
+	return text, true, nil
+}
 
 func (s *Store) applySchema(tx *sql.Tx) error {
 	var events, attention int

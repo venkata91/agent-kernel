@@ -153,25 +153,36 @@ func InDir(dir string) []P {
 
 // Kill ends the processes find returns: SIGTERM, then SIGKILL after step. It
 // calls find again on every poll, so a child forked meanwhile gets the
-// signal too, and returns whatever is still running at the end.
+// signal too, and returns whatever is still running at the end. Whatever a
+// poll finds is signalled before any deadline is checked, and a phase ends
+// only after a poll that found nothing new, so a slow scan (a loaded host)
+// can't run out the clock before a process gets its signal. Both phases
+// share a budget of two steps, so a phase that keeps finding new processes
+// can't make Kill block longer than that and a poll or two.
 func Kill(find func() []P, step time.Duration) []P {
 	step = max(step, 200*time.Millisecond)
+	deadline := time.Now().Add(2 * step)
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
 		sent := map[P]bool{}
-		deadline := time.Now().Add(step)
+		end := time.Now().Add(step)
+		if end.After(deadline) {
+			end = deadline
+		}
 		for {
 			ps := find()
 			if len(ps) == 0 {
 				return nil
 			}
-			if time.Now().After(deadline) {
-				break
-			}
+			fresh := false
 			for _, p := range ps {
 				if !sent[p] {
 					Signal(p.PID, p.Start, sig)
 					sent[p] = true
+					fresh = true
 				}
+			}
+			if now := time.Now(); now.After(deadline) || !fresh && now.After(end) {
+				break
 			}
 			time.Sleep(20 * time.Millisecond)
 		}

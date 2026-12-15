@@ -20,6 +20,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/lock"
 	"github.com/venkata91/agent-kernel/internal/proc"
+	"github.com/venkata91/agent-kernel/internal/session"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
@@ -64,6 +65,10 @@ type Config struct {
 	// ForgeEvery is seconds between reads of a delivered lane's PR, in repos
 	// that turn the forge poller on.
 	ForgeEvery int64
+
+	// Board, if set, is where ak board mirrors live tmux runs: a session on
+	// the user's own tmux server. Only a tmux supervisor keeps it.
+	Board *session.Board
 }
 
 func (c *Config) defaults() {
@@ -152,6 +157,8 @@ type Supervisor struct {
 	forgeSkip    map[string]int64     // lanes whose repo has the poller off, until when
 	forgeHold    int64                // no reads before this, after a rate limit
 	forgeHoldFor int64
+
+	board *boardSync // nil when this supervisor keeps no board
 }
 
 func (sv *Supervisor) runCtx() context.Context {
@@ -261,6 +268,10 @@ func Open(cfg Config) (*Supervisor, error) {
 			sv.logf("%s worker login %s: %s", a.Name(), l.State, l.Detail)
 		}
 	}
+	if err := sv.openBoard(); err != nil {
+		sv.Close()
+		return nil, fmt.Errorf("board: %w", err)
+	}
 	if cfg.NotifyCmd != "" {
 		sv.notify = startNotifier(cfg.NotifyCmd, cfg.NotifyTimeout, sv.logf)
 	}
@@ -343,6 +354,11 @@ func (sv *Supervisor) Close() {
 	sv.stopForge()
 	if sv.notify != nil {
 		sv.notify.stop()
+	}
+	// The board's windows stay: the sessions they show outlive this
+	// process, and the next supervisor reconciles them.
+	if sv.board != nil {
+		sv.board.close()
 	}
 	sv.S.Close()
 	sv.lock.Release()
@@ -429,8 +445,8 @@ func (sv *Supervisor) Run(ctx context.Context, interval time.Duration) error {
 // Tick does one pass: serve each unended run's worker side, fire due timers,
 // take the results of deliveries that ended, handle pending events in order,
 // start checks that verification waits on, check live runs, read delivered
-// PRs, launch queued lanes into free slots, then record what now needs the
-// captain.
+// PRs, launch queued lanes into free slots, record what now needs the
+// captain, then hand the board its windows.
 func (sv *Supervisor) Tick() error {
 	if err := sv.checkLeader(); err != nil {
 		return err
@@ -463,7 +479,11 @@ func (sv *Supervisor) Tick() error {
 	if err := sv.launchQueued(); err != nil {
 		return err
 	}
-	return sv.noteAttention()
+	if err := sv.noteAttention(); err != nil {
+		return err
+	}
+	sv.tickBoard()
+	return nil
 }
 
 // rejectErr marks an event that is invalid now (bad transition, stale
