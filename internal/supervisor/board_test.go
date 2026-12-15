@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -60,12 +61,25 @@ func (e *env) setBoard(v string) {
 	}
 }
 
-// windowsOn lists every pane on sock as
-// session/window name/@ak-lane/@ak-session.
+var boardMark = regexp.MustCompile(`AK_BOARD=[^/]+/[0-9a-f]{32}/([^/ ]+)/([^/ ]+) `)
+
+// windowsOn lists every pane on sock as session/window name/lane/session,
+// with lane and session from a board pane's mark.
 func windowsOn(sock string) string {
 	out, _ := exec.Command("tmux", "-L", sock, "list-panes", "-a", "-F",
-		"#{session_name}/#{window_name}/#{@ak-lane}/#{@ak-session}").Output()
-	l := strings.Split(strings.TrimSpace(string(out)), "\n")
+		"#{session_name}/#{window_name}/#{pane_start_command}").Output()
+	var l []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		f := strings.SplitN(line, "/", 3)
+		if len(f) < 3 {
+			continue
+		}
+		lane, sess := "", ""
+		if m := boardMark.FindStringSubmatch(f[2]); m != nil {
+			lane, sess = m[1], m[2]
+		}
+		l = append(l, f[0]+"/"+f[1]+"/"+lane+"/"+sess)
+	}
 	sort.Strings(l)
 	return strings.Join(l, " ")
 }
@@ -150,11 +164,8 @@ func TestBoardReconcilesOnStart(t *testing.T) {
 			t.Fatalf("%v: %s", err, out)
 		}
 	}
-	tm("new-window", "-d", "-t", "=ak:", "-n", "ghost", "sleep 600",
-		";", "set-option", "-p", "-t", "=ak:ghost", "@ak-home", "unused",
-		";", "set-option", "-p", "-t", "=ak:ghost", "@ak-id", "ghost",
-		";", "set-option", "-p", "-t", "=ak:ghost", "@ak-lane", "lgone",
-		";", "set-option", "-p", "-t", "=ak:ghost", "@ak-session", "ak-lgone-1")
+	tm("new-window", "-d", "-t", "=ak:", "-n", "ghost",
+		"env AK_BOARD=unused/"+strings.Repeat("0", 32)+"/lgone/ak-lgone-1 sleep 600")
 	tm("kill-window", "-t", fmt.Sprintf("=ak:%s-fix-it", id))
 	waitWindows(t, sock, "ak/ghost/lgone/ak-lgone-1 mine/mine//")
 

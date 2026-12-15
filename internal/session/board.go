@@ -21,11 +21,12 @@ const BoardSession = "ak"
 // Board mirrors live worker sessions into the user's own tmux server: a
 // session named ak with one window per live run, each a read-only attach to
 // the run's session on the kernel's private server. It touches only that
-// session, and in it only the attach panes it made: each carries pane
-// options naming the kernel home (@ak-home) and a random id (@ak-id), so
-// panes the user splits off and boards of other kernel homes sharing the
-// session are left alone. A session named ak that lacks @ak-board is the
-// user's, and the board leaves it alone.
+// session, and in it only the attach panes it made. It knows those by their
+// start command, which carries AK_BOARD=<home>/<random id>/<lane>/<session>:
+// tmux fixes it when it makes the pane, before any hook of the user's runs,
+// so panes the user splits off, or a hook adds, and boards of other kernel
+// homes sharing the session are left alone. A session named ak that lacks
+// @ak-board is the user's, and the board leaves it alone.
 type Board struct {
 	// Socket is the user's tmux server (tmux -L Socket); "" is the server
 	// plain tmux would use.
@@ -86,11 +87,18 @@ func (b Board) run(ctx context.Context, args ...string) (string, error) {
 
 type boardPane struct{ id, nonce, lane, session string }
 
+// boardMark is the mark in the start command of a board pane.
+var boardMark = regexp.MustCompile(`AK_BOARD=([A-Za-z0-9._-]+)/([0-9a-f]{32})/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)`)
+
+// safeMark is what a home, lane or session must be to go in a mark, and in
+// the tmux commands that carry it.
+var safeMark = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
 // panes lists the board's panes from this kernel home and the highest window
 // index in its session; last is -1 when there is no session named ak.
 func (b Board) panes(ctx context.Context) (panes []boardPane, last int, err error) {
 	out, err := b.run(ctx, "list-panes", "-s", "-t", "="+BoardSession+":", "-F",
-		"#{@ak-board}\t#{window_index}\t#{pane_id}\t#{@ak-home}\t#{@ak-id}\t#{@ak-lane}\t#{@ak-session}")
+		"#{@ak-board}\t#{window_index}\t#{pane_id}\t#{pane_start_command}")
 	if err != nil {
 		if strings.Contains(err.Error(), "can't find session") {
 			return nil, -1, nil
@@ -99,8 +107,8 @@ func (b Board) panes(ctx context.Context) (panes []boardPane, last int, err erro
 	}
 	last = -1
 	for _, line := range strings.Split(out, "\n") {
-		f := strings.Split(line, "\t")
-		if len(f) != 7 {
+		f := strings.SplitN(line, "\t", 4)
+		if len(f) != 4 {
 			continue
 		}
 		if f[0] != "1" {
@@ -109,20 +117,21 @@ func (b Board) panes(ctx context.Context) (panes []boardPane, last int, err erro
 		if i, err := strconv.Atoi(f[1]); err == nil && i > last {
 			last = i
 		}
-		if f[3] == b.Private && f[4] != "" && f[5] != "" {
-			panes = append(panes, boardPane{id: f[2], nonce: f[4], lane: f[5], session: f[6]})
+		if m := boardMark.FindStringSubmatch(f[3]); m != nil && m[1] == b.Private {
+			panes = append(panes, boardPane{id: f[2], nonce: m[2], lane: m[3], session: m[4]})
 		}
 	}
 	return panes, last, nil
 }
 
-func (b Board) command(session string) string {
+// command is the shell command of a board pane for w, carrying mark.
+func (b Board) command(w BoardWindow, mark string) string {
 	if b.Cmd != nil {
-		return b.Cmd(session)
+		return "env AK_BOARD=" + mark + " " + b.Cmd(w.Session)
 	}
 	// -r is read-only and ignore-size; TMUX is unset so tmux allows the
 	// nested client.
-	return fmt.Sprintf("env -u TMUX tmux -L %s attach -r -t '=%s'", b.Private, session)
+	return fmt.Sprintf("env -u TMUX AK_BOARD=%s tmux -L %s attach -r -t '=%s'", mark, b.Private, w.Session)
 }
 
 // Sync makes the board show exactly want: it adds missing windows, then
@@ -172,45 +181,60 @@ func (b Board) Sync(ctx context.Context, want []BoardWindow) (int, error) {
 
 // kill ends one of the board's panes; tmux closes its window when no pane
 // is left, and the session with its last window. Pane ids are reused once
-// the server restarts, so the pane's random id is checked in the same tmux
+// the server restarts, so the pane's mark is checked in the same tmux
 // command as the kill: a pane that isn't the one listed stays.
 func (b Board) kill(ctx context.Context, p boardPane) error {
-	_, err := b.run(ctx, "if-shell", "-F", "-t", p.id, "#{==:#{@ak-id},"+p.nonce+"}", "kill-pane -t "+p.id)
+	_, err := b.run(ctx, "if-shell", "-F", "-t", p.id,
+		"#{m:*AK_BOARD="+b.Private+"/"+p.nonce+"/*,#{pane_start_command}}", "kill-pane -t "+p.id)
 	if err != nil && strings.Contains(err.Error(), "can't find pane") {
 		return nil
 	}
 	return err
 }
 
+// errSessionGone means the session named ak changed after the board listed
+// it, so the board added nothing.
+var errSessionGone = errors.New("tmux session " + BoardSession + " changed while the board updated it")
+
 // add makes a window for w after index last, or the session when last is
 // -1, and returns the window's index, which base-index decides for a new
 // session.
 func (b Board) add(ctx context.Context, w BoardWindow, last int) (int, error) {
+	for _, v := range []string{b.Private, w.Lane, w.Session, w.Name} {
+		if !safeMark.MatchString(v) {
+			return 0, fmt.Errorf("can't show %q on the board", v)
+		}
+	}
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
 		return 0, err
 	}
-	// The attach pane's options are set in the same command queue that
-	// makes it, so even a pane whose attach ends at once is never left
-	// unmarked. They are pane options, so a pane the user splits off the
-	// window carries none of them.
-	opts := func(t string) []string {
-		return []string{";", "set-option", "-p", "-t", t, "@ak-home", b.Private,
-			";", "set-option", "-p", "-t", t, "@ak-id", hex.EncodeToString(nonce),
-			";", "set-option", "-p", "-t", t, "@ak-lane", w.Lane,
-			";", "set-option", "-p", "-t", t, "@ak-session", w.Session,
-			// The pane closes when its attach ends, even if the user keeps
-			// dead panes elsewhere.
-			";", "set-option", "-p", "-t", t, "remain-on-exit", "off"}
-	}
+	cmd := b.command(w, b.Private+"/"+hex.EncodeToString(nonce)+"/"+w.Lane+"/"+w.Session)
 	if last < 0 {
+		// new-session fails if a session named ak appeared meanwhile.
+		// The window closes when its attach ends, even if the user keeps
+		// dead panes elsewhere.
 		t := "=" + BoardSession + ":"
-		return index(b.run(ctx, append([]string{"new-session", "-d", "-P", "-F", "#{window_index}", "-s", BoardSession,
-			"-n", w.Name, b.command(w.Session), ";", "set-option", "-t", t, "@ak-board", "1"}, opts(t)...)...))
+		return index(b.run(ctx, "new-session", "-d", "-P", "-F", "#{window_index}", "-s", BoardSession, "-n", w.Name, cmd,
+			";", "set-option", "-t", t, "@ak-board", "1",
+			";", "set-option", "-w", "-t", t+"^", "remain-on-exit", "off"))
 	}
+	// The session is checked for the board's mark in the same tmux command
+	// that adds the window, so a session named ak that replaced the board's
+	// gets nothing.
 	t := fmt.Sprintf("=%s:%d", BoardSession, last+1)
-	return index(b.run(ctx, append([]string{"new-window", "-d", "-P", "-F", "#{window_index}", "-t", t, "-n", w.Name,
-		b.command(w.Session)}, opts(t)...)...))
+	add := fmt.Sprintf("new-window -d -P -F '#{window_index}' -t %s -n %s %s ; set-option -w -t %[1]s remain-on-exit off",
+		t, w.Name, tmuxQuote(cmd))
+	out, err := b.run(ctx, "if-shell", "-F", "-t", "="+BoardSession+":", "#{==:#{@ak-board},1}", add)
+	if err == nil && out == "" {
+		return 0, errSessionGone
+	}
+	return index(out, err)
+}
+
+// tmuxQuote quotes s as one argument in a tmux command string.
+func tmuxQuote(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`).Replace(s) + `"`
 }
 
 func index(out string, err error) (int, error) {

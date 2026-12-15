@@ -37,12 +37,20 @@ func tmuxOut(t *testing.T, sock string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// boardWindows lists every pane on sock as
-// session/window name/@ak-lane/@ak-session.
+// boardWindows lists every pane on sock as session/window name/lane/session,
+// with lane and session from a board pane's mark.
 func boardWindows(t *testing.T, sock string) string {
 	t.Helper()
-	l := strings.Split(tmuxOut(t, sock, "list-panes", "-a", "-F",
-		"#{session_name}/#{window_name}/#{@ak-lane}/#{@ak-session}"), "\n")
+	var l []string
+	for _, line := range strings.Split(tmuxOut(t, sock, "list-panes", "-a", "-F",
+		"#{session_name}/#{window_name}/#{pane_start_command}"), "\n") {
+		f := strings.SplitN(line, "/", 3)
+		lane, sess := "", ""
+		if m := boardMark.FindStringSubmatch(f[2]); m != nil {
+			lane, sess = m[3], m[4]
+		}
+		l = append(l, f[0]+"/"+f[1]+"/"+lane+"/"+sess)
+	}
 	sort.Strings(l)
 	return strings.Join(l, " ")
 }
@@ -166,16 +174,71 @@ func TestBoardLeavesSplitPanes(t *testing.T) {
 func TestBoardKillChecksThePane(t *testing.T) {
 	user := boardServer(t, "reuse")
 	b := Board{Socket: user, Private: "home1"}
-	id := tmuxOut(t, user, "display-message", "-p", "-t", "=mine:", "#{pane_id}")
-	tmuxOut(t, user, "set-option", "-p", "-t", id, "@ak-id", "theirs")
-	if err := b.kill(ctx, boardPane{id: id, nonce: "ours", lane: "l1", session: "ak-l1-1"}); err != nil {
-		t.Fatal(err)
+	nonce := strings.Repeat("a", 32)
+	tmuxOut(t, user, "new-window", "-d", "-t", "=mine:", "-n", "theirs", "env AK_BOARD=home1/"+strings.Repeat("b", 32)+
+		"/l1/ak-l1-1 sleep 600")
+	for _, id := range strings.Split(tmuxOut(t, user, "list-panes", "-a", "-F", "#{pane_id}"), "\n") {
+		if err := b.kill(ctx, boardPane{id: id, nonce: nonce, lane: "l1", session: "ak-l1-1"}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if got := boardWindows(t, user); got != "mine/mine//" {
+	if got := boardWindows(t, user); got != "mine/mine// mine/theirs/l1/ak-l1-1" {
 		t.Fatalf("panes %s", got)
 	}
-	if err := b.kill(ctx, boardPane{id: "%999", nonce: "ours"}); err != nil {
+	if err := b.kill(ctx, boardPane{id: "%999", nonce: nonce}); err != nil {
 		t.Fatalf("kill of a gone pane: %v", err)
+	}
+}
+
+// A pane a creation hook of the user's adds to a board window stays when
+// the board removes its own.
+func TestBoardLeavesHookPanes(t *testing.T) {
+	user := boardServer(t, "hook")
+	tmuxOut(t, user, "set-hook", "-g", "after-new-session", "split-window 'sleep 600'")
+	tmuxOut(t, user, "set-hook", "-g", "after-new-window", "split-window 'sleep 600'")
+	tmuxOut(t, user, "set-option", "-wg", "remain-on-exit", "on")
+	b := Board{Socket: user, Private: "home1", Cmd: func(string) string { return "sleep 600" }}
+	want := []BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}, {Lane: "l2", Session: "ak-l2-1", Name: "l2"}}
+	if n, err := b.Sync(ctx, want); err != nil || n != 2 {
+		t.Fatalf("sync: %d %v", n, err)
+	}
+	if got := boardWindows(t, user); got != "ak/l1// ak/l1/l1/ak-l1-1 ak/l2// ak/l2/l2/ak-l2-1 mine/mine//" {
+		t.Fatalf("panes %s", got)
+	}
+	if got := tmuxOut(t, user, "list-windows", "-t", "=ak:", "-F", "#{remain-on-exit}"); got != "off\noff" {
+		t.Fatalf("remain-on-exit %q", got)
+	}
+	// Synced again, the board sees its own windows, and adds none.
+	if n, err := b.Sync(ctx, want); err != nil || n != 2 {
+		t.Fatalf("sync: %d %v", n, err)
+	}
+	if err := b.Clear(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := boardWindows(t, user); got != "ak/l1// ak/l2// mine/mine//" {
+		t.Fatalf("panes after clear %s", got)
+	}
+}
+
+// A session named ak that replaced the board's after the board listed it
+// gets no window.
+func TestBoardAddChecksTheSession(t *testing.T) {
+	user := boardServer(t, "replaced")
+	b := Board{Socket: user, Private: "home1", Cmd: func(string) string { return "sleep 600" }}
+	if _, err := b.Sync(ctx, []BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, last, err := b.panes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmuxOut(t, user, "kill-session", "-t", "=ak")
+	tmuxOut(t, user, "new-session", "-d", "-s", "ak", "-n", "work", "sleep 600")
+	if _, err := b.add(ctx, BoardWindow{Lane: "l2", Session: "ak-l2-1", Name: "l2"}, last); !errors.Is(err, errSessionGone) {
+		t.Fatalf("add: %v", err)
+	}
+	if got := boardWindows(t, user); got != "ak/work// mine/mine//" {
+		t.Fatalf("panes %s", got)
 	}
 }
 
@@ -198,7 +261,7 @@ func TestBoardHomesKeepToTheirOwn(t *testing.T) {
 	if err := b1.Clear(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := tmuxOut(t, user, "list-panes", "-s", "-t", "=ak:", "-F", "#{@ak-home}"); got != "home2" {
+	if got := tmuxOut(t, user, "list-panes", "-s", "-t", "=ak:", "-F", "#{pane_start_command}"); !strings.Contains(got, "AK_BOARD=home2/") || strings.Contains(got, "home1") {
 		t.Fatalf("left %q", got)
 	}
 }
