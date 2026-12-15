@@ -103,14 +103,15 @@ func TestAccountTokenStaysOutOfWorkers(t *testing.T) {
 	})
 
 	env := []string{"AK_HOME=" + home}
-	out, stderr, code := ak(t, env, "", "submit", "-repo", "repo", "add hello.txt")
-	if code != 0 {
-		t.Fatalf("submit: code %d %s", code, stderr)
+	// Submitted past the CLI's account check, which a local origin fails:
+	// TestSubmitChecksAccount covers that.
+	id, _, err := supervisor.Submit(sv.S, time.Now().Unix(), supervisor.Command{Repo: "repo", Task: "add hello.txt"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	id := strings.Fields(out)[0]
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		l, _ := store.GetLane(sv.S.DB, id)
-		if l.PRURL != "" {
+		if l != nil && l.PRURL != "" {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -121,7 +122,7 @@ func TestAccountTokenStaysOutOfWorkers(t *testing.T) {
 	if !strings.Contains(string(tokens), token+" pr create --base main --head ak/"+id) {
 		t.Fatalf("the PR was not opened as the account:\n%s", tokens)
 	}
-	out, _, _ = ak(t, env, "", "show", id)
+	out, _, _ := ak(t, env, "", "show", id)
 	if !strings.Contains(out, "account   alice (github)") {
 		t.Fatalf("show does not name the account:\n%s", out)
 	}
@@ -143,6 +144,76 @@ func TestAccountTokenStaysOutOfWorkers(t *testing.T) {
 	for _, s := range seen {
 		if strings.Contains(s, token) {
 			t.Fatalf("the token leaked into:\n%s", s)
+		}
+	}
+}
+
+// TestSubmitChecksAccount: ak submit refuses a pr or push lane whose
+// repo's account has no gh login or can't push, as submit_task does, and
+// queues nothing.
+func TestSubmitChecksAccount(t *testing.T) {
+	tmp, _ := filepath.EvalSymlinks(t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	repo, home := filepath.Join(tmp, "repo"), filepath.Join(tmp, "home")
+	for _, args := range [][]string{{"init", "-q", "-b", "main", repo},
+		{"-C", repo, "remote", "add", "origin", "https://github.com/o/r.git"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	ghDir := filepath.Join(tmp, "gh")
+	os.MkdirAll(filepath.Join(ghDir, "accounts"), 0o700)
+	os.MkdirAll(filepath.Join(ghDir, "push"), 0o700)
+	os.WriteFile(filepath.Join(ghDir, "accounts", "carol"), []byte("tok-carol\n"), 0o600)
+	fakeGH, _ := filepath.Abs("../../demo/fake-gh")
+	os.MkdirAll(home, 0o700)
+	s, err := store.Open(supervisor.DBPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := store.InsertRepo(s.DB, &store.Repo{Name: "repo", Path: repo, Origin: "https://github.com/o/r.git"}); err != nil {
+		t.Fatal(err)
+	}
+	account := func(a string) {
+		t.Helper()
+		if _, err := devlane.UpdateRepoConfig(s, 1, repo, func(rc *devlane.RepoConfig) { rc.Account = a }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := []string{"AK_HOME=" + home, "AK_GH=" + fakeGH, "FAKE_GH_DIR=" + ghDir}
+	events := func() (n int) {
+		t.Helper()
+		if err := s.DB.QueryRow(`SELECT count(*) FROM events`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, c := range []struct{ account, want string }{
+		{"bob", "no gh login for account bob"},
+		{"carol", "account carol cannot push to o/r"},
+	} {
+		account(c.account)
+		for _, delivery := range []string{"pr", "push"} {
+			before := events()
+			_, stderr, code := ak(t, env, "", "submit", "-repo", "repo", "-deliver", delivery, "x")
+			if code == 0 || !strings.Contains(stderr, "not submitted") || !strings.Contains(stderr, c.want) {
+				t.Fatalf("%s, %s: code %d %s", c.account, delivery, code, stderr)
+			}
+			if events() != before {
+				t.Fatalf("%s, %s: an event was queued", c.account, delivery)
+			}
+		}
+	}
+	// A local lane pushes nothing, and one that can push is let through.
+	if _, stderr, code := ak(t, env, "", "submit", "-repo", "repo", "-deliver", "local", "x"); code != 0 {
+		t.Fatalf("local: code %d %s", code, stderr)
+	}
+	os.WriteFile(filepath.Join(ghDir, "push", "tok-carol"), nil, 0o600)
+	for _, delivery := range []string{"pr", "push"} {
+		if _, stderr, code := ak(t, env, "", "submit", "-repo", "repo", "-deliver", delivery, "x"); code != 0 {
+			t.Fatalf("%s with push access: code %d %s", delivery, code, stderr)
 		}
 	}
 }

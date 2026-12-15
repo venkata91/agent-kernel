@@ -175,10 +175,12 @@ func (c *Service) Submit(cmd supervisor.Command) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if pr || k == lane.KindDev && d == devlane.DeliverPush {
-		if err := c.checkAccount(cmd.Repo); err != nil {
-			return "", fmt.Errorf("not submitted, nothing was queued: %w", err)
-		}
+	gh := ""
+	if c.Setup != nil {
+		gh = c.Setup.GH
+	}
+	if err := supervisor.CheckAccount(c.S.DB, gh, cmd); err != nil {
+		return "", err
 	}
 	note := c.supervisorNote() + warn
 	id, ev, err := supervisor.Submit(c.S, c.now(), cmd)
@@ -244,36 +246,6 @@ func (c *Service) preflight(pr bool) (string, error) {
 		b.WriteString("\nWARNING: " + w)
 	}
 	return b.String(), nil
-}
-
-// checkAccount refuses a PR or push lane on a repo whose account can't push
-// to it, since the kernel pushes, and opens and follows a PR, as that
-// account.
-func (c *Service) checkAccount(repo string) error {
-	if c.Setup == nil || c.Setup.GH == "" {
-		return nil
-	}
-	root, err := devlane.RepoRoot(repo)
-	if err != nil {
-		return nil // left for the submit's own checks to report
-	}
-	r, err := store.RepoAt(c.S.DB, root)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	rc, err := devlane.ParseRepoConfig(r)
-	if err != nil || rc.Account == "" {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	origin := r.Origin
-	if _, push, err := devlane.Remotes(root); err == nil {
-		origin = push
-	}
-	return devlane.CheckAccount(ctx, c.Setup.GH, rc.Account, origin)
 }
 
 // checks sorts failing setup checks into those that refuse a supervisor start

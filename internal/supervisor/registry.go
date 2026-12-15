@@ -1,11 +1,13 @@
 package supervisor
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
@@ -76,4 +78,49 @@ func RepoDir(q store.Q, repo string) string {
 		}
 	}
 	return repo
+}
+
+// CheckAccount refuses a submit that pushes to its repo's origin, a dev lane
+// delivered by pr or push, or a report on a PR, when the repo's account has
+// no gh login or can't push to it: the kernel pushes, and opens and follows
+// the PR, as that account. gh is the gh binary, "gh" if "". A repo with no
+// account is not checked.
+func CheckAccount(q store.Q, gh string, c Command) error {
+	if err := ApplyRegistry(q, &c); err != nil {
+		return err
+	}
+	k, d, err := KindDelivery(c.Kind, c.Delivery)
+	if err != nil {
+		return err
+	}
+	if !(k == lane.KindDev && (d == devlane.DeliverPR || d == devlane.DeliverPush) || k == lane.KindReport && c.PR > 0) {
+		return nil
+	}
+	root, err := devlane.RepoRoot(c.Repo)
+	if err != nil {
+		return nil // left for the submit's own checks to report
+	}
+	r, err := store.RepoAt(q, root)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	rc, err := devlane.ParseRepoConfig(r)
+	if err != nil || rc.Account == "" {
+		return err
+	}
+	if gh == "" {
+		gh = "gh"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	origin := r.Origin
+	if _, push, err := devlane.Remotes(root); err == nil {
+		origin = push
+	}
+	if err := devlane.CheckAccount(ctx, gh, rc.Account, origin); err != nil {
+		return fmt.Errorf("not submitted, nothing was queued: %w", err)
+	}
+	return nil
 }
