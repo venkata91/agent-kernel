@@ -1,0 +1,148 @@
+# Composing the agent toolchain around agent-kernel
+
+**Status:** Proposed
+**Author:** vsowrirajan
+**Version:** 0.5 (2026-12-15). Earlier drafts and their review history are in this PR's commits.
+
+## 1. Problem
+
+Most of my agent tools want the same few jobs. Four make git worktrees, three decide when a change ships, four run a code review and four write plans. Nothing says which one wins, so each session picks its own, and so does each worker.
+
+Three things hurt today:
+
+- **Cold worktrees.** The kernel runs `git worktree add` and a fetch for every lane (`internal/devlane/git.go:250-260`). On the 2 GB monorepo that held up lane l4b7fdf for minutes, and every lane starts without dependencies or build caches.
+- **Workers see every skill I have.** A Copilot worker starts with my normal `COPILOT_HOME` (`internal/adapter/copilot/copilot.go:194-200`), so it can load `open-pr`, `deliver-pr`, `no-mistakes` or a worktree skill and ship or branch on its own. The lane brief is the only thing in the way. Duplicate skills also cost tokens, and we can't predict which one the model picks.
+- **Too many reviews.** One change can be reviewed by relay's `review` phase, the kernel's review lane, the no-mistakes pipeline and a human. Nobody chose to run more than one AI pass.
+
+## 2. Decision
+
+agent-kernel stays the only orchestrator, and every other tool plugs in for one job. I looked at three alternatives:
+
+- **Writing conventions down and installing everything.** Workers would still see every skill.
+- **Switching to firstmate.** It doesn't support Copilot CLI as a primary agent, and we'd trade typed SQLite state for shell scripts.
+- **Running relay on top of the kernel.** That's two controllers with separate state, and a fork of someone else's repo.
+
+None of them meets the requirements below.
+
+| Job | Owner |
+|---|---|
+| Orchestration and lane state | agent-kernel |
+| Worktrees, lanes and inline work | treehouse, always |
+| Checks before delivery | kernel checks |
+| AI review of my own change | one per lane: the kernel review lane or the no-mistakes pipeline |
+| Delivery and PRs | the kernel (`pr`, `push`, `local`) or no-mistakes. Never a worker. |
+| Reviewing other people's PRs | my `oss-pr-review`, extended |
+| Requirements and per-PR plan | relay `clarify` and `plan`. Pocock's `grill-me` only when I type it. |
+| Design docs | `architect-and-design` |
+| Splitting a goal into lanes | Pocock's `to-tickets`, then one `submit_task` per ticket |
+| TDD, cleanup, evidence before "done" (in lanes) | relay `implement`, `simplify`, `validate` |
+| Debugging (in lanes) | Pocock's `diagnosing-bugs` |
+| Memory | kernel notes for lanes, `~/AGENTS.md` for my rules, `stow` after long inline sessions |
+| Status | kernel `catch_up` and `needs_attention` |
+
+Requirements this has to meet:
+
+- R1. Each job has exactly one owner, and a session loads exactly one skill per job. A second skill for the same job is a bug.
+- R2. Every new lane gets its worktree from treehouse and branches from a freshly fetched `origin/<base>`. There's no fallback to plain git.
+- R3. Workers aren't given skills that deliver, merge, open PRs or make worktrees. This lowers the odds and enforces nothing, because workers still run as me with my credentials. Real enforcement is the sandbox work in `docs/sandbox.md`.
+- R4. Lanes survive a supervisor restart, including one in the middle of a treehouse call.
+- R5. Copilot CLI stays a supported captain and worker.
+- R6. The kernel's git keeps its protections against code a worker planted (`git.go:55`), whichever tool hands out the directory.
+- R7. A lane gets at most one automatic AI review.
+
+## 3. Skills
+
+### One registry
+
+Every skill a session can load goes in a table in `~/AGENTS.md`, mirrored to venkata91/myconf. Each row has the job, the one skill that owns it, who loads it (captain or worker) and whether it auto-loads or only runs when typed. Anything not in the table gets disabled. A new skill only goes in if it doesn't claim an owned job and its description doesn't trigger on another skill's words. These rules come from firstmate's "one-owner" and "trigger hygiene" guidelines.
+
+### Worker skill pack
+
+Workers get pinned copies of four skills and nothing else: relay `implement`, `simplify` and `validate`, plus Pocock's `diagnosing-bugs`. They live in `plugins/agent-kernel-worker/` with their MIT notices, and `make sync-worker-skills` refreshes them as a reviewed change.
+
+Each worker gets its own `COPILOT_HOME` at `$AK_HOME/worker-home`. A spike on Copilot 1.0.126 showed that an empty `COPILOT_HOME` loads only the `--plugin-dir` pack plus three built-ins, and login still works. That makes it an allow list, so a new captain skill never leaks into workers. The worker home's `settings.json` disables the three built-ins (`pr-stack`, `customize-cloud-agent`, `github-pr-media`). It also lists the repo skill folders (`.github/skills`, `.agents/skills`, `.claude/skills`) in `ignoredSkillsLocations`, so a repo can't bring in a second TDD skill.
+
+The pinned `implement` also gets superpowers' "Rulings, not stalls" rule. When the worker hits an ambiguity or a plan defect, it decides, writes `Ruling: <what> - <why> - <cost if wrong>` in its report and keeps going. It only stops for something irreversible, something security-sensitive, a side effect outside the worktree, or a plan so broken every path is a guess. I see the rulings when the lane finishes and can undo a wrong one.
+
+### Captain skills
+
+My main session keeps relay `clarify` and `plan`, `architect-and-design`, and the agent-kernel skills. It also gets Pocock's `grill-me` and `to-tickets`, copied in by hand so his other 25 skills don't come along. Both are marked typed-only, so they can't compete with `clarify` or `plan`. `to-tickets` writes ticket files locally, so nothing reaches GitHub without me.
+
+From firstmate I also take `diagnostic-reasoning` (for briefing bug-investigation lanes), `validation-supervision` (for answering no-mistakes gate questions) and `stow`.
+
+`oss-pr-review` becomes the one skill for other people's PRs. It keeps my priorities and evidence bar, and picks up three things from relay's `review-pr`: a finding ledger across review rounds, reading untrusted code through `git -C` at pinned SHAs, and leaving a pending draft review. It writes in my voice from `~/write-like-me.md`. `review-pr` and the `write-like-me` skill (which profiles Ronak, not me) get disabled.
+
+### Why not superpowers
+
+Superpowers isn't installed anywhere. Relay `implement` and `validate` already cover its TDD and verification skills with different rules, so loading both breaks R1. Its startup hook adds about 800 tokens to every session and tells the model to use a skill on "even a 1% chance" it applies. Its skills also chain into each other: the plan runner pulls in worktrees, extra reviews and a finishing step that merges or pushes. And `brainstorming` won't let code start until I approve a design, which stalls a worker that can't ask me. The one part worth taking is "Rulings, not stalls", which we did.
+
+## 4. Worktrees with treehouse
+
+Treehouse keeps a pool of reusable worktrees with leases. The kernel uses it only to get a directory and keeps all branch work in its own hardened git:
+
+1. Write an `acquire` intent row for the lane.
+2. If `treehouse status --json` already shows a slot held by `ak:<lane>`, adopt it. This covers a crash after `get`.
+3. Otherwise run `treehouse get --lease --json --unique-leaf --no-fetch --lease-holder ak:<lane>`, which returns a detached slot.
+4. Save the lease on the lane row, then run `git fetch origin <base>` and `git switch -c ak/<lane> origin/<base>`.
+
+"Latest main" means `origin/<base>` right after that fetch. Treehouse's own `--base` prefers a local branch that's ahead of origin, and my local `main` is often stale, so we don't use it.
+
+Release runs every existing cleanup guard first, because `treehouse return` resets and cleans the slot even without `--force`. Then it runs `treehouse return --if-lease-id <id> --if-lease-holder ak:<lane>`. If the lease has changed hands, the kernel touches nothing, so a replay after a crash can't wipe someone else's slot. Review lanes use treehouse the same way.
+
+Treehouse is a required dependency, like tmux:
+
+- `check_setup` and the submit preflight refuse a submit with "not submitted" when treehouse is missing, its version isn't verified, or my user config defines lifecycle hooks. Those hooks would run shell commands under the supervisor.
+- Acquire checks again, plus a committed `.worktreeinclude` I haven't approved. A failure fails the lane, and `retry_lane` reruns it after the fix.
+- Lanes created before the change finish on plain git and never move.
+
+The code change is a small `WorktreeProvider` interface (`Acquire`, `Release`) with a `gitProvider` for older lanes and a `treehouseProvider` for new ones. The lease details go on the lane row.
+
+I think most of the speedup comes from reusing the checkout and its build output. Seeded dependencies get removed on return and copied again on the next acquire. The benchmark in phase 2 measures this and sizes the pool. It doesn't decide whether treehouse ships.
+
+## 5. Review and delivery
+
+- The first match decides a lane's AI review: the lane's own setting, then the repo's setting. Next, if delivery is no-mistakes and its pipeline review is on, the kernel review is off. Otherwise review stays off, as today. `show_lane` says which review ran and why.
+- Kernel checks stay as the cheap first gate, so a broken build goes back to the worker before it reaches the pipeline.
+- Repos with a no-mistakes remote get `delivery: no-mistakes` as their default.
+- Later, the kernel could poll `no-mistakes axi status` after a handoff and raise an attention item when the pipeline needs me.
+
+## 6. Plan
+
+| Phase | Work | Done when | Days |
+|---|---|---|---|
+| 0 | Skill registry in `~/AGENTS.md`, disable everything else, extend `oss-pr-review`, install `grill-me`, `to-tickets` and `stow`, set no-mistakes defaults | A captain session loads exactly the registry's skills | 1 |
+| 1 | Worker home and skill pack | A report lane loads only the pack, and login and resume survive a supervisor restart | 1 |
+| 2 | `WorktreeProvider` with `gitProvider`, no behavior change, plus the benchmark | Tests green, benchmark numbers recorded | 1.5 |
+| 3 | `treehouseProvider` with preflight, adoption, intent rows and conditional return | Tests below pass, then 10 real lanes on a small repo and 5 on the monorepo with no lost work or leaked lease | 4 |
+| 4 | Review precedence | A no-mistakes lane gets exactly one AI review and `show_lane` names it | 1 |
+
+That's about 8.5 days. Phases 0 and 1 come first because duplicate skills hit me every day and don't depend on treehouse. Phase 3 is the most likely to grow. Rolling it back means reverting the release.
+
+## 7. Tests
+
+- Contract tests run against both providers: first launch, relaunch, existing branch, cleanup refused for unlanded work, discard.
+- A fake `treehouse` on `PATH` checks that `get` never gets `-b` or `--base` and that `return` always carries the lease conditions.
+- Crash tests kill the supervisor between each step of acquire and release. After a restart the lane must end up where it would have, holding exactly one lease.
+- A replayed release must leave a slot that another consumer now holds alone.
+- Preflight tests cover a missing binary, an unverified version and a user-level hook.
+- With `AK_TEST_TREEHOUSE=1`, real-binary tests run against a scratch repo with a local bare origin.
+- A script diffs the skills a captain and a worker session load against the registry. It runs after every skill install.
+
+## 8. Risks
+
+- **Lost work if a slot goes back with unpushed commits.** The cleanup guards run before `return`, and only discard passes `--force`.
+- **Treehouse running code under the supervisor.** We never ask it for branch work, and we refuse to run when hooks or an unapproved `.worktreeinclude` exist.
+- **No fallback, so a bad treehouse release blocks every new lane.** The version check refuses an unverified release at submit, and I only upgrade on purpose.
+- **Skill hiding read as a security boundary.** It isn't one, as R3 says.
+- **Ignored files left in a slot carry over to the next lane.** The brief treats them as untrusted cache.
+- **Pinned skills go stale.** Updates go through `make sync-worker-skills` as a reviewed change.
+- **The worker home doesn't see captain settings changes.** The adapter copies a short list of keys on every launch.
+
+If we do nothing, lanes stay cold, workers can still ship on their own, and a change can get two or three AI reviews.
+
+## 9. Open questions
+
+- Q1. How much faster is a warm treehouse slot than today's path on the monorepo? Phase 2 answers it.
+- Q2. Does Copilot resume work from the worker home across a supervisor restart? Phase 1 checks it.
+- Q3. Can we read treehouse hooks reliably from its config, or do we need an upstream flag that turns hooks off for one call?
+- Q4. Does a no-mistakes lane still need kernel checks if the pipeline runs the same tests? I'm keeping them until the numbers say otherwise.
