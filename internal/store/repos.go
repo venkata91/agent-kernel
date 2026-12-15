@@ -71,6 +71,34 @@ func RepoAt(q Q, path string) (*Repo, error) {
 	return scanRepo(q.QueryRow(`SELECT `+repoCols+` FROM repos WHERE path = ?`, path))
 }
 
+// LaneRepoAt returns the repo of the lane whose worktree is dir, or
+// ErrNotFound. Lanes of different repos at one dir are an error.
+func LaneRepoAt(q Q, dir string) (string, error) {
+	rows, err := q.Query(`SELECT DISTINCT repo FROM lanes WHERE worktree = ? AND worktree != ''`, dir)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var repos []string
+	for rows.Next() {
+		var r string
+		if err := rows.Scan(&r); err != nil {
+			return "", err
+		}
+		repos = append(repos, r)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	switch len(repos) {
+	case 0:
+		return "", ErrNotFound
+	case 1:
+		return repos[0], nil
+	}
+	return "", fmt.Errorf("lanes of %d repos have worktree %s", len(repos), dir)
+}
+
 // ListRepos returns every registered repo by name.
 func ListRepos(q Q) ([]Repo, error) {
 	rows, err := q.Query(`SELECT ` + repoCols + ` FROM repos ORDER BY name`)

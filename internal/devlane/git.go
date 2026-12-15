@@ -77,13 +77,15 @@ func gitCtx(ctx context.Context, dir string, args ...string) (string, error) {
 
 // gitEnvCtx is gitCtx with extra environment variables.
 func gitEnvCtx(ctx context.Context, dir string, extra []string, args ...string) (string, error) {
-	return runGit(ctx, dir, nil, extra, args...)
+	return runGit(ctx, dir, dir, nil, extra, args...)
 }
 
-// runGit is gitEnvCtx that also sets each config key in set for the call.
-func runGit(ctx context.Context, dir string, set [][2]string, extra []string, args ...string) (string, error) {
+// runGit is gitEnvCtx that also sets each config key in set for the call. A
+// call to a remote runs as the account of repo, the registered checkout dir
+// is or is a lane worktree of.
+func runGit(ctx context.Context, repo, dir string, set [][2]string, extra []string, args ...string) (string, error) {
 	if isRemoteCall(args) {
-		a, err := authFor(ctx, dir)
+		a, err := authFor(ctx, repo)
 		if err != nil {
 			return "", fmt.Errorf("git %s: %w", args[0], err)
 		}
@@ -274,7 +276,7 @@ func addWorktree(repo, commit string, args ...string) error {
 	if err := fetchLFS(ctx, repo, commit); err != nil {
 		return err
 	}
-	_, err := runGit(ctx, repo, [][2]string{noLFSDownloads}, nil, append([]string{"worktree", "add"}, args...)...)
+	_, err := runGit(ctx, repo, repo, [][2]string{noLFSDownloads}, nil, append([]string{"worktree", "add"}, args...)...)
 	return err
 }
 

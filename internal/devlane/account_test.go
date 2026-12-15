@@ -47,6 +47,10 @@ func TestAccountPlumbing(t *testing.T) {
 	}
 	t.Cleanup(func() { UseAccounts(nil, "") })
 	wt := f.worktree(t, "acct")
+	if err := store.InsertLane(s.DB, &store.Lane{ID: "acct", Title: "t", State: "running", Repo: f.repo,
+		Worktree: wt}); err != nil {
+		t.Fatal(err)
+	}
 	sha := commit(t, wt, "a.txt", "a")
 	gh := GH{Bin: bin}
 	calls := func() (gitCalls, ghCalls string) {
@@ -226,5 +230,52 @@ func TestGHEnvVar(t *testing.T) {
 		if got := (&accountAuth{host, "t"}).ghEnv(); len(got) != 1 || got[0] != want {
 			t.Errorf("%s: %v, want %s", host, got, want)
 		}
+	}
+}
+
+// accountKit registers repo with account alice, whose token the fake gh
+// has, and returns the gh and the fake gh's dir.
+func accountKit(t *testing.T, s *store.Store, repo, origin string) (GH, string) {
+	t.Helper()
+	bin, _ := filepath.Abs("../../demo/fake-gh")
+	ghDir := t.TempDir()
+	t.Setenv("FAKE_GH_DIR", ghDir)
+	os.MkdirAll(filepath.Join(ghDir, "accounts"), 0o700)
+	write(t, filepath.Join(ghDir, "accounts", "alice"), "tok-alice\n")
+	if err := store.InsertRepo(s.DB, &store.Repo{Name: "repo", Path: repo, Origin: origin}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpdateRepoConfig(s, 1, repo, func(rc *RepoConfig) { rc.Account = "alice" }); err != nil {
+		t.Fatal(err)
+	}
+	UseAccounts(s.DB, bin)
+	t.Cleanup(func() { UseAccounts(nil, "") })
+	return GH{Bin: bin}, ghDir
+}
+
+// A lane's worktree runs as its repo's account when the registered checkout
+// is itself a linked worktree, which git names by another checkout.
+func TestAccountLinkedCheckout(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+	f := newFixture(t)
+	reg := filepath.Join(f.tmp, "reg")
+	must(t, f.repo, "worktree", "add", "-q", "-b", "reg", reg)
+	s := openStore(t)
+	gh, ghDir := accountKit(t, s, reg, f.origin)
+	wt := filepath.Join(f.tmp, "wt-linked")
+	if err := CreateWorktree(reg, wt, "ak/linked", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InsertLane(s.DB, &store.Lane{ID: "l", Title: "t", State: "running", Repo: reg,
+		Worktree: wt}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gh.FindPR(t.Context(), wt, "ak/linked"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(ghDir, "tokens.log")); !strings.HasPrefix(string(b), "tok-alice pr list") {
+		t.Fatalf("gh in the lane worktree ran without the account: %q", b)
 	}
 }

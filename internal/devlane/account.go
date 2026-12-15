@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -110,7 +109,9 @@ func (a *accountAuth) gitAuth() (set [][2]string, env []string) {
 
 // repoAccount returns the account the registry sets for the repo whose
 // checkout, or a lane worktree of it, is dir, and the GitHub host of its
-// origin. "" means none, or UseAccounts was never called.
+// origin. "" means none, or UseAccounts was never called. A lane worktree
+// is found by the lane that made it, so its repo is the one the lane was
+// registered with, whatever git says.
 func repoAccount(dir string) (account, host string, err error) {
 	src := accounts.Load()
 	if src == nil || dir == "" {
@@ -118,21 +119,15 @@ func repoAccount(dir string) (account, host string, err error) {
 	}
 	r, err := store.RepoAt(src.q, dir)
 	if errors.Is(err, store.ErrNotFound) {
-		// A lane worktree's .git file names its admin dir in the repo's
-		// .git/worktrees. Read it rather than run git, so a repo with no
-		// account gets no extra calls. Anything else gets no account, and
-		// the call runs as it would without one.
-		admin, perr := pointer(filepath.Join(dir, ".git"), "gitdir: ")
-		common := filepath.Dir(filepath.Dir(admin))
-		if perr != nil || filepath.Base(filepath.Dir(admin)) != "worktrees" || filepath.Base(common) != ".git" {
-			return "", "", nil
+		var repo string
+		if repo, err = store.LaneRepoAt(src.q, dir); err == nil {
+			r, err = store.RepoAt(src.q, repo)
 		}
-		r, err = store.RepoAt(src.q, filepath.Dir(common))
 	}
 	if errors.Is(err, store.ErrNotFound) {
 		return "", "", nil
 	} else if err != nil {
-		return "", "", err
+		return "", "", fmt.Errorf("reading the repo's account: %w", err)
 	}
 	rc, err := ParseRepoConfig(r)
 	if err != nil || rc.Account == "" {
