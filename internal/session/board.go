@@ -145,17 +145,17 @@ func (b Board) Sync(ctx context.Context, want []BoardWindow) (int, error) {
 			shown++
 			continue
 		}
-		if err := b.add(ctx, w, last); err != nil {
+		i, err := b.add(ctx, w, last)
+		if err != nil {
 			errs = append(errs, err)
-			if last < 0 {
-				// The session may or may not exist now; read it again.
-				if _, last, err = b.panes(ctx); err != nil {
-					break
-				}
+			// The session may have come or gone, or the next index been
+			// taken; read it again.
+			if _, last, err = b.panes(ctx); err != nil {
+				break
 			}
 			continue
 		}
-		last++
+		last = max(last, i)
 		shown++
 	}
 	// Removing after adding keeps the session alive when a relaunch
@@ -182,10 +182,13 @@ func (b Board) kill(ctx context.Context, p boardPane) error {
 	return err
 }
 
-func (b Board) add(ctx context.Context, w BoardWindow, last int) error {
+// add makes a window for w after index last, or the session when last is
+// -1, and returns the window's index, which base-index decides for a new
+// session.
+func (b Board) add(ctx context.Context, w BoardWindow, last int) (int, error) {
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
-		return err
+		return 0, err
 	}
 	// The attach pane's options are set in the same command queue that
 	// makes it, so even a pane whose attach ends at once is never left
@@ -202,13 +205,23 @@ func (b Board) add(ctx context.Context, w BoardWindow, last int) error {
 	}
 	if last < 0 {
 		t := "=" + BoardSession + ":"
-		_, err := b.run(ctx, append([]string{"new-session", "-d", "-s", BoardSession, "-n", w.Name, b.command(w.Session),
-			";", "set-option", "-t", t, "@ak-board", "1"}, opts(t)...)...)
-		return err
+		return index(b.run(ctx, append([]string{"new-session", "-d", "-P", "-F", "#{window_index}", "-s", BoardSession,
+			"-n", w.Name, b.command(w.Session), ";", "set-option", "-t", t, "@ak-board", "1"}, opts(t)...)...))
 	}
 	t := fmt.Sprintf("=%s:%d", BoardSession, last+1)
-	_, err := b.run(ctx, append([]string{"new-window", "-d", "-t", t, "-n", w.Name, b.command(w.Session)}, opts(t)...)...)
-	return err
+	return index(b.run(ctx, append([]string{"new-window", "-d", "-P", "-F", "#{window_index}", "-t", t, "-n", w.Name,
+		b.command(w.Session)}, opts(t)...)...))
+}
+
+func index(out string, err error) (int, error) {
+	if err != nil {
+		return 0, err
+	}
+	i, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		return 0, fmt.Errorf("tmux printed window index %q", out)
+	}
+	return i, nil
 }
 
 // Clear removes every pane the board made from this kernel home; tmux ends

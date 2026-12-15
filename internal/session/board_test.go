@@ -203,6 +203,21 @@ func TestBoardHomesKeepToTheirOwn(t *testing.T) {
 	}
 }
 
+// Under base-index 1 the session's first window isn't index 0.
+func TestBoardBaseIndex(t *testing.T) {
+	user := boardServer(t, "base")
+	tmuxOut(t, user, "set-option", "-g", "base-index", "1")
+	b := Board{Socket: user, Private: "home1", Cmd: func(string) string { return "sleep 600" }}
+	want := []BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}, {Lane: "l2", Session: "ak-l2-1", Name: "l2"},
+		{Lane: "l3", Session: "ak-l3-1", Name: "l3"}}
+	if n, err := b.Sync(ctx, want); err != nil || n != 3 {
+		t.Fatalf("sync: %d %v", n, err)
+	}
+	if got := tmuxOut(t, user, "list-windows", "-t", "=ak:", "-F", "#{window_index}/#{window_name}"); got != "1/l1\n2/l2\n3/l3" {
+		t.Fatalf("windows %q", got)
+	}
+}
+
 func TestBoardAddStartsNoServer(t *testing.T) {
 	sock := boardServer(t, "gone")
 	b := Board{Socket: sock, Private: "none", Cmd: func(string) string { return "sleep 600" }}
@@ -210,7 +225,7 @@ func TestBoardAddStartsNoServer(t *testing.T) {
 		t.Fatalf("windows: %d %v", last, err)
 	}
 	exec.Command("tmux", "-L", sock, "kill-server").Run()
-	if err := b.add(ctx, BoardWindow{Lane: "l1", Session: "ak-l1-1", Name: "l1"}, -1); !errors.Is(err, ErrNoServer) {
+	if _, err := b.add(ctx, BoardWindow{Lane: "l1", Session: "ak-l1-1", Name: "l1"}, -1); !errors.Is(err, ErrNoServer) {
 		t.Fatalf("add: %v", err)
 	}
 	if exec.Command("tmux", "-L", sock, "list-sessions").Run() == nil {
