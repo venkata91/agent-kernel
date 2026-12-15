@@ -17,7 +17,7 @@ The kernel keeps a registry of the repos its lanes run on, in the `repos` table 
 - `path`: your own checkout. The kernel only branches lane worktrees from it, as it does for any submit.
 - `origin`: a git URL. The kernel clones it into `$AK_HOME/repos/<name>` and owns that clone. Lanes still fetch origin before they branch, so the clone doesn't go stale.
 
-`name` defaults to the checkout's directory or the URL's last part (`app`, then `app-2` if that's taken). `delivery` takes `pr`, `push`, `local` or `no-mistakes`; `any` stops enforcing one. `account` takes a gh login; `none` goes back to gh's active account. Calling `add_repo` again with a registered path changes its name, delivery, base or account and keeps its checks.
+`name` defaults to the checkout's directory or the URL's last part (`app`, then `app-2` if that's taken). `delivery` takes `pr`, `push`, `local` or `no-mistakes`; `any` stops enforcing one. `account` takes a gh login, an Enterprise Managed User's (`mona_octo`) included; `none` goes back to gh's active account. Calling `add_repo` again with a registered path changes its name, delivery, base or account and keeps its checks.
 
 `list_repos` (`ak repo list`) shows each repo with its settings and the lanes of it that aren't closed.
 

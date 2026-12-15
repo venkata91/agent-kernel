@@ -20,7 +20,9 @@ import (
 // for each call and handed only to that call's process: never to a worker,
 // and never stored.
 
-var accountRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
+// accountRe is a GitHub login, or an Enterprise Managed User's, which ends
+// in _ and the enterprise's short code.
+var accountRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:_[A-Za-z0-9]{1,39})?$`)
 
 // ValidAccount reports whether name can be a GitHub login.
 func ValidAccount(name string) bool { return accountRe.MatchString(name) }

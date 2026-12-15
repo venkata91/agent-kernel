@@ -425,3 +425,16 @@ func TestAccountLaneWorktreeRegistered(t *testing.T) {
 		t.Fatalf("gh in the lane worktree did not run as alice: %q", tokens)
 	}
 }
+
+func TestValidAccount(t *testing.T) {
+	for _, a := range []string{"octocat", "mona-cat_octo", "vsowrirajan_microsoft", "a1"} {
+		if !ValidAccount(a) {
+			t.Errorf("%q refused", a)
+		}
+	}
+	for _, a := range []string{"", "-bad", "_octo", "mona_", "a_b_c", "a b", "a/b", "a@b"} {
+		if ValidAccount(a) {
+			t.Errorf("%q taken", a)
+		}
+	}
+}
