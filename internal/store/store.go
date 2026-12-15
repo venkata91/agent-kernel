@@ -339,12 +339,13 @@ const followGuard = `CREATE TRIGGER IF NOT EXISTS leader_follow BEFORE INSERT ON
 
 // accountGuard is kindsGuard for a repo's account: an ak older than
 // account_epoch would push, open and follow the PR of a lane of a repo with
-// an account as gh's active account. Only lanes and queued submits of such
-// a repo count; closed lanes don't.
+// an account as gh's active account. Only lanes and submits of such a repo
+// count; closed lanes don't. A dead submit does, since redriving it queues
+// it again.
 const accountGuard = `CREATE TRIGGER IF NOT EXISTS leader_account BEFORE INSERT ON leader
 	WHEN NEW.account_epoch != NEW.epoch AND EXISTS (SELECT 1 FROM repos r WHERE r.account != ''
 		AND (EXISTS (SELECT 1 FROM lanes WHERE state != 'closed' AND repo = r.path)
-			OR EXISTS (SELECT 1 FROM events WHERE status IN ('pending', 'claimed')
+			OR EXISTS (SELECT 1 FROM events WHERE status IN ('pending', 'claimed', 'dead')
 				AND type = 'captain.submit' AND json_extract(payload, '$.repo') = r.path)))
 	BEGIN SELECT RAISE(ABORT, 'this ak is older than the lanes in ak.db: some are of a repo with a github account, '
 		|| 'and it would push and open their PR as gh''s active account; supervise with a newer ak'); END`

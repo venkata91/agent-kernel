@@ -197,6 +197,15 @@ func TestPreAccountLeaderRefused(t *testing.T) {
 			t.Fatalf("submit for %s queued: %v", c.repo, err)
 		}
 	}
+	// A dead submit counts too: redriving it queues it again.
+	for st, ok := range map[string]bool{"dead": false, "done": true} {
+		if _, err := s.DB.Exec(`UPDATE events SET status = ?`, st); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(old); ok != (err == nil) || !ok && !refused(err) {
+			t.Fatalf("%s submit: %v", st, err)
+		}
+	}
 	if _, err := BumpEpoch(s.DB, Leader{PID: 2}); err != nil {
 		t.Fatal(err)
 	}
