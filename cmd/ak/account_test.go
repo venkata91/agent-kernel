@@ -228,3 +228,22 @@ func (l lockedWriter) Write(p []byte) (int, error) {
 	defer l.mu.Unlock()
 	return l.w.Write(p)
 }
+
+// ak repo add clones an origin added with an account through AK_GH's gh.
+func TestRepoAddCloneUsesAKGH(t *testing.T) {
+	tmp, _ := filepath.EvalSymlinks(t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	home, ghDir := filepath.Join(tmp, "home"), filepath.Join(tmp, "gh")
+	os.MkdirAll(filepath.Join(ghDir, "accounts"), 0o700)
+	os.MkdirAll(home, 0o700)
+	fakeGH, _ := filepath.Abs("../../demo/fake-gh")
+	env := []string{"AK_HOME=" + home, "AK_GH=" + fakeGH, "FAKE_GH_DIR=" + ghDir}
+	_, stderr, code := ak(t, env, "", "repo", "add", "-origin", "https://127.0.0.1:1/o/r.git", "-account", "bob")
+	if code == 0 || !strings.Contains(stderr, "no gh login for account bob") {
+		t.Fatalf("code %d %s", code, stderr)
+	}
+	if calls, _ := os.ReadFile(filepath.Join(ghDir, "calls.log")); !strings.Contains(string(calls), "auth token") {
+		t.Fatalf("AK_GH not asked for bob's token: %q", calls)
+	}
+}

@@ -1220,7 +1220,7 @@ func repoCmd(args []string) error {
 		return err
 	}
 	defer s.Close()
-	svc := &captain.Service{S: s, Home: home(), CLI: true}
+	svc := &captain.Service{S: s, Home: home(), CLI: true, Setup: &captain.Setup{Home: home(), GH: envOr("AK_GH", "gh")}}
 	var out string
 	switch {
 	case sub == "list" && fs.NArg() == 0:
