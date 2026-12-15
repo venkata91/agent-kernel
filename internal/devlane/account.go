@@ -3,7 +3,6 @@ package devlane
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -121,18 +120,13 @@ func repoAccount(dir string) (account, origin string, err error) {
 	if src == nil || dir == "" {
 		return "", "", nil
 	}
-	path, err := store.LaneRepoAt(src.q, dir)
-	if errors.Is(err, store.ErrNotFound) {
-		path, err = dir, nil
-	}
-	var r *store.Repo
-	if err == nil {
-		r, err = store.RepoAt(src.q, path)
-	}
-	if errors.Is(err, store.ErrNotFound) {
-		return "", "", nil
-	} else if err != nil {
+	of, err := store.ResolveRepo(src.q, dir)
+	if err != nil {
 		return "", "", fmt.Errorf("reading the repo's account: %w", err)
+	}
+	r := of.Owner()
+	if r == nil {
+		return "", "", nil
 	}
 	rc, err := ParseRepoConfig(r)
 	if err != nil || rc.Account == "" {

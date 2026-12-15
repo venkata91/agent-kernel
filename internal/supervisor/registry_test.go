@@ -196,4 +196,18 @@ func TestSubmitInAccountLaneWorktree(t *testing.T) {
 	if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "lane's worktree") {
 		t.Fatalf("submit: %v", err)
 	}
+	// Registered on its own before that was refused, by path and by name.
+	if err := store.InsertRepo(e.sv.S.DB, &store.Repo{Name: "legacy", Path: wt}); err != nil {
+		t.Fatal(err)
+	}
+	for _, repo := range []string{wt, "legacy"} {
+		c.Repo = repo
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "lane's worktree") {
+			t.Fatalf("submit to the registered worktree %s: %v", repo, err)
+		}
+		if err := CheckAccount(e.sv.S.DB, "", Command{Task: "x", Repo: repo}); err == nil ||
+			!strings.Contains(err.Error(), "lane's worktree") {
+			t.Fatalf("account check of the registered worktree %s: %v", repo, err)
+		}
+	}
 }

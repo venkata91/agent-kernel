@@ -71,32 +71,97 @@ func RepoAt(q Q, path string) (*Repo, error) {
 	return scanRepo(q.QueryRow(`SELECT `+repoCols+` FROM repos WHERE path = ?`, path))
 }
 
-// LaneRepoAt returns the repo of the lane whose worktree is dir, or
-// ErrNotFound. Lanes of different repos at one dir are an error.
-func LaneRepoAt(q Q, dir string) (string, error) {
-	rows, err := q.Query(`SELECT DISTINCT repo FROM lanes WHERE worktree = ? AND worktree != ''`, dir)
+// RepoOf is where a directory sits in the registry.
+type RepoOf struct {
+	// LaneRepo is the repo of the lane whose worktree the directory is, ""
+	// when it is no live lane's worktree. Lane is that repo's registration,
+	// nil when it has none.
+	LaneRepo string
+	Lane     *Repo
+	// Repo is the registration at the directory itself, nil when none.
+	Repo *Repo
+}
+
+// Owner is the registration whose settings apply in the directory: its
+// lane's repo's when it is a lane worktree, whether or not the worktree was
+// registered itself too, else its own. nil when neither is registered.
+func (o RepoOf) Owner() *Repo {
+	if o.LaneRepo != "" {
+		return o.Lane
+	}
+	return o.Repo
+}
+
+// ResolveRepo finds dir in the registry: first as the worktree of a lane
+// whose worktree isn't removed, then as a registered checkout. Paths match
+// with symlinks resolved on both sides, so a path through a symlink, such as
+// a worktree under a symlinked AK_HOME as stored, and git's resolved top
+// level name the same directory. Lanes of different repos at one dir are an
+// error.
+func ResolveRepo(q Q, dir string) (RepoOf, error) {
+	var of RepoOf
+	d := realPath(dir)
+	rows, err := q.Query(`SELECT DISTINCT repo, worktree FROM lanes WHERE worktree != '' AND worktree_state != 'removed'`)
 	if err != nil {
-		return "", err
+		return of, err
 	}
-	defer rows.Close()
-	var repos []string
+	var laneRepos []string
 	for rows.Next() {
-		var r string
-		if err := rows.Scan(&r); err != nil {
-			return "", err
+		var repo, wt string
+		if err := rows.Scan(&repo, &wt); err != nil {
+			rows.Close()
+			return of, err
 		}
-		repos = append(repos, r)
+		if wt == dir || realPath(wt) == d {
+			laneRepos = append(laneRepos, repo)
+		}
 	}
+	rows.Close()
 	if err := rows.Err(); err != nil {
-		return "", err
+		return of, err
 	}
-	switch len(repos) {
-	case 0:
-		return "", ErrNotFound
-	case 1:
-		return repos[0], nil
+	for _, r := range laneRepos {
+		if of.LaneRepo == "" {
+			of.LaneRepo = r
+		} else if r != of.LaneRepo && realPath(r) != realPath(of.LaneRepo) {
+			return of, fmt.Errorf("lanes of more than one repo have worktree %s", dir)
+		}
 	}
-	return "", fmt.Errorf("lanes of %d repos have worktree %s", len(repos), dir)
+	repos, err := ListRepos(q)
+	if err != nil {
+		return of, err
+	}
+	of.Repo = matchRepo(repos, dir, d)
+	if of.LaneRepo != "" {
+		of.Lane = matchRepo(repos, of.LaneRepo, realPath(of.LaneRepo))
+	}
+	return of, nil
+}
+
+// matchRepo is the repo registered at path, whose resolved form is real: one
+// registered as path itself first.
+func matchRepo(repos []Repo, path, real string) *Repo {
+	var found *Repo
+	for i := range repos {
+		if repos[i].Path == path {
+			return &repos[i]
+		}
+		if found == nil && realPath(repos[i].Path) == real {
+			found = &repos[i]
+		}
+	}
+	return found
+}
+
+// realPath is p absolute, with symlinks resolved when it exists.
+func realPath(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return filepath.Clean(p)
 }
 
 // ListRepos returns every registered repo by name.

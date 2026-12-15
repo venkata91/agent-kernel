@@ -20,41 +20,44 @@ import (
 // A registered name wins over a directory of the same name.
 func ApplyRegistry(q store.Q, c *Command) error {
 	repo := strings.TrimSpace(c.Repo)
-	var r *store.Repo
-	var err error
+	var at string
 	if store.ValidRepoName(repo) {
-		r, err = store.GetRepo(q, repo)
+		r, err := store.GetRepo(q, repo)
 		if errors.Is(err, store.ErrNotFound) {
 			if fi, serr := os.Stat(repo); serr != nil || !fi.IsDir() {
 				return fmt.Errorf("no repo named %s, and no directory %s here; list_repos shows the registered names",
 					repo, repo)
 			}
-			r = nil
 		} else if err != nil {
 			return err
 		} else {
-			c.Repo = r.Path
+			at, c.Repo = r.Path, r.Path
 		}
 	}
-	if r == nil {
+	if at == "" {
 		abs, err := filepath.Abs(repo)
 		if err != nil {
 			return err
 		}
 		c.Repo = abs
-		root, err := devlane.RepoRoot(abs)
-		if err != nil {
+		if at, err = devlane.RepoRoot(abs); err != nil {
 			return nil // left for the submit's own checks to report
 		}
-		if r, err = store.RepoAt(q, root); errors.Is(err, store.ErrNotFound) {
-			return laneWorktreeAccount(q, root)
-		} else if err != nil {
-			return err
-		}
-		// As for a name: a subdirectory or a symlinked path queues the
-		// registered path, which leader_account matches.
-		c.Repo = r.Path
 	}
+	of, err := store.ResolveRepo(q, at)
+	if err != nil {
+		return err
+	}
+	if err := laneWorktreeAccount(of, at); err != nil {
+		return err
+	}
+	r := of.Repo
+	if r == nil {
+		return nil
+	}
+	// As for a name: a subdirectory or a symlinked path queues the
+	// registered path, which leader_account matches.
+	c.Repo = r.Path
 	if c.Base == "" {
 		c.Base = r.Base
 	}
@@ -73,29 +76,26 @@ func ApplyRegistry(q store.Q, c *Command) error {
 	return nil
 }
 
-// laneWorktreeAccount refuses a submit in root, a lane's worktree, when the
-// lane's repo has an account: the worktree isn't registered, so the new lane
-// would run its git and gh calls split between the account and gh's own.
-func laneWorktreeAccount(q store.Q, root string) error {
-	repo, err := store.LaneRepoAt(q, root)
-	if errors.Is(err, store.ErrNotFound) {
+// laneWorktreeAccount refuses a submit in dir, a lane's worktree, when its
+// lane's repo, or a registration of the worktree itself, has an account: the
+// new lane would run its git and gh calls split between the account and gh's
+// own.
+func laneWorktreeAccount(of store.RepoOf, dir string) error {
+	if of.LaneRepo == "" {
 		return nil
-	} else if err != nil {
-		return err
 	}
-	r, err := store.RepoAt(q, repo)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	rc, err := devlane.ParseRepoConfig(r)
-	if err != nil {
-		return err
-	}
-	if rc.Account != "" {
-		return fmt.Errorf("%s is a lane's worktree of repo %s, which has github account %s; submit to repo %s instead",
-			root, r.Name, rc.Account, r.Name)
+	for _, r := range []*store.Repo{of.Lane, of.Repo} {
+		if r == nil {
+			continue
+		}
+		rc, err := devlane.ParseRepoConfig(r)
+		if err != nil {
+			return err
+		}
+		if rc.Account != "" {
+			return fmt.Errorf("%s is a lane's worktree of %s, and repo %s has github account %s; submit to the "+
+				"lane's repo instead", dir, of.LaneRepo, r.Name, rc.Account)
+		}
 	}
 	return nil
 }
@@ -132,11 +132,13 @@ func CheckAccount(q store.Q, gh string, c Command) error {
 	if rootErr != nil {
 		root = c.Repo
 	}
-	r, err := store.RepoAt(q, root)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
-	} else if err != nil {
+	of, err := store.ResolveRepo(q, root)
+	if err != nil {
 		return err
+	}
+	r := of.Owner()
+	if r == nil {
+		return nil
 	}
 	rc, err := devlane.ParseRepoConfig(r)
 	if err != nil || rc.Account == "" {

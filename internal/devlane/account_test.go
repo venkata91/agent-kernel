@@ -404,8 +404,14 @@ func TestAccountLaneWorktreeRegistered(t *testing.T) {
 		t.Fatal(err)
 	}
 	wt := f.worktree(t, "acct")
+	// The lane keeps its worktree's path as the kernel made it, here under
+	// a symlink to its directory, as with a symlinked AK_HOME.
+	link := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(filepath.Dir(wt), link); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.InsertLane(s.DB, &store.Lane{ID: "acct", Title: "t", State: "running", Repo: f.repo,
-		Worktree: wt}); err != nil {
+		Worktree: filepath.Join(link, filepath.Base(wt))}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := UpdateRepoConfig(s, 1, wt, func(rc *RepoConfig) { rc.Review = true }); err == nil ||
