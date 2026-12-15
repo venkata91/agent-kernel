@@ -128,3 +128,37 @@ func TestCheckAccountPath(t *testing.T) {
 		t.Fatalf("unreadable checkout: %v", err)
 	}
 }
+
+// A submit by a path inside a repo with an account, or by a symlink to it,
+// queues the repo's registered path, so an ak from before accounts can't
+// lead while it waits.
+func TestSubmitQueuesRegisteredPath(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	root, err := devlane.RepoRoot(e.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devlane.UpdateRepoConfig(e.sv.S, 1, root, func(rc *devlane.RepoConfig) { rc.Account = "bob" }); err != nil {
+		t.Fatal(err)
+	}
+	os.Mkdir(filepath.Join(root, "sub"), 0o700)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	const old = `INSERT INTO leader (id, epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch, verify_epoch,
+		judge_epoch, act_epoch, follow_epoch) VALUES (1, 1, 9, 's', 'b', 'h', 1, 1, 1, 1, 1, 1)
+		ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, kinds_epoch = epoch + 1, verify_epoch = epoch + 1,
+		judge_epoch = epoch + 1, act_epoch = epoch + 1, follow_epoch = epoch + 1, pid = excluded.pid`
+	for _, repo := range []string{filepath.Join(root, "sub"), link} {
+		if _, err := e.sv.S.DB.Exec(`UPDATE events SET status = 'done'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: repo, Delivery: devlane.DeliverLocal}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.sv.S.DB.Exec(old); err == nil || !strings.Contains(err.Error(), "github account") {
+			t.Fatalf("older ak led with a submit by %s queued: %v", repo, err)
+		}
+	}
+}

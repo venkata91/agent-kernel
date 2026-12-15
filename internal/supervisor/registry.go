@@ -15,10 +15,9 @@ import (
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
-// ApplyRegistry resolves c.Repo when it names a registered repo, makes a
-// path absolute, and applies the registry's base and enforced delivery to c.
-// A registered name wins over a directory of the same name. A path the
-// registry doesn't know is left as it is otherwise.
+// ApplyRegistry resolves c.Repo when it names a registered repo or a path in
+// one, makes any other path absolute, and applies the registry's base and enforced delivery to c.
+// A registered name wins over a directory of the same name.
 func ApplyRegistry(q store.Q, c *Command) error {
 	repo := strings.TrimSpace(c.Repo)
 	var r *store.Repo
@@ -52,6 +51,9 @@ func ApplyRegistry(q store.Q, c *Command) error {
 		} else if err != nil {
 			return err
 		}
+		// As for a name: a subdirectory or a symlinked path queues the
+		// registered path, which leader_account matches.
+		c.Repo = r.Path
 	}
 	if c.Base == "" {
 		c.Base = r.Base
