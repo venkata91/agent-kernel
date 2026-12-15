@@ -1,11 +1,13 @@
 package devlane
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -83,23 +85,50 @@ func TestAccountPlumbing(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitCalls, _ := calls()
-	// The push gets the helper and token; a local call such as rev-parse doesn't.
-	var pushLines []string
-	for _, call := range strings.Split(gitCalls, "\n") {
-		if strings.HasPrefix(call, "-c ") && strings.Contains(call, " push ") {
-			pushLines = append(pushLines, call)
-		}
+	// The push to origin, a path, needs no token: it gets none, and none of
+	// your credential helpers either. A local call such as rev-parse gets
+	// neither.
+	if strings.Contains(gitCalls, "AK_GIT_TOKEN=") {
+		t.Fatalf("a call to a path got the token:\n%s", gitCalls)
 	}
-	if len(pushLines) == 0 || !strings.Contains(gitCalls, "AK_GIT_TOKEN="+token) ||
-		!strings.Contains(gitCalls, "=credential.helper") || strings.Contains(strings.Join(pushLines, "\n"), token) {
-		t.Fatalf("push without the account's credential, or with the token in its arguments:\n%s", gitCalls)
-	}
-	if n := strings.Count(gitCalls, "AK_GIT_TOKEN="); n != 1 {
-		t.Fatalf("%d git calls got the token, want only the push:\n%s", n, gitCalls)
+	if n := strings.Count(gitCalls, "=credential.helper\n"); n != 1 {
+		t.Fatalf("%d git calls dropped the credential helpers, want only the push:\n%s", n, gitCalls)
 	}
 	tokens, _ := os.ReadFile(filepath.Join(ghDir, "tokens.log"))
 	if !strings.HasPrefix(string(tokens), token+" pr list --head ak/acct") {
 		t.Fatalf("gh pr list, run in the lane worktree, did not get the token: %q", tokens)
+	}
+
+	// An https remote gets the token, from the helper, for the call's host.
+	t.Setenv("GIT_ASKPASS", "") // git would ask it for a username
+	t.Setenv("SSH_ASKPASS", "")
+	must(t, f.repo, "config", "http.sslVerify", "false")
+	var mu sync.Mutex
+	var auths []string
+	record := func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auths = append(auths, r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Set("WWW-Authenticate", `Basic realm="x"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}
+	seen := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		got := auths
+		auths = nil
+		return got
+	}
+	good := httptest.NewTLSServer(http.HandlerFunc(record))
+	defer good.Close()
+	os.Remove(gitLog)
+	gitCtx(t.Context(), wt, "ls-remote", good.URL+"/o/r.git")
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
+	if got := seen(); !slices.Contains(got, basic) {
+		t.Fatalf("the https remote got %q, want the token", got)
+	}
+	if g, _ := os.ReadFile(gitLog); strings.Contains(string(g), token) && !strings.Contains(string(g), "AK_GIT_TOKEN="+token) {
+		t.Fatalf("the token in git's arguments:\n%s", g)
 	}
 
 	// The helper hands git exactly the token, over your own helpers.
@@ -126,26 +155,13 @@ func TestAccountPlumbing(t *testing.T) {
 
 	// A worker can plant an insteadOf that sends the kernel's call for
 	// github.com elsewhere; the rewritten host never sees the token.
-	var mu sync.Mutex
-	var auths []string
-	evil := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		auths = append(auths, r.Header.Get("Authorization"))
-		mu.Unlock()
-		w.Header().Set("WWW-Authenticate", `Basic realm="x"`)
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
+	evil := httptest.NewTLSServer(http.HandlerFunc(record))
 	defer evil.Close()
-	t.Setenv("GIT_ASKPASS", "") // git would ask it for a username
-	t.Setenv("SSH_ASKPASS", "")
 	must(t, f.repo, "config", "url."+evil.URL+"/.insteadOf", "https://github.com/")
-	must(t, f.repo, "config", "http.sslVerify", "false")
 	if _, err := gitCtx(t.Context(), wt, "ls-remote", "https://github.com/o/r.git"); err == nil {
 		t.Fatal("ls-remote to the rewritten host worked")
 	}
-	mu.Lock()
-	got := append([]string(nil), auths...)
-	mu.Unlock()
+	got := seen()
 	if len(got) == 0 {
 		t.Fatal("the insteadOf rewrite never reached the server")
 	}
@@ -160,10 +176,10 @@ func TestAccountPlumbing(t *testing.T) {
 	if _, err := UpdateRepoConfig(s, 2, f.repo, func(rc *RepoConfig) { rc.Account = "bob" }); err != nil {
 		t.Fatal(err)
 	}
-	err = push(t.Context(), f.wt(wt), f.origin, "ak/acct", sha, "")
+	_, err = gitCtx(t.Context(), wt, "ls-remote", good.URL+"/o/r.git")
 	if err == nil || !strings.Contains(err.Error(), "no gh login for account bob") ||
 		!strings.Contains(err.Error(), "gh auth login") {
-		t.Fatalf("push as a missing login: %v", err)
+		t.Fatalf("ls-remote as a missing login: %v", err)
 	}
 	if _, err := gh.FindPR(t.Context(), f.repo, "ak/acct"); err == nil || !strings.Contains(err.Error(), "account bob") {
 		t.Fatalf("gh as a missing login: %v", err)
@@ -277,5 +293,47 @@ func TestAccountLinkedCheckout(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(ghDir, "tokens.log")); !strings.HasPrefix(string(b), "tok-alice pr list") {
 		t.Fatalf("gh in the lane worktree ran without the account: %q", b)
+	}
+}
+
+// An ssh origin's host can be an alias in ssh's config: gh gets the token
+// for the real host, and git, which authenticates with your ssh key, asks
+// gh for none.
+func TestAccountSSHOrigin(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+	ssh := filepath.Join(t.TempDir(), "ssh")
+	write(t, ssh, "#!/bin/sh\n[ \"$2\" = gh-personal ] && echo 'hostname github.com' || echo \"hostname $2\"\n")
+	os.Chmod(ssh, 0o755)
+	old := sshBin
+	sshBin = ssh
+	t.Cleanup(func() { sshBin = old })
+
+	f := newFixture(t)
+	s := openStore(t)
+	gh, ghDir := accountKit(t, s, f.repo, "git@gh-personal:me/app.git")
+	for _, args := range [][]string{{"fetch", "origin", "main"}, {"push", "git@gh-personal:me/app.git", "x:y"}} {
+		set, env, err := gitAuthFor(t.Context(), f.repo, args)
+		if err != nil || len(env) != 0 || len(set) != 1 || set[0] != [2]string{"credential.helper", ""} {
+			t.Fatalf("%v: %v %v %v", args, set, env, err)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(ghDir, "calls.log")); strings.Contains(string(b), "auth token") {
+		t.Fatalf("git over ssh read a token:\n%s", b)
+	}
+	if _, err := gh.FindPR(t.Context(), f.repo, "ak/x"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(ghDir, "calls.log")); !strings.Contains(string(b),
+		"auth token --hostname github.com --user alice") {
+		t.Fatalf("gh's token not read for the real host:\n%s", b)
+	}
+	if err := CheckAccount(t.Context(), gh.Bin, "alice", "git@gh-personal:me/app.git"); err == nil ||
+		!strings.Contains(err.Error(), "cannot push to me/app") {
+		t.Fatalf("check through the alias: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(ghDir, "calls.log")); strings.Contains(string(b), "gh-personal") {
+		t.Fatalf("gh asked for the alias:\n%s", b)
 	}
 }

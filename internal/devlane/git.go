@@ -85,11 +85,10 @@ func gitEnvCtx(ctx context.Context, dir string, extra []string, args ...string) 
 // is or is a lane worktree of.
 func runGit(ctx context.Context, repo, dir string, set [][2]string, extra []string, args ...string) (string, error) {
 	if isRemoteCall(args) {
-		a, err := authFor(ctx, repo)
+		s, e, err := gitAuthFor(ctx, repo, args)
 		if err != nil {
 			return "", fmt.Errorf("git %s: %w", args[0], err)
 		}
-		s, e := a.gitAuth()
 		set, extra = append(set[:len(set):len(set)], s...), append(extra[:len(extra):len(extra)], e...)
 	}
 	cmd := command(ctx, "git", append(append(safeFlags[:len(safeFlags):len(safeFlags)], "-C", dir), args...)...)

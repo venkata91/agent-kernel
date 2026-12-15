@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -108,11 +109,11 @@ func (a *accountAuth) gitAuth() (set [][2]string, env []string) {
 }
 
 // repoAccount returns the account the registry sets for the repo whose
-// checkout, or a lane worktree of it, is dir, and the GitHub host of its
-// origin. "" means none, or UseAccounts was never called. A lane worktree
-// is found by the lane that made it, so its repo is the one the lane was
-// registered with, whatever git says.
-func repoAccount(dir string) (account, host string, err error) {
+// checkout, or a lane worktree of it, is dir, and the repo's origin. ""
+// means none, or UseAccounts was never called. A lane worktree is found by
+// the lane that made it, so its repo is the one the lane was registered
+// with, whatever git says.
+func repoAccount(dir string) (account, origin string, err error) {
 	src := accounts.Load()
 	if src == nil || dir == "" {
 		return "", "", nil
@@ -133,15 +134,21 @@ func repoAccount(dir string) (account, host string, err error) {
 	if err != nil || rc.Account == "" {
 		return "", "", err
 	}
-	return rc.Account, originHost(r.Origin), nil
+	return rc.Account, r.Origin, nil
 }
 
-// originHost is the host of a git URL, github.com when it names none.
-func originHost(u string) string {
-	if h, _ := splitOrigin(u); h != "" {
-		return h
+// ghHost is the host gh knows a git URL's GitHub repo by, github.com when it
+// names none. An ssh URL's host may be an alias in ssh's config, which gh
+// has no login for, so it becomes the real hostname, as GHRepo does.
+func ghHost(u string) string {
+	h, _ := splitOrigin(u)
+	if h == "" {
+		return "github.com"
 	}
-	return "github.com"
+	if sshURL(u) {
+		return sshHostname(h)
+	}
+	return h
 }
 
 // splitOrigin splits a git URL, https or scp-like, into its host and the
@@ -159,18 +166,74 @@ func splitOrigin(u string) (host, slug string) {
 	return strings.ToLower(host), slug
 }
 
-// authFor returns the call-scoped auth for dir's repo, nil when it has no
-// account.
-func authFor(ctx context.Context, dir string) (*accountAuth, error) {
-	account, host, err := repoAccount(dir)
+// ghAuthFor returns the call-scoped auth for a gh call in dir, nil when its
+// repo has no account.
+func ghAuthFor(ctx context.Context, dir string) (*accountAuth, error) {
+	account, origin, err := repoAccount(dir)
 	if err != nil || account == "" {
 		return nil, err
 	}
+	host := ghHost(origin)
 	token, err := AccountToken(ctx, accounts.Load().gh, account, host)
 	if err != nil {
 		return nil, err
 	}
 	return &accountAuth{host, token}, nil
+}
+
+// gitAuthFor returns the config and environment for git call args in dir,
+// which talks to a remote, when dir's repo has an account. Only an https
+// remote gets the token. Any other, an ssh one or a path, needs none, and
+// gets git's credential helpers dropped all the same: an https rewrite of
+// it then fails rather than run as your own login.
+func gitAuthFor(ctx context.Context, dir string, args []string) (set [][2]string, env []string, err error) {
+	account, origin, err := repoAccount(dir)
+	if err != nil || account == "" {
+		return nil, nil, err
+	}
+	u := remoteArg(args)
+	if !gitURL(u) {
+		u = origin // a remote name: the kernel names only origin
+	}
+	if !strings.HasPrefix(strings.ToLower(u), "https://") {
+		return [][2]string{{"credential.helper", ""}}, nil, nil
+	}
+	p, err := url.Parse(u)
+	if err != nil || p.Hostname() == "" {
+		return nil, nil, fmt.Errorf("remote %q has no host", u)
+	}
+	token, err := AccountToken(ctx, accounts.Load().gh, account, strings.ToLower(p.Hostname()))
+	if err != nil {
+		return nil, nil, err
+	}
+	// git keys credentials by host and any port.
+	set, env = (&accountAuth{strings.ToLower(p.Host), token}).gitAuth()
+	return set, env, nil
+}
+
+// remoteArg is the remote a git call that talks to one names: its first
+// argument that isn't a flag. "" for none, which is origin to git.
+func remoteArg(args []string) string {
+	rest := args[1:]
+	if args[0] == "lfs" {
+		rest = args[2:]
+	}
+	for _, a := range rest {
+		if !strings.HasPrefix(a, "-") {
+			return a
+		}
+	}
+	return ""
+}
+
+// gitURL reports whether a git remote argument is a URL or path rather than
+// a remote's name.
+func gitURL(u string) bool {
+	if strings.Contains(u, "://") || filepath.IsAbs(u) {
+		return true
+	}
+	i := strings.Index(u, ":")
+	return i > 0 && !strings.Contains(u[:i], "/")
 }
 
 // AccountToken returns gh's token for its login account on host.
@@ -198,6 +261,7 @@ func CheckAccount(ctx context.Context, gh, account, origin string) error {
 	if host == "" || strings.Count(slug, "/") != 1 {
 		return fmt.Errorf("account %s: origin %s is not a GitHub repo URL", account, origin)
 	}
+	host = ghHost(origin)
 	token, err := AccountToken(ctx, gh, account, host)
 	if err != nil {
 		return err

@@ -38,7 +38,7 @@ func (g GH) run(ctx context.Context, dir string, args ...string) (string, error)
 	if bin == "" {
 		bin = "gh"
 	}
-	a, err := authFor(ctx, dir)
+	a, err := ghAuthFor(ctx, dir)
 	if err != nil {
 		return "", fmt.Errorf("gh %s: %w", args[0], err)
 	}

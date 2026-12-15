@@ -50,24 +50,34 @@ var sshBin = "ssh"
 // origin's host may be an alias in ssh's config, which gh has no login for,
 // so it becomes the real hostname, as gh's own remote resolution does.
 func GHRepo(originURL, key string) string {
-	ssh := strings.HasPrefix(originURL, "ssh://") ||
-		!strings.Contains(originURL, "://") && !filepath.IsAbs(originURL) && strings.Contains(originURL, ":")
 	host, rest, ok := strings.Cut(key, "/")
-	if !ssh || !ok {
+	if !sshURL(originURL) || !ok {
 		return key
 	}
+	return sshHostname(host) + "/" + rest
+}
+
+// sshURL reports whether a git URL is ssh, scp-like or ssh://.
+func sshURL(u string) bool {
+	return strings.HasPrefix(u, "ssh://") ||
+		!strings.Contains(u, "://") && !filepath.IsAbs(u) && strings.Contains(u, ":")
+}
+
+// sshHostname is the hostname ssh's config gives host, host itself when it
+// gives none.
+func sshHostname(host string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, sshBin, "-G", host).Output()
 	if err != nil {
-		return key
+		return host
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		if h, ok := strings.CutPrefix(line, "hostname "); ok && strings.TrimSpace(h) != "" {
-			return strings.ToLower(strings.TrimSpace(h)) + "/" + rest
+			return strings.ToLower(strings.TrimSpace(h))
 		}
 	}
-	return key
+	return host
 }
 
 func (g GH) WritePRPack(ctx context.Context, dir, repo string, n int, out string) error {
