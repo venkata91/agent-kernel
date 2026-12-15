@@ -322,7 +322,7 @@ func (f *fleet) settle(ids []string, timeout time.Duration) map[string]store.Lan
 		moving := 0
 		for _, id := range ids {
 			switch l := ls[id]; l.State {
-			case "done", "failed", "cancelled", "closed":
+			case "done", "following", "failed", "cancelled", "closed":
 			case "parked":
 				if l.ParkedReason == "decision" || l.ParkedReason == "paused" {
 					moving++
@@ -375,7 +375,7 @@ func (f *fleet) checkInvariants(wants map[string]want) {
 		}
 		updates := f.refUpdates(l.Branch)
 		pr := f.pr(strings.ReplaceAll(l.Branch, "/", "_"))
-		delivered := l.State == "done" && w.deliver != ""
+		delivered := (l.State == "done" || l.State == "following") && w.deliver != ""
 		switch {
 		case delivered && updates != 1:
 			f.violate("lane %s (deliver %s): %d ref updates of %s on origin, want 1", id, w.deliver, updates, l.Branch)
@@ -416,9 +416,9 @@ func (f *fleet) checkInvariants(wants map[string]want) {
 	rows.Close()
 
 	rows, err = f.s.DB.Query(`SELECT e.lane_id, e.kind, e.status, COUNT(*) FROM effects e JOIN lanes l ON l.id = e.lane_id
-		WHERE l.state IN ('done', 'failed', 'cancelled', 'closed', 'parked')
+		WHERE l.state IN ('done', 'following', 'failed', 'cancelled', 'closed', 'parked')
 		GROUP BY e.lane_id, e.kind, e.status
-		HAVING (e.status = 'intent' AND l.state = 'done') OR (e.kind IN ('push', 'pr') AND e.status = 'done' AND COUNT(*) > 1)`)
+		HAVING (e.status = 'intent' AND l.state IN ('done', 'following')) OR (e.kind IN ('push', 'pr') AND e.status = 'done' AND COUNT(*) > 1)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -593,8 +593,8 @@ func TestFleetInvariantsCatchFaults(t *testing.T) {
 	f.settle(ids, time.Minute)
 	f.stop(syscall.SIGTERM)
 	a, b := f.lanes()[ids[0]], f.lanes()[ids[1]]
-	if a.State != "done" || b.State != "done" {
-		t.Fatalf("lanes are %s and %s, want done", stateOf(a), stateOf(b))
+	if a.State != "following" || b.State != "following" {
+		t.Fatalf("lanes are %s and %s, want following", stateOf(a), stateOf(b))
 	}
 
 	// A second push of a's branch, and b claiming a's PR.
@@ -620,7 +620,7 @@ func TestFleetInvariantsCatchFaults(t *testing.T) {
 	defer func() { orphan.Process.Kill(); orphan.Wait() }()
 	f.run("tmux", "-L", homeTag(f.home), "new-session", "-d", "-s", "stray", "sleep 60")
 
-	f.checkInvariants(map[string]want{a.ID: {states: []string{"done"}, deliver: "pr"}, b.ID: {states: []string{"done"}, deliver: "pr"}})
+	f.checkInvariants(map[string]want{a.ID: {states: []string{"following"}, deliver: "pr"}, b.ID: {states: []string{"following"}, deliver: "pr"}})
 	got := strings.Join(f.violations, "\n")
 	for _, w := range []string{
 		"2 ref updates of " + a.Branch,

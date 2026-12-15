@@ -79,7 +79,7 @@ func TestChaosSupervisorKill(t *testing.T) {
 		// With no supervisor up, the submit waits for the next one.
 		id := f.submit(append(args, "-wait", "30s", task)...)
 		ids = append(ids, id)
-		wants[id] = want{states: []string{"done", "parked"}, deliver: deliver}
+		wants[id] = want{states: []string{"done", "following", "parked"}, deliver: deliver}
 	}
 	for k := 1; k <= kills; k++ {
 		for len(ids) < (nLanes*k+kills-1)/kills {

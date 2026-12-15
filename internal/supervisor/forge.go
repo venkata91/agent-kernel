@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +20,12 @@ import (
 // The forge poller reads each delivered lane's PR, in repos that turn it on,
 // and raises decisions from what it sees. It only reads the forge, calls no
 // model, and moves no lane; see docs/checks-and-review.md.
+//
+// A lane the kernel follows (docs/internals.md, "Following a PR") is read
+// whatever the repo's poller switch says. What a read of it shows moves the
+// lane in the same transaction that saves the read: a new review comment,
+// failing check or conflict sends it back to its worker, a merge closes it
+// through cleanup.
 
 // SourceForge marks a decision the forge poller raised.
 const SourceForge = "forge"
@@ -37,6 +44,21 @@ type forgeJob struct {
 	done   chan struct{}
 	st     *devlane.PRStatus // set before done closes
 	err    error
+	follow *followJob // for a followed lane
+}
+
+// followJob is the extra forge work for a followed lane: replies to post,
+// and the logs of new failing runs on its delivered head.
+type followJob struct {
+	lane    store.Lane
+	host    string
+	login   string // the login replies are posted as, which only marks a comment as the kernel's
+	head    string
+	seen    devlane.FollowSeen
+	replies []store.Effect
+	posted  []store.Effect   // reply effects now on the PR
+	logs    map[int64]string // by run id
+	notes   []string         // what failed, for the log
 }
 
 func (j *forgeJob) ended() bool {
@@ -91,7 +113,16 @@ func (sv *Supervisor) pollForge() error {
 		if len(sv.forgeJobs) >= forgeParallel {
 			break
 		}
-		if sv.forgeJobs[l.ID] != nil || sv.forgeSkip[l.ID] > now {
+		if sv.forgeJobs[l.ID] != nil {
+			continue
+		}
+		if followed(l) {
+			if err := sv.startFollow(w, l); err != nil {
+				return err
+			}
+			continue
+		}
+		if sv.forgeSkip[l.ID] > now {
 			continue
 		}
 		yes, seen := on[l.Repo]
@@ -110,14 +141,28 @@ func (sv *Supervisor) pollForge() error {
 }
 
 func (sv *Supervisor) startForge(w devlane.PRWatcher, l *store.Lane) {
+	sv.startForgeJob(w, l, nil)
+}
+
+func (sv *Supervisor) startForgeJob(w devlane.PRWatcher, l *store.Lane, fj *followJob) {
 	ctx, cancel := context.WithTimeout(sv.runCtx(), forgeTimeout)
-	job := &forgeJob{prURL: l.PRURL, cancel: cancel, done: make(chan struct{})}
+	job := &forgeJob{prURL: l.PRURL, cancel: cancel, done: make(chan struct{}), follow: fj}
 	sv.forgeJobs[l.ID] = job
 	dir := l.Repo
 	go func() {
 		defer close(job.done)
 		defer cancel()
 		job.st, job.err = w.PRStatus(ctx, dir, job.prURL)
+		if job.err == nil && fj != nil {
+			f := w.(devlane.PRFollower)
+			if fj.login == "" {
+				if fj.login, job.err = f.Login(ctx, dir, fj.host); job.err != nil {
+					job.err = fmt.Errorf("reading who the kernel posts as: %w", job.err)
+					return
+				}
+			}
+			fj.run(ctx, f, dir, job.prURL, job.st)
+		}
 	}()
 }
 
@@ -157,6 +202,14 @@ func (sv *Supervisor) forgeRead(laneID string, job *forgeJob) error {
 			return err
 		}
 		f.PolledAt = now
+		if fj := job.follow; fj != nil && fj.login != "" {
+			sv.forgeLogins[fj.host] = fj.login
+		}
+		// A lane parked on its PR waits for the captain, or a merge or close.
+		every := sv.cfg.ForgeEvery
+		if l.State == string(lane.Following) {
+			every = sv.cfg.FollowEvery
+		}
 		if job.err != nil {
 			f.LastError = clipLine(job.err.Error(), 400)
 			if errors.Is(job.err, devlane.ErrRateLimited) {
@@ -165,7 +218,7 @@ func (sv *Supervisor) forgeRead(laneID string, job *forgeJob) error {
 				return store.SaveForgePR(tx, f)
 			}
 			f.Failures++
-			f.NextAt = now + min(sv.cfg.ForgeEvery<<min(f.Failures, 10), max(forgeMaxBackoff, sv.cfg.ForgeEvery))
+			f.NextAt = now + min(every<<min(f.Failures, 10), max(forgeMaxBackoff, every))
 			sv.logf("lane %s: reading %s failed (%d in a row): %v", l.ID, l.PRURL, f.Failures, job.err)
 			return store.SaveForgePR(tx, f)
 		}
@@ -176,14 +229,27 @@ func (sv *Supervisor) forgeRead(laneID string, job *forgeJob) error {
 			prev.BaseSHA == st.BaseSHA {
 			st.Mergeable = prev.Mergeable
 		}
-		b, err := json.Marshal(st)
+		b, err := json.Marshal(st.Bounded())
 		if err != nil {
 			return err
 		}
 		f.Status, f.ReadAt, f.Failures, f.LastError = string(b), now, 0, ""
-		f.NextAt, f.Finished = now+sv.cfg.ForgeEvery, st.State != "OPEN"
+		f.NextAt, f.Finished = now+every, st.State != "OPEN"
 		if err := store.SaveForgePR(tx, f); err != nil {
 			return err
+		}
+		if job.follow != nil {
+			for _, e := range job.follow.posted {
+				if err := store.FinishEffect(tx, now, e.ID, "done", l.PRURL, e.Detail); err != nil {
+					return err
+				}
+			}
+			for _, n := range job.follow.notes {
+				sv.logf("lane %s: %s", l.ID, n)
+			}
+		}
+		if followed(l) || job.follow != nil {
+			return sv.followRead(tx, l, st, job.follow)
 		}
 		if f.Finished {
 			return sv.audit(tx, l, 0, 0, "forge_done", fmt.Sprintf("%s is %s; the kernel stops reading it", l.PRURL,
@@ -221,26 +287,28 @@ type prFacts struct {
 	// matches: the PR is at the head the kernel delivered, from the lane's
 	// branch into its base.
 	matches bool
-	// pushFails are the failed push runs of the lane's branch on the head;
-	// other names every other failing workflow run, check run and status. A
-	// pull_request run counts only if GitHub lists this PR, into the lane's
-	// base, among the open PRs at its head.
-	pushFails []devlane.CIRun
-	other     []string
-	green     bool
+	// pushFails are the failed push runs of the lane's branch on the head,
+	// otherRuns every other failing workflow run, and otherChecks the names
+	// of the failing check runs and statuses. A pull_request run counts only
+	// if GitHub lists this PR, into the lane's base, among the open PRs at
+	// its head.
+	pushFails   []devlane.CIRun
+	otherRuns   []devlane.CIRun
+	otherChecks []string
+	green       bool
 	// changesAsked: an author's latest deciding review requests changes.
 	changesAsked bool
 }
 
-func (f prFacts) failing() bool { return len(f.pushFails)+len(f.other) > 0 }
+func (f prFacts) failing() bool { return len(f.pushFails)+len(f.otherRuns)+len(f.otherChecks) > 0 }
 
 // failNames names every failing check, push runs first.
 func (f prFacts) failNames() []string {
 	var out []string
-	for _, r := range f.pushFails {
+	for _, r := range append(slices.Clip(f.pushFails), f.otherRuns...) {
 		out = append(out, r.Name)
 	}
-	return append(out, f.other...)
+	return append(out, f.otherChecks...)
 }
 
 func factsOf(st *devlane.PRStatus, l *store.Lane, head string) prFacts {
@@ -260,7 +328,7 @@ func factsOf(st *devlane.PRStatus, l *store.Lane, head string) prFacts {
 		case r.Result == devlane.CIFail && push:
 			f.pushFails = append(f.pushFails, r)
 		case r.Result == devlane.CIFail:
-			f.other = append(f.other, r.Name)
+			f.otherRuns = append(f.otherRuns, r)
 		case r.Result == devlane.CIPending, (push || pr) && r.Result != devlane.CIPass:
 			pending = true
 		case r.Result == devlane.CIPass && push:
@@ -280,7 +348,7 @@ func factsOf(st *devlane.PRStatus, l *store.Lane, head string) prFacts {
 		}
 		switch c.Result {
 		case devlane.CIFail:
-			f.other = append(f.other, c.Name)
+			f.otherChecks = append(f.otherChecks, c.Name)
 		case devlane.CIPending:
 			pending = true
 		}
@@ -369,7 +437,7 @@ func (sv *Supervisor) raiseForge(q store.Q, l *store.Lane, st *devlane.PRStatus)
 					return err
 				}
 			}
-			if len(f.other) > 0 {
+			if len(f.otherRuns)+len(f.otherChecks) > 0 {
 				if err := raise(ClassCIRed, head, r10); err != nil {
 					return err
 				}
@@ -673,4 +741,367 @@ func ForgeText(q store.Q, l *store.Lane, now int64) (string, error) {
 		fmt.Fprintf(&b, "; the last %d read(s) failed: %s", f.Failures, f.LastError)
 	}
 	return b.String(), nil
+}
+
+// followed reports whether l is a lane the kernel follows the PR of now:
+// following, or parked because it stopped acting on it.
+func followed(l *store.Lane) bool {
+	return l.PRURL != "" && (l.State == string(lane.Following) ||
+		l.State == string(lane.Parked) && l.ParkedReason == lane.ReasonFollow)
+}
+
+// follows reports whether the kernel follows l's PR once it delivers it: a
+// dev lane delivered to a PR, on a forge that can, and not turned off for
+// the lane or, unless the lane turns it on, its repo.
+func (sv *Supervisor) follows(l *store.Lane) bool {
+	if l.Pack != lane.KindDev || l.PRURL == "" || l.Follow == devlane.FollowOff {
+		return false
+	}
+	if _, ok := sv.cfg.Forge.(devlane.PRFollower); !ok {
+		return false
+	}
+	if l.Follow == devlane.FollowOn {
+		return true
+	}
+	rc, err := devlane.LoadRepoConfig(sv.S.DB, l.Repo)
+	if err != nil {
+		sv.logf("lane %s: not following its PR: %v", l.ID, err)
+	}
+	return err == nil && !rc.NoFollow
+}
+
+// startFollow starts a followed lane's PR read, with the replies it owes
+// the PR and what it needs to read new failures' logs.
+func (sv *Supervisor) startFollow(w devlane.PRWatcher, l *store.Lane) error {
+	if _, ok := w.(devlane.PRFollower); !ok {
+		sv.startForge(w, l)
+		return nil
+	}
+	host, _, _, _ := devlane.ParsePRURL(l.PRURL) // a bad URL fails the read
+	fj := &followJob{lane: *l, host: host, login: sv.forgeLogins[host], seen: devlane.DecodeFollowSeen(l.FollowSeen),
+		logs: map[int64]string{}}
+	var err error
+	if fj.head, err = DeliveredHead(sv.S.DB, l.ID); err != nil {
+		return err
+	}
+	effs, err := store.LaneEffects(sv.S.DB, l.ID)
+	if err != nil {
+		return err
+	}
+	for _, e := range effs {
+		if e.Kind == "reply" && e.Status == "intent" {
+			fj.replies = append(fj.replies, e)
+		}
+	}
+	sv.startForgeJob(w, l, fj)
+	return nil
+}
+
+// run posts the replies the lane owes the PR, unless a reply cut short by a
+// crash is there already, and, for a following lane, reads the logs of new
+// failing runs. Neither failing fails the read.
+func (fj *followJob) run(ctx context.Context, f devlane.PRFollower, dir, prURL string, st *devlane.PRStatus) {
+	for _, e := range fj.replies {
+		var round int
+		if _, err := fmt.Sscanf(e.IdemKey, "reply:"+fj.lane.ID+":%d", &round); err != nil {
+			continue
+		}
+		if !devlane.Replied(st, fj.lane.ID, round, fj.login) {
+			if err := f.PostComment(ctx, dir, prURL, e.Detail); err != nil {
+				fj.notes = append(fj.notes, "posting the worker's reply failed, to retry on the next read: "+err.Error())
+				continue
+			}
+		}
+		fj.posted = append(fj.posted, e)
+	}
+	// A parked lane acts on no failure, so it needs no logs.
+	if st.State != "OPEN" || fj.lane.State != string(lane.Following) {
+		return
+	}
+	n := 0
+	for _, x := range newFails(st, &fj.lane, fj.head, fj.seen) {
+		if x.RunID == 0 || n == devlane.MaxFailLogs {
+			continue
+		}
+		n++
+		log, err := f.FailedLog(ctx, dir, prURL, x.RunID)
+		if err != nil {
+			fj.notes = append(fj.notes, fmt.Sprintf("reading run %d's failed log: %v", x.RunID, err))
+			continue
+		}
+		fj.logs[x.RunID] = log
+	}
+}
+
+// newFails are the failing checks on head, the delivered one, that seen
+// hasn't had a round for.
+func newFails(st *devlane.PRStatus, l *store.Lane, head string, seen devlane.FollowSeen) []devlane.FollowFail {
+	f := factsOf(st, l, head)
+	if !f.matches {
+		return nil
+	}
+	var out []devlane.FollowFail
+	add := func(x devlane.FollowFail) {
+		if !slices.Contains(seen.Fails, x.Key) && !slices.ContainsFunc(out, func(y devlane.FollowFail) bool {
+			return y.Key == x.Key
+		}) {
+			out = append(out, x)
+		}
+	}
+	for _, r := range f.pushFails {
+		add(devlane.FollowFail{Key: fmt.Sprintf("%s:run:%d:%d", head, r.ID, r.Attempt), Name: r.Name, RunID: r.ID})
+	}
+	// Each failed run is its own, even two named alike. One of this PR's
+	// pull_request runs has a log too; check runs and statuses are known by
+	// name.
+	_, _, prNum, _ := devlane.ParsePRURL(l.PRURL)
+	ours := devlane.RunPR{Number: prNum, Base: l.BaseBranch}
+	for _, r := range f.otherRuns {
+		x := devlane.FollowFail{Key: fmt.Sprintf("%s:run:%d:%d", head, r.ID, r.Attempt), Name: r.Name}
+		if r.Event == "pull_request" && slices.Contains(r.PRs, ours) {
+			x.RunID = r.ID
+		}
+		add(x)
+	}
+	for _, name := range f.otherChecks {
+		add(devlane.FollowFail{Key: head + ":check:" + name, Name: name})
+	}
+	return out
+}
+
+// followRead acts on a read of a followed lane's PR, in the transaction that
+// saves the read, so a crash either keeps both or neither and a restart's
+// read acts once. fj is nil when the forge can't follow.
+func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus, fj *followJob) error {
+	if !followed(l) {
+		// A round started while the read ran; the round's end reads the PR
+		// again.
+		return nil
+	}
+	if st.State == "MERGED" || st.State == "CLOSED" {
+		return sv.prEnded(tx, l, st.State, 0, 0, "")
+	}
+	if l.State != string(lane.Following) || fj == nil {
+		return nil // parked: only a merge or close moves it
+	}
+	seen := devlane.DecodeFollowSeen(l.FollowSeen)
+	save := func() error {
+		l.FollowSeen = seen.Encode()
+		return store.SaveLane(tx, l, sv.now())
+	}
+	head, err := DeliveredHead(tx, l.ID)
+	if err != nil {
+		return err
+	}
+	if !factsOf(st, l, head).matches {
+		// Someone else pushed, or a read raced the kernel's own push. Seen
+		// twice, it's not a race.
+		if seen.Moved != st.Head {
+			seen.Moved = st.Head
+			return save()
+		}
+		l.OutcomeReason = fmt.Sprintf("%s is at %s, from %s into %s, not the kernel's delivery %s of %s into %s; "+
+			"the kernel stopped acting on it. Steer the worker to take the new commits, unfollow, or clean up "+
+			"once it merges", l.PRURL, short(st.Head), st.Branch, st.Base, short(head), l.Branch, l.BaseBranch)
+		return sv.move(tx, l, lane.FollowStop, lane.Kernel, 0, 0, "PR head moved to "+short(st.Head))
+	}
+	seen.Moved = ""
+	if seen.Baseline {
+		// Started late: what the PR said before isn't news.
+		var old devlane.FollowFound
+		old.Reviews, old.Comments = devlane.FindNotes(st, seen, fj.login, 0)
+		old.Mark(&seen)
+		seen.Baseline = false
+	}
+	var found devlane.FollowFound
+	found.Reviews, found.Comments = devlane.FindNotes(st, seen, fj.login, devlane.MaxRoundNotes)
+	found.Fails = newFails(st, l, head, seen)
+	for i, x := range found.Fails {
+		found.Fails[i].Log = fj.logs[x.RunID]
+	}
+	if st.Mergeable != nil && !*st.Mergeable && !slices.Contains(seen.Conflicts, head) {
+		found.Conflict = head
+	}
+	if found.Empty() {
+		return save()
+	}
+	rc, err := devlane.LoadRepoConfig(tx, l.Repo)
+	if err != nil {
+		return err
+	}
+	if limit := rc.MaxFollowRounds(); l.FollowRounds >= limit {
+		// Left unseen, so resuming the lane acts on them.
+		l.FollowSeen = seen.Encode()
+		l.OutcomeReason = fmt.Sprintf("%s has new %s, but the kernel has used its %d fix rounds on it; resume the "+
+			"lane for %d more, steer it, or handle the PR yourself", l.PRURL, strings.ReplaceAll(found.Kinds(), ",", ", "),
+			limit, limit)
+		return sv.move(tx, l, lane.FollowStop, lane.Kernel, 0, 0, fmt.Sprintf("%d fix rounds used", limit))
+	}
+	found.Mark(&seen)
+	l.FollowSeen = seen.Encode()
+	l.FollowRounds++
+	l.FollowTotal++
+	l.FollowRound = found.Kinds()
+	l.FollowBrief = devlane.FollowText(found, l.BaseBranch)
+	l.VerifyAttempts, l.Relaunches, l.NotBefore, l.Feedback, l.OutcomeReason = 0, 0, 0, "", ""
+	return sv.move(tx, l, lane.FollowUp, lane.Kernel, 0, 0, fmt.Sprintf("round %d: %s", l.FollowRounds, l.FollowRound))
+}
+
+// prEnded ends following lane l, whose PR is state (MERGED or CLOSED), in
+// tx: a merge cleans up through the guards, a close keeps the worktree. note
+// adds to the lane's reason.
+func (sv *Supervisor) prEnded(tx *sql.Tx, l *store.Lane, state string, evID, runID int64, note string) error {
+	l.FollowRound, l.FollowBrief, l.VerifyStep = "", "", ""
+	if state == "MERGED" {
+		l.FollowEnd = "merged"
+		l.OutcomeReason = l.PRURL + " merged" + note + "; the kernel cleans up the worktree"
+		if err := sv.move(tx, l, lane.PRMerged, lane.Kernel, evID, runID, l.PRURL+" merged"); err != nil {
+			return err
+		}
+		_, _, err := store.InsertEvent(tx, sv.now(), store.NewEvent{Source: "kernel", Type: "kernel.cleanup",
+			LaneID: l.ID, DedupKey: "cleanup:" + l.ID + ":" + l.PRURL})
+		return err
+	}
+	l.FollowEnd = "closed"
+	l.OutcomeReason = l.PRURL + " was closed without merging" + note + "; the worktree is kept"
+	return sv.move(tx, l, lane.PRClosed, lane.Kernel, evID, runID, l.PRURL+" closed without merging")
+}
+
+// followedPRState reads the PR lane l already has before a follow-up round,
+// or a retry of a lane that followed it, pushes, and returns its state if
+// it merged or closed meanwhile, or "".
+func (sv *Supervisor) followedPRState(ctx context.Context, l *store.Lane) (string, error) {
+	w, ok := sv.cfg.Forge.(devlane.PRWatcher)
+	if !ok || l.PRURL == "" {
+		return "", nil // devlane.DeliverHead still opens no new PR
+	}
+	st, err := w.PRStatus(ctx, l.Repo, l.PRURL)
+	if err != nil {
+		return "", fmt.Errorf("reading %s before pushing to it: %w", l.PRURL, err)
+	}
+	if st.State == "MERGED" || st.State == "CLOSED" {
+		return st.State, nil
+	}
+	return "", nil
+}
+
+// roundPREnded ends the delivery of a lane whose PR merged or closed while
+// a follow-up round or a retry ran, without pushing it.
+func (sv *Supervisor) roundPREnded(ev *store.Event, l *store.Lane, state string) (outcome, error) {
+	note := " before the lane's new commits were pushed, which the kernel left unpushed"
+	return outcome{l.PRURL + " is " + strings.ToLower(state) + "; the lane's change wasn't pushed", func(tx *sql.Tx) error {
+		l.Feedback = ""
+		return sv.prEnded(tx, l, state, ev.ID, ev.RunID, note)
+	}}, nil
+}
+
+// endFollow ends a delivery or a follow-up round of l in tx: the lane goes
+// on following its PR, with the worker's reply owed to a review round.
+// pushed is the head the round delivered, "" for no change.
+func (sv *Supervisor) endFollow(tx *sql.Tx, l *store.Lane, evID, runID int64, summary, pushed, detail string) error {
+	if strings.Contains(l.FollowRound, devlane.RoundReview) {
+		e, err := store.EnsureEffect(tx, sv.now(), l.ID, "reply", fmt.Sprintf("reply:%s:%d", l.ID, l.FollowTotal))
+		if err != nil {
+			return err
+		}
+		if e.Status == "intent" {
+			body := devlane.FollowReply(l.ID, l.FollowTotal, summary, pushed, os.Environ())
+			if err := store.FinishEffect(tx, sv.now(), e.ID, "intent", "", body); err != nil {
+				return err
+			}
+		}
+	}
+	l.FollowRound, l.FollowBrief = "", ""
+	// Read again soon: to post the reply and see what the push started.
+	if err := store.ReopenForgePR(tx, l.ID); err != nil {
+		return err
+	}
+	return sv.move(tx, l, lane.Follow, lane.Kernel, evID, runID, detail)
+}
+
+// followNoChange takes a worker's no_change in a follow-up round: the
+// worktree must still be at the delivered head, and the lane goes on
+// following, its reason owed to the PR for a review round.
+func (sv *Supervisor) followNoChange(ev *store.Event, l *store.Lane, summary string) (outcome, error) {
+	head, err := DeliveredHead(sv.S.DB, l.ID)
+	if err != nil {
+		return outcome{}, err
+	}
+	rej, err := devlane.ConfirmFollowNoChange(l, head)
+	if err != nil {
+		return outcome{}, err
+	}
+	if rej.Feedback != "" {
+		return sv.verifyReject(ev, l, rej.Feedback, rej.Reason)
+	}
+	follow := sv.follows(l)
+	return outcome{"no change needed", func(tx *sql.Tx) error {
+		l.Feedback = ""
+		if follow {
+			return sv.endFollow(tx, l, ev.ID, ev.RunID, summary, "", "no change: "+summary)
+		}
+		l.FollowRound, l.FollowBrief, l.Report = "", "", summary
+		return sv.move(tx, l, lane.NoChange, lane.Kernel, ev.ID, ev.RunID, summary)
+	}}, nil
+}
+
+const cleanupRefused = "cleanup refused"
+
+// mergedCleanup removes the worktree of a lane whose followed PR merged,
+// through the captain's cleanup guards. A guard that refuses leaves the lane
+// done, its reason on the lane for the captain.
+func (sv *Supervisor) mergedCleanup(ev *store.Event) (outcome, error) {
+	l, err := store.GetLane(sv.S.DB, ev.LaneID)
+	if err != nil {
+		return outcome{}, err
+	}
+	if l.State != string(lane.Done) || l.FollowEnd != "merged" {
+		return outcome{}, reject("lane %s is %s, not done after its PR merged", l.ID, l.State)
+	}
+	result, err := sv.cleanWorktree(l)
+	var refused *rejectErr
+	if errors.As(err, &refused) {
+		why := cleanupRefused + ": " + refused.msg
+		return outcome{why, func(tx *sql.Tx) error {
+			l.OutcomeReason = l.PRURL + " merged; " + why
+			if err := store.SaveLane(tx, l, sv.now()); err != nil {
+				return err
+			}
+			return sv.audit(tx, l, 0, ev.ID, "cleanup_refused", refused.msg)
+		}}, nil
+	}
+	if err != nil {
+		return outcome{}, err
+	}
+	return outcome{result, func(tx *sql.Tx) error {
+		l.WorktreeState, l.OutcomeReason = "removed", l.PRURL+" merged; cleaned up"
+		return sv.move(tx, l, lane.Cleanup, lane.Kernel, ev.ID, 0, l.PRURL+" merged; "+result)
+	}}, nil
+}
+
+// FollowText says where following lane l's PR stands, or "" for a lane the
+// kernel doesn't follow.
+func FollowText(q store.Q, l *store.Lane) string {
+	switch {
+	case l.FollowEnd == "merged":
+		return "the PR merged; following ended"
+	case l.FollowEnd == "closed":
+		return "the PR closed without merging; following ended"
+	case !followed(l) && l.FollowRound == "":
+		return ""
+	}
+	limit := devlane.DefaultFollowRounds
+	if rc, err := devlane.LoadRepoConfig(q, l.Repo); err == nil {
+		limit = rc.MaxFollowRounds()
+	}
+	s := fmt.Sprintf("%d of %d automatic fix rounds used", l.FollowRounds, limit)
+	switch {
+	case l.FollowRound != "":
+		s = fmt.Sprintf("the worker is on a %s round; %s", l.FollowRound, s)
+	case l.State == string(lane.Parked):
+		s = "stopped acting on the PR; " + s
+	default:
+		s = "watching the PR; " + s
+	}
+	return s
 }

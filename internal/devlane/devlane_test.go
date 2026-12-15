@@ -1794,3 +1794,9 @@ func pushLFSTo(t *testing.T, scheme, dir string) {
 		t.Fatalf("the LFS object is not on origin: %v", err)
 	}
 }
+
+func TestQuoteBareCR(t *testing.T) {
+	if got, want := quote("a\r\nb\rc\nd"), "> a\n> b\n> c\n> d"; got != want {
+		t.Fatalf("quote = %q, want %q", got, want)
+	}
+}

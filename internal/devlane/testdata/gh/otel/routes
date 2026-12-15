@@ -6,3 +6,4 @@ api repos/open-telemetry/opentelemetry-go/branches/main	branch.json
 api repos/open-telemetry/opentelemetry-go/rules/branches/main?per_page=100	rules.json
 api repos/open-telemetry/opentelemetry-go/pulls/9722/reviews?per_page=100	reviews.json
 api repos/open-telemetry/opentelemetry-go/pulls/9722/comments?per_page=100	comments.json
+api repos/open-telemetry/opentelemetry-go/issues/9722/comments?per_page=100	issue-comments.json

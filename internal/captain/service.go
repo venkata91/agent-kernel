@@ -422,6 +422,9 @@ func (c *Service) writeLane(b *strings.Builder, v supervisor.LaneView) {
 		fmt.Fprintf(b, "  %s, %s\n", supervisor.ReportHeading(&v.Lane), quoted(clip(v.Report, 300), "    "))
 	} else if v.PRURL != "" {
 		fmt.Fprintf(b, "  pr: %s\n", v.PRURL)
+		if f := supervisor.FollowText(c.S.DB, &v.Lane); f != "" {
+			fmt.Fprintf(b, "  following: %s\n", f)
+		}
 	} else if lane.State(v.State) == lane.Done && v.WorktreeState == "present" {
 		fmt.Fprintf(b, "  ready: %s\n", devlane.Ready(&v.Lane))
 	}
@@ -520,7 +523,16 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 			return "the worker went quiet without reporting, so the kernel stopped it. show_lane shows its last screen; resume_lane relaunches it."
 		case lane.ReasonPaused:
 			return "paused by the captain. resume_lane continues it."
+		case lane.ReasonFollow:
+			return fmt.Sprintf("%s. The kernel still watches the PR for a merge or close but no longer sends the worker "+
+				"to fix it. steer_lane gives the worker a round with the user's instructions; resume_lane (or follow_lane) "+
+				"starts a fresh round limit; follow_lane with off stops following.", reason)
 		}
+	case lane.Following:
+		return "the PR is open and the kernel follows it: new review comments, a failing check or a conflict send the " +
+			"same worker back to fix it, and the kernel pushes the fix after the usual checks. The kernel never merges; " +
+			"once the PR merges it cleans up the worktree. steer_lane gives the worker a round with the user's instructions; " +
+			"follow_lane with off stops following."
 	case lane.Verifying:
 		if v.VerifyStep == supervisor.StepChecks {
 			return "the worker finished; the kernel is running the repo's checks on its commits (show_lane has the log). " +
@@ -568,13 +580,23 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 				"no-mistakes axi status shows the run. cleanup_lane removes the worktree once the work is on origin; "+
 				"if the pipeline changed the branch, no-mistakes sync there first.", v.Branch, v.Worktree)
 		}
+		switch v.FollowEnd {
+		case "merged":
+			if strings.Contains(v.OutcomeReason, "cleanup refused") {
+				return fmt.Sprintf("%s. Fix that, then cleanup_lane; the branch is merged, so nothing is lost.", reason)
+			}
+			return "the PR merged; the kernel is cleaning up the worktree. Nothing to do."
+		case "closed":
+			return "the PR was closed without merging. The worktree and branch are kept: tell the user, who may reopen it " +
+				"(then follow_lane), or cleanup_lane or discard_lane once they are done with the work."
+		}
 		if f, err := store.GetForgePR(c.S.DB, v.ID); err == nil && f.PRURL == v.PRURL {
 			return "ready for review in the PR. The kernel never merges; it reads the PR for CI, conflicts and reviews " +
 				"and raises an item when one needs the user. The branch is safe on origin, so cleanup_lane can remove " +
 				"the worktree once the user is done with it."
 		}
-		return "ready for review in the PR. The kernel never merges and does not check whether the PR merged; the branch is safe on origin, " +
-			"so cleanup_lane can remove the worktree once the user is done with it."
+		return "ready for review in the PR. The kernel never merges and does not follow this PR (follow_lane starts that); " +
+			"the branch is safe on origin, so cleanup_lane can remove the worktree once the user is done with it."
 	case lane.Failed:
 		if fix := adapter.HarnessFix(reason); fix != "" {
 			return fmt.Sprintf("%s. Retrying won't help until %s, then retry_lane.", strings.TrimRight(reason, "."), fix)
@@ -695,7 +717,8 @@ var cliNames = strings.NewReplacer("answer_question", "ak answer", "check_setup"
 	"recent_events", "ak events", "redrive_event", "ak redrive", "submit_task", "ak submit",
 	"cancel_lane", "ak cancel", "cleanup_lane", "ak cleanup", "discard_lane", "ak discard",
 	"pause_lane", "ak pause", "resume_lane", "ak resume", "retry_lane", "ak retry",
-	"show_lane", "ak show", "steer_lane", "ak steer", "catch_up", "ak catchup", "set_mode", "ak mode", "set_board", "ak board",
+	"show_lane", "ak show", "steer_lane", "ak steer", "follow_lane", "ak follow", "catch_up", "ak catchup", "set_mode", "ak mode",
+	"set_board", "ak board",
 	"repo_checks", "ak checks", "set_lane_checks", "ak lane-checks",
 	"add_repo", "ak repo add", "list_repos", "ak repo list", "remove_repo", "ak repo remove",
 	"list_memory", "ak memory list", "add_memory", "ak memory add",
@@ -884,6 +907,9 @@ func (c *Service) Show(laneID string) (string, error) {
 		}
 		if f != "" {
 			fmt.Fprintf(&b, "forge: %s\n", f)
+		}
+		if f := supervisor.FollowText(c.S.DB, l); f != "" {
+			fmt.Fprintf(&b, "following: %s\n", f)
 		}
 	}
 	if l.OutcomeReason != "" {

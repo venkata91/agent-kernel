@@ -38,6 +38,8 @@ const (
 	CmdSteer   = "steer"
 	// CmdSetChecks changes a lane's check settings.
 	CmdSetChecks = "set_checks"
+	// CmdFollow turns following a lane's PR on or off (Command.Follow).
+	CmdFollow = "follow"
 )
 
 type Command struct {
@@ -67,6 +69,9 @@ type Command struct {
 	// PR is the number of a PR on the repo's origin for a report lane to
 	// review; see store.Lane.PR.
 	PR int `json:"pr,omitempty"`
+	// Follow is on or off: whether the kernel follows the lane's PR once it
+	// delivers it, or (follow) from now on. Empty takes the repo's setting.
+	Follow string `json:"follow,omitempty"`
 }
 
 // Review settings; see Command.Review.
@@ -122,6 +127,9 @@ func oldLeader(s *store.Store, c Command) error {
 	case !l.Verify && (hasVerify(c) || c.Delivery == devlane.DeliverNoMistakes):
 		return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which ignores check and review settings "+
 			"and has no no-mistakes delivery; ask the user before restarting it with this ak, then try again", l.PID)
+	case !l.Follow && c.Follow == devlane.FollowOn:
+		return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which can't follow a PR; "+
+			"ask the user before restarting it with this ak, then try again", l.PID)
 	}
 	return nil
 }
@@ -191,6 +199,9 @@ func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 	if c.Base != "" && !devlane.ValidBranch(c.Base) {
 		return "", 0, fmt.Errorf("bad base branch %q", c.Base)
 	}
+	if err := submitFollow(c, c.Kind, c.Delivery); err != nil {
+		return "", 0, err
+	}
 	if err := submitChecks(&c, c.Kind); err != nil {
 		return "", 0, err
 	}
@@ -246,6 +257,18 @@ func submitChecks(c *Command, kind string) error {
 	return nil
 }
 
+// submitFollow checks a submit's follow setting: only a PR lane has a PR to
+// follow.
+func submitFollow(c Command, kind, delivery string) error {
+	switch {
+	case c.Follow != "" && c.Follow != devlane.FollowOn && c.Follow != devlane.FollowOff:
+		return fmt.Errorf("follow is on or off, not %q", c.Follow)
+	case c.Follow == devlane.FollowOn && (kind != lane.KindDev || delivery != devlane.DeliverPR):
+		return errors.New("only a dev lane delivered to a PR has a PR to follow")
+	}
+	return nil
+}
+
 // ParsePR reads a PR given as a number or as its URL, which must be on the
 // origin of the repo at dir.
 func ParsePR(s, dir string) (int, error) {
@@ -293,6 +316,10 @@ func Send(s *store.Store, now int64, kind, laneID string, c Command) (int64, err
 			return 0, err
 		}
 		if err := oldLeader(s, Command{Kind: lane.KindDev, Delivery: devlane.DeliverPR, NoChecks: true}); err != nil {
+			return 0, fmt.Errorf("not sent: %w", err)
+		}
+	case kind == CmdFollow && c.Follow != devlane.FollowOff:
+		if err := oldLeader(s, Command{Kind: lane.KindDev, Delivery: devlane.DeliverPR, Follow: devlane.FollowOn}); err != nil {
 			return 0, fmt.Errorf("not sent: %w", err)
 		}
 	}
@@ -394,6 +421,12 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		return sv.steer(ev, l, c.Text)
 	case CmdSetChecks:
 		return sv.setChecks(ev, l, c)
+	case CmdFollow:
+		return sv.follow(ev, l, c.Follow != devlane.FollowOff)
+	case CmdResume:
+		if l.State == string(lane.Parked) && l.ParkedReason == lane.ReasonFollow {
+			return sv.follow(ev, l, true)
+		}
 	}
 	if kind == CmdAnswer {
 		if why, err := sv.judgeAnsweredFirst(l); err != nil || why != "" {
@@ -503,68 +536,13 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		})}, nil
 
 	case CmdCleanup:
-		if HasWorktree(l) {
-			l.WorktreeState = "present"
-		}
-		if _, err := os.Stat(l.Worktree); l.WorktreeState == "present" && errors.Is(err, fs.ErrNotExist) {
-			// A cleanup that died after removing the directory, or a removal by
-			// hand. Nothing can check a branch left behind, so keep it.
-			left, err := devlane.ForgetWorktree(l.Repo, l.Branch)
-			if err != nil {
-				return outcome{}, err
-			}
-			result := "worktree removed; lane closed"
-			if left {
-				result = fmt.Sprintf("worktree was already gone; branch %s kept; lane closed", l.Branch)
-			}
-			return outcome{result, move("", func(*sql.Tx) error {
-				l.WorktreeState = "removed"
-				return nil
-			})}, nil
-		}
-		if l.WorktreeState == "present" && l.Pack == lane.KindReport {
-			// No landed check: there is nothing to land. RemoveWorktree also
-			// deletes the branch, so anything the worker left must stop it.
-			var changes string
-			var err error
-			if l.PR > 0 && l.StartAt != "" {
-				changes, err = devlane.ChangesSince(devlane.LaneWorktree(l), l.StartAt, fmt.Sprintf("PR #%d's head as fetched", l.PR))
-			} else {
-				changes, err = devlane.Changes(devlane.LaneWorktree(l), l.BaseBranch)
-			}
-			if err != nil {
-				return outcome{}, reject("%v; fix that, or discard the lane to remove it anyway", err)
-			}
-			if changes != "" {
-				return outcome{}, reject("the worktree has %s; discard the lane to remove it anyway", changes)
-			}
-			if err := removeChecked(l); err != nil {
-				return outcome{}, err
-			}
-		} else if l.WorktreeState == "present" {
-			if why := devlane.OriginMoved(l); why != "" {
-				return outcome{}, reject("%s, then clean it up again; or discard the lane to remove it anyway", why)
-			}
-			ctx, cancel := context.WithTimeout(sv.runCtx(), sv.cfg.DeliverTimeout)
-			res, err := devlane.CheckLanded(ctx, devlane.LaneWorktree(l), devlane.FetchURL(l), l.BaseBranch, l.Branch, l.Delivery, sv.cfg.Forge)
-			cancel()
-			if err != nil {
-				return outcome{}, reject("%v; fix that, or discard the lane to remove it anyway", err)
-			}
-			if !res.Landed {
-				return outcome{}, reject("not landed: %s; land it first (retry a cancelled or failed lane so it delivers), "+
-					"or discard the lane", res.Reason)
-			}
-			if err := removeChecked(l); err != nil {
-				return outcome{}, err
-			}
-		}
-		result := "worktree removed; lane closed"
-		if l.WorktreeState != "present" {
-			result = "lane closed; it had no worktree"
+		result, err := sv.cleanWorktree(l)
+		if err != nil {
+			return outcome{}, err
 		}
 		return outcome{result, move("", func(*sql.Tx) error {
 			l.WorktreeState = "removed"
+			l.FollowRound, l.FollowBrief = "", ""
 			return nil
 		})}, nil
 
@@ -589,6 +567,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 				}
 			}
 			l.WorktreeState = "removed"
+			l.FollowRound, l.FollowBrief = "", ""
 			return store.CloseDecisions(tx, sv.now(), l.ID, "")
 		})}, nil
 	}
@@ -606,6 +585,28 @@ func (sv *Supervisor) steer(ev *store.Event, l *store.Lane, text string) (outcom
 		return outcome{}, reject("lane %s is %s; no worker will run on it again", l.ID, l.State)
 	}
 	m := &store.Message{LaneID: l.ID, Text: text, CreatedAt: sv.now()}
+	if followed(l) {
+		// A message to a followed lane is a round of its own, outside the
+		// round limit, on whatever the PR shows.
+		return outcome{"message queued; the worker resumes on the PR with it", func(tx *sql.Tx) error {
+			if err := store.InsertMessage(tx, m); err != nil {
+				return err
+			}
+			if err := sv.audit(tx, l, l.CurrentRunID, ev.ID, "steer", fmt.Sprintf("message %d: %s", m.Seq, text)); err != nil {
+				return err
+			}
+			if l.State == string(lane.Parked) {
+				if err := sv.move(tx, l, lane.Follow, lane.Captain, ev.ID, 0, "steered"); err != nil {
+					return err
+				}
+				l.FollowRounds = 0
+			}
+			l.FollowRound, l.FollowBrief = devlane.RoundSteer, ""
+			l.FollowTotal++
+			l.VerifyAttempts, l.Relaunches, l.NotBefore, l.Feedback, l.OutcomeReason = 0, 0, 0, "", ""
+			return sv.move(tx, l, lane.FollowUp, lane.Captain, ev.ID, 0, "steer")
+		}}, nil
+	}
 	result := "message queued; the worker gets it when the lane next runs"
 	switch lane.State(l.State) {
 	case lane.Running:
@@ -621,6 +622,74 @@ func (sv *Supervisor) steer(ev *store.Event, l *store.Lane, text string) (outcom
 			return err
 		}
 		return sv.audit(tx, l, l.CurrentRunID, ev.ID, "steer", fmt.Sprintf("message %d: %s", m.Seq, text))
+	}}, nil
+}
+
+// follow starts or stops following lane l's PR for the captain. Starting
+// takes a done lane delivered to a PR, its PR closed (and maybe reopened
+// since) or not, or one the kernel stopped acting on, with a fresh round
+// limit; for a lane started late, what the PR already says is taken as
+// seen, and the next read decides whether a closed PR is open again.
+// Stopping leaves the lane done.
+func (sv *Supervisor) follow(ev *store.Event, l *store.Lane, on bool) (outcome, error) {
+	if !on {
+		if l.Follow == devlane.FollowOff && !followed(l) {
+			return outcome{}, reject("lane %s isn't followed", l.ID)
+		}
+		result := "the kernel won't follow lane " + l.ID + "'s PR"
+		return outcome{result, func(tx *sql.Tx) error {
+			l.Follow = devlane.FollowOff
+			if followed(l) {
+				l.OutcomeReason = ""
+				return sv.move(tx, l, lane.Unfollow, lane.Captain, ev.ID, 0, "unfollowed")
+			}
+			if err := store.SaveLane(tx, l, sv.now()); err != nil {
+				return err
+			}
+			return sv.audit(tx, l, 0, ev.ID, "unfollow", result)
+		}}, nil
+	}
+	switch {
+	case l.Pack != lane.KindDev || l.Delivery != "" && l.Delivery != devlane.DeliverPR:
+		return outcome{}, reject("lane %s isn't delivered to a PR, so it has none to follow", l.ID)
+	case l.State == string(lane.Following):
+		return outcome{}, reject("lane %s is following its PR already", l.ID)
+	case l.State == string(lane.Parked) && l.ParkedReason != lane.ReasonFollow:
+		return outcome{}, reject("lane %s is parked (%s), not stopped on its PR; resume it", l.ID, l.ParkedReason)
+	case l.State == string(lane.Done) && l.PRURL == "":
+		return outcome{}, reject("lane %s has no PR to follow", l.ID)
+	case l.State == string(lane.Done) && l.FollowEnd == "merged":
+		return outcome{}, reject("lane %s's PR is merged", l.ID)
+	case l.State != string(lane.Done) && l.State != string(lane.Parked):
+		if l.Follow == devlane.FollowOn {
+			return outcome{}, reject("lane %s follows its PR already once it delivers", l.ID)
+		}
+		return outcome{"the kernel follows lane " + l.ID + "'s PR once it delivers it", func(tx *sql.Tx) error {
+			l.Follow = devlane.FollowOn
+			if err := store.SaveLane(tx, l, sv.now()); err != nil {
+				return err
+			}
+			return sv.audit(tx, l, 0, ev.ID, "follow", "on, from delivery")
+		}}, nil
+	}
+	if _, ok := sv.cfg.Forge.(devlane.PRFollower); !ok {
+		return outcome{}, reject("this supervisor's forge can't follow PRs")
+	}
+	late := l.State == string(lane.Done)
+	return outcome{"the kernel follows " + l.PRURL, func(tx *sql.Tx) error {
+		l.Follow, l.FollowRounds, l.OutcomeReason = devlane.FollowOn, 0, ""
+		if late {
+			seen := devlane.DecodeFollowSeen(l.FollowSeen)
+			seen.Baseline = true
+			l.FollowSeen, l.FollowEnd = seen.Encode(), ""
+		}
+		if err := store.ReopenForgePR(tx, l.ID); err != nil {
+			return err
+		}
+		if err := store.CloseDecisions(tx, sv.now(), l.ID, ""); err != nil {
+			return err
+		}
+		return sv.move(tx, l, lane.Follow, lane.Captain, ev.ID, 0, "following "+l.PRURL)
 	}}, nil
 }
 
@@ -640,6 +709,9 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	}
 	kind, delivery, err := KindDelivery(c.Kind, c.Delivery)
 	if err != nil {
+		return outcome{}, reject("%v", err)
+	}
+	if err := submitFollow(c, kind, delivery); err != nil {
 		return outcome{}, reject("%v", err)
 	}
 	if err := submitChecks(&c, kind); err != nil {
@@ -678,13 +750,17 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	l := &store.Lane{ID: ev.LaneID, Pack: kind, Title: c.Title, Task: c.Task, Repo: root, BaseBranch: base,
 		Branch: "ak/" + ev.LaneID, Worktree: filepath.Join(sv.cfg.Home, "worktrees", ev.LaneID),
 		WorktreeState: "none", Delivery: delivery, CreatedAt: sv.now(), Checks: c.Checks, NoChecks: c.NoChecks,
-		Review: c.Review, OriginURL: fetchURL, PushURL: pushURL, HandoffURL: handoff, Harness: c.Harness, PR: c.PR}
+		Review: c.Review, OriginURL: fetchURL, PushURL: pushURL, HandoffURL: handoff, Harness: c.Harness, PR: c.PR,
+		Follow: c.Follow}
 	detail := fmt.Sprintf("%s lane, %s onto %s, delivery %s", kind, root, base, delivery)
 	if c.PR > 0 {
 		detail += fmt.Sprintf(", PR #%d", c.PR)
 	}
 	if c.Harness != "" {
 		detail += ", harness " + c.Harness
+	}
+	if c.Follow != "" {
+		detail += ", follow " + c.Follow
 	}
 	if hasVerify(c) {
 		detail += "; checks " + laneChecks(l)
@@ -746,6 +822,71 @@ func leftBehind(effs []store.Effect, branch string) string {
 			"those are left for the user to close", branch)
 	}
 	return ""
+}
+
+// cleanWorktree removes a finished lane's worktree once the guards show
+// nothing in it would be lost, for the captain's cleanup and the kernel's
+// after a merge. A refusal comes back as a reject; l.WorktreeState says
+// whether there was a worktree.
+func (sv *Supervisor) cleanWorktree(l *store.Lane) (string, error) {
+	if HasWorktree(l) {
+		l.WorktreeState = "present"
+	}
+	if _, err := os.Stat(l.Worktree); l.WorktreeState == "present" && errors.Is(err, fs.ErrNotExist) {
+		// A cleanup that died after removing the directory, or a removal by
+		// hand. Nothing can check a branch left behind, so keep it.
+		left, err := devlane.ForgetWorktree(l.Repo, l.Branch)
+		if err != nil {
+			return "", err
+		}
+		result := "worktree removed; lane closed"
+		if left {
+			result = fmt.Sprintf("worktree was already gone; branch %s kept; lane closed", l.Branch)
+		}
+		return result, nil
+	}
+	if l.WorktreeState == "present" && l.Pack == lane.KindReport {
+		// No landed check: there is nothing to land. RemoveWorktree also
+		// deletes the branch, so anything the worker left must stop it.
+		var changes string
+		var err error
+		if l.PR > 0 && l.StartAt != "" {
+			changes, err = devlane.ChangesSince(devlane.LaneWorktree(l), l.StartAt, fmt.Sprintf("PR #%d's head as fetched", l.PR))
+		} else {
+			changes, err = devlane.Changes(devlane.LaneWorktree(l), l.BaseBranch)
+		}
+		if err != nil {
+			return "", reject("%v; fix that, or discard the lane to remove it anyway", err)
+		}
+		if changes != "" {
+			return "", reject("the worktree has %s; discard the lane to remove it anyway", changes)
+		}
+		if err := removeChecked(l); err != nil {
+			return "", err
+		}
+	} else if l.WorktreeState == "present" {
+		if why := devlane.OriginMoved(l); why != "" {
+			return "", reject("%s, then clean it up again; or discard the lane to remove it anyway", why)
+		}
+		ctx, cancel := context.WithTimeout(sv.runCtx(), sv.cfg.DeliverTimeout)
+		res, err := devlane.CheckLanded(ctx, devlane.LaneWorktree(l), devlane.FetchURL(l), l.BaseBranch, l.Branch, l.Delivery, sv.cfg.Forge)
+		cancel()
+		if err != nil {
+			return "", reject("%v; fix that, or discard the lane to remove it anyway", err)
+		}
+		if !res.Landed {
+			return "", reject("not landed: %s; land it first (retry a cancelled or failed lane so it delivers), "+
+				"or discard the lane", res.Reason)
+		}
+		if err := removeChecked(l); err != nil {
+			return "", err
+		}
+	}
+	result := "worktree removed; lane closed"
+	if l.WorktreeState != "present" {
+		result = "lane closed; it had no worktree"
+	}
+	return result, nil
 }
 
 // removeChecked removes a worktree whose work the caller found landed or

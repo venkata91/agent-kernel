@@ -1,10 +1,13 @@
 package devlane
 
 import (
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -14,6 +17,49 @@ import (
 // list on them, so a filter typo or a renamed field fails here rather than
 // live. It also returns the log of the calls.
 func replayGH(t *testing.T, scenario string) (GH, string) {
+	t.Helper()
+	gh, log, _ := scriptedGH(t, scenario)
+	return gh, log
+}
+
+// ghScript scripts a replay gh's answers over time: each set routes a call
+// to new content until the next set of the same call.
+type ghScript struct {
+	t      *testing.T
+	dir    string
+	fx     string
+	routes map[string]string
+	n      int
+}
+
+// set makes call answer with content.
+func (s *ghScript) set(call, content string) {
+	s.t.Helper()
+	s.n++
+	name := fmt.Sprintf("over-%d", s.n)
+	write(s.t, filepath.Join(s.dir, name), content)
+	s.routes[call] = name
+	var b strings.Builder
+	for _, k := range slices.Sorted(maps.Keys(s.routes)) {
+		fmt.Fprintf(&b, "%s\t%s\n", k, s.routes[k])
+	}
+	write(s.t, filepath.Join(s.dir, "routes"), b.String())
+}
+
+// edit makes call answer with the recorded file, changed by the jq program
+// prog.
+func (s *ghScript) edit(call, file, prog string) {
+	s.t.Helper()
+	out, err := exec.Command("jq", "-c", prog, filepath.Join(s.fx, file)).Output()
+	if err != nil {
+		s.t.Fatalf("jq %s: %v", prog, err)
+	}
+	s.set(call, string(out))
+}
+
+// scriptedGH is replayGH with a script whose routes answer before the
+// recorded ones.
+func scriptedGH(t *testing.T, scenario string) (GH, string, *ghScript) {
 	t.Helper()
 	if _, err := exec.LookPath("jq"); err != nil {
 		if os.Getenv("CI") != "" {
@@ -32,11 +78,101 @@ func replayGH(t *testing.T, scenario string) (GH, string) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "log")
 	bin := filepath.Join(dir, "gh")
-	write(t, bin, "#!/bin/sh\nGH_FIXTURE='"+fx+"' GH_FIXTURE_LOG='"+log+"' exec '"+replay+"' \"$@\"\n")
+	over := filepath.Join(dir, "over")
+	if err := os.Mkdir(over, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, bin, "#!/bin/sh\nGH_FIXTURE='"+fx+"' GH_FIXTURE_OVER='"+over+"' GH_FIXTURE_LOG='"+log+"' exec '"+replay+"' \"$@\"\n")
 	if err := os.Chmod(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return GH{Bin: bin}, log
+	return GH{Bin: bin}, log, &ghScript{t: t, dir: over, fx: fx, routes: map[string]string{}}
+}
+
+// A followed PR over time: a new comment, a failed run with its log, the
+// kernel's reply, a conflict, then the merge.
+func TestFollowRecordedOverTime(t *testing.T) {
+	gh, log, script := scriptedGH(t, "agent-kernel")
+	ctx, dir := t.Context(), t.TempDir()
+	const url = "https://github.com/venkata91/agent-kernel/pull/211"
+	const r = "api repos/venkata91/agent-kernel/"
+	read := func() *PRStatus {
+		t.Helper()
+		st, err := gh.PRStatus(ctx, dir, url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	if st := read(); len(st.Comments) != 0 || st.Runs[0].Result != CIPending {
+		t.Fatalf("%+v", st)
+	}
+
+	script.set(r+"issues/211/comments?per_page=100", `[{"id":5,"user":{"login":"rev"},"body":"  why a map?\n"}]`)
+	script.edit(r+"actions/runs?per_page=100&head_sha=7d2e0b10e5c7f7d0fdc22aa8a8ee3e2922aa4ee3", "runs.json",
+		`.workflow_runs[0] |= (.status = "completed" | .conclusion = "failure")`)
+	st := read()
+	if !reflect.DeepEqual(st.Comments, []PRNote{{ID: 5, Author: "rev", Body: "why a map?"}}) ||
+		st.Runs[0].Result != CIFail || st.Runs[0].ID != 47574582459 {
+		t.Fatalf("%+v", st)
+	}
+	script.set("run view 47574582459 --log-failed -R github.com/venkata91/agent-kernel",
+		strings.Repeat("ok\n", 2000)+"FAIL TestX\n")
+	if out, err := gh.FailedLog(ctx, dir, url, 47574582459); err != nil || len(out) > MaxFailLogLen+4 ||
+		!strings.HasPrefix(out, "...\nok\n") || !strings.HasSuffix(out, "FAIL TestX") {
+		t.Fatalf("%d bytes %v: %q", len(out), err, out[max(0, len(out)-40):])
+	}
+
+	body := FollowReply("l1", 1, "A map loses the order.", "", nil)
+	if err := gh.PostComment(ctx, dir, url, body); err == nil {
+		t.Fatal("an unrouted POST succeeded")
+	}
+	script.set("api POST repos/venkata91/agent-kernel/issues/211/comments", `{"id":6}`)
+	if err := gh.PostComment(ctx, dir, url, body); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "--method POST repos/venkata91/agent-kernel/issues/211/comments -f body="+body) {
+		t.Fatalf("gh calls:\n%s", b)
+	}
+	if _, err := gh.Login(ctx, dir, "github.com"); err == nil {
+		t.Fatal("an unrouted login succeeded")
+	}
+	script.set("api user", `{"login":"venkata91","id":1}`)
+	me, err := gh.Login(ctx, dir, "github.com")
+	if err != nil || me != "venkata91" {
+		t.Fatalf("login %q %v", me, err)
+	}
+	script.set(r+"issues/211/comments?per_page=100", fmt.Sprintf(`[{"id":5,"user":{"login":"rev"},"body":"why a map?"},`+
+		`{"id":6,"user":{"login":"venkata91"},"body":%q}]`, body))
+	if st := read(); !Replied(st, "l1", 1, me) || Replied(st, "l1", 2, me) || Replied(st, "l1", 1, "rev") ||
+		!st.Comments[1].Ours(me) || st.Comments[0].Ours(me) || st.Comments[1].Ours("") {
+		t.Fatalf("%+v", st.Comments)
+	}
+	// Anyone can copy the marker; only the kernel's login makes it a reply.
+	script.set(r+"issues/211/comments?per_page=100", fmt.Sprintf(`[{"id":7,"user":{"login":"rev"},"body":%q}]`, body))
+	if st := read(); Replied(st, "l1", 1, me) || st.Comments[0].Ours(me) {
+		t.Fatalf("%+v", st.Comments)
+	}
+
+	script.edit(r+"pulls/211", "pull.json", `.mergeable = false`)
+	if st := read(); st.Mergeable == nil || *st.Mergeable {
+		t.Fatalf("mergeable %v", st.Mergeable)
+	}
+
+	script.edit(r+"pulls/211", "pull.json", `.state = "closed" | .merged = true`)
+	before, _ := os.ReadFile(log)
+	if st := read(); st.State != "MERGED" {
+		t.Fatalf("%+v", st)
+	}
+	// A merged PR is two calls: its runs don't matter, but its comments
+	// say what the kernel replied.
+	if after, _ := os.ReadFile(log); strings.Count(string(after), "\n")-strings.Count(string(before), "\n") != 2 {
+		t.Fatalf("gh calls:\n%s", after[len(before):])
+	}
+	script.edit(r+"pulls/211", "pull.json", `.state = "closed" | .merged = false`)
+	if st := read(); st.State != "CLOSED" {
+		t.Fatalf("%+v", st)
+	}
 }
 
 // An open PR from the repo itself, with its CI run in progress, a protected
@@ -59,7 +195,7 @@ func TestPRStatusRecordedOwnRepo(t *testing.T) {
 	if !reflect.DeepEqual(st, want) {
 		t.Fatalf("got  %+v\nwant %+v", st, want)
 	}
-	if b, _ := os.ReadFile(log); strings.Count(string(b), "\n") != 8 {
+	if b, _ := os.ReadFile(log); strings.Count(string(b), "\n") != 9 {
 		t.Fatalf("gh calls:\n%s", b)
 	}
 }

@@ -104,6 +104,9 @@ If headRefOid is not your worktree's HEAD, the PR moved after the lane started; 
 		}
 		fmt.Fprintf(&b, "## Resumed by the captain\n\n%s\n\nThe captain has since resumed the lane, so check whether that is fixed, then go on with the task.\n\n", why)
 	}
+	if l.FollowRound != "" && !report {
+		b.WriteString(followBrief(l))
+	}
 	if l.Feedback != "" {
 		fmt.Fprintf(&b, "## Returned by the kernel\n\nYour last attempt was not accepted:\n\n%s\n\nFix this, then report complete again.\n\n", quote(l.Feedback))
 	}

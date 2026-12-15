@@ -37,10 +37,25 @@ type RepoConfig struct {
 	Review         bool         `json:"review,omitempty"`    // review every lane by default
 	TimeoutMinutes int          `json:"timeout_minutes,omitempty"`
 	Judge          *JudgeConfig `json:"judge,omitempty"`
+	// NoFollow stops the kernel following PR lanes' PRs by default (see
+	// Following); FollowRounds caps a PR's automatic fix rounds, 0 meaning
+	// DefaultFollowRounds.
+	NoFollow     bool `json:"no_follow,omitempty"`
+	FollowRounds int  `json:"follow_rounds,omitempty"`
 }
 
 func (c RepoConfig) IsZero() bool {
-	return c.Checks == nil && !c.NoChecks && !c.Review && c.TimeoutMinutes == 0 && c.Judge == nil
+	return c.Checks == nil && !c.NoChecks && !c.Review && c.TimeoutMinutes == 0 && c.Judge == nil && !c.NoFollow &&
+		c.FollowRounds == 0
+}
+
+// MaxFollowRounds is the fix rounds the kernel starts on one PR before it
+// stops for the captain.
+func (c RepoConfig) MaxFollowRounds() int {
+	if c.FollowRounds > 0 {
+		return c.FollowRounds
+	}
+	return DefaultFollowRounds
 }
 
 // LoadRepoConfig returns the settings of the repo whose checkout is at repo,

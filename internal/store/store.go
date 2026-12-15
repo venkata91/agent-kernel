@@ -195,6 +195,14 @@ var added = []struct{ table, column, def string }{
 	{"verdicts", "run_id", "INTEGER NOT NULL DEFAULT 0"},
 	{"verdicts", "answer", "INTEGER NOT NULL DEFAULT 0"},
 	{"lanes", "pr", "INTEGER NOT NULL DEFAULT 0"},
+	{"lanes", "follow", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "follow_rounds", "INTEGER NOT NULL DEFAULT 0"},
+	{"lanes", "follow_round", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "follow_seen", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "follow_brief", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "follow_end", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "follow_total", "INTEGER NOT NULL DEFAULT 0"},
+	{"leader", "follow_epoch", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 func (s *Store) addColumns() error {
@@ -214,7 +222,7 @@ func (s *Store) addColumns() error {
 		if _, err := tx.Exec(kindsGuard); err != nil {
 			return err
 		}
-		// leader_verify and leader_act are dropped first, so a database made before
+		// leader_verify, leader_act and leader_follow are dropped first, so a database made before
 		// their guard last changed gets this one.
 		if _, err := tx.Exec(`DROP TRIGGER IF EXISTS leader_verify`); err != nil {
 			return err
@@ -228,7 +236,13 @@ func (s *Store) addColumns() error {
 		if _, err := tx.Exec(`DROP TRIGGER IF EXISTS leader_act`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(actGuard)
+		if _, err := tx.Exec(actGuard); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DROP TRIGGER IF EXISTS leader_follow`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(followGuard)
 		return err
 	})
 }
@@ -289,6 +303,22 @@ const actGuard = `CREATE TRIGGER IF NOT EXISTS leader_act BEFORE INSERT ON leade
 			AND type IN ('kernel.decide', 'kernel.judged', 'timer.judge_deadline')))
 	BEGIN SELECT RAISE(ABORT, 'this ak is older than the lanes in ak.db: some wait on a judge''s verdict, '
 		|| 'and it would leave them waiting; supervise with a newer ak'); END`
+
+// followGuard is kindsGuard for following a PR: an ak older than
+// follow_epoch would leave a following lane, or one parked on its PR, as it
+// is, deliver a follow-up round or a retry of a lane with a PR as a fresh
+// lane that opens a new PR, and end a lane submitted with follow on in done.
+// Closed lanes don't count, whatever follow metadata they kept.
+const followGuard = `CREATE TRIGGER IF NOT EXISTS leader_follow BEFORE INSERT ON leader
+	WHEN NEW.follow_epoch != NEW.epoch AND (
+		EXISTS (SELECT 1 FROM lanes WHERE state != 'closed' AND (state = 'following'
+			OR (state = 'parked' AND parked_reason = 'follow') OR follow_round != ''
+			OR (state != 'done' AND delivery = 'pr' AND (follow = 'on' OR pr_url != ''))))
+		OR EXISTS (SELECT 1 FROM events WHERE status IN ('pending', 'claimed')
+			AND ((type = 'captain.follow' AND COALESCE(json_extract(payload, '$.follow'), '') != 'off')
+				OR (type = 'captain.submit' AND json_extract(payload, '$.follow') = 'on'))))
+	BEGIN SELECT RAISE(ABORT, 'this ak is older than the lanes in ak.db: some follow their PR, '
+		|| 'and it would leave them be or open a new PR for a fix round; supervise with a newer ak'); END`
 
 func (s *Store) Close() error { return s.DB.Close() }
 

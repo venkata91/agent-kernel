@@ -254,6 +254,22 @@ func (c *Service) fill(b *Brief, after int64) error {
 		switch lane.State(v.State) {
 		case lane.Done:
 			landed(&it, v)
+			switch v.FollowEnd {
+			case "merged":
+				it.Text = "PR merged: " + v.PRURL
+				if strings.Contains(v.OutcomeReason, "cleanup refused") {
+					it.Text = v.OutcomeReason
+				}
+			case "closed":
+				it.Text = "PR closed without merging; the worktree is kept: " + v.PRURL
+			}
+			b.Landed = append(b.Landed, it)
+		case lane.Following:
+			it.Text = "PR open, and the kernel follows it until it merges: " + v.PRURL
+			if v.FollowRounds > 0 {
+				it.Text = fmt.Sprintf("PR updated after fix round %d; the kernel follows it until it merges: %s",
+					v.FollowRounds, v.PRURL)
+			}
 			b.Landed = append(b.Landed, it)
 		case lane.Closed:
 			switch {
@@ -269,6 +285,9 @@ func (c *Service) fill(b *Brief, after int64) error {
 				b.Stopped = append(b.Stopped, it)
 			default:
 				it.Text = "cleaned up and closed"
+				if v.FollowEnd == "merged" {
+					it.Text = "PR merged, so the kernel cleaned up and closed the lane"
+				}
 				if v.PRURL != "" {
 					it.Text += "; PR " + v.PRURL
 				}

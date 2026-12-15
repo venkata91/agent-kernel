@@ -17,6 +17,8 @@ type RepoChange struct {
 	Off            bool     // run no checks
 	TimeoutMinutes int      // the time limit, when positive
 	Review         string   // on or off, or "" to leave it
+	Follow         string   // on or off: follow PR lanes' PRs once delivered, or "" to leave it
+	FollowRounds   int      // the automatic fix rounds a followed PR gets, when positive
 }
 
 // RepoChecks shows a repo's check settings, after applying ch. The settings
@@ -42,7 +44,13 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 	if ch.TimeoutMinutes < 0 || ch.TimeoutMinutes > devlane.MaxTimeoutMinutes {
 		return "", fmt.Errorf("timeout_minutes must be from 1 to %d", devlane.MaxTimeoutMinutes)
 	}
-	changed := set || ch.TimeoutMinutes > 0 || ch.Review != ""
+	if ch.Follow != "" && ch.Follow != devlane.FollowOn && ch.Follow != devlane.FollowOff {
+		return "", fmt.Errorf("follow is on or off, not %q", ch.Follow)
+	}
+	if ch.FollowRounds < 0 || ch.FollowRounds > devlane.MaxFollowRounds {
+		return "", fmt.Errorf("follow_rounds must be from 1 to %d", devlane.MaxFollowRounds)
+	}
+	changed := set || ch.TimeoutMinutes > 0 || ch.Review != "" || ch.Follow != "" || ch.FollowRounds > 0
 	var rc devlane.RepoConfig
 	if changed {
 		rc, err = devlane.UpdateRepoConfig(s, now, root, func(rc *devlane.RepoConfig) {
@@ -59,6 +67,12 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 			}
 			if ch.Review != "" {
 				rc.Review = ch.Review == supervisor.ReviewOn
+			}
+			if ch.Follow != "" {
+				rc.NoFollow = ch.Follow == devlane.FollowOff
+			}
+			if ch.FollowRounds > 0 {
+				rc.FollowRounds = ch.FollowRounds
 			}
 		})
 	} else {
@@ -92,6 +106,12 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 		b.WriteString("review: on; a fresh worker reviews each lane's change after its checks pass\n")
 	} else {
 		b.WriteString("review: off, except for lanes that ask for one\n")
+	}
+	if rc.NoFollow {
+		b.WriteString("follow: off; the kernel opens a PR lane's PR and stops there, except for lanes that ask\n")
+	} else {
+		fmt.Fprintf(&b, "follow: on; the kernel follows each PR it opens until it merges or closes, sending the worker "+
+			"back for review comments, failing checks and conflicts, at most %d rounds a PR\n", rc.MaxFollowRounds())
 	}
 	if s.RepoFileErr != nil {
 		fmt.Fprintf(&b, "warning: %v\n", s.RepoFileErr)

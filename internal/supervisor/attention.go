@@ -30,6 +30,13 @@ const (
 	// green PR the captain may merge.
 	AttnJudge      = "judge"
 	AttnMergeReady = "merge_ready"
+	// From following a PR: the kernel stopped acting on it (round limit,
+	// moved head), it merged (news; the kernel cleans up), cleanup after
+	// the merge was refused, or it closed without merging.
+	AttnFollow         = lane.ReasonFollow
+	AttnMerged         = "merged"
+	AttnCleanupRefused = "cleanup_refused"
+	AttnPRClosed       = "pr_closed"
 )
 
 // RelaunchWaitAttention is how long a lane's relaunch waits on leftover
@@ -119,6 +126,13 @@ func (it AttentionItem) Note() Note {
 		}
 	case AttnReview:
 		n.Text = "ready for review: " + firstNonEmpty(v.PRURL, devlane.Ready(&v.Lane))
+		if lane.State(v.State) == lane.Following {
+			n.Text += "; the kernel follows it until it merges"
+			if v.FollowRounds > 0 {
+				n.Text = fmt.Sprintf("updated after fix round %d, ready for review: %s; the kernel follows it until it merges",
+					v.FollowRounds, v.PRURL)
+			}
+		}
 	case AttnReport:
 		n.Text = ReportHeading(&v.Lane) + ": " + clipLine(v.Report, 200)
 	case AttnUnread:
@@ -195,8 +209,17 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 			}
 		case lane.Failed:
 			kind = AttnFailed
+		case lane.Following:
+			kind = AttnReview
 		case lane.Done:
-			if v.WorktreeState == "present" {
+			switch {
+			case v.FollowEnd == "merged" && strings.Contains(v.OutcomeReason, cleanupRefused):
+				kind = AttnCleanupRefused
+			case v.FollowEnd == "merged":
+				kind = AttnMerged
+			case v.FollowEnd == "closed":
+				kind = AttnPRClosed
+			case v.WorktreeState == "present":
 				kind = AttnReview
 				if v.Report != "" {
 					kind = AttnReport

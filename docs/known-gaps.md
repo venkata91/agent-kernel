@@ -33,6 +33,20 @@
 - Detected checks use the supervisor's environment. A plain `pytest` sees only the packages installed for it, and a missing dependency fails the check as if the worker broke it. Save a command that sets up the environment (`tox`, say).
 - The no-mistakes hand-off has only run against a bare repo standing in for the gate.
 
+## Following PRs
+
+- Every PR is its own set of `gh api` calls, several per read, and nothing batches them across PRs. Many followed PRs in one repo use the rate limit faster than one GraphQL query would.
+- Every review and conversation comment counts, bots' included, so a chatty bot spends fix rounds. Comments the kernel posted itself are skipped by their marker and author, so a gh login that can't read `gh api user` (a GitHub App installation token) fails every read of a followed PR.
+- The kernel posts the worker's reply as one PR comment, not in the review thread, and resolves no threads.
+- The reply's secret redaction knows common token formats and the supervisor's own secret-named variables. A secret in another shape, or a short one, can still reach the PR.
+- `ak follow` on an older lane takes everything the PR already shows as handled; only what comes after starts a round.
+- Turning following off for a repo applies to lanes delivered after that. A lane already following goes on until `ak follow LANE -off`.
+- A fix round that fails the kernel's checks three times fails the lane, as any verify does. Its PR stays open and the kernel stops following it until `retry_lane` delivers the fix.
+- A followed lane gets no judge verdicts or `merge_ready` item, since its findings go to the worker instead.
+- A steer to a following lane starts a round outside the round limit.
+- The `merged` notify item is sent at the end of the tick that saw the merge. A supervisor killed just before that doesn't send it, though `needs_attention` and the catch-up still list it.
+- Only tested against a fake forge and recorded `gh` output, never a live PR.
+
 ## Everything else
 
 - Each hook is a separate `ak` process start, and the tick is single-threaded. Deliveries run off it and stop at `ak supervise -deliver-timeout` (default 5m), but it still blocks on a cleanup's landed check (same limit) and on the fetch when a lane's worktree is made (no limit).

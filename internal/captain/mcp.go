@@ -7,6 +7,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
@@ -25,7 +26,7 @@ agent-kernel runs each task as a lane: its own git worktree and branch, a Claude
 - After submitting, call wait_attention and relay what it returns; call it again while lanes are busy. needs_attention lists what is open now. Don't poll in a loop.
 - Show worker questions to the user and pass their reply to answer_question. Don't answer for the user unless they told you to.
 - steer_lane passes new instructions to a lane. Relay a report's findings (show_lane has them), then cleanup_lane.
-- cleanup_lane after the user says the work merged. It checks only that the branch is on origin, so never tell the user the kernel confirmed a merge. discard_lane only when the user asks to throw work away.
+- The kernel follows a PR it opened until it merges (then it cleans up) or closes, sending the worker back for reviews, CI and conflicts. For other lanes, cleanup_lane after the user says the work merged; it checks only that the branch is on origin. discard_lane only when the user asks to throw work away.
 - check_setup when the user asks about setup or submit_task is refused. catch_up for "what did I miss".
 - set_mode away: questions stay parked; answer one only when the user's own away instructions answer that exact question. When a result says mode away and the user is writing, call set_mode present first.
 
@@ -44,6 +45,7 @@ type RepoTask struct {
 	Review     string   `json:"review,omitempty" jsonschema:"dev lanes only; on to have a fresh worker review the change before delivery, off for no review; default: the repo's setting (repo_checks), else off"`
 	Harness    string   `json:"harness,omitempty" jsonschema:"the worker's harness: agy for Google Antigravity or copilot for GitHub Copilot CLI, if the supervisor found it; default: claude-code. Only when the user asks for one"`
 	PR         string   `json:"pr,omitempty" jsonschema:"report lanes only; a PR on the repo's origin to review, by number or URL. The worktree starts at its head, and the kernel gives the worker its description, diff and review comments, so the worker needs no gh"`
+	Follow     string   `json:"follow,omitempty" jsonschema:"pr delivery only; on or off: whether the kernel follows the PR after opening it, sending the worker back for review comments, failing checks and conflicts and cleaning up once it merges; default: the repo's setting (repo_checks), else on"`
 }
 
 type RepoChecksArg struct {
@@ -53,6 +55,13 @@ type RepoChecksArg struct {
 	Off            bool     `json:"off,omitempty" jsonschema:"run no checks for this repo's lanes"`
 	TimeoutMinutes int      `json:"timeout_minutes,omitempty" jsonschema:"time limit for all the checks of one verification, in minutes (default 15)"`
 	Review         string   `json:"review,omitempty" jsonschema:"on to review every dev lane of this repo with a fresh worker before delivery; off (the default) to review only lanes that ask"`
+	Follow         string   `json:"follow,omitempty" jsonschema:"on (the default) to follow each PR the kernel opens for this repo until it merges or closes; off to stop at the open PR, except for lanes that ask"`
+	FollowRounds   int      `json:"follow_rounds,omitempty" jsonschema:"how many times the kernel sends the worker back to fix a followed PR before it stops and asks the user (default 5)"`
+}
+
+type FollowArg struct {
+	Lane string `json:"lane" jsonschema:"lane id, from list_lanes"`
+	Off  bool   `json:"off,omitempty" jsonschema:"stop following the lane's PR instead"`
 }
 
 type RepoAddArg struct {
@@ -184,13 +193,14 @@ func NewServer(c *Service, version string) *mcp.Server {
 				return text("", err)
 			}
 			return text(c.Submit(supervisor.Command{Repo: in.Repo, Task: in.Task, Title: in.Title, Base: in.Base, Kind: in.Kind,
-				Delivery: in.Delivery, Checks: in.Checks, NoChecks: in.SkipChecks, Review: in.Review, Harness: in.Harness, PR: pr}))
+				Delivery: in.Delivery, Checks: in.Checks, NoChecks: in.SkipChecks, Review: in.Review, Harness: in.Harness, PR: pr,
+				Follow: in.Follow}))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "repo_checks", Annotations: change,
-		Description: "Show, or change, the checks the kernel runs on a repo's dev lanes before delivery: saved commands, off, or detected (make, go, node, python), and whether a fresh worker reviews each change. With no setting it only shows them, with what detection finds now. The setting is the user's, kept in the kernel's home, not in the repo; a lane's own setting (submit_task or set_lane_checks) wins over it."},
+		Description: "Show, or change, the checks the kernel runs on a repo's dev lanes before delivery: saved commands, off, or detected (make, go, node, python), whether a fresh worker reviews each change, and whether the kernel follows the PRs it opens and for how many fix rounds. With no setting it only shows them, with what detection finds now. The setting is the user's, kept in the kernel's home, not in the repo; a lane's own setting (submit_task or set_lane_checks) wins over it."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in RepoChecksArg) (*mcp.CallToolResult, any, error) {
 			return text(RepoChecks(c.S, c.Home, c.now(), in.Repo, RepoChange{Checks: in.Checks, Auto: in.Auto, Off: in.Off,
-				TimeoutMinutes: in.TimeoutMinutes, Review: in.Review}))
+				TimeoutMinutes: in.TimeoutMinutes, Review: in.Review, Follow: in.Follow, FollowRounds: in.FollowRounds}))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "add_repo", Annotations: change,
 		Description: "Register a repo so submit_task can name it: the user's own checkout by path, or a git URL by origin, which the kernel clones into its home and manages. delivery enforces one delivery for every dev lane of the repo (a submit asking for another is refused); base sets its lanes' default base branch. With the path of a repo already registered, it changes the name, delivery or base and keeps the repo's checks. Use when the user asks to add, register or clone a repo for agent-kernel."},
@@ -242,7 +252,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 			return text(c.Command(supervisor.CmdAnswer, in.Lane, supervisor.Command{Answer: in.Answer}))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "steer_lane", Annotations: change,
-		Description: "Send new instructions to a lane's worker without stopping it. A running worker is told at once to read them; a queued, parked, paused, failed or cancelled lane gets them in its next run's prompt, and a verifying lane only if verification sends it back. Done and closed lanes refuse them. They take precedence over the original task. show_lane says whether the worker has read them."},
+		Description: "Send new instructions to a lane's worker without stopping it. A running worker is told at once to read them; a queued, parked, paused, failed or cancelled lane gets them in its next run's prompt, and a verifying lane only if verification sends it back. A lane following its PR sends the worker back to the PR with them. Done and closed lanes refuse them. They take precedence over the original task. show_lane says whether the worker has read them."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in SteerArg) (*mcp.CallToolResult, any, error) {
 			return text(c.Command(supervisor.CmdSteer, in.Lane, supervisor.Command{Text: in.Text}))
 		})
@@ -257,9 +267,18 @@ func NewServer(c *Service, version string) *mcp.Server {
 	laneCmd(supervisor.CmdResume, "Resume a parked lane (paused, blocked or stale) so a worker picks it up again. An unanswered question is withdrawn; use answer_question to answer it instead.", change)
 	laneCmd(supervisor.CmdCancel, "Cancel a lane: stops its worker or its delivery. A worktree and branch it made are kept, so retry_lane can run it again. A branch or PR its delivery already pushed or opened, even one that failed since, is left for the user to close, and the reply says which.", change)
 	laneCmd(supervisor.CmdRetry, "Run a failed or cancelled lane again from its current worktree, with fresh relaunch and verify budgets.", change)
-	laneCmd(supervisor.CmdCleanup, "DESTRUCTIVE: removes the lane's worktree and local branch and closes the lane. Refused unless the work is safe: for pr and push lanes, the branch is on origin or already in the base branch (it does not check that a PR merged); for local lanes, the branch is merged into the base branch. A report lane is refused if its worktree has changes. A worktree with a submodule is refused too: once the user has checked the submodule holds nothing needed, discard the lane. If the worktree is already gone, the lane closes and the branch is kept. Use after the user says the work merged or they are done with it.", destroy)
+	laneCmd(supervisor.CmdCleanup, "DESTRUCTIVE: removes the lane's worktree and local branch and closes the lane. Refused unless the work is safe: for pr and push lanes, the branch is on origin or already in the base branch (it does not check that a PR merged; the kernel cleans up a followed PR's lane itself once it merges); for local lanes, the branch is merged into the base branch. A report lane is refused if its worktree has changes. A worktree with a submodule is refused too: once the user has checked the submodule holds nothing needed, discard the lane. If the worktree is already gone, the lane closes and the branch is kept. Use after the user says the work merged or they are done with it.", destroy)
 	laneCmd(supervisor.CmdDiscard, "DESTRUCTIVE: deletes the lane's worktree and local branch even if the work never landed, and closes the lane. Unpushed work is lost; a pushed branch or open PR is left for the user to close. Works on queued, parked, done, failed and cancelled lanes; cancel a running lane first. Only when the user explicitly asks to throw the work away.", destroy)
 
+	mcp.AddTool(srv, &mcp.Tool{Name: "follow_lane", Annotations: change,
+		Description: "Start following a lane's PR: the kernel reads it every few minutes, sends the same worker back for new review comments, a failing check or a conflict, pushes each fix after the usual checks, and cleans up the worktree once the PR merges. It never merges. For a done PR lane delivered before following existed or with it off, or whose PR was closed and has been reopened (comments already on the PR count as seen), or one the kernel stopped acting on after its round limit (a fresh limit). off stops following and leaves the lane done."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in FollowArg) (*mcp.CallToolResult, any, error) {
+			f := devlane.FollowOn
+			if in.Off {
+				f = devlane.FollowOff
+			}
+			return text(c.Command(supervisor.CmdFollow, in.Lane, supervisor.Command{Follow: f}))
+		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "catch_up", Annotations: change,
 		Description: "Catch the user up: what landed (PRs, pushed or local branches, reports), what failed, was cancelled or stopped since the user last caught up, what is running now and for how long, every open worker question with its options and the worker's recommendation, other items that need the user (dead events, silent workers, unread steers), questions answered meanwhile (by the user or the kernel's judge), the judge's decisions and problems workers noticed outside their tasks, each with what to do next. Moves the user's last-seen mark to now unless keep_mark. Use it when the user asks where they left off, what happened while they were away, or for a recap. Starts the kernel's supervisor if none is running."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in CatchUpArg) (*mcp.CallToolResult, any, error) {

@@ -9,3 +9,5 @@ api repos/venkata91/agent-kernel/pulls/211/comments?per_page=100	comments.json
 pr list --head fm/ak-captain-mode --state all	pr-list-open.json
 pr list --head fm/ak-judge-tripwire --state all	pr-list-merged.json
 api repos/venkata91/agent-kernel/pulls/203	pull-merged.json
+api repos/venkata91/agent-kernel/issues/211/comments?per_page=100	issue-comments.json
+api repos/venkata91/agent-kernel/issues/203/comments?per_page=100	issue-comments-merged.json

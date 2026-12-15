@@ -45,10 +45,12 @@ const usage = `usage: ak <command> [flags] [args]
 Captain:
   supervise                 run the supervisor (holds the leader lock)
   submit -repo DIR [-base B] [-deliver pr|push|local|no-mistakes] [-check CMD]...
-         [-no-checks] [-review|-no-review] TASK...
+         [-no-checks] [-review|-no-review] [-follow on|off] TASK...
                             queue a coding task (TASK "-" reads stdin); -check
                             sets the commands that must pass before delivery,
-                            -review adds a review by a fresh worker
+                            -review adds a review by a fresh worker, -follow
+                            on|off overrides the repo's setting for following
+                            the PR until it merges
   submit -repo DIR -kind report TASK...
                             queue a question; the worker reports findings
                             and commits nothing
@@ -73,17 +75,24 @@ Captain:
   steer LANE TEXT...        send the lane's worker new instructions (TEXT "-"
                             reads stdin); a running worker is told at once
   pause|resume|cancel|retry LANE
+  follow LANE [-off]        follow a done lane's PR until it merges: the worker
+                            fixes review comments, failing checks and conflicts,
+                            and the kernel cleans up after the merge; also
+                            picks up a closed PR that was reopened; -off stops
   cleanup LANE              remove a finished lane's worktree and branch; refused
                             unless the work is safe: pushed to origin or in the
                             base branch (pr, push), merged into the base branch
-                            (local); no PR merge check
+                            (local); a followed PR is cleaned up once it merges
   discard LANE              delete the worktree and branch even if unlanded
                             (queued, parked or finished lanes; cancel a running one)
   redrive EVENT             requeue a dead event
   checks [-repo DIR] [-set CMD]... [-auto] [-off] [-timeout MIN] [-review on|off]
+         [-follow on|off] [-follow-rounds N]
                             show or change the checks a repo's lanes run before
-                            delivery, and whether a fresh worker reviews them
-                            (saved in AK_HOME; default: detected checks, no review)
+                            delivery, whether a fresh worker reviews them, and
+                            whether the kernel follows their PRs (saved in
+                            AK_HOME; default: detected checks, no review,
+                            follow on with 5 fix rounds)
   lane-checks LANE [-set CMD]... [-auto] [-off] [-review on|off|repo]
                             change one lane's checks or review
   repo list|add|remove [flags] [NAME]
@@ -152,6 +161,8 @@ func main() {
 		err = mode(args)
 	case "board":
 		err = board(args)
+	case supervisor.CmdFollow:
+		err = follow(args)
 	case supervisor.CmdAnswer, supervisor.CmdPause, supervisor.CmdResume, supervisor.CmdCancel, supervisor.CmdRetry,
 		supervisor.CmdCleanup, supervisor.CmdDiscard, supervisor.CmdRedrive, supervisor.CmdSteer:
 		err = command(cmd, args)
@@ -311,6 +322,7 @@ func supervise(args []string) error {
 		"shell command run at most once per new attention item, with the item as JSON on stdin")
 	notifyTimeout := fs.Duration("notify-timeout", 10*time.Second, "how long -notify-cmd may run")
 	deliverTimeout := fs.Duration("deliver-timeout", 5*time.Minute, "how long one delivery's git and gh calls may take, under the 10m event claim")
+	followEvery := fs.Duration("follow-every", 3*time.Minute, "how often the kernel reads each PR it follows")
 	fs.Parse(args)
 	explicit := false
 	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "max-live" })
@@ -372,7 +384,8 @@ func supervise(args []string) error {
 	sv, err := supervisor.Open(supervisor.Config{Home: h, AKBin: self, Backend: *backend, Adapter: ad,
 		Harnesses: harnesses, Forge: devlane.GH{Bin: *gh}, MaxLive: *maxLive, AllowUnverified: *allow,
 		NotifyCmd: *notifyCmd, NotifyTimeout: *notifyTimeout, DeliverTimeout: *deliverTimeout,
-		Board: &session.Board{Socket: os.Getenv("AK_BOARD_SOCKET"), Private: homeTag(h)}})
+		Board:       &session.Board{Socket: os.Getenv("AK_BOARD_SOCKET"), Private: homeTag(h)},
+		FollowEvery: max(int64(followEvery.Seconds()), 1)})
 	var held *lock.HeldError
 	if errors.As(err, &held) && held.Owner != nil {
 		return fmt.Errorf("another supervisor holds %s (pid %d on %s)", supervisor.LockPath(h), held.Owner.PID,
@@ -430,6 +443,7 @@ func submit(args []string) error {
 	noReview := fs.Bool("no-review", false, "dev lanes: no review, whatever the repo's setting")
 	harness := fs.String("harness", "", "the worker harness: agy, copilot, or claude-code (default)")
 	pr := fs.String("pr", "", "report lanes: a PR on the repo's origin to review, by number or URL; the kernel fetches its head and context for the worker")
+	follow := fs.String("follow", "", "pr delivery: on or off, whether the kernel follows the PR until it merges (default: the repo's setting, else on)")
 	wait := fs.Duration("wait", 30*time.Second, "how long to wait for the supervisor to accept it")
 	fs.Parse(args)
 	task := strings.Join(fs.Args(), " ")
@@ -471,7 +485,8 @@ func submit(args []string) error {
 		return err
 	}
 	id, ev, err := supervisor.Submit(s, now(), supervisor.Command{Title: *title, Task: task, Repo: *repo, Base: *base,
-		Kind: *kind, Delivery: *deliver, Checks: checks, NoChecks: *noChecks, Review: rv, Harness: *harness, PR: n})
+		Kind: *kind, Delivery: *deliver, Checks: checks, NoChecks: *noChecks, Review: rv, Harness: *harness, PR: n,
+		Follow: *follow})
 	if err != nil {
 		return err
 	}
@@ -523,6 +538,37 @@ func command(kind string, args []string) error {
 	return waitEvent(s, ev, *wait)
 }
 
+// follow starts or stops following a lane's PR.
+func follow(args []string) error {
+	fs := flag.NewFlagSet("follow", flag.ExitOnError)
+	off := fs.Bool("off", false, "stop following the lane's PR")
+	wait := fs.Duration("wait", 60*time.Second, "how long to wait for the result")
+	var laneID string
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		laneID, args = args[0], args[1:]
+	}
+	fs.Parse(args)
+	if laneID == "" && fs.NArg() == 1 {
+		laneID = fs.Arg(0)
+	} else if fs.NArg() > 0 || laneID == "" {
+		return errors.New("usage: ak follow LANE [-off]")
+	}
+	c := supervisor.Command{Follow: devlane.FollowOn}
+	if *off {
+		c.Follow = devlane.FollowOff
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	ev, err := supervisor.Send(s, now(), supervisor.CmdFollow, laneID, c)
+	if err != nil {
+		return err
+	}
+	return waitEvent(s, ev, *wait)
+}
+
 func repoChecks(args []string) error {
 	fs := flag.NewFlagSet("checks", flag.ExitOnError)
 	repo := fs.String("repo", ".", "repository checkout")
@@ -532,9 +578,12 @@ func repoChecks(args []string) error {
 	off := fs.Bool("off", false, "run no checks for this repo's lanes")
 	timeout := fs.Int("timeout", 0, "time limit in minutes for all the checks of one verification (default 15)")
 	review := fs.String("review", "", "on: a fresh worker reviews each lane's change after its checks pass; off: no review unless a lane asks")
+	follow := fs.String("follow", "", "on: follow each PR the kernel opens until it merges or closes; off: stop at the open PR unless a lane asks")
+	rounds := fs.Int("follow-rounds", 0, "how many fix rounds the kernel sends the worker on for one followed PR (default 5)")
 	fs.Parse(args)
 	if fs.NArg() > 0 {
-		return errors.New("usage: ak checks [-repo DIR] [-set CMD]... [-auto] [-off] [-timeout MIN] [-review on|off]")
+		return errors.New("usage: ak checks [-repo DIR] [-set CMD]... [-auto] [-off] [-timeout MIN] [-review on|off] " +
+			"[-follow on|off] [-follow-rounds N]")
 	}
 	s, err := openStore()
 	if err != nil {
@@ -542,7 +591,7 @@ func repoChecks(args []string) error {
 	}
 	defer s.Close()
 	out, err := captain.RepoChecks(s, home(), now(), *repo, captain.RepoChange{Checks: set, Auto: *auto, Off: *off, TimeoutMinutes: *timeout,
-		Review: *review})
+		Review: *review, Follow: *follow, FollowRounds: *rounds})
 	if err != nil {
 		return err
 	}
@@ -697,7 +746,8 @@ func show(args []string) error {
 	if l.Pack == lane.KindDev {
 		fmt.Printf("checks    %s\n", supervisor.ChecksText(s.DB, l))
 	}
-	for _, kv := range [][2]string{{"pr", l.PRURL}, {"reason", l.OutcomeReason}, {"feedback", l.Feedback}} {
+	for _, kv := range [][2]string{{"pr", l.PRURL}, {"following", supervisor.FollowText(s.DB, l)},
+		{"reason", l.OutcomeReason}, {"feedback", l.Feedback}} {
 		if kv[1] != "" {
 			fmt.Printf("%-9s %s\n", kv[0], kv[1])
 		}

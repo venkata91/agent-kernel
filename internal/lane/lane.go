@@ -36,13 +36,17 @@ const (
 	Running   State = "running"
 	Parked    State = "parked"
 	Verifying State = "verifying"
+	// Following: delivered to a PR the kernel reads until it merges or
+	// closes, sending review comments, failing checks and conflicts back to
+	// the worker.
+	Following State = "following"
 	Done      State = "done"
 	Failed    State = "failed"
 	Cancelled State = "cancelled"
 	Closed    State = "closed"
 )
 
-var States = []State{None, Queued, Running, Parked, Verifying, Done, Failed, Cancelled, Closed}
+var States = []State{None, Queued, Running, Parked, Verifying, Following, Done, Failed, Cancelled, Closed}
 
 type Event string
 
@@ -71,11 +75,24 @@ const (
 	Retry             Event = "retry"
 	Cleanup           Event = "cleanup"
 	Discard           Event = "discard"
+	// Follow starts following a lane's PR: the kernel after a PR delivery or
+	// a follow-up round, the captain for an older done lane or one the round
+	// limit stopped. Unfollow stops it, leaving the lane done.
+	Follow   Event = "follow"
+	Unfollow Event = "unfollow"
+	// FollowUp sends a followed lane back to its worker with what the PR
+	// shows (or, by the captain, with a steer message).
+	FollowUp Event = "follow_up"
+	// FollowStop parks a followed lane the kernel won't act on alone: its
+	// fix rounds are used up, or the PR moved off the kernel's delivery.
+	FollowStop Event = "follow_stop"
+	PRMerged   Event = "pr_merged"
+	PRClosed   Event = "pr_closed"
 )
 
 var Events = []Event{Submit, Launch, LaunchRefused, Pause, Cancel, Progress, NeedsDecision, Blocked,
 	Complete, Report, Fail, RunLost, RunLostFinal, StalePark, HarnessFailed, Answer, Resume, VerifyPass, VerifyReject,
-	VerifyRejectFinal, NoChange, Retry, Cleanup, Discard}
+	VerifyRejectFinal, NoChange, Retry, Cleanup, Discard, Follow, Unfollow, FollowUp, FollowStop, PRMerged, PRClosed}
 
 type Actor string
 
@@ -93,6 +110,9 @@ const (
 	ReasonBlocked  = "blocked"
 	ReasonPaused   = "paused"
 	ReasonStale    = "stale"
+	// ReasonFollow: the kernel stopped acting on a followed PR; the lane's
+	// OutcomeReason says why.
+	ReasonFollow = "follow"
 )
 
 type Rule struct {
@@ -135,10 +155,30 @@ var Table = []Rule{
 	{Parked, Discard, Captain, Closed, ""},
 
 	{Verifying, VerifyPass, Kernel, Done, ""},
+	{Verifying, Follow, Kernel, Following, ""},
+	// A follow-up round's PR merged or closed before it pushed.
+	{Verifying, PRMerged, Kernel, Done, ""},
+	{Verifying, PRClosed, Kernel, Done, ""},
 	{Verifying, NoChange, Kernel, Done, ""},
 	{Verifying, VerifyReject, Kernel, Queued, ""},
 	{Verifying, VerifyRejectFinal, Kernel, Failed, ""},
 	{Verifying, Cancel, Captain, Cancelled, ""},
+
+	{Done, Follow, Captain, Following, ""},
+	{Parked, Follow, Captain, Following, ""}, // only a lane parked for its PR
+	{Following, FollowUp, Kernel, Queued, ""},
+	{Following, FollowUp, Captain, Queued, ""},
+	{Following, FollowStop, Kernel, Parked, ReasonFollow},
+	{Following, Unfollow, Captain, Done, ""},
+	{Parked, Unfollow, Captain, Done, ""}, // only a lane parked for its PR
+	{Following, PRMerged, Kernel, Done, ""},
+	{Parked, PRMerged, Kernel, Done, ""},
+	{Following, PRClosed, Kernel, Done, ""},
+	{Parked, PRClosed, Kernel, Done, ""},
+	{Following, Cleanup, Captain, Closed, ""},
+	{Following, Discard, Captain, Closed, ""},
+	// After a merge the kernel cleans up through the captain's guards.
+	{Done, Cleanup, Kernel, Closed, ""},
 
 	{Failed, Retry, Captain, Queued, ""},
 	{Cancelled, Retry, Captain, Queued, ""},

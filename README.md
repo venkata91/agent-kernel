@@ -4,7 +4,7 @@
 [![Go version](https://img.shields.io/github/go-mod/go-version/venkata91/agent-kernel)](go.mod)
 [![License](https://img.shields.io/github/license/venkata91/agent-kernel)](LICENSE)
 
-agent-kernel runs long-lived coding agents in the background and keeps track of them for you. You talk to it from the chat you already use (Claude Code or Copilot CLI): hand it a task on a repo, and a Claude Code worker does it in its own git worktree while you keep working. When the worker is done, the kernel runs the repo's checks, pushes the branch and opens a PR. It never merges. It's one static Go binary, `ak`, with all state in one SQLite database, and it's inspired by [firstmate](https://github.com/kunchenguid/firstmate).
+agent-kernel runs long-lived coding agents in the background and keeps track of them for you. You talk to it from the chat you already use (Claude Code or Copilot CLI): hand it a task on a repo, and a Claude Code worker does it in its own git worktree while you keep working. When the worker is done, the kernel runs the repo's checks, pushes the branch and opens a PR. Then it follows the PR: review comments, failing checks and conflicts go back to the same worker, and when you merge it the kernel cleans up. It never merges. It's one static Go binary, `ak`, with all state in one SQLite database, and it's inspired by [firstmate](https://github.com/kunchenguid/firstmate).
 
 ## Why
 
@@ -68,8 +68,8 @@ Start a session and ask for something. You don't run any `ak` commands.
 1. **Pick a repo.** It needs an `origin` remote. Each lane starts from `origin/<base>` (origin's default branch, or `main`), so push anything the worker should see.
 2. **Ask for a task.** "Using agent-kernel, start a task on ~/src/app to fix the flaky retry test." The first time, the plugin builds `ak`, which can take a minute or two. Until it's done the assistant only has a `check_setup` tool, and the setup skill has it fix what's missing. It asks you before it installs anything, clones a repo, stops a process or spends a model call on a live login check.
 3. **Follow along.** "How are my tasks going?" or "tell me when it's done". If the worker asks you something, answer in plain words.
-4. **Review the PR.** When the lane finishes you get a PR link. Merging is up to you.
-5. **Clean up.** "The PR merged, clean it up" removes the worktree and branch.
+4. **Review the PR.** When the lane finishes you get a PR link. Review comments, red CI and conflicts on it go back to the worker, up to 5 rounds, and you hear only when it needs you. Merging is up to you.
+5. **Clean up.** Once you merge the PR the kernel removes the worktree and branch and tells you. For a lane it doesn't follow, "the PR merged, clean it up" does it.
 
 The first submit starts a supervisor in the background. It logs to `~/.agent-kernel/supervise.log`, keeps running after the assistant exits, and every chat session on the machine shares it. [docs/setup.md](docs/setup.md) covers what the plugin's launcher does, what `check_setup` checks, and setting up the MCP server without the plugin.
 
@@ -106,7 +106,7 @@ It's a v0 prototype.
 
 | application | status |
 |---|---|
-| Software development: a task goes from worktree to tests, lint, optional review and an opened PR | built. It stops at the PR. Iterating on PR review comments until it merges isn't built |
+| Software development: a task goes from worktree to tests, lint, optional review and an opened PR | built. The kernel follows the PR until it merges, sending reviews, red CI and conflicts back to the worker |
 | Curated daily feed: interesting Slack discussions, design docs, PRs and ideas | planned, not built |
 | Personal daily feed: journal articles, engineering blogs, X, LinkedIn, Reddit and Hacker News threads | planned, not built |
 | Agent swarms: workers that coordinate through a shared discussion board (like Hugging Face's) to work on a long-horizon problem on their own | planned, not built |
