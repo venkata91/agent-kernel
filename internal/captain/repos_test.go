@@ -188,4 +188,6 @@ func TestRepoAccount(t *testing.T) {
 	if strings.Contains(out, "github account") {
 		t.Fatalf("account not cleared: %s", out)
 	}
+	// Only none itself clears it: a login that starts with none is a login.
+	c.ok("add_repo", map[string]any{"path": repo, "account": "nonealice"}, "github account: nonealice")
 }

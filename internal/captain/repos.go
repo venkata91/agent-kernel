@@ -107,9 +107,17 @@ func (c *Service) setAccount(path, account string) error {
 		return nil
 	}
 	_, err := devlane.UpdateRepoConfig(c.S, c.now(), path, func(rc *devlane.RepoConfig) {
-		rc.Account = strings.TrimPrefix(account, "none")
+		rc.Account = accountSetting(account)
 	})
 	return err
+}
+
+// accountSetting is the account an add_repo account sets: none clears it.
+func accountSetting(account string) string {
+	if account == "none" {
+		return ""
+	}
+	return account
 }
 
 // newName is want if it's free, or with no want, a free name made from dir.
@@ -146,7 +154,7 @@ func (c *Service) addClone(ctx context.Context, in RepoAdd) (string, error) {
 	if c.Setup != nil {
 		gh = c.Setup.GH
 	}
-	if err := devlane.Clone(ctx, in.Origin, dir, gh, strings.TrimPrefix(in.Account, "none")); err != nil {
+	if err := devlane.Clone(ctx, in.Origin, dir, gh, accountSetting(in.Account)); err != nil {
 		return "", fmt.Errorf("clone %s: %w", in.Origin, err)
 	}
 	origin, _, err := devlane.Remotes(dir)
