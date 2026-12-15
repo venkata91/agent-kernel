@@ -100,24 +100,15 @@ func (o RepoOf) Owner() *Repo {
 // error.
 func ResolveRepo(q Q, dir string) (RepoOf, error) {
 	var of RepoOf
-	d := realPath(dir)
-	rows, err := q.Query(`SELECT DISTINCT repo, worktree FROM lanes WHERE worktree != '' AND worktree_state != 'removed'`)
+	// Exact paths first, as the kernel mostly passes them; the resolving
+	// scan only on a miss.
+	laneRepos, err := laneReposAt(q, dir, `SELECT DISTINCT repo, worktree FROM lanes
+		WHERE worktree = ? AND worktree_state != 'removed'`, dir)
+	if err == nil && len(laneRepos) == 0 {
+		laneRepos, err = laneReposAt(q, dir, `SELECT DISTINCT repo, worktree FROM lanes
+			WHERE worktree != '' AND worktree_state != 'removed'`)
+	}
 	if err != nil {
-		return of, err
-	}
-	var laneRepos []string
-	for rows.Next() {
-		var repo, wt string
-		if err := rows.Scan(&repo, &wt); err != nil {
-			rows.Close()
-			return of, err
-		}
-		if wt == dir || realPath(wt) == d {
-			laneRepos = append(laneRepos, repo)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return of, err
 	}
 	for _, r := range laneRepos {
@@ -127,30 +118,61 @@ func ResolveRepo(q Q, dir string) (RepoOf, error) {
 			return of, fmt.Errorf("lanes of more than one repo have worktree %s", dir)
 		}
 	}
-	repos, err := ListRepos(q)
-	if err != nil {
+	if of.Repo, err = repoAtPath(q, dir); err != nil {
 		return of, err
 	}
-	of.Repo = matchRepo(repos, dir, d)
 	if of.LaneRepo != "" {
-		of.Lane = matchRepo(repos, of.LaneRepo, realPath(of.LaneRepo))
+		of.Lane, err = repoAtPath(q, of.LaneRepo)
 	}
-	return of, nil
+	return of, err
 }
 
-// matchRepo is the repo registered at path, whose resolved form is real: one
-// registered as path itself first.
-func matchRepo(repos []Repo, path, real string) *Repo {
-	var found *Repo
-	for i := range repos {
-		if repos[i].Path == path {
-			return &repos[i]
+// laneReposAt runs query for lanes' repo and worktree rows, and returns
+// the repos of those whose worktree is dir.
+func laneReposAt(q Q, dir, query string, args ...any) ([]string, error) {
+	rows, err := q.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var d string
+	var repos []string
+	for rows.Next() {
+		var repo, wt string
+		if err := rows.Scan(&repo, &wt); err != nil {
+			return nil, err
 		}
-		if found == nil && realPath(repos[i].Path) == real {
-			found = &repos[i]
+		if wt != dir {
+			if d == "" {
+				d = realPath(dir)
+			}
+			if realPath(wt) != d {
+				continue
+			}
+		}
+		repos = append(repos, repo)
+	}
+	return repos, rows.Err()
+}
+
+// repoAtPath is the repo registered at path, or nil: one registered as path
+// itself first, else one whose path resolves to the same directory.
+func repoAtPath(q Q, path string) (*Repo, error) {
+	r, err := RepoAt(q, path)
+	if !errors.Is(err, ErrNotFound) {
+		return r, err
+	}
+	repos, err := ListRepos(q)
+	if err != nil {
+		return nil, err
+	}
+	real := realPath(path)
+	for i := range repos {
+		if realPath(repos[i].Path) == real {
+			return &repos[i], nil
 		}
 	}
-	return found
+	return nil, nil
 }
 
 // realPath is p absolute, with symlinks resolved when it exists.
