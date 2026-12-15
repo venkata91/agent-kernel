@@ -1,7 +1,9 @@
 package devlane
 
 import (
+	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -212,6 +214,33 @@ func TestCheckAccount(t *testing.T) {
 	}
 	if err := CheckAccount(t.Context(), bin, "alice", "/some/path"); err == nil {
 		t.Error("a non-GitHub origin passed")
+	}
+	for account, want := range map[string]bool{"carol": false, "bob": false} {
+		if err := CheckAccount(t.Context(), bin, account, origin); errors.Is(err, ErrAccountUnchecked) != want {
+			t.Errorf("%s: %v, unchecked want %v", account, err, want)
+		}
+	}
+	// No answer about the account: one to try again, not a refusal.
+	unchecked := func(gh, why string) {
+		t.Helper()
+		if err := CheckAccount(t.Context(), gh, "alice", origin); !errors.Is(err, ErrAccountUnchecked) {
+			t.Errorf("%s: %v, want unchecked", why, err)
+		}
+	}
+	unchecked(filepath.Join(dir, "no-gh"), "gh missing")
+	write(t, filepath.Join(dir, "api-error"), "gh: Server Error (HTTP 502)\n")
+	unchecked(bin, "server error")
+	write(t, filepath.Join(dir, "api-error"), "error connecting to api.github.com\n")
+	unchecked(bin, "network")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := CheckAccount(ctx, bin, "alice", origin); !errors.Is(err, ErrAccountUnchecked) {
+		t.Errorf("timed out: %v, want unchecked", err)
+	}
+	write(t, filepath.Join(dir, "api-error"), "gh: Not Found (HTTP 404)\n")
+	if err := CheckAccount(t.Context(), bin, "alice", origin); err == nil || errors.Is(err, ErrAccountUnchecked) ||
+		!strings.Contains(err.Error(), "account alice cannot read") {
+		t.Errorf("not found: %v", err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "tokens.log")); !strings.Contains(string(b),
 		"tok-a api --hostname github.com repos/venkata91/agent-kernel --jq .permissions.push") {

@@ -6,7 +6,8 @@
 # `auth token --hostname H --user U`, printing $FAKE_GH_DIR/accounts/U, and
 # `api --hostname H repos/O/R --jq .permissions.push`, true when
 # $FAKE_GH_DIR/push/$GH_TOKEN exists. A call with GH_TOKEN set logs it, with
-# its arguments, to $FAKE_GH_DIR/tokens.log.
+# its arguments, to $FAKE_GH_DIR/tokens.log. With $FAKE_GH_DIR/api-error, that
+# api call prints the file to stderr and fails instead.
 set -euo pipefail
 dir=${FAKE_GH_DIR:?FAKE_GH_DIR must be set}
 mkdir -p "$dir/prs"
@@ -19,6 +20,7 @@ if [ "${1:-} ${2:-} ${3:-} ${5:-}" = "auth token --hostname --user" ]; then
   cat "$dir/accounts/$6"; exit 0
 fi
 if [ "${1:-} ${2:-} ${5:-} ${6:-}" = "api --hostname --jq .permissions.push" ]; then
+  [ ! -f "$dir/api-error" ] || { cat "$dir/api-error" >&2; exit 1; }
   if [ -f "$dir/push/${GH_TOKEN:-none}" ]; then echo true; else echo false; fi
   exit 0
 fi

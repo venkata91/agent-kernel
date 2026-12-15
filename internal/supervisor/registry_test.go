@@ -236,3 +236,28 @@ func TestSubmitEventChecksAccount(t *testing.T) {
 		t.Fatal("the lane was made")
 	}
 }
+
+// A submit event whose account check gets no answer, such as gh not running,
+// is tried again, not refused.
+func TestSubmitEventAccountUnchecked(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	if _, err := devlane.UpdateRepoConfig(e.sv.S, 1, e.repo, func(rc *devlane.RepoConfig) { rc.Account = "bob" }); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(t.TempDir(), "no-gh")
+	e.sv.cfg.CheckAccount = func(q store.Q, c Command) error { return CheckAccount(q, missing, c) }
+	git(t, e.repo, "remote", "set-url", "origin", "https://github.com/o/r.git")
+	id, evID, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tickOnce()
+	ev, _ := store.GetEvent(e.sv.S.DB, evID)
+	if ev.Status != "pending" || ev.Attempts != 1 || strings.Contains(ev.Result, "rejected") ||
+		!strings.Contains(ev.LastError, "could not be checked") {
+		t.Fatalf("event: %+v", ev)
+	}
+	if _, err := store.GetLane(e.sv.S.DB, id); err == nil {
+		t.Fatal("the lane was made")
+	}
+}

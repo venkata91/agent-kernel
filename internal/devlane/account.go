@@ -3,8 +3,10 @@ package devlane
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -255,6 +257,9 @@ func AccountToken(ctx context.Context, gh, account, host string) (string, error)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := runCmd(ctx, cmd); err != nil {
+		if unanswered(ctx, err) {
+			return "", fmt.Errorf("%w: gh auth token --user %s on %s: %v", ErrAccountUnchecked, account, host, err)
+		}
 		return "", fmt.Errorf("no gh login for account %s on %s (%v: %s); fix: gh auth login --hostname %s, "+
 			"as %s, or set the repo's account with add_repo", account, host, err, strings.TrimSpace(errb.String()),
 			host, account)
@@ -264,6 +269,22 @@ func AccountToken(ctx context.Context, gh, account, host string) (string, error)
 		return "", fmt.Errorf("gh auth token --user %s gave no token", account)
 	}
 	return token, nil
+}
+
+// ErrAccountUnchecked marks a CheckAccount failure that is no answer about
+// the account, such as a timeout, a gh that didn't run, or a server error,
+// so trying again may pass.
+var ErrAccountUnchecked = errors.New("the account could not be checked")
+
+// deniedRe matches the statuses gh api reports when the login can't see the
+// repo: bad credentials, forbidden, or not found.
+var deniedRe = regexp.MustCompile(`\(HTTP 40[134]\)`)
+
+// unanswered reports whether a gh run's error says nothing about the
+// account: it timed out, or gh didn't run or exit on its own.
+func unanswered(ctx context.Context, err error) bool {
+	var exit *exec.ExitError
+	return ctx.Err() != nil || !errors.As(err, &exit) || !exit.Exited()
 }
 
 // CheckAccount refuses an account that can't push to the GitHub repo at
@@ -284,6 +305,10 @@ func CheckAccount(ctx context.Context, gh, account, origin string) error {
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := runCmd(ctx, cmd); err != nil {
+		if unanswered(ctx, err) || !deniedRe.MatchString(errb.String()) {
+			return fmt.Errorf("%w: gh api repos/%s as %s: %v: %s", ErrAccountUnchecked, slug, account, err,
+				strings.TrimSpace(errb.String()))
+		}
 		return fmt.Errorf("account %s cannot read %s (%v: %s); fix: give %s access to %s, or change the repo's "+
 			"account with add_repo", account, slug, err, strings.TrimSpace(errb.String()), account, slug)
 	}
