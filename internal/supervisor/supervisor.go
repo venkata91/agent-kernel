@@ -161,7 +161,7 @@ type Supervisor struct {
 	forgeSkip    map[string]int64     // lanes whose repo has the poller off, until when
 	forgeHold    int64                // no reads before this, after a rate limit
 	forgeHoldFor int64
-	forgeLogins  map[string]string // the login gh posts replies as, by host
+	forgeLogins  map[string]string // the login gh posts replies as, by host and repo account
 
 	board *boardSync // nil when this supervisor keeps no board
 }

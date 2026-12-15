@@ -54,6 +54,7 @@ type followJob struct {
 	lane    store.Lane
 	host    string
 	login   string // the login replies are posted as, which only marks a comment as the kernel's
+	who     string // the key login is cached under in sv.forgeLogins; "" caches nothing
 	head    string
 	seen    devlane.FollowSeen
 	replies []store.Effect
@@ -203,8 +204,8 @@ func (sv *Supervisor) forgeRead(laneID string, job *forgeJob) error {
 			return err
 		}
 		f.PolledAt = now
-		if fj := job.follow; fj != nil && fj.login != "" {
-			sv.forgeLogins[fj.host] = fj.login
+		if fj := job.follow; fj != nil && fj.login != "" && fj.who != "" {
+			sv.forgeLogins[fj.who] = fj.login
 		}
 		// A lane parked on its PR waits for the captain, or a merge or close.
 		every := sv.cfg.ForgeEvery
@@ -779,8 +780,13 @@ func (sv *Supervisor) startFollow(w devlane.PRWatcher, l *store.Lane) error {
 		return nil
 	}
 	host, _, _, _ := devlane.ParsePRURL(l.PRURL) // a bad URL fails the read
-	fj := &followJob{lane: *l, host: host, login: sv.forgeLogins[host], seen: devlane.DecodeFollowSeen(l.FollowSeen),
-		logs: map[int64]string{}}
+	fj := &followJob{lane: *l, host: host, seen: devlane.DecodeFollowSeen(l.FollowSeen), logs: map[int64]string{}}
+	// gh posts as the repo's account, if it has one, so the login is
+	// cached by host and account. One that can't be read is asked again.
+	if rc, err := devlane.LoadRepoConfig(sv.S.DB, l.Repo); err == nil {
+		fj.who = host + "\x00" + rc.Account
+		fj.login = sv.forgeLogins[fj.who]
+	}
 	var err error
 	if fj.head, err = DeliveredHead(sv.S.DB, l.ID); err != nil {
 		return err
