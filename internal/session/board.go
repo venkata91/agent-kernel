@@ -57,9 +57,13 @@ func (b Board) run(args ...string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	// -N: never start the user's server, even with new-session, should it
+	// stop between one call and the next.
+	global := []string{"-N"}
 	if b.Socket != "" {
-		args = append([]string{"-L", b.Socket}, args...)
+		global = append(global, "-L", b.Socket)
 	}
+	args = append(global, args...)
 	cmd := exec.CommandContext(ctx, "tmux", args...)
 	cmd.WaitDelay = time.Second
 	var out, errb bytes.Buffer

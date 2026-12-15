@@ -135,6 +135,23 @@ func TestBoardNoServer(t *testing.T) {
 	}
 }
 
+// A server that stops after the board looked for its session isn't started
+// again by the new-session that makes it.
+func TestBoardAddStartsNoServer(t *testing.T) {
+	sock := boardServer(t, "gone")
+	b := Board{Socket: sock, Private: "none", Cmd: func(string) string { return "sleep 600" }}
+	if _, last, err := b.windows(); err != nil || last != -1 {
+		t.Fatalf("windows: %d %v", last, err)
+	}
+	exec.Command("tmux", "-L", sock, "kill-server").Run()
+	if err := b.add(BoardWindow{Lane: "l1", Session: "ak-l1-1", Name: "l1"}, -1); !errors.Is(err, ErrNoServer) {
+		t.Fatalf("add: %v", err)
+	}
+	if exec.Command("tmux", "-L", sock, "list-sessions").Run() == nil {
+		t.Fatal("the board started a tmux server")
+	}
+}
+
 func TestBoardName(t *testing.T) {
 	for _, c := range []struct{ id, title, want string }{
 		{"l1a2b3c", "Fix the flaky login test, again!", "l1a2b3c-fix-the-flaky-login"},
