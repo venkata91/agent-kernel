@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
@@ -75,5 +76,28 @@ func TestParsePRByRegistry(t *testing.T) {
 	}
 	if n, err := ParsePR("https://github.com/o/r/pull/7", RepoDir(e.sv.S.DB, "web")); err != nil || n != 7 {
 		t.Fatalf("ParsePR = %d %v", n, err)
+	}
+}
+
+// A supervisor from before accounts would push as gh's active account, so a
+// submit for a repo with one is refused while it runs.
+func TestCheckAccountRefusedByOldSupervisor(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	if _, err := devlane.UpdateRepoConfig(e.sv.S, 1, e.repo, func(rc *devlane.RepoConfig) { rc.Account = "bob" }); err != nil {
+		t.Fatal(err)
+	}
+	c := Command{Task: "x", Repo: e.repo}
+	if err := CheckAccount(e.sv.S.DB, "", c); err != nil && strings.Contains(err.Error(), "older ak") {
+		t.Fatalf("this supervisor refused: %v", err)
+	}
+	if _, err := e.sv.S.DB.Exec(`UPDATE leader SET account_epoch = 0`); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckAccount(e.sv.S.DB, "", c); err == nil || !strings.Contains(err.Error(), "older ak") {
+		t.Fatalf("old supervisor: %v", err)
+	}
+	c.Delivery = devlane.DeliverLocal
+	if err := CheckAccount(e.sv.S.DB, "", c); err != nil {
+		t.Fatalf("local delivery: %v", err)
 	}
 }

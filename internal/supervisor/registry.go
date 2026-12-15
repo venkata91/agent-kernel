@@ -11,6 +11,7 @@ import (
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
+	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
@@ -109,6 +110,11 @@ func CheckAccount(q store.Q, gh string, c Command) error {
 	rc, err := devlane.ParseRepoConfig(r)
 	if err != nil || rc.Account == "" {
 		return err
+	}
+	if l, err := store.CurrentLeader(q); err == nil && proc.Alive(l.PID, l.PIDStart) && !l.Accounts {
+		return fmt.Errorf("not submitted, nothing was queued: the running supervisor (pid %d) was started by an "+
+			"older ak, which ignores repo %s's github account %s and would push and open the PR as gh's active "+
+			"account; ask the user before restarting it with this ak, then try again", l.PID, r.Name, rc.Account)
 	}
 	if gh == "" {
 		gh = "gh"
