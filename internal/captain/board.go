@@ -1,6 +1,7 @@
 package captain
 
 import (
+	"database/sql"
 	"fmt"
 	"strings"
 
@@ -15,7 +16,22 @@ func (c *Service) SetBoard(v string) (string, error) {
 	switch v = strings.ToLower(strings.TrimSpace(v)); v {
 	case "":
 	case "on", "off":
-		if err := store.SetMeta(c.S.DB, store.BoardMeta, v); err != nil {
+		err := c.S.Tx(func(tx *sql.Tx) error {
+			was, _, err := store.MetaValue(tx, store.BoardMeta)
+			if err != nil {
+				return err
+			}
+			// Switching off owes removing the board's windows, which the
+			// next supervisor takes up should none run now or this one
+			// stop before its next tick.
+			if v == "off" && was == "on" {
+				if err := store.SetMeta(tx, store.BoardCleanupMeta, "1"); err != nil {
+					return err
+				}
+			}
+			return store.SetMeta(tx, store.BoardMeta, v)
+		})
+		if err != nil {
 			return "", err
 		}
 	default:

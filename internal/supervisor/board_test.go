@@ -300,3 +300,30 @@ func TestBoardOffRetriesRemoval(t *testing.T) {
 	}
 	e.want(id, "running")
 }
+
+// Switched off while no supervisor runs, the board's windows are removed by
+// the next one.
+func TestBoardOffWhileStopped(t *testing.T) {
+	sock := boardUser(t)
+	e := boardEnv(t, "tmux", sock)
+	e.setBoard("on")
+	id := e.submit("Fix it")
+	e.tick()
+	waitWindows(t, sock, fmt.Sprintf("ak/%s-fix-it/%s/ak-%s-1 mine/mine//", id, id, id))
+	e.sv.Close()
+	// What set_board off writes.
+	s, err := store.Open(DBPath(e.cfg.Home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{store.BoardMeta: "off", store.BoardCleanupMeta: "1"} {
+		if err := store.SetMeta(s.DB, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	e.open()
+	e.tick()
+	waitWindows(t, sock, "mine/mine//")
+	e.want(id, "running")
+}

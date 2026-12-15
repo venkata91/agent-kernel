@@ -71,7 +71,7 @@ This crosses into your tmux server, which the private server avoided, so the boa
 - It checks a pane is still the one it listed in the same tmux command that kills it (`if-shell -F` on the pane's `@ak-id`), since pane ids are reused once your server restarts.
 - It never starts your tmux server: every call passes `tmux -N`. If none is running it waits, and the board fills in within a minute of one starting. A server it started would carry the supervisor's environment, which may be a chat front end's, and keep running when the kernel is done with it.
 - While a window shows a worker, the worker's screen takes that window's size, as it does for any attach.
-- Off, the default, it makes no tmux calls at all. Switching it off removes its windows if a supervisor is running. If that fails, the supervisor retries, waiting from 2 seconds and doubling up to 5 minutes, until it succeeds, and `ak board` shows the latest failure meanwhile. A removal still owed when the supervisor stops is taken up by the next one. If no supervisor is running when you switch the board off, its windows close as their workers end. With the hc backend it does nothing, and `ak board` says why.
+- Off, the default, it makes no tmux calls at all. Switching it off removes its windows if a supervisor is running. If that fails, the supervisor retries, waiting from 2 seconds and doubling up to 5 minutes, until it succeeds, and `ak board` shows the latest failure meanwhile. Switching it off records the removal as owed, so if no supervisor is running then, or it stops first, the next one removes the windows. With the hc backend it does nothing, and `ak board` says why.
 
 `AK_BOARD_SOCKET` points the board at another tmux server (`tmux -L <name>`). Tests use it so they never touch yours.
 

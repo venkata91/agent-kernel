@@ -84,9 +84,10 @@ const BoardMeta = "board"
 // found keeping the board; see LeaderBoard.
 const BoardStatusMeta = "board_status"
 
-// BoardCleanupMeta is set while a supervisor owes removing the board's
-// windows after the board was switched off; it is cleared once that
-// succeeds, and a new supervisor takes up a removal still owed.
+// BoardCleanupMeta is set while removing the board's windows is owed after
+// the board was switched off: the captain sets it with the setting, and a
+// supervisor clears it once the removal succeeds. A new supervisor takes up
+// a removal still owed.
 const BoardCleanupMeta = "board_cleanup"
 
 // LeaderBoard reads what the current leader last said about the board.

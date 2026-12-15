@@ -20,6 +20,11 @@ func TestSetBoard(t *testing.T) {
 	c.ok("set_board", nil, "board: on", "supervisor: on, but workers run on hc here")
 	c.ok("set_board", map[string]any{"board": "on"}, "workers run on hc here")
 	c.ok("set_board", map[string]any{"board": "OFF"}, "board: off")
+	// Switching off owes removing the windows, whether or not a supervisor
+	// runs to see it.
+	if ok, _ := store.Meta(s.DB, store.BoardCleanupMeta); !ok {
+		t.Fatal("removal not owed after set_board off")
+	}
 	// A removal of the board's windows that keeps failing shows, with why.
 	store.SetMeta(s.DB, store.BoardCleanupMeta, "1")
 	store.SetMeta(s.DB, store.BoardStatusMeta, fmt.Sprintf("%d:off, but removing the board's windows failed; retrying: boom", l.Epoch))
