@@ -194,8 +194,8 @@ func TestBoardKillChecksThePane(t *testing.T) {
 // the board removes its own.
 func TestBoardLeavesHookPanes(t *testing.T) {
 	user := boardServer(t, "hook")
-	tmuxOut(t, user, "set-hook", "-g", "after-new-session", "split-window 'sleep 600'")
-	tmuxOut(t, user, "set-hook", "-g", "after-new-window", "split-window 'sleep 600'")
+	tmuxOut(t, user, "set-hook", "-g", "after-new-session", "split-window 'sleep 601'")
+	tmuxOut(t, user, "set-hook", "-g", "after-new-window", "split-window 'sleep 601'")
 	tmuxOut(t, user, "set-option", "-wg", "remain-on-exit", "on")
 	b := Board{Socket: user, Private: "home1", Cmd: func(string) string { return "sleep 600" }}
 	want := []BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}, {Lane: "l2", Session: "ak-l2-1", Name: "l2"}}
@@ -217,6 +217,12 @@ func TestBoardLeavesHookPanes(t *testing.T) {
 	}
 	if got := boardWindows(t, user); got != "ak/l1// ak/l2// mine/mine//" {
 		t.Fatalf("panes after clear %s", got)
+	}
+	// The panes left are the hook's, not the board's.
+	for _, c := range strings.Split(tmuxOut(t, user, "list-panes", "-s", "-t", "=ak:", "-F", "#{pane_start_command}"), "\n") {
+		if !strings.Contains(c, "sleep 601") {
+			t.Fatalf("pane left after clear runs %q, want the hook's sleep 601", c)
+		}
 	}
 }
 
