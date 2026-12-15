@@ -29,8 +29,9 @@ func isolateGit(t *testing.T) {
 	for _, k := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
 		t.Setenv(k, "ak@example.invalid")
 	}
-	// Either overrides a core.sshCommand a test plants.
-	for _, k := range []string{"GIT_SSH_COMMAND", "GIT_SSH"} {
+	// Either overrides a core.sshCommand a test plants; a caller's gh token
+	// would reach the fake gh as though the kernel had passed one.
+	for _, k := range append([]string{"GIT_SSH_COMMAND", "GIT_SSH"}, tokenVars...) {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
 	}
