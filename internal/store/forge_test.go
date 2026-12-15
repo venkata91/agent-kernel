@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -147,7 +148,7 @@ func TestPreAccountLeaderRefused(t *testing.T) {
 	refused := func(err error) bool { return err != nil && strings.Contains(err.Error(), "github account") }
 	s := open(t)
 	for _, r := range []Repo{{Name: "plain", Path: "/plain", Config: `{"review":true}`},
-		{Name: "acct", Path: "/acct", Config: `{"account":"bob"}`}} {
+		{Name: "acct", Path: "/acct", Account: "bob"}} {
 		if err := InsertRepo(s.DB, &r); err != nil {
 			t.Fatal(err)
 		}
@@ -201,5 +202,34 @@ func TestPreAccountLeaderRefused(t *testing.T) {
 	}
 	if ld, _ := CurrentLeader(s.DB); !ld.Accounts {
 		t.Fatalf("%+v", ld)
+	}
+}
+
+// An account kept in the settings JSON before it had a column moves to the
+// column, and the JSON keeps the other settings.
+func TestRepoAccountMigrates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ak.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []Repo{{Name: "json", Path: "/json", Config: `{"review":true,"account":"bob"}`},
+		{Name: "both", Path: "/both", Config: `{"account":"old"}`, Account: "new"},
+		{Name: "bad", Path: "/bad", Config: `{`}} {
+		if err := InsertRepo(s.DB, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for name, want := range map[string][2]string{"json": {"bob", `{"review":true}`}, "both": {"new", `{}`},
+		"bad": {"", `{`}} {
+		r, err := GetRepo(s.DB, name)
+		if err != nil || r.Account != want[0] || r.Config != want[1] {
+			t.Errorf("%s: %+v %v, want %v", name, r, err, want)
+		}
 	}
 }

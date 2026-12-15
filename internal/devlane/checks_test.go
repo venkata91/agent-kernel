@@ -232,6 +232,41 @@ func TestRepoConfigRoundTrip(t *testing.T) {
 	}
 }
 
+// The account lives in its own column: an ak from before accounts that
+// rewrites the settings JSON keeps it, and settings it can't parse don't
+// hide it.
+func TestRepoAccountColumn(t *testing.T) {
+	s := regStore(t)
+	if _, err := UpdateRepoConfig(s, 7, "/src/r", func(rc *RepoConfig) { rc.Review, rc.Account = true, "bob" }); err != nil {
+		t.Fatal(err)
+	}
+	r, err := store.RepoAt(s.DB, "/src/r")
+	if err != nil || r.Account != "bob" || strings.Contains(r.Config, "account") {
+		t.Fatalf("%+v %v", r, err)
+	}
+	// What an older ak's UpdateRepoConfig writes back.
+	store.SetRepoConfig(s.DB, "/src/r", `{"review":true,"no_checks":true}`)
+	if c, err := LoadRepoConfig(s.DB, "/src/r"); err != nil || c.Account != "bob" || !c.NoChecks {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if c, err := UpdateRepoConfig(s, 7, "/src/r", func(rc *RepoConfig) { rc.NoChecks = false }); err != nil || c.Account != "bob" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	store.SetRepoConfig(s.DB, "/src/r", "{")
+	if r, err := store.RepoAt(s.DB, "/src/r"); err != nil || r.Account != "bob" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if _, err := UpdateRepoConfig(s, 7, "/src/r", func(rc *RepoConfig) { rc.Account = "" }); err == nil {
+		t.Fatal("cleared through settings it can't parse")
+	}
+	if err := SetRepoAccount(s.DB, "/src/r", ""); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := store.RepoAt(s.DB, "/src/r"); err != nil || r.Account != "" {
+		t.Fatalf("%+v %v", r, err)
+	}
+}
+
 func TestRunChecks(t *testing.T) {
 	isolateGit(t)
 	dir := t.TempDir()

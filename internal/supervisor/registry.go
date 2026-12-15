@@ -88,13 +88,9 @@ func laneWorktreeAccount(of store.RepoOf, dir string) error {
 		if r == nil {
 			continue
 		}
-		rc, err := devlane.ParseRepoConfig(r)
-		if err != nil {
-			return err
-		}
-		if rc.Account != "" {
+		if r.Account != "" {
 			return fmt.Errorf("%s is a lane's worktree of %s, and repo %s has github account %s; submit to the "+
-				"lane's repo instead", dir, of.LaneRepo, r.Name, rc.Account)
+				"lane's repo instead", dir, of.LaneRepo, r.Name, r.Account)
 		}
 	}
 	return nil
@@ -110,9 +106,6 @@ func RepoDir(q store.Q, repo string) string {
 	}
 	return repo
 }
-
-// errSettings marks a CheckAccount refusal for settings it can't read.
-var errSettings = errors.New("not submitted")
 
 // CheckAccount refuses a submit that pushes to its repo's origin, a dev lane
 // delivered by pr or push, or a report on a PR, when the repo's account has
@@ -143,21 +136,17 @@ func CheckAccount(q store.Q, gh string, c Command) error {
 	if r == nil {
 		return nil
 	}
-	rc, err := devlane.ParseRepoConfig(r)
-	if err != nil {
-		return fmt.Errorf("%w: %w", errSettings, err)
-	}
-	if rc.Account == "" {
+	if r.Account == "" {
 		return nil
 	}
 	if rootErr != nil {
 		return fmt.Errorf("not submitted, nothing was queued: repo %s has github account %s, and its checkout "+
-			"can't be read to check it: %w", r.Name, rc.Account, rootErr)
+			"can't be read to check it: %w", r.Name, r.Account, rootErr)
 	}
 	if l, err := store.CurrentLeader(q); err == nil && proc.Alive(l.PID, l.PIDStart) && !l.Accounts {
 		return fmt.Errorf("not submitted, nothing was queued: the running supervisor (pid %d) was started by an "+
 			"older ak, which ignores repo %s's github account %s and would push and open the PR as gh's active "+
-			"account; ask the user before restarting it with this ak, then try again", l.PID, r.Name, rc.Account)
+			"account; ask the user before restarting it with this ak, then try again", l.PID, r.Name, r.Account)
 	}
 	if gh == "" {
 		gh = "gh"
@@ -168,7 +157,7 @@ func CheckAccount(q store.Q, gh string, c Command) error {
 	if _, push, err := devlane.Remotes(root); err == nil {
 		origin = push
 	}
-	if err := devlane.CheckAccount(ctx, gh, rc.Account, origin); err != nil {
+	if err := devlane.CheckAccount(ctx, gh, r.Account, origin); err != nil {
 		return fmt.Errorf("not submitted, nothing was queued: %w", err)
 	}
 	return nil

@@ -44,8 +44,8 @@ type RepoConfig struct {
 	FollowRounds int  `json:"follow_rounds,omitempty"`
 	// Account is the gh login the kernel's GitHub calls and git pushes and
 	// fetches for this repo run as; "" for gh's active account. See
-	// UseAccounts.
-	Account string `json:"account,omitempty"`
+	// UseAccounts. It is the registry's account column, not in the JSON.
+	Account string `json:"-"`
 }
 
 func (c RepoConfig) IsZero() bool {
@@ -81,6 +81,7 @@ func ParseRepoConfig(r *store.Repo) (RepoConfig, error) {
 	if err := json.Unmarshal([]byte(r.Config), &c); err != nil {
 		return RepoConfig{}, fmt.Errorf("repo %s: bad settings in the registry: %w", r.Name, err)
 	}
+	c.Account = r.Account
 	return c, nil
 }
 
@@ -90,24 +91,13 @@ func SaveRepoConfig(s *store.Store, now int64, repo string, c RepoConfig) error 
 	return err
 }
 
-// SetRepoAccount sets the account in the settings of the registered repo at
-// path, keeping its other settings, in q, which may be the registering
-// transaction.
+// SetRepoAccount sets the account of the registered repo at path, in q,
+// which may be the registering transaction.
 func SetRepoAccount(q store.Q, path, account string) error {
-	r, err := store.RepoAt(q, path)
-	if err != nil {
+	if _, err := store.RepoAt(q, path); err != nil {
 		return err
 	}
-	c, err := ParseRepoConfig(r)
-	if err != nil {
-		return err
-	}
-	c.Account = account
-	b, err := json.Marshal(c)
-	if err != nil {
-		return err
-	}
-	return store.SetRepoConfig(q, path, string(b))
+	return store.SetRepoAccount(q, path, account)
 }
 
 // NotLaneWorktree refuses to register dir, a lane's worktree, as a repo:
@@ -147,6 +137,11 @@ func UpdateRepoConfig(s *store.Store, now int64, repo string, change func(*RepoC
 			return err
 		}
 		change(&c)
+		if c.Account != r.Account {
+			if err := store.SetRepoAccount(tx, repo, c.Account); err != nil {
+				return err
+			}
+		}
 		b, err := json.Marshal(c)
 		if err != nil {
 			return err

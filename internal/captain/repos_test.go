@@ -197,8 +197,8 @@ func TestRepoAccount(t *testing.T) {
 // A repo's account is saved with its registration, or neither is.
 func TestRepoAccountWithRegistration(t *testing.T) {
 	c, s, _, origin, repo := repoKit(t)
-	if _, err := s.DB.Exec(`CREATE TRIGGER no_config BEFORE UPDATE OF config ON repos
-		BEGIN SELECT RAISE(ABORT, 'no config'); END`); err != nil {
+	if _, err := s.DB.Exec(`CREATE TRIGGER no_account BEFORE UPDATE OF account ON repos
+		BEGIN SELECT RAISE(ABORT, 'no account'); END`); err != nil {
 		t.Fatal(err)
 	}
 	if out, isErr := c.call("add_repo", map[string]any{"path": repo, "account": "bob"}); !isErr {
@@ -208,7 +208,7 @@ func TestRepoAccountWithRegistration(t *testing.T) {
 		t.Fatalf("cloned without its account: %s", out)
 	}
 	c.ok("list_repos", nil, "no repos registered")
-	if _, err := s.DB.Exec(`DROP TRIGGER no_config`); err != nil {
+	if _, err := s.DB.Exec(`DROP TRIGGER no_account`); err != nil {
 		t.Fatal(err)
 	}
 	// The account joins the checks the repo already has.

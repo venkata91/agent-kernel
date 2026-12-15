@@ -138,11 +138,7 @@ func repoAccount(dir string) (account, origin string, err error) {
 	if r == nil {
 		return "", "", nil
 	}
-	rc, err := ParseRepoConfig(r)
-	if err != nil || rc.Account == "" {
-		return "", "", err
-	}
-	return rc.Account, r.Origin, nil
+	return r.Account, r.Origin, nil
 }
 
 // ghHost is the host gh knows a git URL's GitHub repo by, github.com when it

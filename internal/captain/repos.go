@@ -276,8 +276,8 @@ func (c *Service) writeRepo(b *strings.Builder, r *store.Repo) {
 		b.WriteString("  delivery: any (pr unless the submit asks for another)\n")
 	}
 	fmt.Fprintf(b, "  base: %s\n", firstOf(r.Base, "origin's default branch"))
-	if rc, err := devlane.ParseRepoConfig(r); err == nil && rc.Account != "" {
-		fmt.Fprintf(b, "  github account: %s, for the kernel's gh calls and git pushes and fetches\n", rc.Account)
+	if r.Account != "" {
+		fmt.Fprintf(b, "  github account: %s, for the kernel's gh calls and git pushes and fetches\n", r.Account)
 	}
 	fmt.Fprintf(b, "  checks: %s\n", repoChecksLine(r))
 	lanes, submits, err := store.RepoWork(c.S.DB, r.Path)

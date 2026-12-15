@@ -22,9 +22,13 @@ type Repo struct {
 	Base      string // default base branch; "" for origin's default
 	Config    string // devlane.RepoConfig as JSON
 	CreatedAt int64
+	// Account is the gh login the kernel's GitHub calls and git pushes run
+	// as, "" for gh's active one. Its own column, not in Config, so an ak
+	// from before accounts that rewrites Config can't drop it.
+	Account string
 }
 
-const repoCols = `name, path, origin, managed, delivery, base, config, created_at`
+const repoCols = `name, path, origin, managed, delivery, base, config, created_at, account`
 
 var repoNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
@@ -41,8 +45,8 @@ func InsertRepo(q Q, r *Repo) error {
 	if r.Config == "" {
 		r.Config = "{}"
 	}
-	res, err := q.Exec(`INSERT INTO repos (`+repoCols+`) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
-		r.Name, r.Path, r.Origin, r.Managed, r.Delivery, r.Base, r.Config, r.CreatedAt)
+	res, err := q.Exec(`INSERT INTO repos (`+repoCols+`) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+		r.Name, r.Path, r.Origin, r.Managed, r.Delivery, r.Base, r.Config, r.CreatedAt, r.Account)
 	if err != nil {
 		return err
 	}
@@ -54,7 +58,7 @@ func InsertRepo(q Q, r *Repo) error {
 
 func scanRepo(row interface{ Scan(...any) error }) (*Repo, error) {
 	var r Repo
-	err := row.Scan(&r.Name, &r.Path, &r.Origin, &r.Managed, &r.Delivery, &r.Base, &r.Config, &r.CreatedAt)
+	err := row.Scan(&r.Name, &r.Path, &r.Origin, &r.Managed, &r.Delivery, &r.Base, &r.Config, &r.CreatedAt, &r.Account)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -226,6 +230,12 @@ func DeleteRepo(q Q, name string) error {
 // SetRepoConfig saves the settings of the repo at path.
 func SetRepoConfig(q Q, path, config string) error {
 	_, err := q.Exec(`UPDATE repos SET config = ? WHERE path = ?`, config, path)
+	return err
+}
+
+// SetRepoAccount sets the account of the repo at path.
+func SetRepoAccount(q Q, path, account string) error {
+	_, err := q.Exec(`UPDATE repos SET account = ? WHERE path = ?`, account, path)
 	return err
 }
 
