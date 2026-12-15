@@ -130,7 +130,7 @@ func TestDeadDelivery(t *testing.T) {
 	}
 	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		l, _ := store.GetLane(sv.S.DB, id)
-		if l.State == "done" && l.PRURL != "" {
+		if l.State == "following" && l.PRURL != "" {
 			break
 		}
 		if time.Now().After(deadline) {

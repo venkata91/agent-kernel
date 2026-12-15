@@ -6,3 +6,4 @@ api repos/kubernetes/kubernetes/branches/master	branch.json
 api repos/kubernetes/kubernetes/rules/branches/master?per_page=100	rules.json
 api repos/kubernetes/kubernetes/pulls/144698/reviews?per_page=100	reviews.json
 api repos/kubernetes/kubernetes/pulls/144698/comments?per_page=100	comments.json
+api repos/kubernetes/kubernetes/issues/144698/comments?per_page=100	issue-comments.json

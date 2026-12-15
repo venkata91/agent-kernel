@@ -63,11 +63,13 @@ func OpenForgePRs(q Q) (map[string]*ForgePR, error) {
 }
 
 // ForgeDue lists the lanes whose PR is due a poll at now: delivered to a PR,
-// done, closed or failed, and not yet seen merged or closed. A lane whose
-// recorded PR changed since its last read is due at once.
+// done, closed or failed, or followed (following, or parked for its PR), and
+// not yet seen merged or closed. A lane whose recorded PR changed since its
+// last read is due at once.
 func ForgeDue(q Q, now int64) ([]Lane, error) {
 	rows, err := q.Query(`SELECT `+prefixed("l.", laneCols)+` FROM lanes l LEFT JOIN forge_prs f ON f.lane_id = l.id
-		WHERE l.pr_url != '' AND l.state IN ('done', 'closed', 'failed')
+		WHERE l.pr_url != '' AND (l.state IN ('done', 'closed', 'failed', 'following')
+			OR (l.state = 'parked' AND l.parked_reason = 'follow'))
 		AND (f.lane_id IS NULL OR f.pr_url != l.pr_url OR (f.finished = 0 AND f.next_at <= ?))
 		ORDER BY COALESCE(f.next_at, 0), l.created_at, l.id`, now)
 	if err != nil {
@@ -101,4 +103,11 @@ func prefixed(p, cols string) string {
 		parts[i] = p + strings.TrimSpace(c)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// ReopenForgePR makes lane laneID's PR due a read at once, even one the
+// poller saw merged or closed, for a lane the captain starts following.
+func ReopenForgePR(q Q, laneID string) error {
+	_, err := q.Exec(`UPDATE forge_prs SET finished = 0, next_at = 0 WHERE lane_id = ?`, laneID)
+	return err
 }

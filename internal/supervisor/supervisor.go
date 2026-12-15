@@ -65,6 +65,8 @@ type Config struct {
 	// ForgeEvery is seconds between reads of a delivered lane's PR, in repos
 	// that turn the forge poller on.
 	ForgeEvery int64
+	// FollowEvery is seconds between reads of a PR the kernel follows.
+	FollowEvery int64
 
 	// Board, if set, is where ak board mirrors live tmux runs: a session on
 	// the user's own tmux server. Only a tmux supervisor keeps it.
@@ -90,6 +92,7 @@ func (c *Config) defaults() {
 	def(&c.RelaunchBackoff, 30)
 	def(&c.RingEvery, 120)
 	def(&c.ForgeEvery, 300)
+	def(&c.FollowEvery, 180)
 	defInt(&c.MaxLive, 2)
 	defInt(&c.MaxNudges, 2)
 	defInt(&c.MaxRings, 3)
@@ -157,6 +160,7 @@ type Supervisor struct {
 	forgeSkip    map[string]int64     // lanes whose repo has the poller off, until when
 	forgeHold    int64                // no reads before this, after a rate limit
 	forgeHoldFor int64
+	forgeLogins  map[string]string // the login gh posts replies as, by host
 
 	board *boardSync // nil when this supervisor keeps no board
 }
@@ -233,7 +237,7 @@ func Open(cfg Config) (*Supervisor, error) {
 	}
 	sv := &Supervisor{cfg: cfg, S: s, lock: lk, epoch: epoch, owner: claimOwner(o.PID, epoch, o.PIDStart),
 		checks: map[string]*checkJob{}, deliveries: map[int64]*deliverJob{}, forgeJobs: map[string]*forgeJob{},
-		forgeSkip: map[string]int64{}}
+		forgeSkip: map[string]int64{}, forgeLogins: map[string]string{}}
 	sv.logf("leader epoch %d (pid %d)", epoch, o.PID)
 	// A database from before attention was recorded has open items that are
 	// not news; record them unannounced rather than notify each at once. This

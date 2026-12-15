@@ -208,6 +208,9 @@ func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (o
 	if res.reject.Feedback != "" {
 		return sv.verifyReject(ev, l, res.reject.Feedback, res.reject.Reason)
 	}
+	if res.prEnd != "" {
+		return sv.roundPREnded(ev, l, res.prEnd)
+	}
 	head, p := res.head, res.plan
 	switch res.step {
 	case StepChecks:
@@ -226,13 +229,19 @@ func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (o
 	if d.Reject.Feedback != "" {
 		return sv.verifyReject(ev, l, d.Reject.Feedback, d.Reject.Reason)
 	}
+	l.PRURL = d.PRURL
+	follow := sv.follows(l)
 	return outcome{"delivered " + d.Where, func(tx *sql.Tx) error {
 		if len(p.Checks) == 0 {
 			if err := sv.audit(tx, l, ev.RunID, ev.ID, "checks_skipped", p.Describe()); err != nil {
 				return err
 			}
 		}
-		l.PRURL, l.Feedback, l.VerifyStep = d.PRURL, "", ""
+		l.Feedback, l.VerifyStep = "", ""
+		if follow {
+			return sv.endFollow(tx, l, ev.ID, ev.RunID, summary, d.Head, d.Where+" at "+d.Head)
+		}
+		l.FollowRound, l.FollowBrief = "", ""
 		return sv.move(tx, l, lane.VerifyPass, lane.Kernel, ev.ID, ev.RunID, d.Where+" at "+d.Head)
 	}}, nil
 }
@@ -276,7 +285,10 @@ type deliverResult struct {
 	plan     devlane.Plan
 	step     string // StepChecks or StepReview when one comes first
 	delivery devlane.Delivery
-	err      error
+	// prEnd is MERGED or CLOSED for a lane with a PR, whose PR ended while
+	// it ran: nothing was pushed.
+	prEnd string
+	err   error
 }
 
 // startDelivery runs event evID's delivery of l in the background, under one
@@ -306,6 +318,11 @@ func (sv *Supervisor) deliver(ctx context.Context, job *deliverJob, l *store.Lan
 	case r.plan.Review && l.ReviewedHead != r.head:
 		r.step = StepReview
 	default:
+		if l.PRURL != "" {
+			if r.prEnd, r.err = sv.followedPRState(ctx, l); r.err != nil || r.prEnd != "" {
+				return r
+			}
+		}
 		if sv.beforePush != nil {
 			sv.beforePush(ctx, l.ID)
 		}

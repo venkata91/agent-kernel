@@ -250,14 +250,14 @@ func endToEnd(t *testing.T, extraEnv []string, banner, sessions func(home string
 	if out := run(bin, "answer", id, "hi"); !strings.Contains(out, "answered") {
 		t.Fatalf("answer printed %q", out)
 	}
-	v = waitFor("done")
+	v = waitFor("following") // the kernel follows the PR it opened
 	if v.PRURL != "https://example.invalid/pull/1" {
 		t.Fatalf("PR %q", v.PRURL)
 	}
 	if b, _ := os.ReadFile(filepath.Join(d.tmp, "gh", "prs", "ak_"+id+".body")); !strings.Contains(string(b), "## Summary\n\nadded GREETING.txt") {
 		t.Fatalf("PR body:\n%s", b)
 	}
-	if out := run(bin, "attention", "-wait", "-since", since, "-timeout", "30s"); !strings.Contains(out, id+"  done") ||
+	if out := run(bin, "attention", "-wait", "-since", since, "-timeout", "30s"); !strings.Contains(out, id+"  following") ||
 		!strings.Contains(out, v.PRURL) || strings.Contains(out, "Which greeting?") {
 		t.Fatalf("attention -wait after the answer:\n%s", out)
 	}
@@ -317,7 +317,7 @@ func TestSteerTmux(t *testing.T) {
 	if out, err := c.CombinedOutput(); err != nil || !strings.Contains(string(out), "the running worker is told") {
 		t.Fatalf("steer: %v %s", err, out)
 	}
-	waitState("done")
+	waitState("following")
 	if got := d.run("git", "-C", d.origin, "show", "ak/"+id+":GREETING.txt"); got != "howdy from lane "+id+"\n" {
 		t.Fatalf("pushed GREETING.txt is %q", got)
 	}
@@ -451,7 +451,7 @@ func TestEndToEndCopilotTmux(t *testing.T) {
 		t.Fatalf("questions: %+v", v.Questions)
 	}
 	d.run(d.bin, "answer", id, "hi")
-	if v := waitState("done"); v.PRURL != "https://example.invalid/pull/1" {
+	if v := waitState("following"); v.PRURL != "https://example.invalid/pull/1" {
 		t.Fatalf("PR %q", v.PRURL)
 	}
 	if got := d.run("git", "-C", d.origin, "show", "ak/"+id+":GREETING.txt"); got != "hi from lane "+id+"\n" {

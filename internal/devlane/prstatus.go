@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -50,6 +51,32 @@ type PRStatus struct {
 	// read; then nothing is green.
 	RequiredKnown bool       `json:"required_known,omitempty"`
 	Reviews       []PRReview `json:"reviews,omitempty"`
+	// Comments are the PR's conversation comments, oldest first. A read has
+	// them all, and every review's inline comments, so following misses
+	// none; Bounded is what's kept of a read.
+	Comments []PRNote `json:"comments,omitempty"`
+}
+
+// PRNote is a comment on the PR's conversation, outside any review.
+type PRNote struct {
+	ID     int64  `json:"id"`
+	Author string `json:"author,omitempty"`
+	Body   string `json:"body"`
+	// Reply is the kernel's reply tag in the whole body, which Body may be
+	// clipped short of.
+	Reply string `json:"reply,omitempty"`
+}
+
+// Bounded is st with at most maxComments of each review's inline comments
+// and of the newest conversation comments, to keep.
+func (st *PRStatus) Bounded() *PRStatus {
+	b := *st
+	b.Reviews = slices.Clone(st.Reviews)
+	for i := range b.Reviews {
+		b.Reviews[i].Comments = b.Reviews[i].Comments[:min(len(b.Reviews[i].Comments), maxComments)]
+	}
+	b.Comments = st.Comments[max(0, len(st.Comments)-maxComments):]
+	return &b
 }
 
 // CIRun is a workflow run on the PR's head.
@@ -93,9 +120,15 @@ type PRReview struct {
 	CommitID string      `json:"commit_id,omitempty"`
 	Body     string      `json:"body,omitempty"`
 	Comments []PRComment `json:"comments,omitempty"`
+
+	// For a round that hands over part of a review: cont when its body went
+	// in an earlier round, rest its inline comments left for a later one.
+	cont bool
+	rest int
 }
 
 type PRComment struct {
+	ID   int64  `json:"id,omitempty"`
 	Path string `json:"path,omitempty"`
 	Line int    `json:"line,omitempty"`
 	Body string `json:"body"`
@@ -193,6 +226,21 @@ func (g GH) PRStatus(ctx context.Context, dir, prURL string) (*PRStatus, error) 
 	case pr.State != "open":
 		st.State = "CLOSED"
 	}
+	// Comments come first: a closed or merged PR's still say which replies
+	// the kernel posted.
+	if err := each(fmt.Sprintf("%s/issues/%d/comments?per_page=100", r, n),
+		`.[] | {id, author: .user.login, body}`, func(v json.RawMessage) error {
+			var c PRNote
+			if err := json.Unmarshal(v, &c); err != nil {
+				return err
+			}
+			c.Reply = replyOf(c.Body)
+			c.Body = clipText(strings.TrimSpace(c.Body), maxCommentText)
+			st.Comments = append(st.Comments, c)
+			return nil
+		}); err != nil {
+		return nil, err
+	}
 	if st.State != "OPEN" || st.Head == "" {
 		return st, nil
 	}
@@ -272,7 +320,7 @@ func (g GH) PRStatus(ctx context.Context, dir, prURL string) (*PRStatus, error) 
 		return nil, err
 	}
 	if err := each(fmt.Sprintf("%s/pulls/%d/comments?per_page=100", r, n),
-		`.[] | {review: .pull_request_review_id, path, line: (.line // .original_line), body}`, func(v json.RawMessage) error {
+		`.[] | {id, review: .pull_request_review_id, path, line: (.line // .original_line), body}`, func(v json.RawMessage) error {
 			var c struct {
 				Review int64 `json:"review"`
 				PRComment
@@ -281,7 +329,7 @@ func (g GH) PRStatus(ctx context.Context, dir, prURL string) (*PRStatus, error) 
 				return err
 			}
 			i, ok := byID[c.Review]
-			if !ok || len(st.Reviews[i].Comments) >= maxComments {
+			if !ok {
 				return nil
 			}
 			c.Body = clipText(strings.TrimSpace(c.Body), maxCommentText)

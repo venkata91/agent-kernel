@@ -1047,6 +1047,9 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 			// ones find it on the lane.
 			return sv.advance(ev, l, firstOf(p.Summary, l.Summary))
 		}
+		if l.FollowRound != "" {
+			return sv.followNoChange(ev, l, p.Summary)
+		}
 		rej, err := devlane.ConfirmNoChange(l)
 		if err != nil {
 			return outcome{}, err
@@ -1059,6 +1062,8 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 			return sv.move(tx, l, lane.NoChange, lane.Kernel, ev.ID, ev.RunID, p.Summary)
 		}}, nil
 
+	case "kernel.cleanup":
+		return sv.mergedCleanup(ev)
 	case "kernel.checked":
 		return sv.checked(ev)
 	case "kernel.reviewed":

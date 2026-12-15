@@ -135,6 +135,12 @@ func DeliverHead(ctx context.Context, s *store.Store, now int64, l *store.Lane, 
 	if pr != nil && pr.State == "MERGED" && pr.HeadRefOid != head {
 		pr = nil
 	}
+	// A lane that already has a PR (a follow-up round, or a retry of a lane
+	// that followed one) delivers to it, never to a new one: that PR merged
+	// or closed since the kernel last read it.
+	if l.PRURL != "" && (pr == nil || pr.URL != l.PRURL) {
+		return Delivery{}, fmt.Errorf("%s is no longer open at %s; a lane with a PR never opens a new one", l.PRURL, l.Branch)
+	}
 	if pr == nil {
 		// A PR opens at origin's branch head, so that must be HEAD. A done
 		// push effect skips the push, and the branch may have moved since
@@ -364,6 +370,9 @@ func clipText(s string, n int) string {
 	return strings.ToValidUTF8(s[:n], "") + "\n..."
 }
 
+// quote treats a bare \r as a line end too, as Markdown does, so no line
+// of s shows outside the quote.
 func quote(s string) string {
+	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
 	return "> " + strings.ReplaceAll(strings.TrimSpace(s), "\n", "\n> ")
 }

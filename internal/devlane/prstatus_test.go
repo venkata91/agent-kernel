@@ -1,7 +1,9 @@
 package devlane
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -61,8 +63,9 @@ func TestPRStatus(t *testing.T) {
 		r + "/pulls/3/reviews?per_page=100": `{"id":42,"author":"rev","state":"CHANGES_REQUESTED","commit_id":"abc",` +
 			`"body":"  fix it  "}
 {"id":43,"author":"bot","state":"COMMENTED","commit_id":"abc","body":""}`,
-		r + "/pulls/3/comments?per_page=100": `{"review":42,"path":"a.go","line":3,"body":"here"}
-{"review":99,"path":"b.go","line":1,"body":"orphan"}`,
+		r + "/pulls/3/comments?per_page=100": `{"id":5,"review":42,"path":"a.go","line":3,"body":"here"}
+{"id":6,"review":99,"path":"b.go","line":1,"body":"orphan"}`,
+		r + "/issues/3/comments?per_page=100": `{"id":9,"author":"rev","body":" and the docs "}`,
 	})
 	st, err := gh.PRStatus(t.Context(), t.TempDir(), "https://github.example/o/r/pull/3")
 	if err != nil {
@@ -78,8 +81,9 @@ func TestPRStatus(t *testing.T) {
 		Required:      []RequiredCheck{{Context: "build", AppID: 15368}, {Context: "deploy"}},
 		RequiredKnown: true,
 		Reviews: []PRReview{{ID: 42, Author: "rev", State: "CHANGES_REQUESTED", CommitID: "abc", Body: "fix it",
-			Comments: []PRComment{{Path: "a.go", Line: 3, Body: "here"}}},
-			{ID: 43, Author: "bot", State: "COMMENTED", CommitID: "abc"}}}
+			Comments: []PRComment{{ID: 5, Path: "a.go", Line: 3, Body: "here"}}},
+			{ID: 43, Author: "bot", State: "COMMENTED", CommitID: "abc"}},
+		Comments: []PRNote{{ID: 9, Author: "rev", Body: "and the docs"}}}
 	if !reflect.DeepEqual(st, want) {
 		t.Fatalf("got  %+v\nwant %+v", st, want)
 	}
@@ -91,15 +95,58 @@ func TestPRStatus(t *testing.T) {
 
 func TestPRStatusMerged(t *testing.T) {
 	gh, log := fakeGH(t, map[string]string{
-		"repos/o/r/pulls/3": `{"state":"closed","merged":true,"head":"abc","branch":"ak/l1","base":"main","mergeable":null}`,
+		"repos/o/r/pulls/3":                        `{"state":"closed","merged":true,"head":"abc","branch":"ak/l1","base":"main","mergeable":null}`,
+		"repos/o/r/issues/3/comments?per_page=100": `{"id":9,"author":"ak","body":"done\n\n<!-- agent-kernel reply lane=l1 round=1 -->"}`,
 	})
 	st, err := gh.PRStatus(t.Context(), t.TempDir(), "https://github.com/o/r/pull/3")
-	if err != nil || st.State != "MERGED" || st.Mergeable != nil {
+	if err != nil || st.State != "MERGED" || st.Mergeable != nil || !Replied(st, "l1", 1, "ak") {
 		t.Fatalf("%+v %v", st, err)
 	}
-	// A merged PR needs no more reads.
-	if b, _ := os.ReadFile(log); strings.Count(string(b), "\n") != 1 {
+	// A merged PR needs no more reads than its comments, which say what
+	// the kernel replied.
+	if b, _ := os.ReadFile(log); strings.Count(string(b), "\n") != 2 {
 		t.Fatalf("gh calls:\n%s", b)
+	}
+}
+
+// A long thread keeps every comment, and a long reply its tag, past the
+// clips on what's kept of a read.
+func TestPRStatusKeepsAllComments(t *testing.T) {
+	r := "repos/o/r"
+	var inline, notes []string
+	for i := range 35 {
+		inline = append(inline, fmt.Sprintf(`{"id":%d,"review":42,"path":"a.go","line":%d,"body":"n%d"}`, 100+i, i, i))
+		notes = append(notes, fmt.Sprintf(`{"id":%d,"author":"rev","body":"c%d"}`, 200+i, i))
+	}
+	reply := FollowReply("l1", 1, strings.Repeat("long answer. ", 400), "", nil)
+	b, _ := json.Marshal(map[string]any{"id": 300, "author": "ak", "body": reply})
+	notes = append(notes, string(b))
+	gh, _ := fakeGH(t, map[string]string{
+		r + "/pulls/3": `{"state":"open","merged":false,"head":"abc","branch":"ak/l1","base":"main","mergeable":true}`,
+		r + "/actions/runs?per_page=100&head_sha=abc": ``,
+		r + "/commits/abc/check-runs?per_page=100":    ``,
+		r + "/commits/abc/statuses?per_page=100":      ``,
+		r + "/branches/main":                          `{"protected":false,"listed":false,"checks":[],"contexts":[]}`,
+		r + "/rules/branches/main?per_page=100":       ``,
+		r + "/pulls/3/reviews?per_page=100":           `{"id":42,"author":"rev","state":"COMMENTED","commit_id":"abc","body":""}`,
+		r + "/pulls/3/comments?per_page=100":          strings.Join(inline, "\n"),
+		r + "/issues/3/comments?per_page=100":         strings.Join(notes, "\n"),
+	})
+	st, err := gh.PRStatus(t.Context(), t.TempDir(), "https://github.com/o/r/pull/3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Reviews[0].Comments) != 35 || len(st.Comments) != 36 || st.Comments[0].ID != 200 {
+		t.Fatalf("%d inline, %d comments", len(st.Reviews[0].Comments), len(st.Comments))
+	}
+	last := st.Comments[35]
+	if len(last.Body) >= len(reply) || !Replied(st, "l1", 1, "ak") || !last.Ours("ak") {
+		t.Fatalf("reply %d bytes of %d: %+v", len(last.Body), len(reply), last.Reply)
+	}
+	kept := st.Bounded()
+	if len(kept.Reviews[0].Comments) != maxComments || len(kept.Comments) != maxComments ||
+		kept.Comments[maxComments-1].ID != 300 || len(st.Reviews[0].Comments) != 35 {
+		t.Fatalf("kept %d inline, %d comments", len(kept.Reviews[0].Comments), len(kept.Comments))
 	}
 }
 
@@ -116,6 +163,7 @@ func TestPRStatusRequiredUnknown(t *testing.T) {
 		r + "/rules/branches/main?per_page=100":       ``,
 		r + "/pulls/3/reviews?per_page=100":           ``,
 		r + "/pulls/3/comments?per_page=100":          ``,
+		r + "/issues/3/comments?per_page=100":         ``,
 	}
 	gh, _ := fakeGH(t, answers)
 	st, err := gh.PRStatus(t.Context(), t.TempDir(), "https://github.com/o/r/pull/3")
@@ -142,6 +190,7 @@ func TestPRStatusEscapesBase(t *testing.T) {
 		r + "/rules/branches/rel/%232?per_page=100":   ``,
 		r + "/pulls/3/reviews?per_page=100":           ``,
 		r + "/pulls/3/comments?per_page=100":          ``,
+		r + "/issues/3/comments?per_page=100":         ``,
 	})
 	st, err := gh.PRStatus(t.Context(), t.TempDir(), "https://github.com/o/r/pull/3")
 	if err != nil || !st.RequiredKnown {

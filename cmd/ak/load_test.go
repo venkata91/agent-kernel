@@ -64,7 +64,7 @@ func TestLoadLanes(t *testing.T) {
 		}
 		p.id = f.submit(task)
 		plans = append(plans, p)
-		wants[p.id] = want{states: []string{"done"}, deliver: "pr"}
+		wants[p.id] = want{states: []string{"following"}, deliver: "pr"}
 	}
 
 	var mu sync.Mutex

@@ -89,6 +89,24 @@ type Lane struct {
 	// starts at the PR's head, and each run gets the PR's context in its run
 	// dir (devlane.PRPacker).
 	PR int
+
+	// Following the lane's PR (docs/internals.md, "Following a PR"). Follow
+	// is on, off, or "" for the repo's setting. FollowRounds counts the fix
+	// rounds the kernel started since the captain last stepped in, and
+	// FollowRound is what the current one answers ("" when none runs): a
+	// comma list of review, ci, conflict or steer. FollowSeen is the PR
+	// items already acted on, as JSON (devlane.FollowSeen). FollowBrief is
+	// what the PR showed, for the round's prompt. FollowEnd is merged or
+	// closed once the PR is. FollowTotal counts every round the lane ever
+	// started, steers included, and never resets: it numbers the rounds'
+	// PR replies.
+	Follow       string
+	FollowRounds int
+	FollowTotal  int
+	FollowRound  string
+	FollowSeen   string
+	FollowBrief  string
+	FollowEnd    string
 }
 
 // Finding is one of a reviewer's findings.
@@ -102,7 +120,7 @@ const laneCols = `id, pack, title, task, repo, base_branch, branch, worktree, wo
 	current_run_id, relaunches, verify_attempts, not_before, feedback, pr_url, outcome_reason, created_at, updated_at, delivery,
 	report, checks, no_checks, review, summary, verify_step, verify_round, checked_head, reviewed_head, review_lane, review_of,
 	start_at, verdict, verify_head, origin_url, push_url, handoff_url, harness, severities, findings, judge_of, judge,
-	proceed_verdict, pr`
+	proceed_verdict, pr, follow, follow_rounds, follow_round, follow_seen, follow_brief, follow_end, follow_total`
 
 func scanLane(sc interface{ Scan(...any) error }) (*Lane, error) {
 	var l Lane
@@ -112,7 +130,8 @@ func scanLane(sc interface{ Scan(...any) error }) (*Lane, error) {
 		&l.PRURL, &l.OutcomeReason, &l.CreatedAt, &l.UpdatedAt, &l.Delivery, &l.Report, &checks, &l.NoChecks, &l.Review,
 		&l.Summary, &l.VerifyStep, &l.VerifyRound, &l.CheckedHead, &l.ReviewedHead, &l.ReviewLane, &l.ReviewOf, &l.StartAt,
 		&l.Verdict, &l.VerifyHead, &l.OriginURL, &l.PushURL, &l.HandoffURL, &l.Harness,
-		&l.Severities, &findings, &l.JudgeOf, &l.Judge, &l.ProceedVerdict, &l.PR)
+		&l.Severities, &findings, &l.JudgeOf, &l.Judge, &l.ProceedVerdict, &l.PR,
+		&l.Follow, &l.FollowRounds, &l.FollowRound, &l.FollowSeen, &l.FollowBrief, &l.FollowEnd, &l.FollowTotal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -143,13 +162,13 @@ func InsertLane(q Q, l *Lane) error {
 	if l.Delivery == "" {
 		l.Delivery = "pr"
 	}
-	_, err := q.Exec(`INSERT INTO lanes (`+laneCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := q.Exec(`INSERT INTO lanes (`+laneCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		l.ID, l.Pack, l.Title, l.Task, l.Repo, l.BaseBranch, l.Branch, l.Worktree, l.WorktreeState, l.State,
 		l.ParkedReason, l.CurrentRunID, l.Relaunches, l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL,
 		l.OutcomeReason, l.CreatedAt, l.UpdatedAt, l.Delivery, l.Report, checksJSON(l.Checks), l.NoChecks, l.Review,
 		l.Summary, l.VerifyStep, l.VerifyRound, l.CheckedHead, l.ReviewedHead, l.ReviewLane, l.ReviewOf, l.StartAt, l.Verdict,
 		l.VerifyHead, l.OriginURL, l.PushURL, l.HandoffURL, l.Harness, l.Severities, findingsJSON(l.Findings), l.JudgeOf,
-		l.Judge, l.ProceedVerdict, l.PR)
+		l.Judge, l.ProceedVerdict, l.PR, l.Follow, l.FollowRounds, l.FollowRound, l.FollowSeen, l.FollowBrief, l.FollowEnd, l.FollowTotal)
 	return err
 }
 
@@ -160,11 +179,13 @@ func SaveLane(q Q, l *Lane, now int64) error {
 		relaunches = ?, verify_attempts = ?, not_before = ?, feedback = ?, pr_url = ?, outcome_reason = ?, report = ?,
 		checks = ?, no_checks = ?, review = ?, summary = ?, verify_step = ?, verify_round = ?, checked_head = ?,
 		reviewed_head = ?, review_lane = ?, verdict = ?, verify_head = ?, findings = ?, proceed_verdict = ?, start_at = ?,
+		follow = ?, follow_rounds = ?, follow_round = ?, follow_seen = ?, follow_brief = ?, follow_end = ?, follow_total = ?,
 		updated_at = ? WHERE id = ?`,
 		l.Worktree, l.WorktreeState, l.State, l.ParkedReason, l.CurrentRunID, l.Relaunches,
 		l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL, l.OutcomeReason, l.Report,
 		checksJSON(l.Checks), l.NoChecks, l.Review, l.Summary, l.VerifyStep, l.VerifyRound, l.CheckedHead,
 		l.ReviewedHead, l.ReviewLane, l.Verdict, l.VerifyHead, findingsJSON(l.Findings), l.ProceedVerdict, l.StartAt,
+		l.Follow, l.FollowRounds, l.FollowRound, l.FollowSeen, l.FollowBrief, l.FollowEnd, l.FollowTotal,
 		l.UpdatedAt, l.ID)
 	return err
 }
@@ -515,6 +536,8 @@ type Leader struct {
 	Verify bool
 	// Judge: the leader runs judge lanes.
 	Judge bool
+	// Follow: the leader follows a lane's PR after delivery.
+	Follow bool
 }
 
 // BumpEpoch records a new leader and returns its epoch. Only call it while
@@ -522,9 +545,9 @@ type Leader struct {
 func BumpEpoch(q Q, l Leader) (int64, error) {
 	var epoch int64
 	err := q.QueryRow(`INSERT INTO leader (id, epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch, verify_epoch,
-		judge_epoch, act_epoch) VALUES (1, 1, ?,?,?,?,?, 1, 1, 1, 1)
+		judge_epoch, act_epoch, follow_epoch) VALUES (1, 1, ?,?,?,?,?, 1, 1, 1, 1, 1)
 		ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, kinds_epoch = epoch + 1, verify_epoch = epoch + 1,
-		judge_epoch = epoch + 1, act_epoch = epoch + 1, pid = excluded.pid, pid_start = excluded.pid_start,
+		judge_epoch = epoch + 1, act_epoch = epoch + 1, follow_epoch = epoch + 1, pid = excluded.pid, pid_start = excluded.pid_start,
 		boot_id = excluded.boot_id, host = excluded.host, acquired_at = excluded.acquired_at
 		RETURNING epoch`, l.PID, l.PIDStart, l.BootID, l.Host, l.AcquiredAt).Scan(&epoch)
 	return epoch, err
@@ -533,8 +556,8 @@ func BumpEpoch(q Q, l Leader) (int64, error) {
 func CurrentLeader(q Q) (*Leader, error) {
 	var l Leader
 	err := q.QueryRow(`SELECT epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch = epoch,
-		verify_epoch = epoch, judge_epoch = epoch FROM leader WHERE id = 1`).Scan(&l.Epoch, &l.PID, &l.PIDStart, &l.BootID,
-		&l.Host, &l.AcquiredAt, &l.Kinds, &l.Verify, &l.Judge)
+		verify_epoch = epoch, judge_epoch = epoch, follow_epoch = epoch FROM leader WHERE id = 1`).Scan(&l.Epoch, &l.PID,
+		&l.PIDStart, &l.BootID, &l.Host, &l.AcquiredAt, &l.Kinds, &l.Verify, &l.Judge, &l.Follow)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

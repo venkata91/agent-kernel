@@ -232,6 +232,11 @@ func repoChecksLine(r *store.Repo) string {
 	if rc.Judge != nil {
 		s += "; judge on"
 	}
+	if rc.NoFollow {
+		s += "; follow off"
+	} else if rc.FollowRounds > 0 {
+		s += fmt.Sprintf("; follow %d rounds", rc.FollowRounds)
+	}
 	return s
 }
 

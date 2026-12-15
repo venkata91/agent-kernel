@@ -116,7 +116,7 @@ func TestCaptainMCPStdio(t *testing.T) {
 
 	var list struct{ Tools []struct{ Name string } }
 	json.Unmarshal(r.request("tools/list", map[string]any{}), &list)
-	if len(list.Tools) != 29 {
+	if len(list.Tools) != 30 {
 		t.Fatalf("%d tools: %+v", len(list.Tools), list.Tools)
 	}
 	if out, isErr := r.tool("check_setup", nil); isErr || !strings.Contains(out, "ok    worker login") ||
@@ -144,7 +144,7 @@ func TestCaptainMCPStdio(t *testing.T) {
 
 	r2 := startCaptain(t, d)
 	out, _ = r2.tool("list_lanes", nil)
-	if !strings.Contains(out, fmt.Sprintf("supervisor: running (pid %d)", leader.PID)) || !strings.Contains(out, "  done") {
+	if !strings.Contains(out, fmt.Sprintf("supervisor: running (pid %d)", leader.PID)) || !strings.Contains(out, "  following") {
 		t.Fatalf("second server: %s", out)
 	}
 }

@@ -36,6 +36,7 @@ scenario() {
   gh api "$r/rules/branches/$base?per_page=100" > "$d/rules.json"
   gh api "$r/pulls/$n/reviews?per_page=100" > "$d/reviews.json"
   gh api "$r/pulls/$n/comments?per_page=100" > "$d/comments.json"
+  gh api "$r/issues/$n/comments?per_page=100" > "$d/issue-comments.json"
   printf '%s\t%s\n' \
     "api $r/pulls/$n" pull.json \
     "api $r/actions/runs?per_page=100&head_sha=$head" runs.json \
@@ -44,7 +45,8 @@ scenario() {
     "api $r/branches/$base" branch.json \
     "api $r/rules/branches/$base?per_page=100" rules.json \
     "api $r/pulls/$n/reviews?per_page=100" reviews.json \
-    "api $r/pulls/$n/comments?per_page=100" comments.json > "$d/routes"
+    "api $r/pulls/$n/comments?per_page=100" comments.json \
+    "api $r/issues/$n/comments?per_page=100" issue-comments.json > "$d/routes"
 }
 
 # prlist scenario repo head file: what FindPR's gh pr list prints.
@@ -61,6 +63,9 @@ record_agent-kernel() {
   prlist agent-kernel venkata91/agent-kernel fm/ak-judge-tripwire pr-list-merged.json
   gh api repos/venkata91/agent-kernel/pulls/203 > "$here/agent-kernel/pull-merged.json"
   printf '%s\t%s\n' "api repos/venkata91/agent-kernel/pulls/203" pull-merged.json >> "$here/agent-kernel/routes"
+  gh api 'repos/venkata91/agent-kernel/issues/203/comments?per_page=100' > "$here/agent-kernel/issue-comments-merged.json"
+  printf '%s\t%s\n' "api repos/venkata91/agent-kernel/issues/203/comments?per_page=100" issue-comments-merged.json \
+    >> "$here/agent-kernel/routes"
 }
 
 # cli: reviews with inline comments, and required checks from branch

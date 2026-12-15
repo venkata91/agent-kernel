@@ -5,18 +5,31 @@ set -euo pipefail
 fx=${GH_FIXTURE:?GH_FIXTURE must be set}
 printf '%s\n' "$*" >> "${GH_FIXTURE_LOG:-/dev/null}"
 
-filter='' fields='' paginate='' key=()
+filter='' fields='' paginate='' method='' key=()
 while [ $# -gt 0 ]; do
   case $1 in
     --jq) filter=$2; shift 2 ;;
     --json) fields=$2; shift 2 ;;
     --paginate) paginate=1; shift ;;
-    --hostname|--limit) shift 2 ;;
+    --method) method=$2; shift 2 ;;
+    # A request body is in the log, not the route.
+    --hostname|--limit|-f|-F|--field|--raw-field) shift 2 ;;
     *) key+=("$1"); shift ;;
   esac
 done
+# A write routes as "api POST path".
+if [ -n "$method" ] && [ "$method" != GET ]; then key=("${key[0]}" "$method" "${key[@]:1}"); fi
 
-files=$(awk -F'\t' -v k="${key[*]}" '$1 == k { print $2; exit }' "$fx/routes")
+route() { awk -F'\t' -v k="${key[*]}" '$1 == k { print $2; exit }' "$1/routes"; }
+# A test scripts the PR over time with routes in $GH_FIXTURE_OVER, which
+# answer before the recorded ones.
+files='' dir=$fx
+over=${GH_FIXTURE_OVER:-}
+if [ -n "$over" ] && [ -f "$over/routes" ]; then
+  files=$(route "$over")
+  [ -z "$files" ] || dir=$over
+fi
+[ -n "$files" ] || files=$(route "$fx")
 [ -n "$files" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 read -ra files <<< "$files"
 # Without --paginate gh reads the first page only.
@@ -31,7 +44,7 @@ if [ -n "$fields" ]; then
 fi
 
 for f in "${files[@]}"; do
-  out=$(cat "$fx/$f")
+  out=$(cat "$dir/$f")
   if [ -n "$fields" ]; then
     out=$(jq -c --arg fs "$fields" '($fs | split(",")) as $fs
       | def pick: . as $o | reduce $fs[] as $k ({};
