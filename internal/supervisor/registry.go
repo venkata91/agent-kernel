@@ -15,10 +15,10 @@ import (
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
-// ApplyRegistry resolves c.Repo when it names a registered repo, and applies
-// the registry's base and enforced delivery to c. A registered name wins over
-// a directory of the same name. A path the registry doesn't know is left as
-// it is.
+// ApplyRegistry resolves c.Repo when it names a registered repo, makes a
+// path absolute, and applies the registry's base and enforced delivery to c.
+// A registered name wins over a directory of the same name. A path the
+// registry doesn't know is left as it is otherwise.
 func ApplyRegistry(q store.Q, c *Command) error {
 	repo := strings.TrimSpace(c.Repo)
 	var r *store.Repo
@@ -42,6 +42,7 @@ func ApplyRegistry(q store.Q, c *Command) error {
 		if err != nil {
 			return err
 		}
+		c.Repo = abs
 		root, err := devlane.RepoRoot(abs)
 		if err != nil {
 			return nil // left for the submit's own checks to report
@@ -97,9 +98,10 @@ func CheckAccount(q store.Q, gh string, c Command) error {
 	if !(k == lane.KindDev && (d == devlane.DeliverPR || d == devlane.DeliverPush) || k == lane.KindReport && c.PR > 0) {
 		return nil
 	}
-	root, err := devlane.RepoRoot(c.Repo)
-	if err != nil {
-		return nil // left for the submit's own checks to report
+	// c.Repo is absolute now, as the submit queues it.
+	root, rootErr := devlane.RepoRoot(c.Repo)
+	if rootErr != nil {
+		root = c.Repo
 	}
 	r, err := store.RepoAt(q, root)
 	if errors.Is(err, store.ErrNotFound) {
@@ -110,6 +112,10 @@ func CheckAccount(q store.Q, gh string, c Command) error {
 	rc, err := devlane.ParseRepoConfig(r)
 	if err != nil || rc.Account == "" {
 		return err
+	}
+	if rootErr != nil {
+		return fmt.Errorf("not submitted, nothing was queued: repo %s has github account %s, and its checkout "+
+			"can't be read to check it: %w", r.Name, rc.Account, rootErr)
 	}
 	if l, err := store.CurrentLeader(q); err == nil && proc.Alive(l.PID, l.PIDStart) && !l.Accounts {
 		return fmt.Errorf("not submitted, nothing was queued: the running supervisor (pid %d) was started by an "+

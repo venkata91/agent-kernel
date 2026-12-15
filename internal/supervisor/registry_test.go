@@ -1,6 +1,8 @@
 package supervisor
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -99,5 +101,30 @@ func TestCheckAccountRefusedByOldSupervisor(t *testing.T) {
 	c.Delivery = devlane.DeliverLocal
 	if err := CheckAccount(e.sv.S.DB, "", c); err != nil {
 		t.Fatalf("local delivery: %v", err)
+	}
+}
+
+// The account check reads the path the submit queues, and a repo with an
+// account whose checkout it can't read is refused, not let through.
+func TestCheckAccountPath(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	if _, err := devlane.UpdateRepoConfig(e.sv.S, 1, e.repo, func(rc *devlane.RepoConfig) { rc.Account = "bob" }); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(e.repo)
+	if err := CheckAccount(e.sv.S.DB, "", Command{Task: "x", Repo: "./missing-dir/.."}); err == nil {
+		t.Fatal("a path through a missing dir skipped the account check")
+	}
+	gone := filepath.Join(t.TempDir(), "gone")
+	os.Mkdir(gone, 0o700)
+	if err := store.InsertRepo(e.sv.S.DB, &store.Repo{Name: "gone", Path: gone}); err != nil {
+		t.Fatal(err)
+	}
+	if err := devlane.SetRepoAccount(e.sv.S.DB, gone, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckAccount(e.sv.S.DB, "", Command{Task: "x", Repo: "gone"}); err == nil ||
+		!strings.Contains(err.Error(), "can't be read") {
+		t.Fatalf("unreadable checkout: %v", err)
 	}
 }
