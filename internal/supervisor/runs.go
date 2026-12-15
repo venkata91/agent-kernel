@@ -609,15 +609,12 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 			return false, err
 		}
 	}
-	judge := l.Pack == lane.KindJudge
 	ap := sv.appOf(l)
-	if !judge {
-		var refused *rejectErr
-		if err := ap.Acquire(sv.runCtx(), l); errors.As(err, &refused) {
-			return refuse(refused.Msg)
-		} else if err != nil {
-			return false, err
-		}
+	var refused *rejectErr
+	if err := ap.Acquire(sv.runCtx(), l); errors.As(err, &refused) {
+		return refuse(refused.Msg)
+	} else if err != nil {
+		return false, err
 	}
 
 	inc, err := store.MaxIncarnation(sv.S.DB, l.ID)
@@ -628,31 +625,6 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	spec := adapter.LaunchSpec{LaneID: l.ID, Incarnation: inc, Token: randHex(16), Worktree: l.Worktree,
 		RunDir: sv.runDir(l.ID, inc), SessionName: fmt.Sprintf("ak-%s-%d", l.ID, inc), HarnessSessionID: newUUID(),
 		AKBin: sv.cfg.AKBin, AKHome: sv.cfg.Home}
-	if judge {
-		// Its prompt holds all it reads, so it gets an empty dir, no worktree,
-		// and no built-in tools to look further.
-		js, err := worker.ParseJudgeSpec(l)
-		if err != nil {
-			return refuse(err.Error())
-		}
-		spec.Worktree, spec.Model, spec.NoTools, spec.Tools = filepath.Join(spec.RunDir, "work"), js.Model, true, js.Tools()
-		if why := a.Caps().Refuses(spec); why != "" {
-			return refuse(why)
-		}
-		if err := os.MkdirAll(spec.Worktree, 0o700); err != nil {
-			return false, err
-		}
-	}
-	// Resume only a conversation the harness is known to hold: the last run
-	// took a prompt. One that saw only an exiting hook (a resume that found no
-	// conversation, say) starts fresh, or every relaunch fails the same way.
-	// Launches cut short never took a prompt, so look past them. A judge's
-	// prompt holds all it needs and each run has a new cwd, so it starts fresh.
-	if from, err := sv.resumeFrom(l.ID, prev); err != nil {
-		return false, err
-	} else if a.Caps().CanResume && !judge && from != nil && from.HarnessSessionID != "" && from.LastActivityAt > 0 {
-		spec.HarnessSessionID, spec.Resume = from.HarnessSessionID, true
-	}
 	all, err := store.Decisions(sv.S.DB, l.ID, false)
 	if err != nil {
 		return false, err
@@ -676,22 +648,39 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		}
 	}
 	var unblocked *string
-	if !judge {
-		if why, ok, err := store.ResumedFromBlock(sv.S.DB, l.ID); err != nil {
-			return false, err
-		} else if ok {
-			unblocked = &why
-		}
+	if why, ok, err := store.ResumedFromBlock(sv.S.DB, l.ID); err != nil {
+		return false, err
+	} else if ok {
+		unblocked = &why
 	}
 	plan, err := ap.Launch(sv.runCtx(), l, app.Run{Incarnation: inc, Dir: spec.RunDir, Answered: answered,
 		Unread: unread, Memory: mem, Unblocked: unblocked})
-	var refused *rejectErr
 	if errors.As(err, &refused) {
 		return refuse(refused.Msg)
 	} else if err != nil {
 		return false, err
 	}
-	spec.Prompt = plan.Brief
+	spec.Prompt, spec.Model, spec.NoTools, spec.Tools = plan.Brief, plan.Model, plan.NoTools, plan.Tools
+	if plan.Workdir != "" {
+		spec.Worktree = plan.Workdir
+	}
+	if why := a.Caps().Refuses(spec); why != "" {
+		return refuse(why)
+	}
+	if plan.Workdir != "" {
+		if err := os.MkdirAll(spec.Worktree, 0o700); err != nil {
+			return false, err
+		}
+	}
+	// Resume only a conversation the harness is known to hold: the last run
+	// took a prompt. One that saw only an exiting hook (a resume that found no
+	// conversation, say) starts fresh, or every relaunch fails the same way.
+	// Launches cut short never took a prompt, so look past them.
+	if from, err := sv.resumeFrom(l.ID, prev); err != nil {
+		return false, err
+	} else if a.Caps().CanResume && !plan.Fresh && from != nil && from.HarnessSessionID != "" && from.LastActivityAt > 0 {
+		spec.HarnessSessionID, spec.Resume = from.HarnessSessionID, true
+	}
 	if err := a.Prepare(spec); err != nil {
 		return refuse("prepare: " + err.Error())
 	}

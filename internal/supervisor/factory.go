@@ -13,6 +13,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
 // factory is today's dev code as an app: dev, report and review lanes, their
@@ -28,7 +29,7 @@ var _ app.App = (*factory)(nil)
 func (f *factory) Name() string { return "factory" }
 
 func (f *factory) Kinds() []string {
-	return []string{lane.KindDev, lane.KindReport, lane.KindReview}
+	return []string{lane.KindDev, lane.KindReport, lane.KindReview, lane.KindJudge}
 }
 
 func (f *factory) Profile(l *store.Lane) app.Profile {
@@ -45,6 +46,9 @@ func (f *factory) Profile(l *store.Lane) app.Profile {
 
 func (f *factory) Acquire(_ context.Context, l *store.Lane) error {
 	sv := f.sv
+	if l.Pack == lane.KindJudge {
+		return nil // a judge works in an empty dir of its run
+	}
 	if why := devlane.OriginMoved(l); why != "" {
 		return app.Refuse("%s, then retry the lane", why)
 	}
@@ -70,6 +74,17 @@ func (f *factory) Acquire(_ context.Context, l *store.Lane) error {
 }
 
 func (f *factory) Launch(_ context.Context, l *store.Lane, r app.Run) (app.LaunchPlan, error) {
+	if l.Pack == lane.KindJudge {
+		// Its prompt holds all it reads, so it gets an empty dir, no
+		// worktree, and no built-in tools to look further. Each run has a
+		// new dir, so it starts a fresh session too.
+		js, err := worker.ParseJudgeSpec(l)
+		if err != nil {
+			return app.LaunchPlan{}, app.Refuse("%s", err.Error())
+		}
+		return app.LaunchPlan{Brief: devlane.BriefPR(l, r.Incarnation, r.Answered, r.Unread, r.Memory, "", nil),
+			Workdir: filepath.Join(r.Dir, "work"), Model: js.Model, NoTools: true, Tools: js.Tools(), Fresh: true}, nil
+	}
 	prDir := ""
 	if l.PR > 0 {
 		prDir = filepath.Join(r.Dir, devlane.PRPackDir)

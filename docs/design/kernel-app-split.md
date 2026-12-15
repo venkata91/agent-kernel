@@ -78,7 +78,7 @@ type App interface {
 }
 ```
 
-`LaunchPlan` covers everything a run gets today: brief, skill dirs, env, model and the tool restrictions that judge runs rely on (`internal/supervisor/runs.go:665-681`).
+`LaunchPlan` covers everything the kernel varies per run today: the brief, a working dir in place of the worktree, the model, the tool restrictions that judge runs rely on, and whether to start a fresh session rather than resume. The kernel still refuses a plan the harness's capabilities can't run (`adapter.Caps.Refuses`). Skill dirs and env aren't per run today; each adapter takes them from its own config, so they join `LaunchPlan` only when an app needs to vary them.
 
 ### Steps and states
 

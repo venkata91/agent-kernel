@@ -101,9 +101,23 @@ type Run struct {
 	Unblocked   *string // why the lane was blocked, when a resume unblocked it
 }
 
-// LaunchPlan is what the app gives a run.
+// LaunchPlan is what the app gives a run. The kernel refuses a plan the
+// lane's harness can't run (a model it can't pick, or no built-in tools).
 type LaunchPlan struct {
 	Brief string
+	// Workdir, when set, is where the run works instead of the lane's
+	// worktree: a directory inside Run.Dir, which the kernel creates.
+	Workdir string
+	// Model is the model to run, as the provider names it; "" is the
+	// harness's default.
+	Model string
+	// NoTools starts the run with none of the harness's built-in tools, and
+	// Tools names the kernel MCP tools it keeps.
+	NoTools bool
+	Tools   []string
+	// Fresh starts a new harness session even when the last run's could be
+	// resumed.
+	Fresh bool
 }
 
 // Stopped is what Stop leaves: a note for the captain about what may be left
