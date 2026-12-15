@@ -219,3 +219,50 @@ func TestRepoAccountWithRegistration(t *testing.T) {
 		t.Fatalf("%+v %v", rc, err)
 	}
 }
+
+// A repo added by origin under a home reached through a symlink is
+// registered where lanes look it up, so its account still applies.
+func TestRepoAccountSymlinkedHome(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("FAKE_GH_DIR", t.TempDir())
+	tmp := t.TempDir()
+	origin, real, home := filepath.Join(tmp, "web.git"), filepath.Join(tmp, "real"), filepath.Join(tmp, "home")
+	git(t, tmp, "init", "-q", "--bare", "-b", "main", origin)
+	os.MkdirAll(real, 0o700)
+	if err := os.Symlink(real, home); err != nil {
+		t.Skip(err)
+	}
+	s, err := store.Open(filepath.Join(home, "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	fakeGH, _ := filepath.Abs("../../demo/fake-gh")
+	c := connect(t, &Service{S: s, Home: home, Setup: &Setup{Home: home, GH: fakeGH}})
+	c.ok("add_repo", map[string]any{"origin": origin, "account": "bob"}, "github account: bob")
+
+	root, err := devlane.RepoRoot(ManagedDir(home, "web"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc, err := devlane.LoadRepoConfig(s.DB, root); err != nil || rc.Account != "bob" {
+		t.Fatalf("account not found at %s: %+v %v", root, rc, err)
+	}
+	git(t, root, "remote", "set-url", "--push", "origin", "https://github.com/o/r.git")
+	if out, isErr := c.call("submit_task", map[string]any{"repo": "web", "task": "x"}); !isErr ||
+		!strings.Contains(out, "not submitted") {
+		t.Fatalf("submit not checked as bob: %v %s", isErr, out)
+	}
+
+	// So is a checkout added by a path through the symlink.
+	app := filepath.Join(home, "app")
+	git(t, tmp, "clone", "-q", origin, app)
+	c.ok("add_repo", map[string]any{"path": app, "account": "carol"}, "github account: carol")
+	if root, err = devlane.RepoRoot(app); err != nil {
+		t.Fatal(err)
+	}
+	if rc, err := devlane.LoadRepoConfig(s.DB, root); err != nil || rc.Account != "carol" {
+		t.Fatalf("account not found at %s: %+v %v", root, rc, err)
+	}
+}

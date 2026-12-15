@@ -157,14 +157,20 @@ func (c *Service) addClone(ctx context.Context, in RepoAdd) (string, error) {
 	if err := devlane.Clone(ctx, in.Origin, dir, gh, accountSetting(in.Account)); err != nil {
 		return "", fmt.Errorf("clone %s: %w", in.Origin, err)
 	}
-	origin, _, err := devlane.Remotes(dir)
+	// Registered by the path git reports, as lanes look their repo up by it,
+	// so a symlink in the home doesn't hide the repo's settings.
+	root, err := devlane.RepoRoot(dir)
+	var origin string
+	if err == nil {
+		origin, _, err = devlane.Remotes(root)
+	}
 	if err == nil {
 		err = c.S.Tx(func(tx *sql.Tx) error {
-			if err := store.InsertRepo(tx, &store.Repo{Name: name, Path: dir, Origin: origin, Managed: true,
+			if err := store.InsertRepo(tx, &store.Repo{Name: name, Path: root, Origin: origin, Managed: true,
 				Delivery: strings.TrimPrefix(in.Delivery, "any"), Base: in.Base, CreatedAt: c.now()}); err != nil {
 				return err
 			}
-			return setAccount(tx, dir, in.Account)
+			return setAccount(tx, root, in.Account)
 		})
 	}
 	if err != nil {
