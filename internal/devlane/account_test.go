@@ -337,3 +337,49 @@ func TestAccountSSHOrigin(t *testing.T) {
 		t.Fatalf("gh asked for the alias:\n%s", b)
 	}
 }
+
+// A clone for a repo with an account runs as it, like the repo's fetches.
+func TestCloneAsAccount(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+	isolateGit(t)
+	t.Setenv("GIT_ASKPASS", "")
+	t.Setenv("SSH_ASKPASS", "")
+	t.Setenv("GIT_SSL_NO_VERIFY", "1")
+	bin, _ := filepath.Abs("../../demo/fake-gh")
+	ghDir := t.TempDir()
+	t.Setenv("FAKE_GH_DIR", ghDir)
+	os.MkdirAll(filepath.Join(ghDir, "accounts"), 0o700)
+	write(t, filepath.Join(ghDir, "accounts", "alice"), "tok-alice\n")
+	var mu sync.Mutex
+	var auths []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auths = append(auths, r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Set("WWW-Authenticate", `Basic realm="x"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	parent := t.TempDir()
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:tok-alice"))
+	for account, want := range map[string]bool{"": false, "alice": true} {
+		mu.Lock()
+		auths = nil
+		mu.Unlock()
+		if err := Clone(t.Context(), srv.URL+"/o/r.git", filepath.Join(parent, "r"), bin, account); err == nil {
+			t.Fatalf("%q: clone of a server that refuses everyone worked", account)
+		}
+		mu.Lock()
+		got := slices.Contains(auths, basic)
+		mu.Unlock()
+		if got != want {
+			t.Errorf("%q: the token sent %v, want %v", account, got, want)
+		}
+	}
+	if err := Clone(t.Context(), srv.URL+"/o/r.git", filepath.Join(parent, "r"), bin, "bob"); err == nil ||
+		!strings.Contains(err.Error(), "no gh login for account bob") {
+		t.Fatalf("clone as a missing login: %v", err)
+	}
+}

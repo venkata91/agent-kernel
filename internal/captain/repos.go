@@ -142,7 +142,11 @@ func (c *Service) addClone(ctx context.Context, in RepoAdd) (string, error) {
 	dir := ManagedDir(c.Home, name)
 	ctx, cancel := context.WithTimeout(ctx, cloneTimeout)
 	defer cancel()
-	if err := devlane.Clone(ctx, in.Origin, dir); err != nil {
+	gh := ""
+	if c.Setup != nil {
+		gh = c.Setup.GH
+	}
+	if err := devlane.Clone(ctx, in.Origin, dir, gh, strings.TrimPrefix(in.Account, "none")); err != nil {
 		return "", fmt.Errorf("clone %s: %w", in.Origin, err)
 	}
 	origin, _, err := devlane.Remotes(dir)

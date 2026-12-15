@@ -195,6 +195,12 @@ func gitAuthFor(ctx context.Context, dir string, args []string) (set [][2]string
 	if !gitURL(u) {
 		u = origin // a remote name: the kernel names only origin
 	}
+	return urlAuth(ctx, accounts.Load().gh, account, u)
+}
+
+// urlAuth is the config and environment that make a git call to remote URL
+// u run as account, reading its token from the gh binary gh.
+func urlAuth(ctx context.Context, gh, account, u string) (set [][2]string, env []string, err error) {
 	if !strings.HasPrefix(strings.ToLower(u), "https://") {
 		return [][2]string{{"credential.helper", ""}}, nil, nil
 	}
@@ -202,7 +208,7 @@ func gitAuthFor(ctx context.Context, dir string, args []string) (set [][2]string
 	if err != nil || p.Hostname() == "" {
 		return nil, nil, fmt.Errorf("remote %q has no host", u)
 	}
-	token, err := AccountToken(ctx, accounts.Load().gh, account, strings.ToLower(p.Hostname()))
+	token, err := AccountToken(ctx, gh, account, strings.ToLower(p.Hostname()))
 	if err != nil {
 		return nil, nil, err
 	}

@@ -47,7 +47,7 @@ ak repo add -path ~/src/app -account octocat
 For each of the repo's lanes, the kernel runs as that login:
 
 - every `gh` call: opening, finding and following the PR, and reading its status;
-- every `git push`, `fetch` and `ls-remote` it runs to the repo's https remote, including Git LFS uploads.
+- every `git push`, `fetch` and `ls-remote` it runs to the repo's https remote, including Git LFS uploads, and the clone `add_repo` makes of an `origin` given with an `account`.
 
 It reads the token with `gh auth token --user ACCOUNT` for each call and passes it only to that call's process: `GH_TOKEN` for gh (`GH_ENTERPRISE_TOKEN` on a GitHub Enterprise Server host), and a credential helper set for that one git call that answers only for https on the remote's host, so a `url.*.insteadOf` rewrite to another host gets no token. Your git and gh config are untouched, and the token is never written to `ak.db`, logs, events or attention text. Workers never see it: their environment and brief are the same as without an account. An ssh remote authenticates with your ssh key, so for git the account applies only to https remotes: a git call to an ssh remote reads no token, and drops your credential helpers, so a rewrite of it to https fails rather than run as your own login. gh calls still run as the account, on the real host when the ssh remote's host is an alias in your ssh config (`ssh -G`).
 
