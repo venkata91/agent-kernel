@@ -1004,6 +1004,13 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 		return sv.taken(ev, l, st, ch, err)
 
 	case "kernel.cleanup", "kernel.checked", "kernel.reviewed":
+		// A review's result is read before its lane, so a bad one is refused
+		// even once the lane is gone, rather than retried until dead.
+		if ev.Type == "kernel.reviewed" {
+			if err := json.Unmarshal(ev.Payload, &reviewedPayload{}); err != nil {
+				return outcome{}, reject("bad payload: %v", err)
+			}
+		}
 		l, err := store.GetLane(sv.S.DB, ev.LaneID)
 		if err != nil {
 			return outcome{}, err
