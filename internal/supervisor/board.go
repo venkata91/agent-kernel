@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -21,6 +22,10 @@ type boardSync struct {
 	b    session.Board
 	logf func(string, ...any)
 
+	// ctx ends with close, stopping a tmux call in flight.
+	ctx    context.Context
+	cancel context.CancelFunc
+
 	mu      sync.Mutex
 	want    []session.BoardWindow
 	clear   bool
@@ -38,11 +43,13 @@ type boardSync struct {
 func startBoard(b session.Board, logf func(string, ...any)) *boardSync {
 	bs := &boardSync{b: b, logf: logf, kick: make(chan struct{}, 1), stop: make(chan struct{}),
 		stopped: make(chan struct{})}
+	bs.ctx, bs.cancel = context.WithCancel(context.Background())
 	go bs.loop()
 	return bs
 }
 
 func (bs *boardSync) close() {
+	bs.cancel()
 	close(bs.stop)
 	<-bs.stopped
 }
@@ -72,11 +79,11 @@ func (bs *boardSync) loop() {
 		var status string
 		if clear {
 			status = "off"
-			if err := bs.b.Clear(); err != nil {
+			if err := bs.b.Clear(bs.ctx); err != nil {
 				status = "off, but removing the board's windows failed: " + err.Error()
 			}
 		} else {
-			n, err := bs.b.Sync(want)
+			n, err := bs.b.Sync(bs.ctx, want)
 			status = boardStatus(n, err)
 		}
 		bs.mu.Lock()

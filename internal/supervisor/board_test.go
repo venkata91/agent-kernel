@@ -226,3 +226,31 @@ func TestBoardOffAndHcMakeNoCalls(t *testing.T) {
 		})
 	}
 }
+
+// Closing the board stops a tmux call in flight rather than waiting it out.
+func TestBoardCloseStopsAStalledCall(t *testing.T) {
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> %s\nexec sleep 30\n", calls)
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	bs := startBoard(session.Board{Socket: "unused", Private: "unused"}, t.Logf)
+	bs.request([]session.BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}}, false)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(calls); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no tmux call")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	start := time.Now()
+	bs.close()
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("close took %v", d)
+	}
+}

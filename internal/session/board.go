@@ -56,12 +56,12 @@ var (
 	ErrNotOurs = errors.New("a tmux session named " + BoardSession + " that agent-kernel didn't create is in the way")
 )
 
-func (b Board) run(args ...string) (string, error) {
+func (b Board) run(ctx context.Context, args ...string) (string, error) {
 	timeout := b.Timeout
 	if timeout == 0 {
 		timeout = 5 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	// -N: never start the user's server, even with new-session, should it
 	// stop between one call and the next.
@@ -88,8 +88,8 @@ type boardPane struct{ id, nonce, lane, session string }
 
 // panes lists the board's panes from this kernel home and the highest window
 // index in its session; last is -1 when there is no session named ak.
-func (b Board) panes() (panes []boardPane, last int, err error) {
-	out, err := b.run("list-panes", "-s", "-t", "="+BoardSession+":", "-F",
+func (b Board) panes(ctx context.Context) (panes []boardPane, last int, err error) {
+	out, err := b.run(ctx, "list-panes", "-s", "-t", "="+BoardSession+":", "-F",
 		"#{@ak-board}\t#{window_index}\t#{pane_id}\t#{@ak-home}\t#{@ak-id}\t#{@ak-lane}\t#{@ak-session}")
 	if err != nil {
 		if strings.Contains(err.Error(), "can't find session") {
@@ -128,8 +128,9 @@ func (b Board) command(session string) string {
 // Sync makes the board show exactly want: it adds missing windows, then
 // removes the ones it made that are no longer wanted. With want empty it
 // makes no session. It returns the number of windows the board shows.
-func (b Board) Sync(want []BoardWindow) (int, error) {
-	panes, last, err := b.panes()
+// Cancelling ctx stops a tmux call in flight.
+func (b Board) Sync(ctx context.Context, want []BoardWindow) (int, error) {
+	panes, last, err := b.panes(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -144,11 +145,11 @@ func (b Board) Sync(want []BoardWindow) (int, error) {
 			shown++
 			continue
 		}
-		if err := b.add(w, last); err != nil {
+		if err := b.add(ctx, w, last); err != nil {
 			errs = append(errs, err)
 			if last < 0 {
 				// The session may or may not exist now; read it again.
-				if _, last, err = b.panes(); err != nil {
+				if _, last, err = b.panes(ctx); err != nil {
 					break
 				}
 			}
@@ -161,7 +162,7 @@ func (b Board) Sync(want []BoardWindow) (int, error) {
 	// replaces a lane's only window.
 	for _, p := range panes {
 		if !slices.ContainsFunc(want, func(x BoardWindow) bool { return x.Lane == p.lane && x.Session == p.session }) {
-			if err := b.kill(p); err != nil {
+			if err := b.kill(ctx, p); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -173,15 +174,15 @@ func (b Board) Sync(want []BoardWindow) (int, error) {
 // is left, and the session with its last window. Pane ids are reused once
 // the server restarts, so the pane's random id is checked in the same tmux
 // command as the kill: a pane that isn't the one listed stays.
-func (b Board) kill(p boardPane) error {
-	_, err := b.run("if-shell", "-F", "-t", p.id, "#{==:#{@ak-id},"+p.nonce+"}", "kill-pane -t "+p.id)
+func (b Board) kill(ctx context.Context, p boardPane) error {
+	_, err := b.run(ctx, "if-shell", "-F", "-t", p.id, "#{==:#{@ak-id},"+p.nonce+"}", "kill-pane -t "+p.id)
 	if err != nil && strings.Contains(err.Error(), "can't find pane") {
 		return nil
 	}
 	return err
 }
 
-func (b Board) add(w BoardWindow, last int) error {
+func (b Board) add(ctx context.Context, w BoardWindow, last int) error {
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
 		return err
@@ -201,19 +202,19 @@ func (b Board) add(w BoardWindow, last int) error {
 	}
 	if last < 0 {
 		t := "=" + BoardSession + ":"
-		_, err := b.run(append([]string{"new-session", "-d", "-s", BoardSession, "-n", w.Name, b.command(w.Session),
+		_, err := b.run(ctx, append([]string{"new-session", "-d", "-s", BoardSession, "-n", w.Name, b.command(w.Session),
 			";", "set-option", "-t", t, "@ak-board", "1"}, opts(t)...)...)
 		return err
 	}
 	t := fmt.Sprintf("=%s:%d", BoardSession, last+1)
-	_, err := b.run(append([]string{"new-window", "-d", "-t", t, "-n", w.Name, b.command(w.Session)}, opts(t)...)...)
+	_, err := b.run(ctx, append([]string{"new-window", "-d", "-t", t, "-n", w.Name, b.command(w.Session)}, opts(t)...)...)
 	return err
 }
 
 // Clear removes every pane the board made from this kernel home; tmux ends
 // a window with its last pane and the session with its last window.
-func (b Board) Clear() error {
-	_, err := b.Sync(nil)
+func (b Board) Clear(ctx context.Context) error {
+	_, err := b.Sync(ctx, nil)
 	if errors.Is(err, ErrNoServer) || errors.Is(err, ErrNotOurs) {
 		return nil
 	}

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -28,6 +29,8 @@ func boardServer(t *testing.T, name string) string {
 	return sock
 }
 
+var ctx = context.Background()
+
 func tmuxOut(t *testing.T, sock string, args ...string) string {
 	t.Helper()
 	out, _ := exec.Command("tmux", append([]string{"-L", sock}, args...)...).Output()
@@ -54,7 +57,7 @@ func TestBoardSync(t *testing.T) {
 		}
 	}
 	b := Board{Socket: user, Private: priv}
-	n, err := b.Sync([]BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1-fix"}, {Lane: "l2", Session: "ak-l2-1", Name: "l2-add"}})
+	n, err := b.Sync(ctx, []BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1-fix"}, {Lane: "l2", Session: "ak-l2-1", Name: "l2-add"}})
 	if err != nil || n != 2 {
 		t.Fatalf("sync: %d %v", n, err)
 	}
@@ -75,13 +78,13 @@ func TestBoardSync(t *testing.T) {
 	// A window the user adds to the board session stays.
 	tmuxOut(t, user, "new-window", "-d", "-t", "=ak:", "-n", "theirs", "sleep 600")
 	// A relaunch replaces l1's window; l2 ended.
-	if n, err := b.Sync([]BoardWindow{{Lane: "l1", Session: "ak-l1-2", Name: "l1-fix"}}); err != nil || n != 1 {
+	if n, err := b.Sync(ctx, []BoardWindow{{Lane: "l1", Session: "ak-l1-2", Name: "l1-fix"}}); err != nil || n != 1 {
 		t.Fatalf("sync: %d %v", n, err)
 	}
 	if got := boardWindows(t, user); got != "ak/l1-fix/l1/ak-l1-2 ak/theirs// mine/mine//" {
 		t.Fatalf("windows %s", got)
 	}
-	if err := b.Clear(); err != nil {
+	if err := b.Clear(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if got := boardWindows(t, user); got != "ak/theirs// mine/mine//" {
@@ -89,7 +92,7 @@ func TestBoardSync(t *testing.T) {
 	}
 	tmuxOut(t, user, "kill-window", "-t", "=ak:theirs")
 	// With the session gone, the next sync makes it again.
-	if n, err := b.Sync([]BoardWindow{{Lane: "l2", Session: "ak-l2-1", Name: "l2-add"}}); err != nil || n != 1 {
+	if n, err := b.Sync(ctx, []BoardWindow{{Lane: "l2", Session: "ak-l2-1", Name: "l2-add"}}); err != nil || n != 1 {
 		t.Fatalf("sync: %d %v", n, err)
 	}
 	if got := boardWindows(t, user); got != "ak/l2-add/l2/ak-l2-1 mine/mine//" {
@@ -103,10 +106,10 @@ func TestBoardLeavesUserAkSession(t *testing.T) {
 	user := boardServer(t, "user")
 	tmuxOut(t, user, "new-session", "-d", "-s", "ak", "-n", "work", "sleep 600")
 	b := Board{Socket: user, Private: "none", Cmd: func(string) string { return "sleep 600" }}
-	if _, err := b.Sync([]BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}}); !errors.Is(err, ErrNotOurs) {
+	if _, err := b.Sync(ctx, []BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}}); !errors.Is(err, ErrNotOurs) {
 		t.Fatalf("sync: %v", err)
 	}
-	if err := b.Clear(); err != nil {
+	if err := b.Clear(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if got := boardWindows(t, user); got != "ak/work// mine/mine//" {
@@ -121,10 +124,10 @@ func TestBoardNoServer(t *testing.T) {
 	}
 	sock := fmt.Sprintf("ak-test-none-%d", os.Getpid())
 	b := Board{Socket: sock, Private: "none"}
-	if _, err := b.Sync([]BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}}); !errors.Is(err, ErrNoServer) {
+	if _, err := b.Sync(ctx, []BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}}); !errors.Is(err, ErrNoServer) {
 		t.Fatalf("sync: %v", err)
 	}
-	if err := b.Clear(); err != nil {
+	if err := b.Clear(ctx); err != nil {
 		t.Fatal(err)
 	}
 	dir := os.Getenv("TMUX_TMPDIR")
@@ -143,14 +146,14 @@ func TestBoardNoServer(t *testing.T) {
 func TestBoardLeavesSplitPanes(t *testing.T) {
 	user := boardServer(t, "split")
 	b := Board{Socket: user, Private: "home1", Cmd: func(string) string { return "sleep 600" }}
-	if _, err := b.Sync([]BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}}); err != nil {
+	if _, err := b.Sync(ctx, []BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}}); err != nil {
 		t.Fatal(err)
 	}
 	tmuxOut(t, user, "split-window", "-d", "-t", "=ak:l1", "sleep 600")
 	if got := boardWindows(t, user); got != "ak/l1// ak/l1/l1/ak-l1-1 mine/mine//" {
 		t.Fatalf("panes %s", got)
 	}
-	if err := b.Clear(); err != nil {
+	if err := b.Clear(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if got := boardWindows(t, user); got != "ak/l1// mine/mine//" {
@@ -165,13 +168,13 @@ func TestBoardKillChecksThePane(t *testing.T) {
 	b := Board{Socket: user, Private: "home1"}
 	id := tmuxOut(t, user, "display-message", "-p", "-t", "=mine:", "#{pane_id}")
 	tmuxOut(t, user, "set-option", "-p", "-t", id, "@ak-id", "theirs")
-	if err := b.kill(boardPane{id: id, nonce: "ours", lane: "l1", session: "ak-l1-1"}); err != nil {
+	if err := b.kill(ctx, boardPane{id: id, nonce: "ours", lane: "l1", session: "ak-l1-1"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := boardWindows(t, user); got != "mine/mine//" {
 		t.Fatalf("panes %s", got)
 	}
-	if err := b.kill(boardPane{id: "%999", nonce: "ours"}); err != nil {
+	if err := b.kill(ctx, boardPane{id: "%999", nonce: "ours"}); err != nil {
 		t.Fatalf("kill of a gone pane: %v", err)
 	}
 }
@@ -183,16 +186,16 @@ func TestBoardHomesKeepToTheirOwn(t *testing.T) {
 	cmd := func(string) string { return "sleep 600" }
 	b1 := Board{Socket: user, Private: "home1", Cmd: cmd}
 	b2 := Board{Socket: user, Private: "home2", Cmd: cmd}
-	if _, err := b1.Sync([]BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}}); err != nil {
+	if _, err := b1.Sync(ctx, []BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}}); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := b2.Sync([]BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}}); err != nil || n != 1 {
+	if n, err := b2.Sync(ctx, []BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}}); err != nil || n != 1 {
 		t.Fatalf("sync: %d %v", n, err)
 	}
 	if got := boardWindows(t, user); got != "ak/l1/l1/ak-l1-1 ak/l1/l1/ak-l1-1 mine/mine//" {
 		t.Fatalf("panes %s", got)
 	}
-	if err := b1.Clear(); err != nil {
+	if err := b1.Clear(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if got := tmuxOut(t, user, "list-panes", "-s", "-t", "=ak:", "-F", "#{@ak-home}"); got != "home2" {
@@ -203,11 +206,11 @@ func TestBoardHomesKeepToTheirOwn(t *testing.T) {
 func TestBoardAddStartsNoServer(t *testing.T) {
 	sock := boardServer(t, "gone")
 	b := Board{Socket: sock, Private: "none", Cmd: func(string) string { return "sleep 600" }}
-	if _, last, err := b.panes(); err != nil || last != -1 {
+	if _, last, err := b.panes(ctx); err != nil || last != -1 {
 		t.Fatalf("windows: %d %v", last, err)
 	}
 	exec.Command("tmux", "-L", sock, "kill-server").Run()
-	if err := b.add(BoardWindow{Lane: "l1", Session: "ak-l1-1", Name: "l1"}, -1); !errors.Is(err, ErrNoServer) {
+	if err := b.add(ctx, BoardWindow{Lane: "l1", Session: "ak-l1-1", Name: "l1"}, -1); !errors.Is(err, ErrNoServer) {
 		t.Fatalf("add: %v", err)
 	}
 	if exec.Command("tmux", "-L", sock, "list-sessions").Run() == nil {
