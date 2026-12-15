@@ -107,3 +107,19 @@ func TestKillWithSlowScan(t *testing.T) {
 		t.Fatalf("pid %d still running", pid)
 	}
 }
+
+// A scan that finds a new process on every poll can't stretch Kill past its
+// budget of two steps.
+func TestKillKeepsItsBudget(t *testing.T) {
+	n := 0
+	find := func() []P {
+		n++
+		// A pid past pid_max has no start time, so it is never signalled.
+		return []P{{PID: 1 << 30, Start: "fake-" + strconv.Itoa(n)}}
+	}
+	start := time.Now()
+	Kill(find, 200*time.Millisecond)
+	if d := time.Since(start); d > 700*time.Millisecond {
+		t.Fatalf("Kill took %v, want about 400ms", d)
+	}
+}
