@@ -364,3 +364,18 @@ func TestReviewIgnoresMovedOrigin(t *testing.T) {
 		t.Fatalf("%d launches, want 2", n)
 	}
 }
+
+// A kernel.reviewed with a bad payload is refused, even for a lane that is
+// gone, rather than retried until dead.
+func TestReviewedBadPayloadRejected(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	evID, _, err := store.InsertEvent(e.sv.S.DB, e.clk.Now(), store.NewEvent{Source: "kernel", Type: "kernel.reviewed",
+		LaneID: "gone", DedupKey: "reviewed:gone", Payload: `{"review": 1}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	if ev, _ := store.GetEvent(e.sv.S.DB, evID); ev.Status != "done" || !strings.HasPrefix(ev.Result, "rejected: bad payload") {
+		t.Fatalf("event %+v", ev)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/venkata91/agent-kernel/internal/app"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -879,7 +880,11 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 		return nil
 	}
 	if st.State == "MERGED" || st.State == "CLOSED" {
-		return sv.prEnded(tx, l, st.State, 0, 0, "")
+		step, ch := sv.prEnded(l, st.State, "")
+		if err := ch(tx); err != nil {
+			return err
+		}
+		return sv.step(tx, l, 0, 0, step)
 	}
 	if l.State != string(lane.Following) || fj == nil {
 		return nil // parked: only a merge or close moves it
@@ -903,7 +908,7 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 		l.OutcomeReason = fmt.Sprintf("%s is at %s, from %s into %s, not the kernel's delivery %s of %s into %s; "+
 			"the kernel stopped acting on it. Steer the worker to take the new commits, unfollow, or clean up "+
 			"once it merges", l.PRURL, short(st.Head), st.Branch, st.Base, short(head), l.Branch, l.BaseBranch)
-		return sv.move(tx, l, lane.FollowStop, lane.Kernel, 0, 0, "PR head moved to "+short(st.Head))
+		return sv.step(tx, l, 0, 0, app.Step{Kind: app.Ask, Detail: "PR head moved to " + short(st.Head)})
 	}
 	seen.Moved = ""
 	if seen.Baseline {
@@ -935,7 +940,7 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 		l.OutcomeReason = fmt.Sprintf("%s has new %s, but the kernel has used its %d fix rounds on it; resume the "+
 			"lane for %d more, steer it, or handle the PR yourself", l.PRURL, strings.ReplaceAll(found.Kinds(), ",", ", "),
 			limit, limit)
-		return sv.move(tx, l, lane.FollowStop, lane.Kernel, 0, 0, fmt.Sprintf("%d fix rounds used", limit))
+		return sv.step(tx, l, 0, 0, app.Step{Kind: app.Ask, Detail: fmt.Sprintf("%d fix rounds used", limit)})
 	}
 	found.Mark(&seen)
 	l.FollowSeen = seen.Encode()
@@ -944,27 +949,30 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 	l.FollowRound = found.Kinds()
 	l.FollowBrief = devlane.FollowText(found, l.BaseBranch)
 	l.VerifyAttempts, l.Relaunches, l.NotBefore, l.Feedback, l.OutcomeReason = 0, 0, 0, "", ""
-	return sv.move(tx, l, lane.FollowUp, lane.Kernel, 0, 0, fmt.Sprintf("round %d: %s", l.FollowRounds, l.FollowRound))
+	return sv.step(tx, l, 0, 0, app.Step{Kind: app.BackToWorker,
+		Detail: fmt.Sprintf("round %d: %s", l.FollowRounds, l.FollowRound)})
 }
 
-// prEnded ends following lane l, whose PR is state (MERGED or CLOSED), in
-// tx: a merge cleans up through the guards, a close keeps the worktree. note
-// adds to the lane's reason.
-func (sv *Supervisor) prEnded(tx *sql.Tx, l *store.Lane, state string, evID, runID int64, note string) error {
-	l.FollowRound, l.FollowBrief, l.VerifyStep = "", "", ""
+// prEnded is the step that ends lane l, whose PR is state (MERGED or
+// CLOSED), and the change that comes before it: a merge cleans up through
+// the guards, a close keeps the worktree. note adds to the lane's reason.
+func (sv *Supervisor) prEnded(l *store.Lane, state, note string) (app.Step, app.Change) {
 	if state == "MERGED" {
-		l.FollowEnd = "merged"
-		l.OutcomeReason = l.PRURL + " merged" + note + "; the kernel cleans up the worktree"
-		if err := sv.move(tx, l, lane.PRMerged, lane.Kernel, evID, runID, l.PRURL+" merged"); err != nil {
+		return app.Step{Kind: app.Landed, Detail: l.PRURL + " merged"}, func(tx *sql.Tx) error {
+			l.FollowRound, l.FollowBrief, l.VerifyStep = "", "", ""
+			l.FollowEnd = "merged"
+			l.OutcomeReason = l.PRURL + " merged" + note + "; the kernel cleans up the worktree"
+			_, _, err := store.InsertEvent(tx, sv.now(), store.NewEvent{Source: "kernel", Type: "kernel.cleanup",
+				LaneID: l.ID, DedupKey: "cleanup:" + l.ID + ":" + l.PRURL})
 			return err
 		}
-		_, _, err := store.InsertEvent(tx, sv.now(), store.NewEvent{Source: "kernel", Type: "kernel.cleanup",
-			LaneID: l.ID, DedupKey: "cleanup:" + l.ID + ":" + l.PRURL})
-		return err
 	}
-	l.FollowEnd = "closed"
-	l.OutcomeReason = l.PRURL + " was closed without merging" + note + "; the worktree is kept"
-	return sv.move(tx, l, lane.PRClosed, lane.Kernel, evID, runID, l.PRURL+" closed without merging")
+	return app.Step{Kind: app.Withdrawn, Detail: l.PRURL + " closed without merging"}, func(*sql.Tx) error {
+		l.FollowRound, l.FollowBrief, l.VerifyStep = "", "", ""
+		l.FollowEnd = "closed"
+		l.OutcomeReason = l.PRURL + " was closed without merging" + note + "; the worktree is kept"
+		return nil
+	}
 }
 
 // followedPRState reads the PR lane l already has before a follow-up round,
@@ -987,18 +995,19 @@ func (sv *Supervisor) followedPRState(ctx context.Context, l *store.Lane) (strin
 
 // roundPREnded ends the delivery of a lane whose PR merged or closed while
 // a follow-up round or a retry ran, without pushing it.
-func (sv *Supervisor) roundPREnded(ev *store.Event, l *store.Lane, state string) (outcome, error) {
-	note := " before the lane's new commits were pushed, which the kernel left unpushed"
-	return outcome{l.PRURL + " is " + strings.ToLower(state) + "; the lane's change wasn't pushed", func(tx *sql.Tx) error {
+func (sv *Supervisor) roundPREnded(l *store.Lane, state string) (app.Step, app.Change, error) {
+	step, ch := sv.prEnded(l, state, " before the lane's new commits were pushed, which the kernel left unpushed")
+	step.Result = l.PRURL + " is " + strings.ToLower(state) + "; the lane's change wasn't pushed"
+	return step, func(tx *sql.Tx) error {
 		l.Feedback = ""
-		return sv.prEnded(tx, l, state, ev.ID, ev.RunID, note)
-	}}, nil
+		return ch(tx)
+	}, nil
 }
 
-// endFollow ends a delivery or a follow-up round of l in tx: the lane goes
-// on following its PR, with the worker's reply owed to a review round.
-// pushed is the head the round delivered, "" for no change.
-func (sv *Supervisor) endFollow(tx *sql.Tx, l *store.Lane, evID, runID int64, summary, pushed, detail string) error {
+// followOn ends a delivery or a follow-up round of l in tx, before the Follow
+// step: the lane goes on following its PR, with the worker's reply owed to a
+// review round. pushed is the head the round delivered, "" for no change.
+func (sv *Supervisor) followOn(tx *sql.Tx, l *store.Lane, summary, pushed string) error {
 	if strings.Contains(l.FollowRound, devlane.RoundReview) {
 		e, err := store.EnsureEffect(tx, sv.now(), l.ID, "reply", fmt.Sprintf("reply:%s:%d", l.ID, l.FollowTotal))
 		if err != nil {
@@ -1013,36 +1022,35 @@ func (sv *Supervisor) endFollow(tx *sql.Tx, l *store.Lane, evID, runID int64, su
 	}
 	l.FollowRound, l.FollowBrief = "", ""
 	// Read again soon: to post the reply and see what the push started.
-	if err := store.ReopenForgePR(tx, l.ID); err != nil {
-		return err
-	}
-	return sv.move(tx, l, lane.Follow, lane.Kernel, evID, runID, detail)
+	return store.ReopenForgePR(tx, l.ID)
 }
 
 // followNoChange takes a worker's no_change in a follow-up round: the
 // worktree must still be at the delivered head, and the lane goes on
 // following, its reason owed to the PR for a review round.
-func (sv *Supervisor) followNoChange(ev *store.Event, l *store.Lane, summary string) (outcome, error) {
+func (sv *Supervisor) followNoChange(l *store.Lane, summary string) (app.Step, app.Change, error) {
 	head, err := DeliveredHead(sv.S.DB, l.ID)
 	if err != nil {
-		return outcome{}, err
+		return app.Step{}, nil, err
 	}
 	rej, err := devlane.ConfirmFollowNoChange(l, head)
 	if err != nil {
-		return outcome{}, err
+		return app.Step{}, nil, err
 	}
 	if rej.Feedback != "" {
-		return sv.verifyReject(ev, l, rej.Feedback, rej.Reason)
+		return sv.verifyReject(l, rej.Feedback, rej.Reason)
 	}
-	follow := sv.follows(l)
-	return outcome{"no change needed", func(tx *sql.Tx) error {
+	if sv.follows(l) {
+		return app.Step{Kind: app.Follow, Result: "no change needed", Detail: "no change: " + summary}, func(tx *sql.Tx) error {
+			l.Feedback = ""
+			return sv.followOn(tx, l, summary, "")
+		}, nil
+	}
+	return app.Step{Kind: app.NoChange, Result: "no change needed", Detail: summary}, func(tx *sql.Tx) error {
 		l.Feedback = ""
-		if follow {
-			return sv.endFollow(tx, l, ev.ID, ev.RunID, summary, "", "no change: "+summary)
-		}
 		l.FollowRound, l.FollowBrief, l.Report = "", "", summary
-		return sv.move(tx, l, lane.NoChange, lane.Kernel, ev.ID, ev.RunID, summary)
-	}}, nil
+		return nil
+	}, nil
 }
 
 const cleanupRefused = "cleanup refused"
@@ -1050,33 +1058,29 @@ const cleanupRefused = "cleanup refused"
 // mergedCleanup removes the worktree of a lane whose followed PR merged,
 // through the captain's cleanup guards. A guard that refuses leaves the lane
 // done, its reason on the lane for the captain.
-func (sv *Supervisor) mergedCleanup(ev *store.Event) (outcome, error) {
-	l, err := store.GetLane(sv.S.DB, ev.LaneID)
-	if err != nil {
-		return outcome{}, err
-	}
+func (sv *Supervisor) mergedCleanup(ev *store.Event, l *store.Lane) (app.Step, app.Change, error) {
 	if l.State != string(lane.Done) || l.FollowEnd != "merged" {
-		return outcome{}, reject("lane %s is %s, not done after its PR merged", l.ID, l.State)
+		return app.Step{}, nil, reject("lane %s is %s, not done after its PR merged", l.ID, l.State)
 	}
 	result, err := sv.cleanWorktree(l)
 	var refused *rejectErr
 	if errors.As(err, &refused) {
-		why := cleanupRefused + ": " + refused.msg
-		return outcome{why, func(tx *sql.Tx) error {
+		why := cleanupRefused + ": " + refused.Msg
+		return app.Step{Kind: app.Wait, Result: why}, func(tx *sql.Tx) error {
 			l.OutcomeReason = l.PRURL + " merged; " + why
 			if err := store.SaveLane(tx, l, sv.now()); err != nil {
 				return err
 			}
-			return sv.audit(tx, l, 0, ev.ID, "cleanup_refused", refused.msg)
-		}}, nil
+			return sv.audit(tx, l, 0, ev.ID, "cleanup_refused", refused.Msg)
+		}, nil
 	}
 	if err != nil {
-		return outcome{}, err
+		return app.Step{}, nil, err
 	}
-	return outcome{result, func(tx *sql.Tx) error {
+	return app.Step{Kind: app.Close, Result: result, Detail: l.PRURL + " merged; " + result}, func(tx *sql.Tx) error {
 		l.WorktreeState, l.OutcomeReason = "removed", l.PRURL+" merged; cleaned up"
-		return sv.move(tx, l, lane.Cleanup, lane.Kernel, ev.ID, 0, l.PRURL+" merged; "+result)
-	}}, nil
+		return nil
+	}, nil
 }
 
 // FollowText says where following lane l's PR stands, or "" for a lane the

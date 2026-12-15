@@ -430,6 +430,40 @@ func TestJudgeOnCopilot(t *testing.T) {
 	}
 }
 
+// The factory's launch plan for a judge holds on a relaunch: a new empty
+// dir in the run's own dir, its model and answer tools only, and a fresh
+// session even on a harness that resumes.
+func TestJudgeRelaunchStartsFresh(t *testing.T) {
+	e, id, _ := reviewFindings(t, judgeCaps, map[string][]string{ClassReviewDone: {"rule", "cheap", "strong"}}, blockingAndNit)
+	j := id + "-j1"
+	r1 := e.judgeRun(j)
+	if r1 == nil {
+		t.Fatal("judge never launched")
+	}
+	e.hook(r1, adapter.HookBusy)
+	e.tick()
+	crash(t, r1)
+	e.tick()
+	e.tick()
+	e.clk.Add(60)
+	e.tick()
+	var r2 *stub.Run
+	for _, r := range e.ad.Launches() {
+		if r.Spec.LaneID == j && r.Spec.Incarnation == 2 {
+			r2 = r
+		}
+	}
+	if r2 == nil {
+		t.Fatal("judge not relaunched")
+	}
+	s := r2.Spec
+	if s.Resume || s.HarnessSessionID == r1.Spec.HarnessSessionID || s.Worktree != filepath.Join(s.RunDir, "work") ||
+		!exists(s.Worktree) || s.Prompt != e.lane(j).Task || s.Model != devlane.DefaultCheapModel || !s.NoTools ||
+		!reflect.DeepEqual(s.Tools, r1.Spec.Tools) {
+		t.Fatalf("judge relaunch %+v", s)
+	}
+}
+
 // With severities and no blocking finding the review counts as approved.
 func TestReviewNonBlockingDelivers(t *testing.T) {
 	e, id, rv := reviewFindings(t, hooked, map[string][]string{ClassReviewDone: {"rule"}}, nitsOnly)

@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/app"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/memory"
@@ -41,17 +42,7 @@ const ReviewNudgeText = "agent-kernel: you are idle without reporting. If you ha
 const JudgeNudgeText = "agent-kernel: you are idle without answering. Call exactly one of your answer tools, " +
 	"or undecided if you can't tell."
 
-func nudgeText(l *store.Lane) string {
-	switch l.Pack {
-	case lane.KindReport:
-		return ReportNudgeText
-	case lane.KindReview:
-		return ReviewNudgeText
-	case lane.KindJudge:
-		return JudgeNudgeText
-	}
-	return NudgeText
-}
+func (sv *Supervisor) nudgeText(l *store.Lane) string { return sv.appOf(l).Profile(l).Nudge }
 
 func handleOf(r *store.Run) adapter.Handle {
 	return adapter.Handle{Backend: r.Backend, SessionName: r.SessionName, PID: r.PID, PIDStart: r.PIDStart, Token: r.Token}
@@ -365,15 +356,7 @@ func (sv *Supervisor) launchQueued() error {
 	live := len(runs)
 	// A judge has a deadline, and a review holds up a lane that is otherwise
 	// finished, so they go first.
-	first := func(l *store.Lane) int {
-		switch l.Pack {
-		case lane.KindJudge:
-			return 0
-		case lane.KindReview:
-			return 1
-		}
-		return 2
-	}
+	first := func(l *store.Lane) int { return sv.appOf(l).Profile(l).Priority }
 	sort.SliceStable(lanes, func(i, j int) bool { return first(&lanes[i]) < first(&lanes[j]) })
 	if err := sv.recheckWaits(lanes); err != nil {
 		return err
@@ -626,32 +609,12 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 			return false, err
 		}
 	}
-	judge := l.Pack == lane.KindJudge
-	if !judge {
-		if why := devlane.OriginMoved(l); why != "" {
-			return refuse(why + ", then retry the lane")
-		}
-		// The kernel fetches it, so the worker needs no forge access. Once
-		// fetched, the lane keeps that commit as its start.
-		if l.PR > 0 && l.StartAt == "" {
-			head, err := devlane.FetchPR(l.Repo, l.Branch, l.PR)
-			if err != nil {
-				return refuse(fmt.Sprintf("PR #%d: %v", l.PR, err))
-			}
-			l.StartAt = head
-			if err := store.SaveLane(sv.S.DB, l, sv.now()); err != nil {
-				return false, err
-			}
-		}
-		if err := devlane.EnsureWorktree(l.Repo, l.Worktree, l.Branch, l.BaseBranch, l.StartAt); err != nil {
-			return refuse("worktree: " + err.Error())
-		}
-		// Saved now: a launch that dies before its run is recorded leaves the
-		// worktree, and cleanup must know it is there.
-		l.WorktreeState = "present"
-		if err := store.SaveLane(sv.S.DB, l, sv.now()); err != nil {
-			return false, err
-		}
+	ap := sv.appOf(l)
+	var refused *rejectErr
+	if err := ap.Acquire(sv.runCtx(), l); errors.As(err, &refused) {
+		return refuse(refused.Msg)
+	} else if err != nil {
+		return false, err
 	}
 
 	inc, err := store.MaxIncarnation(sv.S.DB, l.ID)
@@ -662,31 +625,6 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	spec := adapter.LaunchSpec{LaneID: l.ID, Incarnation: inc, Token: randHex(16), Worktree: l.Worktree,
 		RunDir: sv.runDir(l.ID, inc), SessionName: fmt.Sprintf("ak-%s-%d", l.ID, inc), HarnessSessionID: newUUID(),
 		AKBin: sv.cfg.AKBin, AKHome: sv.cfg.Home}
-	if judge {
-		// Its prompt holds all it reads, so it gets an empty dir, no worktree,
-		// and no built-in tools to look further.
-		js, err := worker.ParseJudgeSpec(l)
-		if err != nil {
-			return refuse(err.Error())
-		}
-		spec.Worktree, spec.Model, spec.NoTools, spec.Tools = filepath.Join(spec.RunDir, "work"), js.Model, true, js.Tools()
-		if why := a.Caps().Refuses(spec); why != "" {
-			return refuse(why)
-		}
-		if err := os.MkdirAll(spec.Worktree, 0o700); err != nil {
-			return false, err
-		}
-	}
-	// Resume only a conversation the harness is known to hold: the last run
-	// took a prompt. One that saw only an exiting hook (a resume that found no
-	// conversation, say) starts fresh, or every relaunch fails the same way.
-	// Launches cut short never took a prompt, so look past them. A judge's
-	// prompt holds all it needs and each run has a new cwd, so it starts fresh.
-	if from, err := sv.resumeFrom(l.ID, prev); err != nil {
-		return false, err
-	} else if a.Caps().CanResume && !judge && from != nil && from.HarnessSessionID != "" && from.LastActivityAt > 0 {
-		spec.HarnessSessionID, spec.Resume = from.HarnessSessionID, true
-	}
 	all, err := store.Decisions(sv.S.DB, l.ID, false)
 	if err != nil {
 		return false, err
@@ -704,27 +642,45 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	// A reviewer's brief has no memory section, so its run loads none.
 	var mem string
 	var memIDs, memDropped []int64
-	if l.Pack != lane.KindReview && !judge {
+	if ap.Profile(l).Memory {
 		if mem, memIDs, memDropped, err = sv.memoryFor(l); err != nil {
 			return false, err
 		}
 	}
-	prDir := ""
-	if l.PR > 0 {
-		prDir = filepath.Join(spec.RunDir, devlane.PRPackDir)
-		if err := sv.writePRPack(l, prDir); err != nil {
-			return refuse(fmt.Sprintf("PR #%d context: %v", l.PR, err))
-		}
-	}
 	var unblocked *string
-	if !judge {
-		if why, ok, err := store.ResumedFromBlock(sv.S.DB, l.ID); err != nil {
+	if why, ok, err := store.ResumedFromBlock(sv.S.DB, l.ID); err != nil {
+		return false, err
+	} else if ok {
+		unblocked = &why
+	}
+	plan, err := ap.Launch(sv.runCtx(), l, app.Run{Incarnation: inc, Dir: spec.RunDir, Answered: answered,
+		Unread: unread, Memory: mem, Unblocked: unblocked})
+	if errors.As(err, &refused) {
+		return refuse(refused.Msg)
+	} else if err != nil {
+		return false, err
+	}
+	spec.Prompt, spec.Model, spec.NoTools, spec.Tools = plan.Brief, plan.Model, plan.NoTools, plan.Tools
+	if plan.Workdir != "" {
+		spec.Worktree = plan.Workdir
+	}
+	if why := a.Caps().Refuses(spec); why != "" {
+		return refuse(why)
+	}
+	if plan.Workdir != "" {
+		if err := os.MkdirAll(spec.Worktree, 0o700); err != nil {
 			return false, err
-		} else if ok {
-			unblocked = &why
 		}
 	}
-	spec.Prompt = devlane.BriefPR(l, inc, answered, unread, mem, prDir, unblocked)
+	// Resume only a conversation the harness is known to hold: the last run
+	// took a prompt. One that saw only an exiting hook (a resume that found no
+	// conversation, say) starts fresh, or every relaunch fails the same way.
+	// Launches cut short never took a prompt, so look past them.
+	if from, err := sv.resumeFrom(l.ID, prev); err != nil {
+		return false, err
+	} else if a.Caps().CanResume && !plan.Fresh && from != nil && from.HarnessSessionID != "" && from.LastActivityAt > 0 {
+		spec.HarnessSessionID, spec.Resume = from.HarnessSessionID, true
+	}
 	if err := a.Prepare(spec); err != nil {
 		return refuse("prepare: " + err.Error())
 	}
@@ -1032,42 +988,24 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 				return outcome{}, reject("bad payload: %v", err)
 			}
 		}
-		// The event goes dead, not the lane, so restoring the remote and
-		// redriving delivers without a new run.
-		if why := devlane.OriginMoved(l); why != "" {
-			return outcome{}, errors.New(why + ", then redrive the delivery")
-		}
-		// Infrastructure errors return as errors, so the event retries with
-		// backoff and goes dead for the captain to redrive.
-		if !p.NoChange {
-			if l.VerifyStep != "" {
-				return outcome{}, reject("lane is waiting on its %s", l.VerifyStep)
+		st, ch, err := sv.appOf(l).Finish(sv.runCtx(), l,
+			app.Completion{EventID: ev.ID, RunID: ev.RunID, NoChange: p.NoChange, Summary: p.Summary})
+		return sv.taken(ev, l, st, ch, err)
+
+	case "kernel.cleanup", "kernel.checked", "kernel.reviewed":
+		// A review's result is read before its lane, so a bad one is refused
+		// even once the lane is gone, rather than retried until dead.
+		if ev.Type == "kernel.reviewed" {
+			if err := json.Unmarshal(ev.Payload, &reviewedPayload{}); err != nil {
+				return outcome{}, reject("bad payload: %v", err)
 			}
-			// An event queued by an older ak carries the summary; later
-			// ones find it on the lane.
-			return sv.advance(ev, l, firstOf(p.Summary, l.Summary))
 		}
-		if l.FollowRound != "" {
-			return sv.followNoChange(ev, l, p.Summary)
-		}
-		rej, err := devlane.ConfirmNoChange(l)
+		l, err := store.GetLane(sv.S.DB, ev.LaneID)
 		if err != nil {
 			return outcome{}, err
 		}
-		if rej.Feedback != "" {
-			return sv.verifyReject(ev, l, rej.Feedback, rej.Reason)
-		}
-		return outcome{"no change needed", func(tx *sql.Tx) error {
-			l.Report, l.Feedback = p.Summary, ""
-			return sv.move(tx, l, lane.NoChange, lane.Kernel, ev.ID, ev.RunID, p.Summary)
-		}}, nil
-
-	case "kernel.cleanup":
-		return sv.mergedCleanup(ev)
-	case "kernel.checked":
-		return sv.checked(ev)
-	case "kernel.reviewed":
-		return sv.reviewed(ev)
+		st, ch, err := sv.appOf(l).Observe(sv.runCtx(), l, app.Event{Type: ev.Type, Stored: ev})
+		return sv.taken(ev, l, st, ch, err)
 	case "kernel.decide":
 		return sv.decide(ev)
 	case "kernel.judged":
@@ -1187,7 +1125,7 @@ func deref(o *outcome) outcome {
 func (sv *Supervisor) idleLadder(eventID int64, l *store.Lane, r *store.Run, hookEvent int64, screen, saved string) (outcome, error) {
 	a, h := sv.adapterOf(r), handleOf(r)
 	if r.Nudges < sv.cfg.MaxNudges {
-		if err := a.Send(h, nudgeText(l)); err != nil {
+		if err := a.Send(h, sv.nudgeText(l)); err != nil {
 			return outcome{}, err
 		}
 		return outcome{"nudged", func(tx *sql.Tx) error {

@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/app"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/worker"
@@ -39,14 +40,11 @@ type subject interface {
 }
 
 func (sv *Supervisor) subjectOf(d decision) (subject, error) {
+	if p := sv.policy(d); p != nil && p.Subject != nil {
+		s, err := p.Subject(d.app())
+		return appSubject{s}, err
+	}
 	switch d.p.Class {
-	case ClassReviewDone:
-		l := *d.l
-		c, err := store.GetLane(sv.S.DB, d.p.Occurrence)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return nil, err
-		}
-		return &reviewSubject{sv: sv, d: d, l: &l, c: c}, nil
 	case ClassWorkerStuck:
 		var run, mark int64
 		if _, err := fmt.Sscanf(d.p.Occurrence, "busy:%d:%d", &run, &mark); err == nil {
@@ -186,11 +184,12 @@ func decisionEvent(eventID int64, d decision) *store.Event {
 
 type reviewSubject struct {
 	sv   *Supervisor
+	k    app.Kernel
 	d    decision
 	l, c *store.Lane // the lane, and the review lane
 }
 
-func (s *reviewSubject) stale(int64) (string, func(tx *sql.Tx) error, error) {
+func (s *reviewSubject) Stale(int64) (string, app.Change, error) {
 	l := s.l
 	if s.c == nil || l.State != string(lane.Verifying) || l.VerifyStep != StepJudge || l.ReviewLane != s.c.ID ||
 		s.d.run != l.CurrentRunID {
@@ -213,7 +212,7 @@ func (s *reviewSubject) blocking() []store.Finding {
 
 func (s *reviewSubject) blocks() bool { return !s.c.Severities || len(s.blocking()) > 0 }
 
-func (s *reviewSubject) refuse(v *store.Verdict) (string, string, error) {
+func (s *reviewSubject) Refuse(v *store.Verdict) (string, string, error) {
 	if v.Action != "rereview" {
 		return "", "", nil
 	}
@@ -224,7 +223,7 @@ func (s *reviewSubject) refuse(v *store.Verdict) (string, string, error) {
 	return "rule 5", fmt.Sprintf("head %s was already reviewed again once", short(s.c.StartAt)), nil
 }
 
-func (s *reviewSubject) act(eventID int64, v *store.Verdict) (string, func(tx *sql.Tx) error, error) {
+func (s *reviewSubject) Act(eventID int64, v *store.Verdict) (string, app.Change, error) {
 	sv, l, c := s.sv, s.l, s.c
 	ev := decisionEvent(eventID, s.d)
 	switch v.Action {
@@ -247,9 +246,12 @@ func (s *reviewSubject) act(eventID int64, v *store.Verdict) (string, func(tx *s
 		if notes := judgeNotes(v); notes != "" {
 			feedback += "\n\nThe kernel's judge, which read the review, added:\n\n" + notes
 		}
-		o, err := sv.verifyReject(ev, l, feedback, fmt.Sprintf("the judge sent back review lane %s's findings: %s",
+		st, ch, err := sv.verifyReject(l, feedback, fmt.Sprintf("the judge sent back review lane %s's findings: %s",
 			c.ID, clipLine(findings, 200)))
-		return o.result, o.apply, err
+		if err != nil {
+			return "", nil, err
+		}
+		return s.k.Take(eventID, ev.RunID, l, st, ch)
 	case "proceed":
 		over := s.blocks()
 		return "the judge sent the change on past review lane " + c.ID, func(tx *sql.Tx) error {
@@ -268,15 +270,19 @@ func (s *reviewSubject) act(eventID int64, v *store.Verdict) (string, func(tx *s
 			return sv.queueDeliver(tx, l)
 		}, nil
 	case "rereview":
-		o, err := sv.startReview(ev, l, c.StartAt)
-		return "the judge asked for another review: " + o.result, o.apply, err
+		st, ch, err := sv.startReview(ev, l, c.StartAt)
+		if err != nil {
+			return "", nil, err
+		}
+		result, apply, err := s.k.Take(eventID, ev.RunID, l, st, ch)
+		return "the judge asked for another review: " + result, apply, err
 	}
 	return "", nil, fmt.Errorf("review_done can't apply %q", v.Action)
 }
 
 // fallback returns the lane with its blocking findings, or delivers it as on
 // approve when there are none.
-func (s *reviewSubject) fallback(eventID int64, _ *store.Verdict) (string, func(tx *sql.Tx) error, error) {
+func (s *reviewSubject) Fallback(eventID int64, _ *store.Verdict) (string, app.Change, error) {
 	sv, l, c := s.sv, s.l, s.c
 	ev := decisionEvent(eventID, s.d)
 	if s.blocks() {
@@ -284,9 +290,12 @@ func (s *reviewSubject) fallback(eventID int64, _ *store.Verdict) (string, func(
 		if c.Severities {
 			findings = worker.RenderFindings(s.blocking())
 		}
-		o, err := sv.verifyReject(ev, l, reviewFeedback(findings),
+		st, ch, err := sv.verifyReject(l, reviewFeedback(findings),
 			fmt.Sprintf("review by lane %s asked for changes: %s", c.ID, clipLine(findings, 200)))
-		return o.result, o.apply, err
+		if err != nil {
+			return "", nil, err
+		}
+		return s.k.Take(eventID, ev.RunID, l, st, ch)
 	}
 	return fmt.Sprintf("review by lane %s found nothing blocking", c.ID), func(tx *sql.Tx) error {
 		l.ReviewedHead, l.VerifyStep, l.ProceedVerdict = c.StartAt, "", 0
@@ -375,7 +384,7 @@ func (s *idleSubject) act(eventID int64, v *store.Verdict) (string, func(tx *sql
 			o, err := sv.idleLadder(eventID, l, r, s.hook, s.screen, s.saved)
 			return "the judge nudged: " + o.result, o.apply, err
 		}
-		if err := sv.adapterOf(r).Send(handleOf(r), nudgeText(l)); err != nil {
+		if err := sv.adapterOf(r).Send(handleOf(r), sv.nudgeText(l)); err != nil {
 			return "", nil, err
 		}
 		return "the judge nudged once more", func(tx *sql.Tx) error {
@@ -445,7 +454,7 @@ func (s *busySubject) act(eventID int64, v *store.Verdict) (string, func(tx *sql
 	what := fmt.Sprintf("verdict %%d leaves the busy worker be (%%d of %d)", MaxJudgeLooks)
 	switch v.Action {
 	case "nudge":
-		if err := sv.adapterOf(r).Send(handleOf(r), nudgeText(l)); err != nil {
+		if err := sv.adapterOf(r).Send(handleOf(r), sv.nudgeText(l)); err != nil {
 			return "", nil, err
 		}
 		what = fmt.Sprintf("verdict %%d nudged the busy worker (%%d of %d)", MaxJudgeLooks)

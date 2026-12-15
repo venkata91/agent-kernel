@@ -479,9 +479,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		})}, nil
 
 	case CmdPause, CmdCancel:
-		sv.stopChecks(l.ID)
-		sv.stopDeliveries(l.ID)
-		drop, err := sv.dropCurrentReview(ev.ID, l, "the lane it reviews: "+kind+" by captain")
+		stopped, err := sv.appOf(l).Stop(sv.runCtx(), l, lane.Event(kind), ev.ID)
 		if err != nil {
 			return outcome{}, err
 		}
@@ -496,23 +494,13 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		case kind == CmdCancel:
 			result = "cancelled; worktree kept at " + l.Worktree
 		}
-		detail := ""
-		if kind == CmdCancel {
-			// From the effect rows, not the job: a delivery that failed after
-			// it pushed or opened a PR may be backing off, or dead, with no job.
-			// A paused lane was never verifying, so it had no delivery.
-			effs, err := store.LaneEffects(sv.S.DB, l.ID)
-			if err != nil {
-				return outcome{}, err
-			}
-			detail = leftBehind(effs, l.Branch)
-		}
+		detail := stopped.Note
 		if detail != "" {
 			result += "; " + detail
 		}
 		return outcome{result, move(detail, func(tx *sql.Tx) error {
-			if drop != nil {
-				if err := drop(tx); err != nil {
+			if stopped.Change != nil {
+				if err := stopped.Change(tx); err != nil {
 					return err
 				}
 			}
@@ -522,7 +510,6 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 				}
 			}
 			if kind == CmdCancel {
-				l.VerifyStep = ""
 				return store.CloseDecisions(tx, sv.now(), l.ID, "")
 			}
 			return nil
@@ -536,7 +523,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		})}, nil
 
 	case CmdCleanup:
-		result, err := sv.cleanWorktree(l)
+		result, err := sv.appOf(l).Release(sv.runCtx(), l, false)
 		if err != nil {
 			return outcome{}, err
 		}
@@ -552,15 +539,11 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		if err != nil {
 			return outcome{}, err
 		}
-		if err := devlane.RemoveWorktree(l.Repo, l.Worktree, l.Branch, true); errors.Is(err, devlane.ErrWontRemove) {
-			// The detail can name a file the worker made.
-			detail := strings.TrimPrefix(err.Error(), devlane.ErrWontRemove.Error()+": ")
-			return outcome{}, reject("%v (%s); remove %s by hand, then discard again",
-				devlane.ErrWontRemove, strconv.Quote(detail), l.Worktree)
-		} else if err != nil {
+		result, err := sv.appOf(l).Release(sv.runCtx(), l, true)
+		if err != nil {
 			return outcome{}, err
 		}
-		return outcome{"worktree and branch discarded; lane closed", move("", func(tx *sql.Tx) error {
+		return outcome{result, move("", func(tx *sql.Tx) error {
 			if r != nil {
 				if err := sv.endRun(tx, r, "discard by captain"); err != nil {
 					return err
