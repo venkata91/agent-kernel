@@ -383,3 +383,45 @@ func TestCloneAsAccount(t *testing.T) {
 		t.Fatalf("clone as a missing login: %v", err)
 	}
 }
+
+// A lane worktree registered as a repo of its own, with no account, still
+// runs as its lane's repo's account; and settings no longer register one.
+func TestAccountLaneWorktreeRegistered(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+	f := newFixture(t)
+	bin, _ := filepath.Abs("../../demo/fake-gh")
+	ghDir := filepath.Join(f.tmp, "gh")
+	t.Setenv("FAKE_GH_DIR", ghDir)
+	os.MkdirAll(filepath.Join(ghDir, "accounts"), 0o700)
+	write(t, filepath.Join(ghDir, "accounts", "alice"), "tok-alice\n")
+	s := openStore(t)
+	if err := store.InsertRepo(s.DB, &store.Repo{Name: "repo", Path: f.repo, Origin: f.origin}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpdateRepoConfig(s, 1, f.repo, func(rc *RepoConfig) { rc.Account = "alice" }); err != nil {
+		t.Fatal(err)
+	}
+	wt := f.worktree(t, "acct")
+	if err := store.InsertLane(s.DB, &store.Lane{ID: "acct", Title: "t", State: "running", Repo: f.repo,
+		Worktree: wt}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpdateRepoConfig(s, 1, wt, func(rc *RepoConfig) { rc.Review = true }); err == nil ||
+		!strings.Contains(err.Error(), "lane's worktree") {
+		t.Fatalf("a lane worktree registered for settings: %v", err)
+	}
+	// As one registered before that was refused.
+	if err := store.InsertRepo(s.DB, &store.Repo{Name: "wt", Path: wt, Origin: f.origin}); err != nil {
+		t.Fatal(err)
+	}
+	UseAccounts(s.DB, bin)
+	t.Cleanup(func() { UseAccounts(nil, "") })
+	if _, err := (GH{Bin: bin}).FindPR(t.Context(), wt, "ak/acct"); err != nil {
+		t.Fatal(err)
+	}
+	if tokens, _ := os.ReadFile(filepath.Join(ghDir, "tokens.log")); !strings.HasPrefix(string(tokens), "tok-alice pr list") {
+		t.Fatalf("gh in the lane worktree did not run as alice: %q", tokens)
+	}
+}

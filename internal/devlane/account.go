@@ -112,18 +112,20 @@ func (a *accountAuth) gitAuth() (set [][2]string, env []string) {
 // checkout, or a lane worktree of it, is dir, and the repo's origin. ""
 // means none, or UseAccounts was never called. A lane worktree is found by
 // the lane that made it, so its repo is the one the lane was registered
-// with, whatever git says.
+// with, whatever git says, even if the worktree was registered as a repo of
+// its own as well.
 func repoAccount(dir string) (account, origin string, err error) {
 	src := accounts.Load()
 	if src == nil || dir == "" {
 		return "", "", nil
 	}
-	r, err := store.RepoAt(src.q, dir)
+	path, err := store.LaneRepoAt(src.q, dir)
 	if errors.Is(err, store.ErrNotFound) {
-		var repo string
-		if repo, err = store.LaneRepoAt(src.q, dir); err == nil {
-			r, err = store.RepoAt(src.q, repo)
-		}
+		path, err = dir, nil
+	}
+	var r *store.Repo
+	if err == nil {
+		r, err = store.RepoAt(src.q, path)
 	}
 	if errors.Is(err, store.ErrNotFound) {
 		return "", "", nil

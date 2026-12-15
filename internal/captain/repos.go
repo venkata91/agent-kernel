@@ -86,6 +86,9 @@ func (c *Service) addCheckout(in RepoAdd) (string, error) {
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return err
 		} else {
+			if err := devlane.NotLaneWorktree(tx, root); err != nil {
+				return err
+			}
 			if name, err = c.newName(tx, in.Name, filepath.Base(root)); err != nil {
 				return err
 			}

@@ -110,6 +110,18 @@ func SetRepoAccount(q store.Q, path, account string) error {
 	return store.SetRepoConfig(q, path, string(b))
 }
 
+// NotLaneWorktree refuses to register dir, a lane's worktree, as a repo:
+// its settings are its lane's repo's, account included.
+func NotLaneWorktree(q store.Q, dir string) error {
+	repo, err := store.LaneRepoAt(q, dir)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return fmt.Errorf("%s is a lane's worktree of %s: change the settings of %s instead", dir, repo, repo)
+}
+
 // UpdateRepoConfig applies change to the settings of the repo at repo and
 // saves them in one transaction, so two updates at once both land. A repo
 // not yet registered is, under a name made from its directory.
@@ -118,6 +130,9 @@ func UpdateRepoConfig(s *store.Store, now int64, repo string, change func(*RepoC
 	err := s.Tx(func(tx *sql.Tx) error {
 		r, err := store.RepoAt(tx, repo)
 		if errors.Is(err, store.ErrNotFound) {
+			if err := NotLaneWorktree(tx, repo); err != nil {
+				return err
+			}
 			name, err := store.FreeRepoName(tx, filepath.Base(repo))
 			if err != nil {
 				return err
