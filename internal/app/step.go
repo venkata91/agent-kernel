@@ -62,6 +62,9 @@ var steps = []struct {
 	{Follow, lane.Verifying, lane.Follow},
 	{BackToWorker, lane.Verifying, lane.VerifyReject},
 	{BackToWorkerFinal, lane.Verifying, lane.VerifyRejectFinal},
+	// A lane with a PR whose PR merged or closed before its change was pushed.
+	{Landed, lane.Verifying, lane.PRMerged},
+	{Withdrawn, lane.Verifying, lane.PRClosed},
 
 	// A watched lane: a fix round, a stop for the captain, or its end.
 	{BackToWorker, lane.Following, lane.FollowUp},

@@ -522,19 +522,10 @@ func (sv *Supervisor) judgeDeadline(ev *store.Event) (outcome, error) {
 // decides only review_done: worker_stuck and side_finding have no rule, and
 // the rule tier never answers a worker question.
 func (sv *Supervisor) ruleTier(d decision) (store.Verdict, bool, error) {
-	if d.p.Source == SourceForge {
-		v, err := sv.forgeRule(d)
-		return v, err == nil, err
+	if p := sv.policy(d); p != nil && p.Rule != nil {
+		return p.Rule(d.app())
 	}
-	if d.p.Class != ClassReviewDone {
-		return store.Verdict{}, false, nil
-	}
-	sevs, err := sv.reviewSeverities(d)
-	if err != nil {
-		return store.Verdict{}, false, err
-	}
-	v, ok := reviewRule(sevs)
-	return v, ok, nil
+	return store.Verdict{}, false, nil
 }
 
 // reviewSeverities is the severity of each finding of a review_done

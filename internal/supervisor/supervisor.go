@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/app"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/lock"
@@ -491,12 +492,11 @@ func (sv *Supervisor) Tick() error {
 }
 
 // rejectErr marks an event that is invalid now (bad transition, stale
-// token). It is acked with the reason and never retried.
-type rejectErr struct{ msg string }
+// token). It is acked with the reason and never retried. An app's Refusal is
+// the same thing.
+type rejectErr = app.Refusal
 
-func (e *rejectErr) Error() string { return e.msg }
-
-func reject(format string, args ...any) error { return &rejectErr{fmt.Sprintf(format, args...)} }
+func reject(format string, args ...any) error { return app.Refuse(format, args...) }
 
 // outcome is what a handler wants committed. apply runs in the same
 // transaction as the event's ack, so the state change and the ack land
@@ -523,9 +523,9 @@ func (sv *Supervisor) drain(max int) error {
 	return nil
 }
 
-// errDelivering leaves an event claimed while its delivery runs off the
-// tick; see deliverJob.
-var errDelivering = errors.New("delivery running")
+// errDelivering leaves an event claimed while its app's I/O, such as a
+// delivery, runs off the tick; see deliverJob.
+var errDelivering = app.ErrPending
 
 // process handles claimed event ev and acks or fails it.
 func (sv *Supervisor) process(ev *store.Event) error {
@@ -538,8 +538,8 @@ func (sv *Supervisor) process(ev *store.Event) error {
 	var err error
 	switch {
 	case errors.As(herr, &re):
-		sv.logf("event %d %s rejected: %s", ev.ID, ev.Type, re.msg)
-		err = store.Ack(sv.S.DB, ev.ID, sv.owner, now, "rejected: "+re.msg)
+		sv.logf("event %d %s rejected: %s", ev.ID, ev.Type, re.Msg)
+		err = store.Ack(sv.S.DB, ev.ID, sv.owner, now, "rejected: "+re.Msg)
 	case herr != nil:
 		err = sv.fail(ev, now, herr)
 	default:

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/venkata91/agent-kernel/internal/app"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -181,69 +182,72 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 // that starts saves the lane and returns; its result comes back as an event
 // that queues the next kernel.deliver. The fetch, push and PR calls run off
 // the tick in a deliverJob, and the event comes back here when it ends.
-func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (outcome, error) {
+func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (app.Step, app.Change, error) {
 	job := sv.deliveries[ev.ID]
 	if job == nil {
 		for _, j := range sv.deliveries {
 			if j.lane == l.ID && !j.ended() {
-				return outcome{}, reject("lane %s is delivering already", l.ID)
+				return app.Step{}, nil, reject("lane %s is delivering already", l.ID)
 			}
 		}
 		sv.startDelivery(ev.ID, *l, summary)
-		return outcome{}, errDelivering
+		return app.Step{}, nil, errDelivering
 	}
 	if !job.ended() {
-		return outcome{}, errDelivering
+		return app.Step{}, nil, errDelivering
 	}
 	// A result counts once: if this event fails, its retry delivers again.
 	delete(sv.deliveries, ev.ID)
 	if job.round != l.VerifyRound {
-		return outcome{}, reject("stale: the lane's checks changed during its delivery")
+		return app.Step{}, nil, reject("stale: the lane's checks changed during its delivery")
 	}
 	res := job.res
 	if res.err != nil {
 		// Infrastructure errors (a timeout, say) fail the event to be retried.
-		return outcome{}, res.err
+		return app.Step{}, nil, res.err
 	}
 	if res.reject.Feedback != "" {
-		return sv.verifyReject(ev, l, res.reject.Feedback, res.reject.Reason)
+		return sv.verifyReject(l, res.reject.Feedback, res.reject.Reason)
 	}
 	if res.prEnd != "" {
-		return sv.roundPREnded(ev, l, res.prEnd)
+		return sv.roundPREnded(l, res.prEnd)
 	}
 	head, p := res.head, res.plan
 	switch res.step {
 	case StepChecks:
-		return outcome{"running checks: " + p.Describe(), func(tx *sql.Tx) error {
+		return app.Step{Kind: app.Wait, Result: "running checks: " + p.Describe()}, func(tx *sql.Tx) error {
 			l.VerifyStep, l.VerifyHead = StepChecks, head
 			l.VerifyRound++
 			if err := store.SaveLane(tx, l, sv.now()); err != nil {
 				return err
 			}
 			return sv.audit(tx, l, ev.RunID, ev.ID, "checks_started", p.Describe())
-		}}, nil
+		}, nil
 	case StepReview:
 		return sv.startReview(ev, l, head)
 	}
 	d := res.delivery
 	if d.Reject.Feedback != "" {
-		return sv.verifyReject(ev, l, d.Reject.Feedback, d.Reject.Reason)
+		return sv.verifyReject(l, d.Reject.Feedback, d.Reject.Reason)
 	}
 	l.PRURL = d.PRURL
-	follow := sv.follows(l)
-	return outcome{"delivered " + d.Where, func(tx *sql.Tx) error {
+	st := app.Step{Kind: app.Done, Result: "delivered " + d.Where, Detail: d.Where + " at " + d.Head}
+	if sv.follows(l) {
+		st.Kind = app.Follow
+	}
+	return st, func(tx *sql.Tx) error {
 		if len(p.Checks) == 0 {
 			if err := sv.audit(tx, l, ev.RunID, ev.ID, "checks_skipped", p.Describe()); err != nil {
 				return err
 			}
 		}
 		l.Feedback, l.VerifyStep = "", ""
-		if follow {
-			return sv.endFollow(tx, l, ev.ID, ev.RunID, summary, d.Head, d.Where+" at "+d.Head)
+		if st.Kind == app.Follow {
+			return sv.followOn(tx, l, summary, d.Head)
 		}
 		l.FollowRound, l.FollowBrief = "", ""
-		return sv.move(tx, l, lane.VerifyPass, lane.Kernel, ev.ID, ev.RunID, d.Where+" at "+d.Head)
-	}}, nil
+		return nil
+	}, nil
 }
 
 // deliverJob is one kernel.deliver's network work running off the tick, so a
@@ -398,22 +402,12 @@ func (sv *Supervisor) takeBackDelivery(id string) bool {
 	return true
 }
 
-// verifyReject returns a verifying lane to its worker with feedback, or past
-// the bound fails it, keeping the feedback as the evidence. reason is the
-// one-line cause for the audit trail and the failed lane.
-func (sv *Supervisor) verifyReject(ev *store.Event, l *store.Lane, feedback, reason string) (outcome, error) {
+// verifyReject returns a verifying lane to its worker with feedback; the
+// kernel fails it past the bound, keeping the feedback as the evidence (see
+// take). reason is the one-line cause for the audit trail and the failed lane.
+func (sv *Supervisor) verifyReject(l *store.Lane, feedback, reason string) (app.Step, app.Change, error) {
 	l.VerifyStep = ""
-	if l.VerifyAttempts < sv.cfg.MaxVerifyRejects {
-		return outcome{"returned to the worker: " + reason, func(tx *sql.Tx) error {
-			l.VerifyAttempts++
-			l.Feedback = feedback
-			return sv.move(tx, l, lane.VerifyReject, lane.Kernel, ev.ID, ev.RunID, reason)
-		}}, nil
-	}
-	return outcome{"failed verification: " + reason, func(tx *sql.Tx) error {
-		l.OutcomeReason, l.Feedback = "failed verification: "+reason, feedback
-		return sv.move(tx, l, lane.VerifyRejectFinal, lane.Kernel, ev.ID, ev.RunID, reason)
-	}}, nil
+	return app.Step{Kind: app.BackToWorker, Reason: reason, Feedback: feedback}, nil, nil
 }
 
 // queueDeliver queues the next kernel.deliver for l's current run after a
@@ -435,17 +429,13 @@ type checkedPayload struct {
 	Error  string              `json:"error,omitempty"` // the checks could not run at all
 }
 
-func (sv *Supervisor) checked(ev *store.Event) (outcome, error) {
-	l, err := store.GetLane(sv.S.DB, ev.LaneID)
-	if err != nil {
-		return outcome{}, err
-	}
+func (sv *Supervisor) checked(ev *store.Event, l *store.Lane) (app.Step, app.Change, error) {
 	var p checkedPayload
 	if err := json.Unmarshal(ev.Payload, &p); err != nil {
-		return outcome{}, reject("bad payload: %v", err)
+		return app.Step{}, nil, reject("bad payload: %v", err)
 	}
 	if l.State != string(lane.Verifying) || l.VerifyStep != StepChecks || l.VerifyRound != p.Round || ev.RunID != l.CurrentRunID {
-		return outcome{}, reject("stale: checks of round %d; the lane is %s, step %q, round %d", p.Round, l.State,
+		return app.Step{}, nil, reject("stale: checks of round %d; the lane is %s, step %q, round %d", p.Round, l.State,
 			l.VerifyStep, l.VerifyRound)
 	}
 	ran := p.Result.Command != ""
@@ -459,19 +449,20 @@ func (sv *Supervisor) checked(ev *store.Event) (outcome, error) {
 				why += "; before that, " + p.Result.Summary()
 			}
 		}
-		return outcome{"checks could not run: " + why, func(tx *sql.Tx) error {
+		why = "checks could not run: " + why
+		return app.Step{Kind: app.BackToWorkerFinal, Result: why, Detail: why}, func(tx *sql.Tx) error {
 			l.VerifyStep = ""
-			l.OutcomeReason = "checks could not run: " + why
+			l.OutcomeReason = why
 			if ran {
 				l.Feedback = p.Result.Feedback()
 			}
-			return sv.move(tx, l, lane.VerifyRejectFinal, lane.Kernel, ev.ID, ev.RunID, l.OutcomeReason)
-		}}, nil
+			return nil
+		}, nil
 	}
 	if !p.Result.Passed {
-		return sv.verifyReject(ev, l, p.Result.Feedback(), p.Result.Summary())
+		return sv.verifyReject(l, p.Result.Feedback(), p.Result.Summary())
 	}
-	return outcome{p.Result.Summary(), func(tx *sql.Tx) error {
+	return app.Step{Kind: app.Wait, Result: p.Result.Summary()}, func(tx *sql.Tx) error {
 		l.CheckedHead, l.VerifyStep = p.Key, ""
 		if err := store.SaveLane(tx, l, sv.now()); err != nil {
 			return err
@@ -480,7 +471,7 @@ func (sv *Supervisor) checked(ev *store.Event) (outcome, error) {
 			return err
 		}
 		return sv.queueDeliver(tx, l)
-	}}, nil
+	}, nil
 }
 
 // checkKey names a pass of checks cmds on commit head, so a pass counts only

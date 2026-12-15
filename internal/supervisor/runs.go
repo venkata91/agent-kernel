@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/app"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/memory"
@@ -1032,42 +1033,17 @@ func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 				return outcome{}, reject("bad payload: %v", err)
 			}
 		}
-		// The event goes dead, not the lane, so restoring the remote and
-		// redriving delivers without a new run.
-		if why := devlane.OriginMoved(l); why != "" {
-			return outcome{}, errors.New(why + ", then redrive the delivery")
-		}
-		// Infrastructure errors return as errors, so the event retries with
-		// backoff and goes dead for the captain to redrive.
-		if !p.NoChange {
-			if l.VerifyStep != "" {
-				return outcome{}, reject("lane is waiting on its %s", l.VerifyStep)
-			}
-			// An event queued by an older ak carries the summary; later
-			// ones find it on the lane.
-			return sv.advance(ev, l, firstOf(p.Summary, l.Summary))
-		}
-		if l.FollowRound != "" {
-			return sv.followNoChange(ev, l, p.Summary)
-		}
-		rej, err := devlane.ConfirmNoChange(l)
+		st, ch, err := sv.appOf(l).Finish(sv.runCtx(), l,
+			app.Completion{EventID: ev.ID, RunID: ev.RunID, NoChange: p.NoChange, Summary: p.Summary})
+		return sv.taken(ev, l, st, ch, err)
+
+	case "kernel.cleanup", "kernel.checked", "kernel.reviewed":
+		l, err := store.GetLane(sv.S.DB, ev.LaneID)
 		if err != nil {
 			return outcome{}, err
 		}
-		if rej.Feedback != "" {
-			return sv.verifyReject(ev, l, rej.Feedback, rej.Reason)
-		}
-		return outcome{"no change needed", func(tx *sql.Tx) error {
-			l.Report, l.Feedback = p.Summary, ""
-			return sv.move(tx, l, lane.NoChange, lane.Kernel, ev.ID, ev.RunID, p.Summary)
-		}}, nil
-
-	case "kernel.cleanup":
-		return sv.mergedCleanup(ev)
-	case "kernel.checked":
-		return sv.checked(ev)
-	case "kernel.reviewed":
-		return sv.reviewed(ev)
+		st, ch, err := sv.appOf(l).Observe(sv.runCtx(), l, app.Event{Type: ev.Type, Stored: ev})
+		return sv.taken(ev, l, st, ch, err)
 	case "kernel.decide":
 		return sv.decide(ev)
 	case "kernel.judged":

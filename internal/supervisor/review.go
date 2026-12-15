@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/app"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -19,14 +20,14 @@ import (
 // made. Its verdict comes back to the lane it reviews as kernel.reviewed.
 
 // startReview starts a review of l at head.
-func (sv *Supervisor) startReview(ev *store.Event, l *store.Lane, head string) (outcome, error) {
+func (sv *Supervisor) startReview(ev *store.Event, l *store.Lane, head string) (app.Step, app.Change, error) {
 	round := l.VerifyRound + 1
 	id := fmt.Sprintf("%s-r%d", l.ID, round)
 	c := &store.Lane{ID: id, Pack: lane.KindReview, Title: clipLine("review: "+l.Title, 72), Task: l.Task,
 		Repo: l.Repo, BaseBranch: l.BaseBranch, Branch: "ak/" + id, Worktree: filepath.Join(sv.cfg.Home, "worktrees", id),
 		WorktreeState: "none", Delivery: devlane.DeliverNone, CreatedAt: sv.now(), ReviewOf: l.ID, StartAt: head,
 		Severities: sv.judgeConfig(l).Severities()}
-	return outcome{"review started in lane " + id, func(tx *sql.Tx) error {
+	return app.Step{Kind: app.Wait, Result: "review started in lane " + id}, func(tx *sql.Tx) error {
 		l.VerifyStep, l.VerifyRound, l.ReviewLane = StepReview, round, id
 		if err := store.SaveLane(tx, l, sv.now()); err != nil {
 			return err
@@ -38,7 +39,7 @@ func (sv *Supervisor) startReview(ev *store.Event, l *store.Lane, head string) (
 			return err
 		}
 		return sv.audit(tx, l, ev.RunID, ev.ID, "review_started", fmt.Sprintf("lane %s reviews %s", id, head))
-	}}, nil
+	}, nil
 }
 
 type reviewedPayload struct {
@@ -70,21 +71,17 @@ func (sv *Supervisor) reviewEnded(q store.Q, l *store.Lane) error {
 
 // reviewed applies a review lane's end to the lane it reviews, and closes the
 // review lane.
-func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
+func (sv *Supervisor) reviewed(ev *store.Event, l *store.Lane) (app.Step, app.Change, error) {
 	var p reviewedPayload
 	if err := json.Unmarshal(ev.Payload, &p); err != nil {
-		return outcome{}, reject("bad payload: %v", err)
-	}
-	l, err := store.GetLane(sv.S.DB, ev.LaneID)
-	if err != nil {
-		return outcome{}, err
+		return app.Step{}, nil, reject("bad payload: %v", err)
 	}
 	c, err := store.GetLane(sv.S.DB, p.Review)
 	if errors.Is(err, store.ErrNotFound) {
-		return outcome{}, reject("no review lane %q", p.Review)
+		return app.Step{}, nil, reject("no review lane %q", p.Review)
 	}
 	if err != nil {
-		return outcome{}, err
+		return app.Step{}, nil, err
 	}
 	state, verdict, findings, why := lane.State(c.State), c.Verdict, c.Report, c.OutcomeReason
 	// With severities only blocking findings go back; with none, the review
@@ -100,20 +97,21 @@ func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
 	}
 	byWorker, err := ReasonByWorker(sv.S.DB, c)
 	if err != nil {
-		return outcome{}, err
+		return app.Step{}, nil, err
 	}
 	drop, err := sv.dropReview(ev.ID, c, "review over")
 	if err != nil {
-		return outcome{}, err
+		return app.Step{}, nil, err
 	}
 	if l.State != string(lane.Verifying) || l.VerifyStep != StepReview || l.ReviewLane != c.ID || ev.RunID != l.CurrentRunID {
-		return outcome{"stale: lane " + l.ID + " no longer waits on this review; review lane closed", drop}, nil
+		return app.Step{Kind: app.Wait, Result: "stale: lane " + l.ID + " no longer waits on this review; review lane closed"},
+			drop, nil
 	}
 	nonBlocking := c.Severities && verdict == worker.VerdictChanges && len(blocking) == 0
 	switch {
 	case state == lane.Done && verdict == worker.VerdictChanges && sv.judging(l):
 		// The judge decides what the findings mean; the lane waits on it.
-		return outcome{fmt.Sprintf("review by lane %s asked for changes; held for the judge", c.ID),
+		return app.Step{Kind: app.Wait, Result: fmt.Sprintf("review by lane %s asked for changes; held for the judge", c.ID)},
 			then(drop, func(tx *sql.Tx) error {
 				l.VerifyStep = StepJudge
 				if err := store.SaveLane(tx, l, sv.now()); err != nil {
@@ -124,7 +122,7 @@ func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
 					return err
 				}
 				return sv.raiseDecision(tx, l, ev.RunID, ClassReviewDone, c.StartAt, c.ID)
-			})}, nil
+			}), nil
 	case state == lane.Done && (verdict == worker.VerdictApprove || nonBlocking):
 		result, action, said := "review approved by lane "+c.ID, "review_approved", "approved"
 		if nonBlocking {
@@ -132,7 +130,7 @@ func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
 				"found nothing blocking in"
 			findings = c.Report
 		}
-		return outcome{result, then(drop, func(tx *sql.Tx) error {
+		return app.Step{Kind: app.Wait, Result: result}, then(drop, func(tx *sql.Tx) error {
 			l.ReviewedHead, l.VerifyStep, l.ProceedVerdict = c.StartAt, "", 0
 			if err := store.SaveLane(tx, l, sv.now()); err != nil {
 				return err
@@ -142,12 +140,11 @@ func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
 				return err
 			}
 			return sv.queueDeliver(tx, l)
-		})}, nil
+		}), nil
 	case state == lane.Done && verdict == worker.VerdictChanges:
-		out, err := sv.verifyReject(ev, l, reviewFeedback(findings),
+		st, ch, err := sv.verifyReject(l, reviewFeedback(findings),
 			fmt.Sprintf("review by lane %s asked for changes: %s", c.ID, clipLine(findings, 200)))
-		out.apply = then(drop, out.apply)
-		return out, err
+		return st, then(drop, ch), err
 	}
 	ended := string(state)
 	if state == lane.Parked {
@@ -164,10 +161,10 @@ func (sv *Supervisor) reviewed(ev *store.Event) (outcome, error) {
 	case why != "":
 		reason += ": " + why
 	}
-	return outcome{reason, then(drop, func(tx *sql.Tx) error {
+	return app.Step{Kind: app.BackToWorkerFinal, Result: reason, Detail: reason}, then(drop, func(tx *sql.Tx) error {
 		l.VerifyStep, l.OutcomeReason = "", reason
-		return sv.move(tx, l, lane.VerifyRejectFinal, lane.Kernel, ev.ID, ev.RunID, reason)
-	})}, nil
+		return nil
+	}), nil
 }
 
 func reviewFeedback(findings string) string {
