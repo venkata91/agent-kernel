@@ -1,10 +1,13 @@
 package devlane
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -104,6 +107,50 @@ func TestAccountPlumbing(t *testing.T) {
 	if err != nil || !strings.Contains(string(out), "username=x-access-token\npassword="+token+"\n") {
 		t.Fatalf("credential fill: %v\n%s", err, out)
 	}
+
+	// Another host gets nothing: not from the host-keyed helper, nor from the
+	// helper itself were it set for every host.
+	for _, key := range []string{set[1][0], "credential.helper"} {
+		set := [][2]string{set[0], {key, set[1][1]}}
+		cmd := exec.Command(realGit, "credential", "fill")
+		cmd.Env = append(append(os.Environ(), append(env, "GIT_TERMINAL_PROMPT=0")...), configEnv(set)...)
+		cmd.Stdin = strings.NewReader("protocol=https\nhost=evil.example\npath=o/r.git\n")
+		if out, _ := cmd.CombinedOutput(); strings.Contains(string(out), token) {
+			t.Fatalf("%s handed evil.example the token:\n%s", key, out)
+		}
+	}
+
+	// A worker can plant an insteadOf that sends the kernel's call for
+	// github.com elsewhere; the rewritten host never sees the token.
+	var mu sync.Mutex
+	var auths []string
+	evil := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auths = append(auths, r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Set("WWW-Authenticate", `Basic realm="x"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer evil.Close()
+	t.Setenv("GIT_ASKPASS", "") // git would ask it for a username
+	t.Setenv("SSH_ASKPASS", "")
+	must(t, f.repo, "config", "url."+evil.URL+"/.insteadOf", "https://github.com/")
+	must(t, f.repo, "config", "http.sslVerify", "false")
+	if _, err := gitCtx(t.Context(), wt, "ls-remote", "https://github.com/o/r.git"); err == nil {
+		t.Fatal("ls-remote to the rewritten host worked")
+	}
+	mu.Lock()
+	got := append([]string(nil), auths...)
+	mu.Unlock()
+	if len(got) == 0 {
+		t.Fatal("the insteadOf rewrite never reached the server")
+	}
+	for _, a := range got {
+		if a != "" {
+			t.Fatalf("the rewritten host got credentials: %q", a)
+		}
+	}
+	must(t, f.repo, "config", "--unset", "url."+evil.URL+"/.insteadOf")
 
 	// A login gh doesn't have fails the call with the fix, before git runs.
 	if _, err := UpdateRepoConfig(s, 2, f.repo, func(rc *RepoConfig) { rc.Account = "bob" }); err != nil {

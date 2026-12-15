@@ -52,13 +52,17 @@ func UseAccounts(q store.Q, gh string) {
 // from. The kernel drops them where it reads a login's own token.
 var tokenVars = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
 
-// gitTokenVar carries the token to the credential helper gitAuth sets, in the
-// git call's environment only.
-const gitTokenVar = "AK_GIT_TOKEN"
+// gitTokenVar carries the token to the credential helper gitAuth sets, and
+// gitHostVar the one host it answers for, in the git call's environment only.
+const gitTokenVar, gitHostVar = "AK_GIT_TOKEN", "AK_GIT_HOST"
 
-// credHelper answers git's credential get with the token in gitTokenVar. The
-// empty helper before it drops your own helpers for the call, gh's included.
-const credHelper = `!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$` + gitTokenVar + `"; fi; }; f`
+// credHelper answers git's credential get with the token in gitTokenVar, but
+// only for https on gitHostVar: a worker can plant a url.insteadOf in the
+// repo's config that sends the kernel's push to another host.
+const credHelper = `!f() { [ "$1" = get ] || return 0; h=; p=; while IFS= read -r l && [ -n "$l" ]; do ` +
+	`case "$l" in host=*) h="${l#host=}";; protocol=*) p="${l#protocol=}";; esac; done; ` +
+	`[ "$p" = https ] && [ -n "$h" ] && [ "$h" = "$` + gitHostVar + `" ] || return 0; ` +
+	`echo username=x-access-token; echo "password=$` + gitTokenVar + `"; }; f`
 
 type accountAuth struct {
 	host, token string
@@ -81,8 +85,11 @@ func (a *accountAuth) gitAuth() (set [][2]string, env []string) {
 	if a == nil {
 		return nil, nil
 	}
-	return [][2]string{{"credential.helper", ""}, {"credential.helper", credHelper}},
-		[]string{gitTokenVar + "=" + a.token}
+	// The empty helper drops your own helpers, gh's included, for the call.
+	// Ours is keyed to the host, which git matches after any insteadOf
+	// rewrite, so a rewritten URL gets no helper at all.
+	return [][2]string{{"credential.helper", ""}, {"credential.https://" + a.host + ".helper", credHelper}},
+		[]string{gitTokenVar + "=" + a.token, gitHostVar + "=" + a.host}
 }
 
 // repoAccount returns the account the registry sets for the repo whose

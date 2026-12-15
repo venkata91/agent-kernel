@@ -49,7 +49,7 @@ For each of the repo's lanes, the kernel runs as that login:
 - every `gh` call: opening, finding and following the PR, and reading its status;
 - every `git push`, `fetch` and `ls-remote` it runs to the repo's https remote, including Git LFS uploads.
 
-It reads the token with `gh auth token --user ACCOUNT` for each call and passes it only to that call's process: `GH_TOKEN` for gh, and a credential helper set for that one git call. Your git and gh config are untouched, and the token is never written to `ak.db`, logs, events or attention text. Workers never see it: their environment and brief are the same as without an account. An ssh remote authenticates with your ssh key, so for git the account applies only to https remotes.
+It reads the token with `gh auth token --user ACCOUNT` for each call and passes it only to that call's process: `GH_TOKEN` for gh, and a credential helper set for that one git call that answers only for https on the origin's host, so a `url.*.insteadOf` rewrite to another host gets no token. Your git and gh config are untouched, and the token is never written to `ak.db`, logs, events or attention text. Workers never see it: their environment and brief are the same as without an account. An ssh remote authenticates with your ssh key, so for git the account applies only to https remotes.
 
 A submit of a pr lane, or a report on a PR, checks first that the login exists and can push to the repo (`gh api repos/OWNER/REPO`), and is refused with the fix if not. `list_repos` and `show_lane` name the account, never the token. Leaving `account` empty keeps the kernel's calls exactly as they were.
 
