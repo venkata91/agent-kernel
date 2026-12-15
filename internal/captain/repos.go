@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
@@ -112,7 +113,34 @@ func setAccount(q store.Q, path, account string) error {
 	if account == "" {
 		return nil
 	}
+	if a := accountSetting(account); a != "" {
+		if err := oldLeaderWork(q, path); err != nil {
+			return err
+		}
+	}
 	return devlane.SetRepoAccount(q, path, accountSetting(account))
+}
+
+// oldLeaderWork refuses an account for the repo at path while a live
+// supervisor too old to use one has work queued or running there: it would
+// go on delivering that work as the default login.
+func oldLeaderWork(q store.Q, path string) error {
+	l, err := store.CurrentLeader(q)
+	if errors.Is(err, store.ErrNotFound) || err == nil && (l.Accounts || !proc.Alive(l.PID, l.PIDStart)) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	lanes, submits, err := store.RepoWork(q, path)
+	if err != nil {
+		return err
+	}
+	if len(lanes) > 0 || len(submits) > 0 {
+		return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which would deliver this repo's "+
+			"open work as the default login; ask the user before restarting it with this ak, then set the account again", l.PID)
+	}
+	return nil
 }
 
 // accountSetting is the account an add_repo account sets: none clears it.

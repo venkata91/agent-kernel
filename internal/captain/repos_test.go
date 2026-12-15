@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
@@ -265,4 +266,34 @@ func TestRepoAccountSymlinkedHome(t *testing.T) {
 	if rc, err := devlane.LoadRepoConfig(s.DB, root); err != nil || rc.Account != "carol" {
 		t.Fatalf("account not found at %s: %+v %v", root, rc, err)
 	}
+}
+
+// An account isn't set while a supervisor too old to use it runs the repo's
+// work: it would go on delivering that work as the default login.
+func TestRepoAccountOldLeader(t *testing.T) {
+	c, s, _, _, repo := repoKit(t)
+	c.ok("add_repo", map[string]any{"path": repo}, "registered repo app.")
+	if _, err := store.BumpEpoch(s.DB, store.Leader{PID: os.Getpid(), PIDStart: proc.StartTime(os.Getpid())}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`UPDATE leader SET account_epoch = 0`); err != nil {
+		t.Fatal(err)
+	}
+	c.ok("add_repo", map[string]any{"path": repo, "account": "bob"}, "github account: bob") // no work yet
+	c.ok("add_repo", map[string]any{"path": repo, "account": "none"}, "updated repo app.")
+	if err := store.InsertLane(s.DB, &store.Lane{ID: "l1", Pack: "dev", Title: "t", Task: "do", Repo: repo,
+		BaseBranch: "main", Branch: "ak/l1", State: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if out, isErr := c.call("add_repo", map[string]any{"path": repo, "account": "bob"}); !isErr ||
+		!strings.Contains(out, "older ak") {
+		t.Fatalf("%v %s", isErr, out)
+	}
+	if rc, err := devlane.LoadRepoConfig(s.DB, repo); err != nil || rc.Account != "" {
+		t.Fatalf("%+v %v", rc, err)
+	}
+	if _, err := s.DB.Exec(`UPDATE leader SET account_epoch = epoch`); err != nil {
+		t.Fatal(err)
+	}
+	c.ok("add_repo", map[string]any{"path": repo, "account": "bob"}, "github account: bob")
 }
