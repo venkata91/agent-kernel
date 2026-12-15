@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/venkata91/agent-kernel/internal/app"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
@@ -122,51 +123,59 @@ func DeliverHead(ctx context.Context, s *store.Store, now int64, l *store.Lane, 
 		return Delivery{Head: head, Where: Ready(l)}, nil
 	}
 
-	prEff, err := store.EnsureEffect(s.DB, now, l.ID, "pr", "pr:"+l.ID)
-	if err != nil {
-		return Delivery{}, err
-	}
-	pr, err := forge.FindPR(ctx, wt, l.Branch)
-	if err != nil {
-		return Delivery{}, err
-	}
-	// A merged PR at another commit is an earlier delivery (a retried lane's,
-	// or an old lane's that had this branch name), not this one.
-	if pr != nil && pr.State == "MERGED" && pr.HeadRefOid != head {
-		pr = nil
-	}
-	// A lane that already has a PR (a follow-up round, or a retry of a lane
-	// that followed one) delivers to it, never to a new one: that PR merged
-	// or closed since the kernel last read it.
-	if l.PRURL != "" && (pr == nil || pr.URL != l.PRURL) {
-		return Delivery{}, fmt.Errorf("%s is no longer open at %s; a lane with a PR never opens a new one", l.PRURL, l.Branch)
-	}
-	if pr == nil {
-		// A PR opens at origin's branch head, so that must be HEAD. A done
-		// push effect skips the push, and the branch may have moved since
-		// (a reviewer's commit on a since-merged PR, say).
-		got, err := remoteSHA(ctx, w, fetchURL, l.Branch)
-		if err != nil {
-			return Delivery{}, err
-		}
-		if got != head {
-			return Delivery{}, fmt.Errorf("origin has %s at %q, not HEAD %s; not opening a PR for it", l.Branch, got, head)
-		}
-		if pr, err = forge.CreatePR(ctx, wt, l.BaseBranch, l.Branch, l.Title, prBody(l, summary)); err != nil {
-			// A gh pr create that a killed supervisor left running may have
-			// opened the PR since FindPR looked, and this one failed on it.
-			// A cancelled or timed-out delivery stops here instead.
-			if ctx.Err() != nil {
-				return Delivery{}, err
+	// The PR is looked for even once its effect is done: it may have merged
+	// or closed since, and a closed one is opened again.
+	var pr *PR
+	_, err := app.RunEffect(ctx, s.DB, now, l.ID, app.Effect{Kind: "pr", Key: "pr:" + l.ID, Refind: true,
+		Find: func(ctx context.Context) (app.Result, bool, error) {
+			found, err := forge.FindPR(ctx, wt, l.Branch)
+			if err != nil {
+				return app.Result{}, false, err
 			}
-			found, ferr := forge.FindPR(ctx, wt, l.Branch)
-			if ferr != nil || found == nil || found.State != "OPEN" {
-				return Delivery{}, err
+			// A merged PR at another commit is an earlier delivery (a retried
+			// lane's, or an old lane's that had this branch name), not this one.
+			if found != nil && found.State == "MERGED" && found.HeadRefOid != head {
+				found = nil
+			}
+			// A lane that already has a PR (a follow-up round, or a retry of
+			// a lane that followed one) delivers to it, never to a new one:
+			// that PR merged or closed since the kernel last read it.
+			if l.PRURL != "" && (found == nil || found.URL != l.PRURL) {
+				return app.Result{}, false, fmt.Errorf("%s is no longer open at %s; a lane with a PR never opens a new one", l.PRURL, l.Branch)
+			}
+			if found == nil {
+				return app.Result{}, false, nil
 			}
 			pr = found
-		}
-	}
-	if err := store.FinishEffect(s.DB, now, prEff.ID, "done", pr.URL, pr.State); err != nil {
+			return app.Result{ExternalID: pr.URL, Detail: pr.State}, true, nil
+		},
+		Do: func(ctx context.Context) (app.Result, error) {
+			// A PR opens at origin's branch head, so that must be HEAD. A done
+			// push effect skips the push, and the branch may have moved since
+			// (a reviewer's commit on a since-merged PR, say).
+			got, err := remoteSHA(ctx, w, fetchURL, l.Branch)
+			if err != nil {
+				return app.Result{}, err
+			}
+			if got != head {
+				return app.Result{}, fmt.Errorf("origin has %s at %q, not HEAD %s; not opening a PR for it", l.Branch, got, head)
+			}
+			if pr, err = forge.CreatePR(ctx, wt, l.BaseBranch, l.Branch, l.Title, prBody(l, summary)); err != nil {
+				// A gh pr create that a killed supervisor left running may have
+				// opened the PR since FindPR looked, and this one failed on it.
+				// A cancelled or timed-out delivery stops here instead.
+				if ctx.Err() != nil {
+					return app.Result{}, err
+				}
+				found, ferr := forge.FindPR(ctx, wt, l.Branch)
+				if ferr != nil || found == nil || found.State != "OPEN" {
+					return app.Result{}, err
+				}
+				pr = found
+			}
+			return app.Result{ExternalID: pr.URL, Detail: pr.State}, nil
+		}})
+	if err != nil {
 		return Delivery{}, err
 	}
 	if pr.HeadRefOid != "" && pr.HeadRefOid != head {
@@ -178,47 +187,48 @@ func DeliverHead(ctx context.Context, s *store.Store, now int64, l *store.Lane, 
 // pushOnce pushes head to the lane's branch on remote, recorded as an effect
 // so a retry pushes only what is not there yet.
 func pushOnce(ctx context.Context, s *store.Store, now int64, l *store.Lane, kind, remote, head string) error {
-	eff, err := store.EnsureEffect(s.DB, now, l.ID, kind, pushKey(kind, l.ID, head))
-	if err != nil || eff.Status == "done" {
-		return err
-	}
 	w := LaneWorktree(l)
-	got, err := remoteSHA(ctx, w, remote, l.Branch)
-	if err != nil {
-		return err
-	}
-	if got != head {
-		lease := ""
-		if got != "" && !w.gitOK("merge-base", "--is-ancestor", got, head) {
-			// HEAD rewrote what is there (an amend or a rebase). Replace it
-			// only if it is one of the kernel's own pushes to the lane's own
-			// branch.
-			if l.Branch != "ak/"+l.ID {
-				return fmt.Errorf("%s has %s at %s, which HEAD does not contain; the kernel replaces a "+
-					"rewritten branch only on the lane's own ak/%s", remote, l.Branch, got, l.ID)
+	var got string
+	_, err := app.RunEffect(ctx, s.DB, now, l.ID, app.Effect{Kind: kind, Key: pushKey(kind, l.ID, head),
+		Find: func(ctx context.Context) (app.Result, bool, error) {
+			var err error
+			got, err = remoteSHA(ctx, w, remote, l.Branch)
+			return app.Result{ExternalID: head}, err == nil && got == head, err
+		},
+		Do: func(ctx context.Context) (app.Result, error) {
+			lease := ""
+			if got != "" && !w.gitOK("merge-base", "--is-ancestor", got, head) {
+				// HEAD rewrote what is there (an amend or a rebase). Replace it
+				// only if it is one of the kernel's own pushes to the lane's own
+				// branch.
+				if l.Branch != "ak/"+l.ID {
+					return app.Result{}, fmt.Errorf("%s has %s at %s, which HEAD does not contain; the kernel replaces a "+
+						"rewritten branch only on the lane's own ak/%s", remote, l.Branch, got, l.ID)
+				}
+				ours, err := kernelPushed(s, l.ID, kind, got)
+				if err != nil {
+					return app.Result{}, err
+				}
+				if !ours {
+					return app.Result{}, fmt.Errorf("%s has %s at %s, which the kernel did not push; it will not overwrite it. "+
+						"Delete or reset the remote branch, or have the worker rebase onto it",
+						remote, l.Branch, got)
+				}
+				lease = got
 			}
-			ours, err := kernelPushed(s, l.ID, kind, got)
+			if err := push(ctx, w, remote, l.Branch, head, lease); err != nil {
+				return app.Result{}, err
+			}
+			got, err := remoteSHA(ctx, w, remote, l.Branch)
 			if err != nil {
-				return err
+				return app.Result{}, err
 			}
-			if !ours {
-				return fmt.Errorf("%s has %s at %s, which the kernel did not push; it will not overwrite it. "+
-					"Delete or reset the remote branch, or have the worker rebase onto it",
-					remote, l.Branch, got)
+			if got != head {
+				return app.Result{}, fmt.Errorf("%s has %s at %q after push, want %s", remote, l.Branch, got, head)
 			}
-			lease = got
-		}
-		if err := push(ctx, w, remote, l.Branch, head, lease); err != nil {
-			return err
-		}
-		if got, err = remoteSHA(ctx, w, remote, l.Branch); err != nil {
-			return err
-		}
-	}
-	if got != head {
-		return fmt.Errorf("%s has %s at %q after push, want %s", remote, l.Branch, got, head)
-	}
-	return store.FinishEffect(s.DB, now, eff.ID, "done", head, "")
+			return app.Result{ExternalID: head}, nil
+		}})
+	return err
 }
 
 func pushKey(kind, laneID, sha string) string { return fmt.Sprintf("%s:%s:%s", kind, laneID, sha) }
