@@ -2,13 +2,26 @@
 # Stand-in for the gh CLI, for tests and the local demo. It implements only
 # `auth status`, `pr list --head B` and `pr create --head B`, keeping PRs (with their title
 # and body) as files under $FAKE_GH_DIR and reading the head commit from the
-# worktree's origin.
+# worktree's origin. For a repo's account it also implements
+# `auth token --hostname H --user U`, printing $FAKE_GH_DIR/accounts/U, and
+# `api --hostname H repos/O/R --jq .permissions.push`, true when
+# $FAKE_GH_DIR/push/$GH_TOKEN exists. A call with GH_TOKEN set logs it, with
+# its arguments, to $FAKE_GH_DIR/tokens.log.
 set -euo pipefail
 dir=${FAKE_GH_DIR:?FAKE_GH_DIR must be set}
 mkdir -p "$dir/prs"
 echo "$*" >> "$dir/calls.log"
 
 [ "$*" != "auth status" ] || { echo "fake-gh: logged in"; exit 0; }
+[ -z "${GH_TOKEN:-}" ] || echo "$GH_TOKEN $*" >> "$dir/tokens.log"
+if [ "${1:-} ${2:-} ${3:-} ${5:-}" = "auth token --hostname --user" ]; then
+  [ -f "$dir/accounts/$6" ] || { echo "no oauth token found for $4 account $6" >&2; exit 1; }
+  cat "$dir/accounts/$6"; exit 0
+fi
+if [ "${1:-} ${2:-} ${5:-} ${6:-}" = "api --hostname --jq .permissions.push" ]; then
+  if [ -f "$dir/push/${GH_TOKEN:-none}" ]; then echo true; else echo false; fi
+  exit 0
+fi
 [ "${1:-}" = pr ] || { echo "fake-gh: unsupported: $*" >&2; exit 2; }
 sub=${2:-}
 shift 2

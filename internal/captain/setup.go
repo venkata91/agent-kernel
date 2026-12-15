@@ -48,6 +48,9 @@ type Setup struct {
 	LaunchBuild string
 	// GHAuth checks the GitHub CLI's login; nil skips the check.
 	GHAuth func() error
+	// GH is the gh binary; a submit uses it to check a repo's account can
+	// push. "" skips that check.
+	GH string
 	// VerifiedVersions names the verified harness versions in the fix.
 	VerifiedVersions []string
 	// Config is an environment setting a supervisor started from here would

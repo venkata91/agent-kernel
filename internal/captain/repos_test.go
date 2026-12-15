@@ -140,3 +140,48 @@ func TestSubmitTaskByName(t *testing.T) {
 		t.Fatalf("%v %s", isErr, out)
 	}
 }
+
+func TestRepoAccount(t *testing.T) {
+	_, s, home, _, repo := repoKit(t)
+	ghDir := t.TempDir()
+	t.Setenv("FAKE_GH_DIR", ghDir)
+	fakeGH, _ := filepath.Abs("../../demo/fake-gh")
+	c := connect(t, &Service{S: s, Home: home, Setup: &Setup{Home: home, GH: fakeGH}})
+	git(t, repo, "remote", "set-url", "--push", "origin", "https://github.com/o/r.git")
+
+	if out, isErr := c.call("add_repo", map[string]any{"path": repo, "account": "-bad"}); !isErr {
+		t.Fatalf("bad account taken: %s", out)
+	}
+	c.ok("add_repo", map[string]any{"path": repo, "account": "bob"}, "github account: bob")
+	c.ok("list_repos", nil, "github account: bob")
+
+	// bob has no gh login: a pr submit is refused, a local one isn't.
+	out, isErr := c.call("submit_task", map[string]any{"repo": repo, "task": "x"})
+	if !isErr || !strings.Contains(out, "not submitted") || !strings.Contains(out, "gh auth login --hostname github.com") {
+		t.Fatalf("%v %s", isErr, out)
+	}
+	c.ok("submit_task", map[string]any{"repo": repo, "task": "x", "delivery": "local"}, "queued as event")
+
+	// A login that can't push is refused too; one that can is let through.
+	os.MkdirAll(filepath.Join(ghDir, "accounts"), 0o700)
+	os.WriteFile(filepath.Join(ghDir, "accounts", "bob"), []byte("tok-bob\n"), 0o600)
+	if out, isErr := c.call("submit_task", map[string]any{"repo": repo, "task": "x"}); !isErr ||
+		!strings.Contains(out, "cannot push to o/r") {
+		t.Fatalf("%v %s", isErr, out)
+	}
+	os.MkdirAll(filepath.Join(ghDir, "push"), 0o700)
+	os.WriteFile(filepath.Join(ghDir, "push", "tok-bob"), nil, 0o600)
+	out = c.ok("submit_task", map[string]any{"repo": repo, "task": "x"}, "queued as event")
+	if strings.Contains(out, "tok-bob") {
+		t.Fatalf("token in the reply: %s", out)
+	}
+	if err := store.InsertLane(s.DB, &store.Lane{ID: "l1", Title: "t", State: "running", Repo: repo}); err != nil {
+		t.Fatal(err)
+	}
+	c.ok("show_lane", map[string]any{"lane": "l1"}, "github account: bob")
+
+	out = c.ok("add_repo", map[string]any{"path": repo, "account": "none"})
+	if strings.Contains(out, "github account") {
+		t.Fatalf("account not cleared: %s", out)
+	}
+}

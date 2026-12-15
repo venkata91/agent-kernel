@@ -7,6 +7,7 @@ The kernel keeps a registry of the repos its lanes run on, in the `repos` table 
 - **origin**: the checkout's `origin` remote.
 - **delivery**: if set, the only delivery the repo's dev lanes may use, and their default.
 - **base**: the default base branch for its lanes; empty means origin's default branch.
+- **account**: a `gh` login the kernel's own GitHub work for the repo runs as; empty means gh's active account. See [GitHub account](#github-account).
 - **checks**: the check, review and judge settings `repo_checks` and `ak checks` save ([checks and review](checks-and-review.md)).
 
 ## Adding, listing and removing
@@ -16,7 +17,7 @@ The kernel keeps a registry of the repos its lanes run on, in the `repos` table 
 - `path`: your own checkout. The kernel only branches lane worktrees from it, as it does for any submit.
 - `origin`: a git URL. The kernel clones it into `$AK_HOME/repos/<name>` and owns that clone. Lanes still fetch origin before they branch, so the clone doesn't go stale.
 
-`name` defaults to the checkout's directory or the URL's last part (`app`, then `app-2` if that's taken). `delivery` takes `pr`, `push`, `local` or `no-mistakes`; `any` stops enforcing one. Calling `add_repo` again with a registered path changes its name, delivery or base and keeps its checks.
+`name` defaults to the checkout's directory or the URL's last part (`app`, then `app-2` if that's taken). `delivery` takes `pr`, `push`, `local` or `no-mistakes`; `any` stops enforcing one. `account` takes a gh login; `none` goes back to gh's active account. Calling `add_repo` again with a registered path changes its name, delivery, base or account and keeps its checks.
 
 `list_repos` (`ak repo list`) shows each repo with its settings and the lanes of it that aren't closed.
 
@@ -34,6 +35,23 @@ Whether a submit names the repo or gives its path, the registry applies:
 The supervisor applies them again when it takes the submit, so a client from before the registry can't get around them.
 
 `repo_checks` with a setting registers a repo it doesn't know yet, by path, under a name made from its directory.
+
+## GitHub account
+
+Set `account` when gh's active account can't reach the repo, such as an Enterprise Managed User account and a personal repo. Log the other account in first with `gh auth login`; gh keeps every login, and `gh auth status` lists them. Then:
+
+```
+ak repo add -path ~/src/app -account octocat
+```
+
+For each of the repo's lanes, the kernel runs as that login:
+
+- every `gh` call: opening, finding and following the PR, and reading its status;
+- every `git push`, `fetch` and `ls-remote` it runs to the repo's https remote, including Git LFS uploads.
+
+It reads the token with `gh auth token --user ACCOUNT` for each call and passes it only to that call's process: `GH_TOKEN` for gh, and a credential helper set for that one git call. Your git and gh config are untouched, and the token is never written to `ak.db`, logs, events or attention text. Workers never see it: their environment and brief are the same as without an account. An ssh remote authenticates with your ssh key, so for git the account applies only to https remotes.
+
+A submit of a pr lane, or a report on a PR, checks first that the login exists and can push to the repo (`gh api repos/OWNER/REPO`), and is refused with the fix if not. `list_repos` and `show_lane` name the account, never the token. Leaving `account` empty keeps the kernel's calls exactly as they were.
 
 ## Moving from repos.json
 

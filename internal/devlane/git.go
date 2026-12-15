@@ -82,6 +82,14 @@ func gitEnvCtx(ctx context.Context, dir string, extra []string, args ...string) 
 
 // runGit is gitEnvCtx that also sets each config key in set for the call.
 func runGit(ctx context.Context, dir string, set [][2]string, extra []string, args ...string) (string, error) {
+	if isRemoteCall(args) {
+		a, err := authFor(ctx, dir)
+		if err != nil {
+			return "", fmt.Errorf("git %s: %w", args[0], err)
+		}
+		s, e := a.gitAuth()
+		set, extra = append(set[:len(set):len(set)], s...), append(extra[:len(extra):len(extra)], e...)
+	}
 	cmd := command(ctx, "git", append(append(safeFlags[:len(safeFlags):len(safeFlags)], "-C", dir), args...)...)
 	off, _ := configOff(ctx, dir)
 	// Never let git block on a credential prompt or an editor.

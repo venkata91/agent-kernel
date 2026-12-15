@@ -42,11 +42,15 @@ type RepoConfig struct {
 	// DefaultFollowRounds.
 	NoFollow     bool `json:"no_follow,omitempty"`
 	FollowRounds int  `json:"follow_rounds,omitempty"`
+	// Account is the gh login the kernel's GitHub calls and git pushes and
+	// fetches for this repo run as; "" for gh's active account. See
+	// UseAccounts.
+	Account string `json:"account,omitempty"`
 }
 
 func (c RepoConfig) IsZero() bool {
 	return c.Checks == nil && !c.NoChecks && !c.Review && c.TimeoutMinutes == 0 && c.Judge == nil && !c.NoFollow &&
-		c.FollowRounds == 0
+		c.FollowRounds == 0 && c.Account == ""
 }
 
 // MaxFollowRounds is the fix rounds the kernel starts on one PR before it

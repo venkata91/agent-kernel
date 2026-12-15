@@ -18,9 +18,10 @@ import (
 const cloneTimeout = 10 * time.Minute
 
 // RepoAdd registers a repo: the user's checkout at Path, or a clone of
-// Origin the kernel makes. Delivery "any" clears an enforced delivery.
+// Origin the kernel makes. Delivery "any" clears an enforced delivery;
+// Account "none" clears the repo's GitHub account.
 type RepoAdd struct {
-	Name, Path, Origin, Delivery, Base string
+	Name, Path, Origin, Delivery, Base, Account string
 }
 
 // ManagedDir is where the kernel clones a repo added by its origin.
@@ -39,6 +40,8 @@ func (c *Service) AddRepo(ctx context.Context, in RepoAdd) (string, error) {
 		return "", fmt.Errorf("bad name %q: use letters, digits, '.', '_' and '-', starting with a letter or digit", in.Name)
 	case in.Base != "" && !devlane.ValidBranch(in.Base):
 		return "", fmt.Errorf("bad base branch %q", in.Base)
+	case in.Account != "" && in.Account != "none" && !devlane.ValidAccount(in.Account):
+		return "", fmt.Errorf("bad account %q: a GitHub login, or none to use gh's active account", in.Account)
 	}
 	if in.Delivery != "" && in.Delivery != "any" {
 		if _, err := devlane.ParseDelivery(in.Delivery); err != nil {
@@ -88,10 +91,25 @@ func (c *Service) addCheckout(in RepoAdd) (string, error) {
 		return store.InsertRepo(tx, &store.Repo{Name: name, Path: root, Origin: origin,
 			Delivery: strings.TrimPrefix(in.Delivery, "any"), Base: in.Base, CreatedAt: c.now()})
 	})
+	if err == nil {
+		err = c.setAccount(root, in.Account)
+	}
 	if err != nil {
 		return "", err
 	}
 	return c.repoAdded(name, verb)
+}
+
+// setAccount saves account in the settings of the repo at path; "" keeps
+// the one it has.
+func (c *Service) setAccount(path, account string) error {
+	if account == "" {
+		return nil
+	}
+	_, err := devlane.UpdateRepoConfig(c.S, c.now(), path, func(rc *devlane.RepoConfig) {
+		rc.Account = strings.TrimPrefix(account, "none")
+	})
+	return err
 }
 
 // newName is want if it's free, or with no want, a free name made from dir.
@@ -131,6 +149,11 @@ func (c *Service) addClone(ctx context.Context, in RepoAdd) (string, error) {
 	if err == nil {
 		err = store.InsertRepo(c.S.DB, &store.Repo{Name: name, Path: dir, Origin: origin, Managed: true,
 			Delivery: strings.TrimPrefix(in.Delivery, "any"), Base: in.Base, CreatedAt: c.now()})
+	}
+	if err == nil {
+		if err = c.setAccount(dir, in.Account); err != nil {
+			store.DeleteRepo(c.S.DB, name)
+		}
 	}
 	if err != nil {
 		os.RemoveAll(dir)
@@ -204,6 +227,9 @@ func (c *Service) writeRepo(b *strings.Builder, r *store.Repo) {
 		b.WriteString("  delivery: any (pr unless the submit asks for another)\n")
 	}
 	fmt.Fprintf(b, "  base: %s\n", firstOf(r.Base, "origin's default branch"))
+	if rc, err := devlane.ParseRepoConfig(r); err == nil && rc.Account != "" {
+		fmt.Fprintf(b, "  github account: %s, for the kernel's gh calls and git pushes and fetches\n", rc.Account)
+	}
 	fmt.Fprintf(b, "  checks: %s\n", repoChecksLine(r))
 	lanes, submits, err := store.RepoWork(c.S.DB, r.Path)
 	switch {
