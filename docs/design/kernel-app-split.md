@@ -88,10 +88,9 @@ type App interface {
 | `BackToWorker` | finishing | queued, using one of the lane's reject rounds |
 | `BackToWorkerFinal` | finishing | failed, when the rounds run out |
 | `Wait` | finishing | finishing, with a timer or source to wake it |
-| `Ask` | finishing | parked, with a question |
 | `Close` | done | closed, after cleanup guards pass |
 
-These are exactly today's `verify_*` and `no_change` rows (`internal/lane/lane.go:137-141`). PR following needs one new row (done to queued, for a review comment). That's a behavior change, so it comes after the split, not in it.
+These are exactly today's `verify_*` and `no_change` rows (`internal/lane/lane.go:137-141`). `Ask` from finishing (to parked, with a question) isn't a phase 1 row: no verify transition parks a lane today, so adding one would be a behavior change. It comes after the split, with PR following's new row (done to queued, for a review comment). Today `Ask` is used only from following, where it parks the lane for the captain (`follow_stop`).
 
 The persisted state stays `verifying` until phase 4 migrates it. Today's code and databases use that spelling, and the leader guards in `internal/store/store.go:205-256` read factory columns, so the rename and the column split ship together with replacement guards.
 
