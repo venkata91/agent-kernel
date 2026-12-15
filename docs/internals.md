@@ -67,8 +67,9 @@ The tick works out which windows the board should show, from the runs that are l
 
 This crosses into your tmux server, which the private server avoided, so the board is careful there:
 
-- It touches only the `ak` session, and only one it made. It marks that session with the user option `@ak-board` and each window it makes with `@ak-lane` and `@ak-session`, and acts on those marks, not names. A session named `ak` without the mark is yours and the board leaves it alone. Windows you add to the board's session stay.
-- It never starts your tmux server. If none is running it waits, and the board fills in within a minute of one starting. A server it started would carry the supervisor's environment, which may be a chat front end's, and keep running when the kernel is done with it.
+- It touches only the `ak` session, and only one it made. It marks that session with the user option `@ak-board`, and the attach pane in each window it makes with pane options: `@ak-home` (the private socket's name, so per kernel home), a random `@ak-id`, `@ak-lane` and `@ak-session`. It acts on those marks, not names. A session named `ak` without the mark is yours and the board leaves it alone. Windows you add to the board's session stay, and so do panes you split off a board window: the board removes only its own attach pane, and tmux closes the window once no pane is left. Kernels with different `AK_HOME`s share the session, and each removes only its own panes.
+- It checks a pane is still the one it listed in the same tmux command that kills it (`if-shell -F` on the pane's `@ak-id`), since pane ids are reused once your server restarts.
+- It never starts your tmux server: every call passes `tmux -N`. If none is running it waits, and the board fills in within a minute of one starting. A server it started would carry the supervisor's environment, which may be a chat front end's, and keep running when the kernel is done with it.
 - While a window shows a worker, the worker's screen takes that window's size, as it does for any attach.
 - Off, the default, it makes no tmux calls at all. Switching it off removes its windows if a supervisor is running. If none is, its windows close as their workers end. With the hc backend it does nothing, and `ak board` says why.
 

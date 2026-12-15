@@ -60,9 +60,10 @@ func (e *env) setBoard(v string) {
 	}
 }
 
-// windowsOn lists every window on sock as session/name/@ak-lane/@ak-session.
+// windowsOn lists every pane on sock as
+// session/window name/@ak-lane/@ak-session.
 func windowsOn(sock string) string {
-	out, _ := exec.Command("tmux", "-L", sock, "list-windows", "-a", "-F",
+	out, _ := exec.Command("tmux", "-L", sock, "list-panes", "-a", "-F",
 		"#{session_name}/#{window_name}/#{@ak-lane}/#{@ak-session}").Output()
 	l := strings.Split(strings.TrimSpace(string(out)), "\n")
 	sort.Strings(l)
@@ -149,8 +150,11 @@ func TestBoardReconcilesOnStart(t *testing.T) {
 			t.Fatalf("%v: %s", err, out)
 		}
 	}
-	tm("new-window", "-d", "-t", "=ak:", "-n", "ghost", "sleep 600", ";", "set-option", "-w", "-t", "=ak:ghost",
-		"@ak-lane", "lgone", ";", "set-option", "-w", "-t", "=ak:ghost", "@ak-session", "ak-lgone-1")
+	tm("new-window", "-d", "-t", "=ak:", "-n", "ghost", "sleep 600",
+		";", "set-option", "-p", "-t", "=ak:ghost", "@ak-home", "unused",
+		";", "set-option", "-p", "-t", "=ak:ghost", "@ak-id", "ghost",
+		";", "set-option", "-p", "-t", "=ak:ghost", "@ak-lane", "lgone",
+		";", "set-option", "-p", "-t", "=ak:ghost", "@ak-session", "ak-lgone-1")
 	tm("kill-window", "-t", fmt.Sprintf("=ak:%s-fix-it", id))
 	waitWindows(t, sock, "ak/ghost/lgone/ak-lgone-1 mine/mine//")
 
@@ -191,7 +195,7 @@ func TestBoardFailuresAreNonFatal(t *testing.T) {
 	e.tick()
 	e.want(id2, "running")
 	e.waitStatus("a board update failed")
-	if b, _ := os.ReadFile(calls); !strings.Contains(string(b), "list-windows") {
+	if b, _ := os.ReadFile(calls); !strings.Contains(string(b), "list-panes") {
 		t.Fatalf("calls %q", b)
 	}
 }

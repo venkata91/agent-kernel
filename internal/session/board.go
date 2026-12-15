@@ -3,6 +3,8 @@ package session
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -19,13 +21,17 @@ const BoardSession = "ak"
 // Board mirrors live worker sessions into the user's own tmux server: a
 // session named ak with one window per live run, each a read-only attach to
 // the run's session on the kernel's private server. It touches only that
-// session, and only windows it marked with @ak-lane; a session named ak that
-// lacks @ak-board is the user's, and the board leaves it alone.
+// session, and in it only the attach panes it made: each carries pane
+// options naming the kernel home (@ak-home) and a random id (@ak-id), so
+// panes the user splits off and boards of other kernel homes sharing the
+// session are left alone. A session named ak that lacks @ak-board is the
+// user's, and the board leaves it alone.
 type Board struct {
 	// Socket is the user's tmux server (tmux -L Socket); "" is the server
 	// plain tmux would use.
 	Socket string
-	// Private is the kernel's private tmux server, where workers run.
+	// Private is the kernel's private tmux server, where workers run. Being
+	// private to the kernel home, its name also marks the board's panes.
 	Private string
 	// Timeout bounds each tmux call (default 5s).
 	Timeout time.Duration
@@ -78,13 +84,13 @@ func (b Board) run(args ...string) (string, error) {
 	return strings.TrimRight(out.String(), "\n"), nil
 }
 
-type boardWin struct{ id, lane, session string }
+type boardPane struct{ id, nonce, lane, session string }
 
-// windows lists the board's windows and the highest window index in its
-// session; last is -1 when there is no session named ak.
-func (b Board) windows() (wins []boardWin, last int, err error) {
-	out, err := b.run("list-windows", "-t", "="+BoardSession+":", "-F",
-		"#{@ak-board}\t#{window_index}\t#{window_id}\t#{@ak-lane}\t#{@ak-session}")
+// panes lists the board's panes from this kernel home and the highest window
+// index in its session; last is -1 when there is no session named ak.
+func (b Board) panes() (panes []boardPane, last int, err error) {
+	out, err := b.run("list-panes", "-s", "-t", "="+BoardSession+":", "-F",
+		"#{@ak-board}\t#{window_index}\t#{pane_id}\t#{@ak-home}\t#{@ak-id}\t#{@ak-lane}\t#{@ak-session}")
 	if err != nil {
 		if strings.Contains(err.Error(), "can't find session") {
 			return nil, -1, nil
@@ -94,7 +100,7 @@ func (b Board) windows() (wins []boardWin, last int, err error) {
 	last = -1
 	for _, line := range strings.Split(out, "\n") {
 		f := strings.Split(line, "\t")
-		if len(f) != 5 {
+		if len(f) != 7 {
 			continue
 		}
 		if f[0] != "1" {
@@ -103,11 +109,11 @@ func (b Board) windows() (wins []boardWin, last int, err error) {
 		if i, err := strconv.Atoi(f[1]); err == nil && i > last {
 			last = i
 		}
-		if f[3] != "" {
-			wins = append(wins, boardWin{id: f[2], lane: f[3], session: f[4]})
+		if f[3] == b.Private && f[4] != "" && f[5] != "" {
+			panes = append(panes, boardPane{id: f[2], nonce: f[4], lane: f[5], session: f[6]})
 		}
 	}
-	return wins, last, nil
+	return panes, last, nil
 }
 
 func (b Board) command(session string) string {
@@ -123,13 +129,13 @@ func (b Board) command(session string) string {
 // removes the ones it made that are no longer wanted. With want empty it
 // makes no session. It returns the number of windows the board shows.
 func (b Board) Sync(want []BoardWindow) (int, error) {
-	wins, last, err := b.windows()
+	panes, last, err := b.panes()
 	if err != nil {
 		return 0, err
 	}
 	have := map[[2]string]bool{}
-	for _, w := range wins {
-		have[[2]string{w.lane, w.session}] = true
+	for _, p := range panes {
+		have[[2]string{p.lane, p.session}] = true
 	}
 	var errs []error
 	shown := 0
@@ -142,7 +148,7 @@ func (b Board) Sync(want []BoardWindow) (int, error) {
 			errs = append(errs, err)
 			if last < 0 {
 				// The session may or may not exist now; read it again.
-				if _, last, err = b.windows(); err != nil {
+				if _, last, err = b.panes(); err != nil {
 					break
 				}
 			}
@@ -153,9 +159,9 @@ func (b Board) Sync(want []BoardWindow) (int, error) {
 	}
 	// Removing after adding keeps the session alive when a relaunch
 	// replaces a lane's only window.
-	for _, w := range wins {
-		if !slices.ContainsFunc(want, func(x BoardWindow) bool { return x.Lane == w.lane && x.Session == w.session }) {
-			if _, err := b.run("kill-window", "-t", w.id); err != nil {
+	for _, p := range panes {
+		if !slices.ContainsFunc(want, func(x BoardWindow) bool { return x.Lane == p.lane && x.Session == p.session }) {
+			if err := b.kill(p); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -163,15 +169,35 @@ func (b Board) Sync(want []BoardWindow) (int, error) {
 	return shown, errors.Join(errs...)
 }
 
+// kill ends one of the board's panes; tmux closes its window when no pane
+// is left, and the session with its last window. Pane ids are reused once
+// the server restarts, so the pane's random id is checked in the same tmux
+// command as the kill: a pane that isn't the one listed stays.
+func (b Board) kill(p boardPane) error {
+	_, err := b.run("if-shell", "-F", "-t", p.id, "#{==:#{@ak-id},"+p.nonce+"}", "kill-pane -t "+p.id)
+	if err != nil && strings.Contains(err.Error(), "can't find pane") {
+		return nil
+	}
+	return err
+}
+
 func (b Board) add(w BoardWindow, last int) error {
-	// The window's options are set in the same command queue that makes it,
-	// so even a window whose attach ends at once is never left unmarked.
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return err
+	}
+	// The attach pane's options are set in the same command queue that
+	// makes it, so even a pane whose attach ends at once is never left
+	// unmarked. They are pane options, so a pane the user splits off the
+	// window carries none of them.
 	opts := func(t string) []string {
-		return []string{";", "set-option", "-w", "-t", t, "@ak-lane", w.Lane,
-			";", "set-option", "-w", "-t", t, "@ak-session", w.Session,
-			// The window closes when its attach ends, even if the user keeps
+		return []string{";", "set-option", "-p", "-t", t, "@ak-home", b.Private,
+			";", "set-option", "-p", "-t", t, "@ak-id", hex.EncodeToString(nonce),
+			";", "set-option", "-p", "-t", t, "@ak-lane", w.Lane,
+			";", "set-option", "-p", "-t", t, "@ak-session", w.Session,
+			// The pane closes when its attach ends, even if the user keeps
 			// dead panes elsewhere.
-			";", "set-option", "-w", "-t", t, "remain-on-exit", "off"}
+			";", "set-option", "-p", "-t", t, "remain-on-exit", "off"}
 	}
 	if last < 0 {
 		t := "=" + BoardSession + ":"
@@ -184,8 +210,8 @@ func (b Board) add(w BoardWindow, last int) error {
 	return err
 }
 
-// Clear removes every window the board made; tmux ends the session with
-// its last window.
+// Clear removes every pane the board made from this kernel home; tmux ends
+// a window with its last pane and the session with its last window.
 func (b Board) Clear() error {
 	_, err := b.Sync(nil)
 	if errors.Is(err, ErrNoServer) || errors.Is(err, ErrNotOurs) {
