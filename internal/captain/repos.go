@@ -80,36 +80,36 @@ func (c *Service) addCheckout(in RepoAdd) (string, error) {
 			if err := store.UpdateRepo(tx, r.Name, name, delivery, base); err != nil {
 				return err
 			}
-			return store.SetRepoOrigin(tx, name, origin)
+			if err := store.SetRepoOrigin(tx, name, origin); err != nil {
+				return err
+			}
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return err
+		} else {
+			if name, err = c.newName(tx, in.Name, filepath.Base(root)); err != nil {
+				return err
+			}
+			verb = "registered"
+			if err := store.InsertRepo(tx, &store.Repo{Name: name, Path: root, Origin: origin,
+				Delivery: strings.TrimPrefix(in.Delivery, "any"), Base: in.Base, CreatedAt: c.now()}); err != nil {
+				return err
+			}
 		}
-		if name, err = c.newName(tx, in.Name, filepath.Base(root)); err != nil {
-			return err
-		}
-		verb = "registered"
-		return store.InsertRepo(tx, &store.Repo{Name: name, Path: root, Origin: origin,
-			Delivery: strings.TrimPrefix(in.Delivery, "any"), Base: in.Base, CreatedAt: c.now()})
+		return setAccount(tx, root, in.Account)
 	})
-	if err == nil {
-		err = c.setAccount(root, in.Account)
-	}
 	if err != nil {
 		return "", err
 	}
 	return c.repoAdded(name, verb)
 }
 
-// setAccount saves account in the settings of the repo at path; "" keeps
-// the one it has.
-func (c *Service) setAccount(path, account string) error {
+// setAccount saves an add_repo account in the settings of the repo at path,
+// in the registering transaction q; "" keeps the one it has.
+func setAccount(q store.Q, path, account string) error {
 	if account == "" {
 		return nil
 	}
-	_, err := devlane.UpdateRepoConfig(c.S, c.now(), path, func(rc *devlane.RepoConfig) {
-		rc.Account = accountSetting(account)
-	})
-	return err
+	return devlane.SetRepoAccount(q, path, accountSetting(account))
 }
 
 // accountSetting is the account an add_repo account sets: none clears it.
@@ -159,13 +159,13 @@ func (c *Service) addClone(ctx context.Context, in RepoAdd) (string, error) {
 	}
 	origin, _, err := devlane.Remotes(dir)
 	if err == nil {
-		err = store.InsertRepo(c.S.DB, &store.Repo{Name: name, Path: dir, Origin: origin, Managed: true,
-			Delivery: strings.TrimPrefix(in.Delivery, "any"), Base: in.Base, CreatedAt: c.now()})
-	}
-	if err == nil {
-		if err = c.setAccount(dir, in.Account); err != nil {
-			store.DeleteRepo(c.S.DB, name)
-		}
+		err = c.S.Tx(func(tx *sql.Tx) error {
+			if err := store.InsertRepo(tx, &store.Repo{Name: name, Path: dir, Origin: origin, Managed: true,
+				Delivery: strings.TrimPrefix(in.Delivery, "any"), Base: in.Base, CreatedAt: c.now()}); err != nil {
+				return err
+			}
+			return setAccount(tx, dir, in.Account)
+		})
 	}
 	if err != nil {
 		os.RemoveAll(dir)

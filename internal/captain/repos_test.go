@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
@@ -190,4 +191,31 @@ func TestRepoAccount(t *testing.T) {
 	}
 	// Only none itself clears it: a login that starts with none is a login.
 	c.ok("add_repo", map[string]any{"path": repo, "account": "nonealice"}, "github account: nonealice")
+}
+
+// A repo's account is saved with its registration, or neither is.
+func TestRepoAccountWithRegistration(t *testing.T) {
+	c, s, _, origin, repo := repoKit(t)
+	if _, err := s.DB.Exec(`CREATE TRIGGER no_config BEFORE UPDATE OF config ON repos
+		BEGIN SELECT RAISE(ABORT, 'no config'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if out, isErr := c.call("add_repo", map[string]any{"path": repo, "account": "bob"}); !isErr {
+		t.Fatalf("registered without its account: %s", out)
+	}
+	if out, isErr := c.call("add_repo", map[string]any{"origin": origin, "account": "bob"}); !isErr {
+		t.Fatalf("cloned without its account: %s", out)
+	}
+	c.ok("list_repos", nil, "no repos registered")
+	if _, err := s.DB.Exec(`DROP TRIGGER no_config`); err != nil {
+		t.Fatal(err)
+	}
+	// The account joins the checks the repo already has.
+	if _, err := devlane.UpdateRepoConfig(s, 1, repo, func(rc *devlane.RepoConfig) { rc.Review = true }); err != nil {
+		t.Fatal(err)
+	}
+	c.ok("add_repo", map[string]any{"path": repo, "account": "bob"}, "github account: bob")
+	if rc, err := devlane.LoadRepoConfig(s.DB, repo); err != nil || !rc.Review || rc.Account != "bob" {
+		t.Fatalf("%+v %v", rc, err)
+	}
 }

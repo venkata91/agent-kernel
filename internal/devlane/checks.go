@@ -90,6 +90,26 @@ func SaveRepoConfig(s *store.Store, now int64, repo string, c RepoConfig) error 
 	return err
 }
 
+// SetRepoAccount sets the account in the settings of the registered repo at
+// path, keeping its other settings, in q, which may be the registering
+// transaction.
+func SetRepoAccount(q store.Q, path, account string) error {
+	r, err := store.RepoAt(q, path)
+	if err != nil {
+		return err
+	}
+	c, err := ParseRepoConfig(r)
+	if err != nil {
+		return err
+	}
+	c.Account = account
+	b, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	return store.SetRepoConfig(q, path, string(b))
+}
+
 // UpdateRepoConfig applies change to the settings of the repo at repo and
 // saves them in one transaction, so two updates at once both land. A repo
 // not yet registered is, under a name made from its directory.
