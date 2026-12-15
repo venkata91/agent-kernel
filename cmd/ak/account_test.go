@@ -60,7 +60,7 @@ func TestAccountTokenStaysOutOfWorkers(t *testing.T) {
 	ad := &stub.Adapter{Capability: adapter.Caps{HookLiveness: true, CanResume: true}}
 	sv, err := supervisor.Open(supervisor.Config{Home: home, AKBin: "/bin/false", Adapter: ad,
 		Forge: devlane.GH{Bin: fakeGH}, Log: log.New(lockedWriter{&logMu, &logBuf}, "", 0), Backend: "stub",
-		ExitTimeout: 3 * time.Second})
+		ExitTimeout: 3 * time.Second, CheckAccount: func(store.Q, supervisor.Command) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,8 +103,8 @@ func TestAccountTokenStaysOutOfWorkers(t *testing.T) {
 	})
 
 	env := []string{"AK_HOME=" + home}
-	// Submitted past the CLI's account check, which a local origin fails:
-	// TestSubmitChecksAccount covers that.
+	// Submitted past the account check, here and in the supervisor, which
+	// a local origin fails: TestSubmitChecksAccount covers that.
 	id, _, err := supervisor.Submit(sv.S, time.Now().Unix(), supervisor.Command{Repo: "repo", Task: "add hello.txt"})
 	if err != nil {
 		t.Fatal(err)

@@ -111,6 +111,9 @@ func RepoDir(q store.Q, repo string) string {
 	return repo
 }
 
+// errSettings marks a CheckAccount refusal for settings it can't read.
+var errSettings = errors.New("not submitted")
+
 // CheckAccount refuses a submit that pushes to its repo's origin, a dev lane
 // delivered by pr or push, or a report on a PR, when the repo's account has
 // no gh login or can't push to it: the kernel pushes, and opens and follows
@@ -141,8 +144,11 @@ func CheckAccount(q store.Q, gh string, c Command) error {
 		return nil
 	}
 	rc, err := devlane.ParseRepoConfig(r)
-	if err != nil || rc.Account == "" {
-		return err
+	if err != nil {
+		return fmt.Errorf("%w: %w", errSettings, err)
+	}
+	if rc.Account == "" {
+		return nil
 	}
 	if rootErr != nil {
 		return fmt.Errorf("not submitted, nothing was queued: repo %s has github account %s, and its checkout "+

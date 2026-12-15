@@ -700,6 +700,11 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	if err := submitChecks(&c, kind); err != nil {
 		return outcome{}, reject("%v", err)
 	}
+	// Again here too, for a client from before the account check. Settings
+	// it can't read fail the lane where it reads them, as they did before.
+	if err := sv.cfg.CheckAccount(sv.S.DB, c); err != nil && !errors.Is(err, errSettings) {
+		return outcome{}, reject("%v", err)
+	}
 	if _, ok := sv.adapterNamed(c.Harness); !ok {
 		return outcome{}, reject("harness %s is not configured on this supervisor (have %s)", c.Harness,
 			strings.Join(sv.HarnessNames(), ", "))

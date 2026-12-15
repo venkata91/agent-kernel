@@ -211,3 +211,28 @@ func TestSubmitInAccountLaneWorktree(t *testing.T) {
 		}
 	}
 }
+
+// A submit event queued by a client from before the account check, here past
+// Submit, which doesn't check the account, is refused by the supervisor.
+func TestSubmitEventChecksAccount(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	if _, err := devlane.UpdateRepoConfig(e.sv.S, 1, e.repo, func(rc *devlane.RepoConfig) { rc.Account = "bob" }); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_GH_DIR", t.TempDir())
+	fakeGH, _ := filepath.Abs("../../demo/fake-gh")
+	e.sv.cfg.CheckAccount = func(q store.Q, c Command) error { return CheckAccount(q, fakeGH, c) }
+	git(t, e.repo, "remote", "set-url", "origin", "https://github.com/o/r.git")
+	id, evID, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tickOnce()
+	if ev, _ := store.GetEvent(e.sv.S.DB, evID); !strings.Contains(ev.Result, "rejected: not submitted") ||
+		!strings.Contains(ev.Result, "no gh login for account bob") {
+		t.Fatalf("event: %+v", ev)
+	}
+	if _, err := store.GetLane(e.sv.S.DB, id); err == nil {
+		t.Fatal("the lane was made")
+	}
+}

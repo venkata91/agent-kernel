@@ -49,6 +49,14 @@ func UseAccounts(q store.Q, gh string) {
 	accounts.Store(&accountSource{q, gh})
 }
 
+// AccountsGH is the gh binary UseAccounts set, or "" before it is called.
+func AccountsGH() string {
+	if a := accounts.Load(); a != nil {
+		return a.gh
+	}
+	return ""
+}
+
 // tokenVars are the variables gh and git-credential helpers take a token
 // from. The kernel drops them where it reads a login's own token.
 var tokenVars = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
