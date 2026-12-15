@@ -211,3 +211,20 @@ func TestSplitOrigin(t *testing.T) {
 		}
 	}
 }
+
+// gh reads GH_TOKEN for github.com, a ghe.com tenancy and github.localhost,
+// and GH_ENTERPRISE_TOKEN for an Enterprise Server.
+func TestGHEnvVar(t *testing.T) {
+	for host, want := range map[string]string{
+		"github.com":        "GH_TOKEN=t",
+		"api.github.com":    "GH_TOKEN=t",
+		"octo.ghe.com":      "GH_TOKEN=t",
+		"github.localhost":  "GH_TOKEN=t",
+		"ghe.example.com":   "GH_ENTERPRISE_TOKEN=t",
+		"github.example.io": "GH_ENTERPRISE_TOKEN=t",
+	} {
+		if got := (&accountAuth{host, "t"}).ghEnv(); len(got) != 1 || got[0] != want {
+			t.Errorf("%s: %v, want %s", host, got, want)
+		}
+	}
+}

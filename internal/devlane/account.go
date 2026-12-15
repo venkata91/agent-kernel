@@ -73,10 +73,26 @@ func (a *accountAuth) ghEnv() []string {
 	if a == nil {
 		return nil
 	}
-	if a.host == "github.com" {
-		return []string{"GH_TOKEN=" + a.token}
+	if ghEnterprise(a.host) {
+		return []string{"GH_ENTERPRISE_TOKEN=" + a.token}
 	}
-	return []string{"GH_ENTERPRISE_TOKEN=" + a.token}
+	return []string{"GH_TOKEN=" + a.token}
+}
+
+// ghEnterprise reports whether gh reads host's token from
+// GH_ENTERPRISE_TOKEN rather than GH_TOKEN: every host but github.com, a
+// *.ghe.com tenancy and github.localhost, as go-gh's auth.IsEnterprise.
+func ghEnterprise(host string) bool {
+	h := strings.ToLower(host)
+	switch {
+	case h == "github.com" || strings.HasSuffix(h, ".github.com"):
+		return false
+	case h == "github.localhost" || strings.HasSuffix(h, ".github.localhost"):
+		return false
+	case strings.HasSuffix(h, ".ghe.com"):
+		return false
+	}
+	return true
 }
 
 // gitAuth is the config and environment that make one git call authenticate
