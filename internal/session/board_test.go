@@ -1,0 +1,149 @@
+package session
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+)
+
+// boardServer starts a scratch tmux server standing in for the user's, with
+// one session of the user's own. Tests never touch the real user server.
+func boardServer(t *testing.T, name string) string {
+	t.Helper()
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	sock := fmt.Sprintf("ak-test-%s-%d", name, os.Getpid())
+	t.Cleanup(func() { exec.Command("tmux", "-L", sock, "kill-server").Run() })
+	if out, err := exec.Command("tmux", "-L", sock, "-f", os.DevNull, "new-session", "-d", "-s", "mine", "-n", "mine",
+		"sleep 600").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	return sock
+}
+
+func tmuxOut(t *testing.T, sock string, args ...string) string {
+	t.Helper()
+	out, _ := exec.Command("tmux", append([]string{"-L", sock}, args...)...).Output()
+	return strings.TrimSpace(string(out))
+}
+
+// boardWindows lists every window on sock as session/name/@ak-lane/@ak-session.
+func boardWindows(t *testing.T, sock string) string {
+	t.Helper()
+	l := strings.Split(tmuxOut(t, sock, "list-windows", "-a", "-F",
+		"#{session_name}/#{window_name}/#{@ak-lane}/#{@ak-session}"), "\n")
+	sort.Strings(l)
+	return strings.Join(l, " ")
+}
+
+// The windows run a real read-only attach to sessions on a private server.
+func TestBoardSync(t *testing.T) {
+	user := boardServer(t, "user")
+	priv := boardServer(t, "priv")
+	for _, s := range []string{"ak-l1-1", "ak-l1-2", "ak-l2-1"} {
+		if out, err := exec.Command("tmux", "-L", priv, "new-session", "-d", "-s", s, "sleep 600").CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	b := Board{Socket: user, Private: priv}
+	n, err := b.Sync([]BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1-fix"}, {Lane: "l2", Session: "ak-l2-1", Name: "l2-add"}})
+	if err != nil || n != 2 {
+		t.Fatalf("sync: %d %v", n, err)
+	}
+	if got := boardWindows(t, user); got != "ak/l1-fix/l1/ak-l1-1 ak/l2-add/l2/ak-l2-1 mine/mine//" {
+		t.Fatalf("windows %s", got)
+	}
+	// Each window is a read-only client on the private server.
+	deadline := time.Now().Add(5 * time.Second)
+	for tmuxOut(t, priv, "list-clients", "-F", "#{client_flags}") == "" && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	for _, f := range strings.Split(tmuxOut(t, priv, "list-clients", "-F", "#{client_flags}"), "\n") {
+		if !strings.Contains(f, "read-only") {
+			t.Fatalf("client flags %q", f)
+		}
+	}
+
+	// A window the user adds to the board session stays.
+	tmuxOut(t, user, "new-window", "-d", "-t", "=ak:", "-n", "theirs", "sleep 600")
+	// A relaunch replaces l1's window; l2 ended.
+	if n, err := b.Sync([]BoardWindow{{Lane: "l1", Session: "ak-l1-2", Name: "l1-fix"}}); err != nil || n != 1 {
+		t.Fatalf("sync: %d %v", n, err)
+	}
+	if got := boardWindows(t, user); got != "ak/l1-fix/l1/ak-l1-2 ak/theirs// mine/mine//" {
+		t.Fatalf("windows %s", got)
+	}
+	if err := b.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if got := boardWindows(t, user); got != "ak/theirs// mine/mine//" {
+		t.Fatalf("windows after clear %s", got)
+	}
+	tmuxOut(t, user, "kill-window", "-t", "=ak:theirs")
+	// With the session gone, the next sync makes it again.
+	if n, err := b.Sync([]BoardWindow{{Lane: "l2", Session: "ak-l2-1", Name: "l2-add"}}); err != nil || n != 1 {
+		t.Fatalf("sync: %d %v", n, err)
+	}
+	if got := boardWindows(t, user); got != "ak/l2-add/l2/ak-l2-1 mine/mine//" {
+		t.Fatalf("windows %s", got)
+	}
+}
+
+// A session named ak that the kernel didn't make is the user's: the board
+// neither adds to it nor removes from it.
+func TestBoardLeavesUserAkSession(t *testing.T) {
+	user := boardServer(t, "user")
+	tmuxOut(t, user, "new-session", "-d", "-s", "ak", "-n", "work", "sleep 600")
+	b := Board{Socket: user, Private: "none", Cmd: func(string) string { return "sleep 600" }}
+	if _, err := b.Sync([]BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}}); !errors.Is(err, ErrNotOurs) {
+		t.Fatalf("sync: %v", err)
+	}
+	if err := b.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if got := boardWindows(t, user); got != "ak/work// mine/mine//" {
+		t.Fatalf("windows %s", got)
+	}
+}
+
+// Without a server the board says so and starts none.
+func TestBoardNoServer(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	sock := fmt.Sprintf("ak-test-none-%d", os.Getpid())
+	b := Board{Socket: sock, Private: "none"}
+	if _, err := b.Sync([]BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}}); !errors.Is(err, ErrNoServer) {
+		t.Fatalf("sync: %v", err)
+	}
+	if err := b.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	dir := os.Getenv("TMUX_TMPDIR")
+	if dir == "" {
+		dir = "/tmp"
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "tmux-*", sock)); len(m) > 0 {
+		t.Fatalf("a server started: %v", m)
+	}
+}
+
+func TestBoardName(t *testing.T) {
+	for _, c := range []struct{ id, title, want string }{
+		{"l1a2b3c", "Fix the flaky login test, again!", "l1a2b3c-fix-the-flaky-login"},
+		{"l1a2b3c-r1", "Review: #12", "l1a2b3c-r1-review-12"},
+		{"l1", "  ", "l1"},
+		{"l1", "a.b:c'd$(x)", "l1-a-b-c-d-x"},
+	} {
+		if got := BoardName(c.id, c.title); got != c.want {
+			t.Errorf("BoardName(%q, %q) = %q, want %q", c.id, c.title, got, c.want)
+		}
+	}
+}

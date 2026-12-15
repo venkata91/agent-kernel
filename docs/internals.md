@@ -59,6 +59,21 @@ On start, the supervisor reconciles with the session backend. It adopts live run
 
 A lane that isn't running gets its unread messages in the next run's prompt. Done and closed lanes refuse new messages.
 
+## The board
+
+Workers run on the kernel's private tmux server (`tmux -L ak-<hash of AK_HOME>`), so the kernel never touches your own tmux sessions, and `ak show` gives the command to attach to one worker. The board is an opt-in view of all of them at once. With it on (`ak board on`, or `set_board` from chat), the supervisor keeps a session named `ak` on your own tmux server with one window per live worker, review lanes included, named `<lane>-<short title>`. Each window runs a read-only nested attach, `env -u TMUX tmux -L <private socket> attach -r -t '=<session>'`, so a stray key can't type into a worker. To take a worker over, use the attach command from `ak show`.
+
+The tick works out which windows the board should show, from the runs that are live on tmux. When that changes, and once a minute anyway, it hands the list to a goroutine that makes the tmux calls, so the board never holds up a lane. That goroutine adds missing windows, then removes the ones whose run ended or was replaced by a relaunch. A new supervisor does the same on its first tick, which reconciles a board the last one left. Each tmux call has a 5 second limit. A failure is logged with its reason (`ak board` shows the latest) and retried a minute later.
+
+This crosses into your tmux server, which the private server avoided, so the board is careful there:
+
+- It touches only the `ak` session, and only one it made. It marks that session with the user option `@ak-board` and each window it makes with `@ak-lane` and `@ak-session`, and acts on those marks, not names. A session named `ak` without the mark is yours and the board leaves it alone. Windows you add to the board's session stay.
+- It never starts your tmux server. If none is running it waits, and the board fills in within a minute of one starting. A server it started would carry the supervisor's environment, which may be a chat front end's, and keep running when the kernel is done with it.
+- While a window shows a worker, the worker's screen takes that window's size, as it does for any attach.
+- Off, the default, it makes no tmux calls at all. Switching it off removes its windows if a supervisor is running. If none is, its windows close as their workers end. With the hc backend it does nothing, and `ak board` says why.
+
+`AK_BOARD_SOCKET` points the board at another tmux server (`tmux -L <name>`). Tests use it so they never touch yours.
+
 ## Code map
 
 | package | what it does |
@@ -71,7 +86,7 @@ A lane that isn't running gets its unread messages in the next run's prompt. Don
 | `internal/adapter/agy` | the same for agy, plus reading busy and idle off its screen |
 | `internal/adapter/copilot` | the same for Copilot CLI, whose hooks load as a plugin from the run dir |
 | `internal/adapter/term` | session plumbing the adapters share: the env FIFO, exit, trust checks |
-| `internal/session` | tmux and hc backends, each private to `AK_HOME` |
+| `internal/session` | tmux and hc backends, each private to `AK_HOME`, and the board on your tmux server |
 | `internal/worker` | worker protocol, as a CLI and an MCP server |
 | `internal/devlane` | worktrees, the task brief, check detection and running, delivery, landed check, `gh` |
 | `internal/memory` | notes kept between tasks: scopes, tiers, budgets, aging and the brief's Memory section |

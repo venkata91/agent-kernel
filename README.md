@@ -80,6 +80,7 @@ The first submit starts a supervisor in the background. It logs to `~/.agent-ker
 - **Dev lanes and report lanes.** A dev lane ends in a PR, a pushed branch or a local branch. A report lane answers a question ("find out why X", "review this") with findings and no commit.
 - **Checks before delivery.** The kernel runs the repo's tests and lint before it pushes, and can add a review by a fresh worker that sees only the task and the change.
 - **A channel to you.** Through your assistant you see what needs you, answer worker questions, redirect or stop work, catch up on what you missed, and go away or quiet for a while.
+- **A board in your tmux.** Opt in and every live worker shows as a read-only window in a tmux session named `ak` on your own tmux server ([the board](docs/internals.md#the-board)).
 - **Memory.** Notes about you and about each repo reach later workers, and workers save what they learn.
 - **Adapters and session backends.** Agents plug in behind an adapter and run in a session backend. Today that's three adapters (Claude Code, plus Google Antigravity's `agy` and GitHub Copilot CLI for lanes that ask for them) and two backends (tmux and Herdr Core).
 

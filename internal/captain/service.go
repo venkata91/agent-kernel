@@ -695,7 +695,7 @@ var cliNames = strings.NewReplacer("answer_question", "ak answer", "check_setup"
 	"recent_events", "ak events", "redrive_event", "ak redrive", "submit_task", "ak submit",
 	"cancel_lane", "ak cancel", "cleanup_lane", "ak cleanup", "discard_lane", "ak discard",
 	"pause_lane", "ak pause", "resume_lane", "ak resume", "retry_lane", "ak retry",
-	"show_lane", "ak show", "steer_lane", "ak steer", "catch_up", "ak catchup", "set_mode", "ak mode",
+	"show_lane", "ak show", "steer_lane", "ak steer", "catch_up", "ak catchup", "set_mode", "ak mode", "set_board", "ak board",
 	"repo_checks", "ak checks", "set_lane_checks", "ak lane-checks",
 	"add_repo", "ak repo add", "list_repos", "ak repo list", "remove_repo", "ak repo remove",
 	"list_memory", "ak memory list", "add_memory", "ak memory add",

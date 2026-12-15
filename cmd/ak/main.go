@@ -66,6 +66,9 @@ Captain:
                             parked for you; away and quiet both keep silent
                             workers out of the notify command and attention
                             -wait; leaving away prints the catch-up
+  board [on|off]            show or set the board: a tmux session named ak on
+                            your own tmux server with a read-only window per
+                            live worker (tmux backend; off by default)
   answer LANE TEXT...       answer the lane's open question
   steer LANE TEXT...        send the lane's worker new instructions (TEXT "-"
                             reads stdin); a running worker is told at once
@@ -111,7 +114,8 @@ picks and may update the claude it runs), AK_AGY (agy, for lanes submitted with
 without it), AK_COPILOT (copilot, for -harness copilot, skipped the same way),
 AK_GH, AK_ALLOW_UNVERIFIED=1,
 AK_MAX_LIVE (-max-live's default, also for a supervisor the MCP server starts),
-AK_SESSION_BACKEND (tmux or hc), AK_HC, AK_HC_SESSION, AK_HC_SOCKET,
+AK_SESSION_BACKEND (tmux or hc), AK_BOARD_SOCKET (the tmux -L socket the board
+uses; default: your tmux server), AK_HC, AK_HC_SESSION, AK_HC_SOCKET,
 AK_HC_ENV (NAME=VALUE,... added to hc calls only, e.g. a lab core's XDG dirs),
 AK_PASS_ENV (extra variables workers get from the supervisor, e.g. "MAIGENT_*"),
 AK_NOTIFY_CMD (a shell command the supervisor runs at most once per new attention
@@ -127,7 +131,7 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	flush := func() {}
 	switch cmd {
-	case "status", "show", "attention", "events", "catchup", "mode", "memory", "repo":
+	case "status", "show", "attention", "events", "catchup", "mode", "board", "memory", "repo":
 		flush = cleanStdout()
 	}
 	var err error
@@ -146,6 +150,8 @@ func main() {
 		err = catchup(args)
 	case "mode":
 		err = mode(args)
+	case "board":
+		err = board(args)
 	case supervisor.CmdAnswer, supervisor.CmdPause, supervisor.CmdResume, supervisor.CmdCancel, supervisor.CmdRetry,
 		supervisor.CmdCleanup, supervisor.CmdDiscard, supervisor.CmdRedrive, supervisor.CmdSteer:
 		err = command(cmd, args)
@@ -365,7 +371,8 @@ func supervise(args []string) error {
 	}
 	sv, err := supervisor.Open(supervisor.Config{Home: h, AKBin: self, Backend: *backend, Adapter: ad,
 		Harnesses: harnesses, Forge: devlane.GH{Bin: *gh}, MaxLive: *maxLive, AllowUnverified: *allow,
-		NotifyCmd: *notifyCmd, NotifyTimeout: *notifyTimeout, DeliverTimeout: *deliverTimeout})
+		NotifyCmd: *notifyCmd, NotifyTimeout: *notifyTimeout, DeliverTimeout: *deliverTimeout,
+		Board: &session.Board{Socket: os.Getenv("AK_BOARD_SOCKET"), Private: homeTag(h)}})
 	var held *lock.HeldError
 	if errors.As(err, &held) && held.Owner != nil {
 		return fmt.Errorf("another supervisor holds %s (pid %d on %s)", supervisor.LockPath(h), held.Owner.PID,
@@ -920,6 +927,23 @@ func mode(args []string) error {
 	}
 	defer s.Close()
 	text, err := (&captain.Service{S: s, Home: home()}).SetMode(m, *note)
+	if err != nil {
+		return err
+	}
+	fmt.Print(captain.ForCLI(text))
+	return nil
+}
+
+func board(args []string) error {
+	if len(args) > 1 || (len(args) == 1 && strings.HasPrefix(args[0], "-")) {
+		return errors.New("usage: ak board [on|off]")
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	text, err := (&captain.Service{S: s, Home: home()}).SetBoard(strings.Join(args, ""))
 	if err != nil {
 		return err
 	}
