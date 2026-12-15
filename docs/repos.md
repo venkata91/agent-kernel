@@ -51,7 +51,7 @@ For each of the repo's lanes, the kernel runs as that login:
 
 It reads the token with `gh auth token --user ACCOUNT` for each call and passes it only to that call's process: `GH_TOKEN` for gh (`GH_ENTERPRISE_TOKEN` on a GitHub Enterprise Server host), and a credential helper set for that one git call that answers only for https on the remote's host, so a `url.*.insteadOf` rewrite to another host gets no token. Your git and gh config are untouched, and the token is never written to `ak.db`, logs, events or attention text. Workers never see it: their environment and brief are the same as without an account. An ssh remote authenticates with your ssh key, so for git the account applies only to https remotes: a git call to an ssh remote reads no token, and drops your credential helpers, so a rewrite of it to https fails rather than run as your own login. gh calls still run as the account, on the real host when the ssh remote's host is an alias in your ssh config (`ssh -G`).
 
-A submit of a pr lane, or a report on a PR, checks first that the login exists and can push to the repo (`gh api repos/OWNER/REPO`), and is refused with the fix if not. `list_repos` and `show_lane` name the account, never the token. Leaving `account` empty keeps the kernel's calls exactly as they were.
+A submit of a pr or push lane, or a report on a PR, checks first that the login exists and can push to the repo (`gh api repos/OWNER/REPO`), and is refused with the fix if not. `list_repos` and `show_lane` name the account, never the token. Leaving `account` empty keeps the kernel's calls exactly as they were.
 
 ## Moving from repos.json
 

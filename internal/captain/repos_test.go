@@ -155,10 +155,14 @@ func TestRepoAccount(t *testing.T) {
 	c.ok("add_repo", map[string]any{"path": repo, "account": "bob"}, "github account: bob")
 	c.ok("list_repos", nil, "github account: bob")
 
-	// bob has no gh login: a pr submit is refused, a local one isn't.
+	// bob has no gh login: a pr or push submit is refused, a local one isn't.
 	out, isErr := c.call("submit_task", map[string]any{"repo": repo, "task": "x"})
 	if !isErr || !strings.Contains(out, "not submitted") || !strings.Contains(out, "gh auth login --hostname github.com") {
 		t.Fatalf("%v %s", isErr, out)
+	}
+	if out, isErr := c.call("submit_task", map[string]any{"repo": repo, "task": "x", "delivery": "push"}); !isErr ||
+		!strings.Contains(out, "not submitted") || !strings.Contains(out, "gh auth login --hostname github.com") {
+		t.Fatalf("push delivery: %v %s", isErr, out)
 	}
 	c.ok("submit_task", map[string]any{"repo": repo, "task": "x", "delivery": "local"}, "queued as event")
 

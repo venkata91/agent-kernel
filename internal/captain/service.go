@@ -175,7 +175,7 @@ func (c *Service) Submit(cmd supervisor.Command) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if pr {
+	if pr || k == lane.KindDev && d == devlane.DeliverPush {
 		if err := c.checkAccount(cmd.Repo); err != nil {
 			return "", fmt.Errorf("not submitted, nothing was queued: %w", err)
 		}
@@ -246,8 +246,9 @@ func (c *Service) preflight(pr bool) (string, error) {
 	return b.String(), nil
 }
 
-// checkAccount refuses a PR lane on a repo whose account can't push to it,
-// since the kernel opens and follows its PR as that account.
+// checkAccount refuses a PR or push lane on a repo whose account can't push
+// to it, since the kernel pushes, and opens and follows a PR, as that
+// account.
 func (c *Service) checkAccount(repo string) error {
 	if c.Setup == nil || c.Setup.GH == "" {
 		return nil
