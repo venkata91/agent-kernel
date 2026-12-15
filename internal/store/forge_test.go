@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -133,5 +134,111 @@ func TestPreFollowLeaderRefused(t *testing.T) {
 	}
 	if ld, _ := CurrentLeader(s.DB); !ld.Follow {
 		t.Fatalf("%+v", ld)
+	}
+}
+
+// An ak from before accounts bumps the epoch but not account_epoch. It may
+// not lead while a lane of a repo with an account is open or a submit for
+// one is queued; other repos' lanes don't stop it.
+func TestPreAccountLeaderRefused(t *testing.T) {
+	const old = `INSERT INTO leader (id, epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch, verify_epoch,
+		judge_epoch, act_epoch, follow_epoch) VALUES (1, 1, 9, 's', 'b', 'h', 1, 1, 1, 1, 1, 1)
+		ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, kinds_epoch = epoch + 1, verify_epoch = epoch + 1,
+		judge_epoch = epoch + 1, act_epoch = epoch + 1, follow_epoch = epoch + 1, pid = excluded.pid`
+	refused := func(err error) bool { return err != nil && strings.Contains(err.Error(), "github account") }
+	s := open(t)
+	for _, r := range []Repo{{Name: "plain", Path: "/plain", Config: `{"review":true}`},
+		{Name: "acct", Path: "/acct", Account: "bob"}} {
+		if err := InsertRepo(s.DB, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := &Lane{ID: "l1", Pack: "dev", Title: "t", Task: "do", Repo: "/plain", BaseBranch: "main", Branch: "ak/l1",
+		WorktreeState: "present", State: "running", Delivery: "pr"}
+	if err := InsertLane(s.DB, l); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(old); err != nil {
+		t.Fatalf("a lane of a repo without an account: %v", err)
+	}
+	l = &Lane{ID: "l2", Pack: "dev", Title: "t", Task: "do", Repo: "/acct", BaseBranch: "main", Branch: "ak/l2",
+		WorktreeState: "none", State: "queued", Delivery: "local"}
+	if err := InsertLane(s.DB, l); err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range []string{"queued", "running", "done", "parked"} {
+		l.State = st
+		if err := SaveLane(s.DB, l, 2); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(old); !refused(err) {
+			t.Fatalf("%s lane: %v", st, err)
+		}
+	}
+	l.State = "closed"
+	if err := SaveLane(s.DB, l, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(old); err != nil {
+		t.Fatalf("closed lane: %v", err)
+	}
+	for _, c := range []struct {
+		repo string
+		ok   bool
+	}{{"/plain", true}, {"/acct", false}} {
+		if _, err := s.DB.Exec(`UPDATE events SET status = 'done'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := InsertEvent(s.DB, 1, NewEvent{Source: "captain", Type: "captain.submit", DedupKey: c.repo,
+			Payload: json.RawMessage(`{"task":"x","repo":"` + c.repo + `"}`)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(old); c.ok != (err == nil) || !c.ok && !refused(err) {
+			t.Fatalf("submit for %s queued: %v", c.repo, err)
+		}
+	}
+	// A dead submit counts too: redriving it queues it again.
+	for st, ok := range map[string]bool{"dead": false, "done": true} {
+		if _, err := s.DB.Exec(`UPDATE events SET status = ?`, st); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(old); ok != (err == nil) || !ok && !refused(err) {
+			t.Fatalf("%s submit: %v", st, err)
+		}
+	}
+	if _, err := BumpEpoch(s.DB, Leader{PID: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if ld, _ := CurrentLeader(s.DB); !ld.Accounts {
+		t.Fatalf("%+v", ld)
+	}
+}
+
+// An account kept in the settings JSON before it had a column moves to the
+// column, and the JSON keeps the other settings.
+func TestRepoAccountMigrates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ak.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []Repo{{Name: "json", Path: "/json", Config: `{"review":true,"account":"bob"}`},
+		{Name: "both", Path: "/both", Config: `{"account":"old"}`, Account: "new"},
+		{Name: "bad", Path: "/bad", Config: `{`}} {
+		if err := InsertRepo(s.DB, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for name, want := range map[string][2]string{"json": {"bob", `{"review":true}`}, "both": {"new", `{}`},
+		"bad": {"", `{`}} {
+		r, err := GetRepo(s.DB, name)
+		if err != nil || r.Account != want[0] || r.Config != want[1] {
+			t.Errorf("%s: %+v %v, want %v", name, r, err, want)
+		}
 	}
 }

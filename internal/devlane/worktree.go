@@ -33,7 +33,7 @@ func (w Worktree) gitEnvCtx(ctx context.Context, extra []string, args ...string)
 	if err := w.check(ctx); err != nil {
 		return "", err
 	}
-	return runGit(ctx, w.Dir, [][2]string{noLFSDownloads}, extra, args...)
+	return runGit(ctx, w.Repo, w.Dir, [][2]string{noLFSDownloads}, extra, args...)
 }
 
 func (w Worktree) gitCtx(ctx context.Context, args ...string) (string, error) {

@@ -139,3 +139,63 @@ func TestMigrateRepoFileBad(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// ResolveRepo matches paths with symlinks resolved on both sides, puts a live
+// lane's worktree before a registration of it, and skips removed worktrees.
+func TestResolveRepo(t *testing.T) {
+	s := open(t)
+	real := t.TempDir() // not resolved: the test's own symlinks are the point
+	link := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"app", "wt", "old"} {
+		os.Mkdir(filepath.Join(real, d), 0o700)
+	}
+	resolved := func(p string) string {
+		t.Helper()
+		r, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if err := InsertRepo(s.DB, &Repo{Name: "app", Path: filepath.Join(link, "app")}); err != nil {
+		t.Fatal(err)
+	}
+	// A worktree registered on its own, as before lane worktrees were refused.
+	if err := InsertRepo(s.DB, &Repo{Name: "wt", Path: resolved(filepath.Join(real, "wt"))}); err != nil {
+		t.Fatal(err)
+	}
+	lane := func(id, wt, state string) {
+		t.Helper()
+		if err := InsertLane(s.DB, &Lane{ID: id, Pack: "dev", Title: "t", Task: "do", Repo: resolved(filepath.Join(real, "app")),
+			BaseBranch: "main", Branch: "ak/" + id, Worktree: filepath.Join(link, wt), WorktreeState: state, State: "running"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lane("l1", "wt", "present")
+	lane("l2", "old", "removed")
+	resolve := func(dir string) RepoOf {
+		t.Helper()
+		of, err := ResolveRepo(s.DB, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return of
+	}
+	if of := resolve(resolved(filepath.Join(real, "app"))); of.LaneRepo != "" || of.Owner() == nil || of.Owner().Name != "app" {
+		t.Fatalf("app by its resolved path: %+v", of)
+	}
+	if of := resolve(resolved(filepath.Join(real, "wt"))); of.Repo == nil || of.Repo.Name != "wt" ||
+		of.Owner() == nil || of.Owner().Name != "app" {
+		t.Fatalf("lane worktree: %+v", of)
+	}
+	if of := resolve(resolved(filepath.Join(real, "old"))); of.LaneRepo != "" || of.Owner() != nil {
+		t.Fatalf("removed worktree: %+v", of)
+	}
+	lane("l3", "old", "present") // its path reused by a live lane
+	if of := resolve(resolved(filepath.Join(real, "old"))); of.Owner() == nil || of.Owner().Name != "app" {
+		t.Fatalf("reused worktree: %+v", of)
+	}
+}

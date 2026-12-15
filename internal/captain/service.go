@@ -170,8 +170,16 @@ func (c *Service) Submit(cmd supervisor.Command) (string, error) {
 	if err := supervisor.VerifyOptions(&cmd, false); err != nil {
 		return "", err
 	}
-	warn, err := c.preflight(k == lane.KindDev && d == devlane.DeliverPR || k == lane.KindReport && cmd.PR > 0)
+	pr := k == lane.KindDev && d == devlane.DeliverPR || k == lane.KindReport && cmd.PR > 0
+	warn, err := c.preflight(pr)
 	if err != nil {
+		return "", err
+	}
+	gh := ""
+	if c.Setup != nil {
+		gh = c.Setup.GH
+	}
+	if err := supervisor.CheckAccount(c.S.DB, gh, cmd); err != nil {
 		return "", err
 	}
 	note := c.supervisorNote() + warn
@@ -895,6 +903,9 @@ func (c *Service) Show(laneID string) (string, error) {
 	}
 	fmt.Fprintf(&b, "lane %s (%s): %q\nrepo %s onto %s, branch %s, %s\nworktree %s (%s)\n", l.ID, stateOf(l),
 		l.Title, l.Repo, l.BaseBranch, l.Branch, delivery, l.Worktree, l.WorktreeState)
+	if rc, err := devlane.LoadRepoConfig(c.S.DB, l.Repo); err == nil && rc.Account != "" {
+		fmt.Fprintf(&b, "github account: %s\n", rc.Account)
+	}
 	byWorker, err := supervisor.ReasonByWorker(c.S.DB, l)
 	if err != nil {
 		return "", err

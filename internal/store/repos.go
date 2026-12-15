@@ -22,9 +22,13 @@ type Repo struct {
 	Base      string // default base branch; "" for origin's default
 	Config    string // devlane.RepoConfig as JSON
 	CreatedAt int64
+	// Account is the gh login the kernel's GitHub calls and git pushes run
+	// as, "" for gh's active one. Its own column, not in Config, so an ak
+	// from before accounts that rewrites Config can't drop it.
+	Account string
 }
 
-const repoCols = `name, path, origin, managed, delivery, base, config, created_at`
+const repoCols = `name, path, origin, managed, delivery, base, config, created_at, account`
 
 var repoNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
@@ -41,8 +45,8 @@ func InsertRepo(q Q, r *Repo) error {
 	if r.Config == "" {
 		r.Config = "{}"
 	}
-	res, err := q.Exec(`INSERT INTO repos (`+repoCols+`) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
-		r.Name, r.Path, r.Origin, r.Managed, r.Delivery, r.Base, r.Config, r.CreatedAt)
+	res, err := q.Exec(`INSERT INTO repos (`+repoCols+`) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+		r.Name, r.Path, r.Origin, r.Managed, r.Delivery, r.Base, r.Config, r.CreatedAt, r.Account)
 	if err != nil {
 		return err
 	}
@@ -54,7 +58,7 @@ func InsertRepo(q Q, r *Repo) error {
 
 func scanRepo(row interface{ Scan(...any) error }) (*Repo, error) {
 	var r Repo
-	err := row.Scan(&r.Name, &r.Path, &r.Origin, &r.Managed, &r.Delivery, &r.Base, &r.Config, &r.CreatedAt)
+	err := row.Scan(&r.Name, &r.Path, &r.Origin, &r.Managed, &r.Delivery, &r.Base, &r.Config, &r.CreatedAt, &r.Account)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -69,6 +73,121 @@ func GetRepo(q Q, name string) (*Repo, error) {
 // RepoAt returns the repo whose checkout is at path, or ErrNotFound.
 func RepoAt(q Q, path string) (*Repo, error) {
 	return scanRepo(q.QueryRow(`SELECT `+repoCols+` FROM repos WHERE path = ?`, path))
+}
+
+// RepoOf is where a directory sits in the registry.
+type RepoOf struct {
+	// LaneRepo is the repo of the lane whose worktree the directory is, ""
+	// when it is no live lane's worktree. Lane is that repo's registration,
+	// nil when it has none.
+	LaneRepo string
+	Lane     *Repo
+	// Repo is the registration at the directory itself, nil when none.
+	Repo *Repo
+}
+
+// Owner is the registration whose settings apply in the directory: its
+// lane's repo's when it is a lane worktree, whether or not the worktree was
+// registered itself too, else its own. nil when neither is registered.
+func (o RepoOf) Owner() *Repo {
+	if o.LaneRepo != "" {
+		return o.Lane
+	}
+	return o.Repo
+}
+
+// ResolveRepo finds dir in the registry: first as the worktree of a lane
+// whose worktree isn't removed, then as a registered checkout. Paths match
+// with symlinks resolved on both sides, so a path through a symlink, such as
+// a worktree under a symlinked AK_HOME as stored, and git's resolved top
+// level name the same directory. Lanes of different repos at one dir are an
+// error.
+func ResolveRepo(q Q, dir string) (RepoOf, error) {
+	var of RepoOf
+	// Exact paths first, as the kernel mostly passes them; the resolving
+	// scan only on a miss.
+	laneRepos, err := laneReposAt(q, dir, `SELECT DISTINCT repo, worktree FROM lanes
+		WHERE worktree = ? AND worktree_state != 'removed'`, dir)
+	if err == nil && len(laneRepos) == 0 {
+		laneRepos, err = laneReposAt(q, dir, `SELECT DISTINCT repo, worktree FROM lanes
+			WHERE worktree != '' AND worktree_state != 'removed'`)
+	}
+	if err != nil {
+		return of, err
+	}
+	for _, r := range laneRepos {
+		if of.LaneRepo == "" {
+			of.LaneRepo = r
+		} else if r != of.LaneRepo && realPath(r) != realPath(of.LaneRepo) {
+			return of, fmt.Errorf("lanes of more than one repo have worktree %s", dir)
+		}
+	}
+	if of.Repo, err = repoAtPath(q, dir); err != nil {
+		return of, err
+	}
+	if of.LaneRepo != "" {
+		of.Lane, err = repoAtPath(q, of.LaneRepo)
+	}
+	return of, err
+}
+
+// laneReposAt runs query for lanes' repo and worktree rows, and returns
+// the repos of those whose worktree is dir.
+func laneReposAt(q Q, dir, query string, args ...any) ([]string, error) {
+	rows, err := q.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var d string
+	var repos []string
+	for rows.Next() {
+		var repo, wt string
+		if err := rows.Scan(&repo, &wt); err != nil {
+			return nil, err
+		}
+		if wt != dir {
+			if d == "" {
+				d = realPath(dir)
+			}
+			if realPath(wt) != d {
+				continue
+			}
+		}
+		repos = append(repos, repo)
+	}
+	return repos, rows.Err()
+}
+
+// repoAtPath is the repo registered at path, or nil: one registered as path
+// itself first, else one whose path resolves to the same directory.
+func repoAtPath(q Q, path string) (*Repo, error) {
+	r, err := RepoAt(q, path)
+	if !errors.Is(err, ErrNotFound) {
+		return r, err
+	}
+	repos, err := ListRepos(q)
+	if err != nil {
+		return nil, err
+	}
+	real := realPath(path)
+	for i := range repos {
+		if realPath(repos[i].Path) == real {
+			return &repos[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// realPath is p absolute, with symlinks resolved when it exists.
+func realPath(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return filepath.Clean(p)
 }
 
 // ListRepos returns every registered repo by name.
@@ -111,6 +230,12 @@ func DeleteRepo(q Q, name string) error {
 // SetRepoConfig saves the settings of the repo at path.
 func SetRepoConfig(q Q, path, config string) error {
 	_, err := q.Exec(`UPDATE repos SET config = ? WHERE path = ?`, config, path)
+	return err
+}
+
+// SetRepoAccount sets the account of the repo at path.
+func SetRepoAccount(q Q, path, account string) error {
+	_, err := q.Exec(`UPDATE repos SET account = ? WHERE path = ?`, account, path)
 	return err
 }
 

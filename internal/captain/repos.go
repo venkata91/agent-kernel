@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
@@ -18,9 +19,10 @@ import (
 const cloneTimeout = 10 * time.Minute
 
 // RepoAdd registers a repo: the user's checkout at Path, or a clone of
-// Origin the kernel makes. Delivery "any" clears an enforced delivery.
+// Origin the kernel makes. Delivery "any" clears an enforced delivery;
+// Account "none" clears the repo's GitHub account.
 type RepoAdd struct {
-	Name, Path, Origin, Delivery, Base string
+	Name, Path, Origin, Delivery, Base, Account string
 }
 
 // ManagedDir is where the kernel clones a repo added by its origin.
@@ -39,6 +41,8 @@ func (c *Service) AddRepo(ctx context.Context, in RepoAdd) (string, error) {
 		return "", fmt.Errorf("bad name %q: use letters, digits, '.', '_' and '-', starting with a letter or digit", in.Name)
 	case in.Base != "" && !devlane.ValidBranch(in.Base):
 		return "", fmt.Errorf("bad base branch %q", in.Base)
+	case in.Account != "" && in.Account != "none" && !devlane.ValidAccount(in.Account):
+		return "", fmt.Errorf("bad account %q: a GitHub login, or none to use gh's active account", in.Account)
 	}
 	if in.Delivery != "" && in.Delivery != "any" {
 		if _, err := devlane.ParseDelivery(in.Delivery); err != nil {
@@ -77,21 +81,74 @@ func (c *Service) addCheckout(in RepoAdd) (string, error) {
 			if err := store.UpdateRepo(tx, r.Name, name, delivery, base); err != nil {
 				return err
 			}
-			return store.SetRepoOrigin(tx, name, origin)
+			if err := store.SetRepoOrigin(tx, name, origin); err != nil {
+				return err
+			}
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return err
+		} else {
+			if err := devlane.NotLaneWorktree(tx, root); err != nil {
+				return err
+			}
+			if name, err = c.newName(tx, in.Name, filepath.Base(root)); err != nil {
+				return err
+			}
+			verb = "registered"
+			if err := store.InsertRepo(tx, &store.Repo{Name: name, Path: root, Origin: origin,
+				Delivery: strings.TrimPrefix(in.Delivery, "any"), Base: in.Base, CreatedAt: c.now()}); err != nil {
+				return err
+			}
 		}
-		if name, err = c.newName(tx, in.Name, filepath.Base(root)); err != nil {
-			return err
-		}
-		verb = "registered"
-		return store.InsertRepo(tx, &store.Repo{Name: name, Path: root, Origin: origin,
-			Delivery: strings.TrimPrefix(in.Delivery, "any"), Base: in.Base, CreatedAt: c.now()})
+		return setAccount(tx, root, in.Account)
 	})
 	if err != nil {
 		return "", err
 	}
 	return c.repoAdded(name, verb)
+}
+
+// setAccount saves an add_repo account in the settings of the repo at path,
+// in the registering transaction q; "" keeps the one it has.
+func setAccount(q store.Q, path, account string) error {
+	if account == "" {
+		return nil
+	}
+	if a := accountSetting(account); a != "" {
+		if err := oldLeaderWork(q, path); err != nil {
+			return err
+		}
+	}
+	return devlane.SetRepoAccount(q, path, accountSetting(account))
+}
+
+// oldLeaderWork refuses an account for the repo at path while a live
+// supervisor too old to use one has work queued or running there: it would
+// go on delivering that work as the default login.
+func oldLeaderWork(q store.Q, path string) error {
+	l, err := store.CurrentLeader(q)
+	if errors.Is(err, store.ErrNotFound) || err == nil && (l.Accounts || !proc.Alive(l.PID, l.PIDStart)) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	lanes, submits, err := store.RepoWork(q, path)
+	if err != nil {
+		return err
+	}
+	if len(lanes) > 0 || len(submits) > 0 {
+		return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which would deliver this repo's "+
+			"open work as the default login; ask the user before restarting it with this ak, then set the account again", l.PID)
+	}
+	return nil
+}
+
+// accountSetting is the account an add_repo account sets: none clears it.
+func accountSetting(account string) string {
+	if account == "none" {
+		return ""
+	}
+	return account
 }
 
 // newName is want if it's free, or with no want, a free name made from dir.
@@ -124,13 +181,28 @@ func (c *Service) addClone(ctx context.Context, in RepoAdd) (string, error) {
 	dir := ManagedDir(c.Home, name)
 	ctx, cancel := context.WithTimeout(ctx, cloneTimeout)
 	defer cancel()
-	if err := devlane.Clone(ctx, in.Origin, dir); err != nil {
+	gh := ""
+	if c.Setup != nil {
+		gh = c.Setup.GH
+	}
+	if err := devlane.Clone(ctx, in.Origin, dir, gh, accountSetting(in.Account)); err != nil {
 		return "", fmt.Errorf("clone %s: %w", in.Origin, err)
 	}
-	origin, _, err := devlane.Remotes(dir)
+	// Registered by the path git reports, as lanes look their repo up by it,
+	// so a symlink in the home doesn't hide the repo's settings.
+	root, err := devlane.RepoRoot(dir)
+	var origin string
 	if err == nil {
-		err = store.InsertRepo(c.S.DB, &store.Repo{Name: name, Path: dir, Origin: origin, Managed: true,
-			Delivery: strings.TrimPrefix(in.Delivery, "any"), Base: in.Base, CreatedAt: c.now()})
+		origin, _, err = devlane.Remotes(root)
+	}
+	if err == nil {
+		err = c.S.Tx(func(tx *sql.Tx) error {
+			if err := store.InsertRepo(tx, &store.Repo{Name: name, Path: root, Origin: origin, Managed: true,
+				Delivery: strings.TrimPrefix(in.Delivery, "any"), Base: in.Base, CreatedAt: c.now()}); err != nil {
+				return err
+			}
+			return setAccount(tx, root, in.Account)
+		})
 	}
 	if err != nil {
 		os.RemoveAll(dir)
@@ -204,6 +276,9 @@ func (c *Service) writeRepo(b *strings.Builder, r *store.Repo) {
 		b.WriteString("  delivery: any (pr unless the submit asks for another)\n")
 	}
 	fmt.Fprintf(b, "  base: %s\n", firstOf(r.Base, "origin's default branch"))
+	if r.Account != "" {
+		fmt.Fprintf(b, "  github account: %s, for the kernel's gh calls and git pushes and fetches\n", r.Account)
+	}
 	fmt.Fprintf(b, "  checks: %s\n", repoChecksLine(r))
 	lanes, submits, err := store.RepoWork(c.S.DB, r.Path)
 	switch {

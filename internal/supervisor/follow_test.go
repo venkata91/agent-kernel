@@ -276,6 +276,34 @@ func TestFollowCommentNoChange(t *testing.T) {
 	}
 }
 
+// The login replies are posted as is cached per repo account: changing a
+// repo's account reads it again, since gh now posts as another login.
+func TestFollowLoginByAccount(t *testing.T) {
+	e, ff := newFollowEnv(t)
+	l, _, _ := e.following(ff)
+	logins := func() int {
+		ff.mu.Lock()
+		defer ff.mu.Unlock()
+		return ff.logins
+	}
+	before := logins()
+	if before == 0 {
+		t.Fatal("login never read")
+	}
+	if _, err := devlane.UpdateRepoConfig(e.sv.S, e.clk.Now(), l.Repo, func(rc *devlane.RepoConfig) {
+		rc.Account = "octocat"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		e.clk.Add(e.sv.cfg.FollowEvery)
+		e.forgeTick()
+	}
+	if got := logins(); got != before+1 {
+		t.Fatalf("login read %d times after the account changed, want %d", got, before+1)
+	}
+}
+
 // A review with more inline comments than a round takes, and more
 // conversation comments than a read keeps, lose none: what a round didn't
 // hand over waits for the next.

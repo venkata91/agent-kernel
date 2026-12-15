@@ -38,9 +38,13 @@ func (g GH) run(ctx context.Context, dir string, args ...string) (string, error)
 	if bin == "" {
 		bin = "gh"
 	}
+	a, err := ghAuthFor(ctx, dir)
+	if err != nil {
+		return "", fmt.Errorf("gh %s: %w", args[0], err)
+	}
 	cmd := command(ctx, bin, args...)
 	cmd.Dir = dir
-	cmd.Env = env("GH_PROMPT_DISABLED=1", "NO_COLOR=1")
+	cmd.Env = env(append([]string{"GH_PROMPT_DISABLED=1", "NO_COLOR=1"}, a.ghEnv()...)...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := runCmd(ctx, cmd); err != nil {

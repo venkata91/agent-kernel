@@ -10,8 +10,10 @@ import (
 
 // Clone clones url into dir, which must not exist yet, for the repo
 // registry. It clones into a temporary directory beside dir first, so a
-// failed clone leaves nothing at dir.
-func Clone(ctx context.Context, url, dir string) error {
+// failed clone leaves nothing at dir. With account set it clones as that gh
+// login, reading its token from the gh binary gh, as the repo's later
+// fetches do.
+func Clone(ctx context.Context, url, dir, gh, account string) error {
 	parent := filepath.Dir(dir)
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return err
@@ -24,8 +26,19 @@ func Clone(ctx context.Context, url, dir string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	var set [][2]string
+	var env []string
+	if account != "" {
+		if gh == "" {
+			gh = "gh"
+		}
+		if set, env, err = urlAuth(ctx, gh, account, url); err != nil {
+			return err
+		}
+	}
 	// Lane worktrees fetch their own LFS objects; the clone needs none.
-	if _, err := gitEnvCtx(ctx, parent, []string{"GIT_LFS_SKIP_SMUDGE=1"}, "clone", "--", url, tmp); err != nil {
+	env = append(env, "GIT_LFS_SKIP_SMUDGE=1")
+	if _, err := runGit(ctx, parent, parent, set, env, "clone", "--", url, tmp); err != nil {
 		return err
 	}
 	return os.Rename(tmp, dir)

@@ -700,6 +700,13 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	if err := submitChecks(&c, kind); err != nil {
 		return outcome{}, reject("%v", err)
 	}
+	// Again here too, for a client from before the account check. One that
+	// got no answer about the account is tried again, not refused.
+	if err := sv.cfg.CheckAccount(sv.S.DB, c); errors.Is(err, devlane.ErrAccountUnchecked) {
+		return outcome{}, err
+	} else if err != nil {
+		return outcome{}, reject("%v", err)
+	}
 	if _, ok := sv.adapterNamed(c.Harness); !ok {
 		return outcome{}, reject("harness %s is not configured on this supervisor (have %s)", c.Harness,
 			strings.Join(sv.HarnessNames(), ", "))

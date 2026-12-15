@@ -72,6 +72,11 @@ type Config struct {
 	// Board, if set, is where ak board mirrors live tmux runs: a session on
 	// the user's own tmux server. Only a tmux supervisor keeps it.
 	Board *session.Board
+
+	// CheckAccount checks a submit event's repo account, for a client
+	// from before the check; it defaults to CheckAccount with the gh
+	// UseAccounts set.
+	CheckAccount func(store.Q, Command) error
 }
 
 func (c *Config) defaults() {
@@ -105,6 +110,9 @@ func (c *Config) defaults() {
 	}
 	if c.DeliverTimeout == 0 {
 		c.DeliverTimeout = 5 * time.Minute
+	}
+	if c.CheckAccount == nil {
+		c.CheckAccount = func(q store.Q, cmd Command) error { return CheckAccount(q, devlane.AccountsGH(), cmd) }
 	}
 	if c.NotifyTimeout == 0 {
 		c.NotifyTimeout = 10 * time.Second
@@ -161,7 +169,7 @@ type Supervisor struct {
 	forgeSkip    map[string]int64     // lanes whose repo has the poller off, until when
 	forgeHold    int64                // no reads before this, after a rate limit
 	forgeHoldFor int64
-	forgeLogins  map[string]string // the login gh posts replies as, by host
+	forgeLogins  map[string]string // the login gh posts replies as, by host and repo account
 
 	board *boardSync // nil when this supervisor keeps no board
 }

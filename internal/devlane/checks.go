@@ -42,11 +42,15 @@ type RepoConfig struct {
 	// DefaultFollowRounds.
 	NoFollow     bool `json:"no_follow,omitempty"`
 	FollowRounds int  `json:"follow_rounds,omitempty"`
+	// Account is the gh login the kernel's GitHub calls and git pushes and
+	// fetches for this repo run as; "" for gh's active account. See
+	// UseAccounts. It is the registry's account column, not in the JSON.
+	Account string `json:"-"`
 }
 
 func (c RepoConfig) IsZero() bool {
 	return c.Checks == nil && !c.NoChecks && !c.Review && c.TimeoutMinutes == 0 && c.Judge == nil && !c.NoFollow &&
-		c.FollowRounds == 0
+		c.FollowRounds == 0 && c.Account == ""
 }
 
 // MaxFollowRounds is the fix rounds the kernel starts on one PR before it
@@ -77,6 +81,7 @@ func ParseRepoConfig(r *store.Repo) (RepoConfig, error) {
 	if err := json.Unmarshal([]byte(r.Config), &c); err != nil {
 		return RepoConfig{}, fmt.Errorf("repo %s: bad settings in the registry: %w", r.Name, err)
 	}
+	c.Account = r.Account
 	return c, nil
 }
 
@@ -84,6 +89,25 @@ func ParseRepoConfig(r *store.Repo) (RepoConfig, error) {
 func SaveRepoConfig(s *store.Store, now int64, repo string, c RepoConfig) error {
 	_, err := UpdateRepoConfig(s, now, repo, func(rc *RepoConfig) { *rc = c })
 	return err
+}
+
+// SetRepoAccount sets the account of the registered repo at path, in q,
+// which may be the registering transaction.
+func SetRepoAccount(q store.Q, path, account string) error {
+	if _, err := store.RepoAt(q, path); err != nil {
+		return err
+	}
+	return store.SetRepoAccount(q, path, account)
+}
+
+// NotLaneWorktree refuses to register dir, a lane's worktree, as a repo:
+// its settings are its lane's repo's, account included.
+func NotLaneWorktree(q store.Q, dir string) error {
+	of, err := store.ResolveRepo(q, dir)
+	if err != nil || of.LaneRepo == "" {
+		return err
+	}
+	return fmt.Errorf("%s is a lane's worktree of %s: change the settings of %s instead", dir, of.LaneRepo, of.LaneRepo)
 }
 
 // UpdateRepoConfig applies change to the settings of the repo at repo and
@@ -94,6 +118,9 @@ func UpdateRepoConfig(s *store.Store, now int64, repo string, change func(*RepoC
 	err := s.Tx(func(tx *sql.Tx) error {
 		r, err := store.RepoAt(tx, repo)
 		if errors.Is(err, store.ErrNotFound) {
+			if err := NotLaneWorktree(tx, repo); err != nil {
+				return err
+			}
 			name, err := store.FreeRepoName(tx, filepath.Base(repo))
 			if err != nil {
 				return err
@@ -110,6 +137,11 @@ func UpdateRepoConfig(s *store.Store, now int64, repo string, change func(*RepoC
 			return err
 		}
 		change(&c)
+		if c.Account != r.Account {
+			if err := store.SetRepoAccount(tx, repo, c.Account); err != nil {
+				return err
+			}
+		}
 		b, err := json.Marshal(c)
 		if err != nil {
 			return err

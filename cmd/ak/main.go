@@ -395,6 +395,7 @@ func supervise(args []string) error {
 		return err
 	}
 	defer sv.Close()
+	devlane.UseAccounts(sv.S.DB, *gh)
 	where := "tmux -L " + homeTag(h)
 	if hc, ok := ad.Backend.(session.Hc); ok {
 		where = "hc session " + hc.Session
@@ -484,9 +485,12 @@ func submit(args []string) error {
 	if err != nil {
 		return err
 	}
-	id, ev, err := supervisor.Submit(s, now(), supervisor.Command{Title: *title, Task: task, Repo: *repo, Base: *base,
-		Kind: *kind, Delivery: *deliver, Checks: checks, NoChecks: *noChecks, Review: rv, Harness: *harness, PR: n,
-		Follow: *follow})
+	cmd := supervisor.Command{Title: *title, Task: task, Repo: *repo, Base: *base, Kind: *kind, Delivery: *deliver,
+		Checks: checks, NoChecks: *noChecks, Review: rv, Harness: *harness, PR: n, Follow: *follow}
+	if err := supervisor.CheckAccount(s.DB, envOr("AK_GH", "gh"), cmd); err != nil {
+		return err
+	}
+	id, ev, err := supervisor.Submit(s, now(), cmd)
 	if err != nil {
 		return err
 	}
@@ -737,6 +741,9 @@ func show(args []string) error {
 	}
 	fmt.Printf("lane      %s (%s)\ntitle     %s\nrepo      %s onto %s\nbranch    %s\nworktree  %s (%s)\ndelivery  %s\n",
 		l.ID, st, l.Title, l.Repo, l.BaseBranch, l.Branch, l.Worktree, l.WorktreeState, delivery)
+	if rc, err := devlane.LoadRepoConfig(s.DB, l.Repo); err == nil && rc.Account != "" {
+		fmt.Printf("account   %s (github)\n", rc.Account)
+	}
 	if l.State == string(lane.Done) && l.WorktreeState == "present" && l.Report == "" && l.Delivery != devlane.DeliverPR {
 		fmt.Printf("ready     %s\n", devlane.Ready(l))
 		if l.Delivery == devlane.DeliverLocal {
@@ -1170,18 +1177,20 @@ func memoryCmd(args []string) error {
 const repoUsage = `usage: ak repo COMMAND [flags] [args]
 
   list                      the registered repos: path, origin, delivery, base,
-                            checks and lanes not yet closed
-  add -path DIR [-name N] [-delivery D] [-base B]
+                            account, checks and lanes not yet closed
+  add -path DIR [-name N] [-delivery D] [-base B] [-account A]
                             register your own checkout; with a registered path,
-                            change its name, delivery or base
-  add -origin URL [-name N] [-delivery D] [-base B]
+                            change its name, delivery, base or account
+  add -origin URL [-name N] [-delivery D] [-base B] [-account A]
                             clone URL into AK_HOME/repos/NAME and register it
   remove NAME               unregister a repo and its checks; deletes the clone
                             if the kernel made it, never your checkout; refused
                             while a lane of it isn't closed
 
 -delivery (pr, push, local, no-mistakes) is enforced for every dev lane of the
-repo; any stops enforcing one. submit -repo takes a name as well as a path.
+repo; any stops enforcing one. -account names a gh login (gh auth login) the
+kernel pushes, opens and follows PRs as for the repo; none goes back to gh's
+active account. submit -repo takes a name as well as a path.
 `
 
 func repoCmd(args []string) error {
@@ -1203,6 +1212,7 @@ func repoCmd(args []string) error {
 		fs.StringVar(&in.Name, "name", "", "the repo's name (default: the directory or URL's last part)")
 		fs.StringVar(&in.Delivery, "delivery", "", "pr, push, local or no-mistakes, enforced; any to stop enforcing")
 		fs.StringVar(&in.Base, "base", "", "default base branch (default: origin's default branch)")
+		fs.StringVar(&in.Account, "account", "", "gh login the kernel pushes and opens PRs as; none for gh's active account")
 	}
 	fs.Parse(args)
 	s, err := openStore()
@@ -1210,7 +1220,7 @@ func repoCmd(args []string) error {
 		return err
 	}
 	defer s.Close()
-	svc := &captain.Service{S: s, Home: home(), CLI: true}
+	svc := &captain.Service{S: s, Home: home(), CLI: true, Setup: &captain.Setup{Home: home(), GH: envOr("AK_GH", "gh")}}
 	var out string
 	switch {
 	case sub == "list" && fs.NArg() == 0:
@@ -1530,6 +1540,7 @@ func newSetup(h, backend, self string) *captain.Setup {
 		VerifiedVersions: claude.VerifiedVersions,
 		Probe:            func() adapter.Login { return ad.ProbeLogin(90 * time.Second) },
 		GHAuth:           func() error { return ghAuth(gh) },
+		GH:               gh,
 		Tools: []captain.Tool{{Name: "git", Bin: "git", Fix: "install git"},
 			{Name: "gh", Bin: gh, Scope: captain.ScopePR,
 				Fix: "install the GitHub CLI (https://cli.github.com) and run `gh auth login`; pr lanes open their PR with it, and reports on a PR read it with it. push and local lanes and other reports don't need it"},

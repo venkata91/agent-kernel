@@ -203,6 +203,8 @@ var added = []struct{ table, column, def string }{
 	{"lanes", "follow_end", "TEXT NOT NULL DEFAULT ''"},
 	{"lanes", "follow_total", "INTEGER NOT NULL DEFAULT 0"},
 	{"leader", "follow_epoch", "INTEGER NOT NULL DEFAULT 0"},
+	{"leader", "account_epoch", "INTEGER NOT NULL DEFAULT 0"},
+	{"repos", "account", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func (s *Store) addColumns() error {
@@ -242,7 +244,22 @@ func (s *Store) addColumns() error {
 		if _, err := tx.Exec(`DROP TRIGGER IF EXISTS leader_follow`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(followGuard)
+		if _, err := tx.Exec(followGuard); err != nil {
+			return err
+		}
+		// An account kept in the settings JSON, before it had its column,
+		// moves to the column, where an older ak's rewrite of the JSON can't
+		// drop it.
+		if _, err := tx.Exec(`UPDATE repos SET
+			account = CASE WHEN account = '' THEN COALESCE(json_extract(config, '$.account'), '') ELSE account END,
+			config = json_remove(config, '$.account')
+			WHERE json_valid(config) AND json_type(config, '$.account') IS NOT NULL`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DROP TRIGGER IF EXISTS leader_account`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(accountGuard)
 		return err
 	})
 }
@@ -319,6 +336,19 @@ const followGuard = `CREATE TRIGGER IF NOT EXISTS leader_follow BEFORE INSERT ON
 				OR (type = 'captain.submit' AND json_extract(payload, '$.follow') = 'on'))))
 	BEGIN SELECT RAISE(ABORT, 'this ak is older than the lanes in ak.db: some follow their PR, '
 		|| 'and it would leave them be or open a new PR for a fix round; supervise with a newer ak'); END`
+
+// accountGuard is kindsGuard for a repo's account: an ak older than
+// account_epoch would push, open and follow the PR of a lane of a repo with
+// an account as gh's active account. Only lanes and submits of such a repo
+// count; closed lanes don't. A dead submit does, since redriving it queues
+// it again.
+const accountGuard = `CREATE TRIGGER IF NOT EXISTS leader_account BEFORE INSERT ON leader
+	WHEN NEW.account_epoch != NEW.epoch AND EXISTS (SELECT 1 FROM repos r WHERE r.account != ''
+		AND (EXISTS (SELECT 1 FROM lanes WHERE state != 'closed' AND repo = r.path)
+			OR EXISTS (SELECT 1 FROM events WHERE status IN ('pending', 'claimed', 'dead')
+				AND type = 'captain.submit' AND json_extract(payload, '$.repo') = r.path)))
+	BEGIN SELECT RAISE(ABORT, 'this ak is older than the lanes in ak.db: some are of a repo with a github account, '
+		|| 'and it would push and open their PR as gh''s active account; supervise with a newer ak'); END`
 
 func (s *Store) Close() error { return s.DB.Close() }
 
