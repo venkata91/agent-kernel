@@ -162,3 +162,38 @@ func TestSubmitQueuesRegisteredPath(t *testing.T) {
 		}
 	}
 }
+
+// A submit in a lane's worktree of a repo with an account is refused, by the
+// account check and by Submit; one of a repo without an account isn't.
+func TestSubmitInAccountLaneWorktree(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	root, err := devlane.RepoRoot(e.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devlane.UpdateRepoConfig(e.sv.S, 1, root, func(rc *devlane.RepoConfig) { rc.Review = true }); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(t.TempDir(), "wt")
+	git(t, root, "worktree", "add", "-q", "-b", "ak/wt", wt)
+	if wt, err = devlane.RepoRoot(wt); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InsertLane(e.sv.S.DB, &store.Lane{ID: "wt", Title: "t", State: "running", Repo: root,
+		Worktree: wt}); err != nil {
+		t.Fatal(err)
+	}
+	c := Command{Task: "x", Repo: wt, Delivery: devlane.DeliverLocal}
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err != nil {
+		t.Fatalf("no account: %v", err)
+	}
+	if _, err := devlane.UpdateRepoConfig(e.sv.S, 1, root, func(rc *devlane.RepoConfig) { rc.Account = "bob" }); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckAccount(e.sv.S.DB, "", Command{Task: "x", Repo: wt}); err == nil || !strings.Contains(err.Error(), "lane's worktree") {
+		t.Fatalf("account check: %v", err)
+	}
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "lane's worktree") {
+		t.Fatalf("submit: %v", err)
+	}
+}

@@ -47,7 +47,7 @@ func ApplyRegistry(q store.Q, c *Command) error {
 			return nil // left for the submit's own checks to report
 		}
 		if r, err = store.RepoAt(q, root); errors.Is(err, store.ErrNotFound) {
-			return nil
+			return laneWorktreeAccount(q, root)
 		} else if err != nil {
 			return err
 		}
@@ -69,6 +69,33 @@ func ApplyRegistry(q store.Q, c *Command) error {
 	} else if c.Delivery != r.Delivery {
 		return fmt.Errorf("repo %s takes delivery %s only, not %s; drop delivery, or change the repo's with add_repo",
 			r.Name, r.Delivery, c.Delivery)
+	}
+	return nil
+}
+
+// laneWorktreeAccount refuses a submit in root, a lane's worktree, when the
+// lane's repo has an account: the worktree isn't registered, so the new lane
+// would run its git and gh calls split between the account and gh's own.
+func laneWorktreeAccount(q store.Q, root string) error {
+	repo, err := store.LaneRepoAt(q, root)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	r, err := store.RepoAt(q, repo)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	rc, err := devlane.ParseRepoConfig(r)
+	if err != nil {
+		return err
+	}
+	if rc.Account != "" {
+		return fmt.Errorf("%s is a lane's worktree of repo %s, which has github account %s; submit to repo %s instead",
+			root, r.Name, rc.Account, r.Name)
 	}
 	return nil
 }
