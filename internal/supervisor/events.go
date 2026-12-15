@@ -76,7 +76,7 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 	}
 	kind := strings.TrimPrefix(ev.Type, "worker.")
 	le := lane.Event(kind)
-	report := kind == worker.Complete && (l.Pack == lane.KindReport || l.Pack == lane.KindReview || l.Pack == lane.KindJudge)
+	report := kind == worker.Complete && !sv.appOf(l).Profile(l).Finish
 	if report {
 		le = lane.Report
 	}
@@ -214,7 +214,7 @@ func (sv *Supervisor) handleHook(ev *store.Event) (outcome, error) {
 		}
 		if kind == adapter.HookIdle {
 			after := sv.cfg.IdleAfter
-			if l.Pack == lane.KindJudge && r.Nudges == 0 {
+			if sv.appOf(l).Profile(l).QuickNudge && r.Nudges == 0 {
 				// Claude Code sends a judge's prompt before its ak MCP server
 				// connects, so the first turn often ends with the answer as
 				// text and no tool to give it with. A quick nudge gets a turn

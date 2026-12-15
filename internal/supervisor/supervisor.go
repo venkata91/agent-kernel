@@ -354,9 +354,9 @@ func (sv *Supervisor) releaseClaims() error {
 // The next supervisor adopts them.
 func (sv *Supervisor) Close() {
 	sv.closeBrokers()
-	sv.stopDeliveries("")
-	sv.stopAllChecks()
-	sv.stopForge()
+	for _, a := range sv.apps() {
+		a.Close()
+	}
 	if sv.notify != nil {
 		sv.notify.stop()
 	}
@@ -466,19 +466,19 @@ func (sv *Supervisor) Tick() error {
 	if _, err := sv.S.FireDueTimers(sv.now()); err != nil {
 		return err
 	}
-	if err := sv.finishDeliveries(); err != nil {
+	if err := sv.pollSources(app.BeforeEvents); err != nil {
 		return err
 	}
 	if err := sv.drain(200); err != nil {
 		return err
 	}
-	if err := sv.startChecks(); err != nil {
+	if err := sv.pollSources(app.AfterEvents); err != nil {
 		return err
 	}
 	if err := sv.poll(); err != nil {
 		return err
 	}
-	if err := sv.pollForge(); err != nil {
+	if err := sv.pollSources(app.AfterRuns); err != nil {
 		return err
 	}
 	if err := sv.launchQueued(); err != nil {
@@ -609,7 +609,7 @@ func (sv *Supervisor) move(q store.Q, l *store.Lane, ev lane.Event, actor lane.A
 		Action: string(ev), Before: before, After: l.State, Detail: detail}); err != nil {
 		return err
 	}
-	if err := sv.reviewEnded(q, l); err != nil {
+	if err := sv.appOf(l).Transition(q, l, lane.State(before), r.To); err != nil {
 		return err
 	}
 	return sv.judgeEnded(q, l)

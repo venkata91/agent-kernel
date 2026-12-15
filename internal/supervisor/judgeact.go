@@ -384,7 +384,7 @@ func (s *idleSubject) act(eventID int64, v *store.Verdict) (string, func(tx *sql
 			o, err := sv.idleLadder(eventID, l, r, s.hook, s.screen, s.saved)
 			return "the judge nudged: " + o.result, o.apply, err
 		}
-		if err := sv.adapterOf(r).Send(handleOf(r), nudgeText(l)); err != nil {
+		if err := sv.adapterOf(r).Send(handleOf(r), sv.nudgeText(l)); err != nil {
 			return "", nil, err
 		}
 		return "the judge nudged once more", func(tx *sql.Tx) error {
@@ -454,7 +454,7 @@ func (s *busySubject) act(eventID int64, v *store.Verdict) (string, func(tx *sql
 	what := fmt.Sprintf("verdict %%d leaves the busy worker be (%%d of %d)", MaxJudgeLooks)
 	switch v.Action {
 	case "nudge":
-		if err := sv.adapterOf(r).Send(handleOf(r), nudgeText(l)); err != nil {
+		if err := sv.adapterOf(r).Send(handleOf(r), sv.nudgeText(l)); err != nil {
 			return "", nil, err
 		}
 		what = fmt.Sprintf("verdict %%d nudged the busy worker (%%d of %d)", MaxJudgeLooks)

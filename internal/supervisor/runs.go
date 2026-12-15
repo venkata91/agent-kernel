@@ -42,17 +42,7 @@ const ReviewNudgeText = "agent-kernel: you are idle without reporting. If you ha
 const JudgeNudgeText = "agent-kernel: you are idle without answering. Call exactly one of your answer tools, " +
 	"or undecided if you can't tell."
 
-func nudgeText(l *store.Lane) string {
-	switch l.Pack {
-	case lane.KindReport:
-		return ReportNudgeText
-	case lane.KindReview:
-		return ReviewNudgeText
-	case lane.KindJudge:
-		return JudgeNudgeText
-	}
-	return NudgeText
-}
+func (sv *Supervisor) nudgeText(l *store.Lane) string { return sv.appOf(l).Profile(l).Nudge }
 
 func handleOf(r *store.Run) adapter.Handle {
 	return adapter.Handle{Backend: r.Backend, SessionName: r.SessionName, PID: r.PID, PIDStart: r.PIDStart, Token: r.Token}
@@ -366,15 +356,7 @@ func (sv *Supervisor) launchQueued() error {
 	live := len(runs)
 	// A judge has a deadline, and a review holds up a lane that is otherwise
 	// finished, so they go first.
-	first := func(l *store.Lane) int {
-		switch l.Pack {
-		case lane.KindJudge:
-			return 0
-		case lane.KindReview:
-			return 1
-		}
-		return 2
-	}
+	first := func(l *store.Lane) int { return sv.appOf(l).Profile(l).Priority }
 	sort.SliceStable(lanes, func(i, j int) bool { return first(&lanes[i]) < first(&lanes[j]) })
 	if err := sv.recheckWaits(lanes); err != nil {
 		return err
@@ -628,29 +610,12 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		}
 	}
 	judge := l.Pack == lane.KindJudge
+	ap := sv.appOf(l)
 	if !judge {
-		if why := devlane.OriginMoved(l); why != "" {
-			return refuse(why + ", then retry the lane")
-		}
-		// The kernel fetches it, so the worker needs no forge access. Once
-		// fetched, the lane keeps that commit as its start.
-		if l.PR > 0 && l.StartAt == "" {
-			head, err := devlane.FetchPR(l.Repo, l.Branch, l.PR)
-			if err != nil {
-				return refuse(fmt.Sprintf("PR #%d: %v", l.PR, err))
-			}
-			l.StartAt = head
-			if err := store.SaveLane(sv.S.DB, l, sv.now()); err != nil {
-				return false, err
-			}
-		}
-		if err := devlane.EnsureWorktree(l.Repo, l.Worktree, l.Branch, l.BaseBranch, l.StartAt); err != nil {
-			return refuse("worktree: " + err.Error())
-		}
-		// Saved now: a launch that dies before its run is recorded leaves the
-		// worktree, and cleanup must know it is there.
-		l.WorktreeState = "present"
-		if err := store.SaveLane(sv.S.DB, l, sv.now()); err != nil {
+		var refused *rejectErr
+		if err := ap.Acquire(sv.runCtx(), l); errors.As(err, &refused) {
+			return refuse(refused.Msg)
+		} else if err != nil {
 			return false, err
 		}
 	}
@@ -705,16 +670,9 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	// A reviewer's brief has no memory section, so its run loads none.
 	var mem string
 	var memIDs, memDropped []int64
-	if l.Pack != lane.KindReview && !judge {
+	if ap.Profile(l).Memory {
 		if mem, memIDs, memDropped, err = sv.memoryFor(l); err != nil {
 			return false, err
-		}
-	}
-	prDir := ""
-	if l.PR > 0 {
-		prDir = filepath.Join(spec.RunDir, devlane.PRPackDir)
-		if err := sv.writePRPack(l, prDir); err != nil {
-			return refuse(fmt.Sprintf("PR #%d context: %v", l.PR, err))
 		}
 	}
 	var unblocked *string
@@ -725,7 +683,15 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 			unblocked = &why
 		}
 	}
-	spec.Prompt = devlane.BriefPR(l, inc, answered, unread, mem, prDir, unblocked)
+	plan, err := ap.Launch(sv.runCtx(), l, app.Run{Incarnation: inc, Dir: spec.RunDir, Answered: answered,
+		Unread: unread, Memory: mem, Unblocked: unblocked})
+	var refused *rejectErr
+	if errors.As(err, &refused) {
+		return refuse(refused.Msg)
+	} else if err != nil {
+		return false, err
+	}
+	spec.Prompt = plan.Brief
 	if err := a.Prepare(spec); err != nil {
 		return refuse("prepare: " + err.Error())
 	}
@@ -1163,7 +1129,7 @@ func deref(o *outcome) outcome {
 func (sv *Supervisor) idleLadder(eventID int64, l *store.Lane, r *store.Run, hookEvent int64, screen, saved string) (outcome, error) {
 	a, h := sv.adapterOf(r), handleOf(r)
 	if r.Nudges < sv.cfg.MaxNudges {
-		if err := a.Send(h, nudgeText(l)); err != nil {
+		if err := a.Send(h, sv.nudgeText(l)); err != nil {
 			return outcome{}, err
 		}
 		return outcome{"nudged", func(tx *sql.Tx) error {
