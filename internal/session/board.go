@@ -77,7 +77,10 @@ func (b Board) run(ctx context.Context, args ...string) (string, error) {
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(errb.String())
-		if strings.Contains(msg, "no server running") || strings.Contains(msg, "error connecting") {
+		// A server that is shutting down can still take the connection and
+		// then exit under it.
+		if strings.Contains(msg, "no server running") || strings.Contains(msg, "error connecting") ||
+			strings.Contains(msg, "server exited unexpectedly") {
 			return "", ErrNoServer
 		}
 		return "", fmt.Errorf("tmux %s: %v: %s", strings.Join(args, " "), err, msg)
