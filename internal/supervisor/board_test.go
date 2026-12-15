@@ -254,3 +254,49 @@ func TestBoardCloseStopsAStalledCall(t *testing.T) {
 		t.Fatalf("close took %v", d)
 	}
 }
+
+// Removing the board's windows after it is switched off is retried until it
+// succeeds, by the next supervisor too, and the failure shows meanwhile.
+func TestBoardOffRetriesRemoval(t *testing.T) {
+	defer func(lo, hi time.Duration) { boardRetryMin, boardRetryMax = lo, hi }(boardRetryMin, boardRetryMax)
+	boardRetryMin, boardRetryMax = 20*time.Millisecond, 100*time.Millisecond
+	sock := boardUser(t)
+	e := boardEnv(t, "tmux", sock)
+	e.setBoard("on")
+	id := e.submit("Fix it")
+	e.tick()
+	waitWindows(t, sock, fmt.Sprintf("ak/%s-fix-it/%s/ak-%s-1 mine/mine//", id, id, id))
+
+	path := os.Getenv("PATH")
+	fakeTmux(t)
+	e.setBoard("off")
+	e.waitStatus("off, but removing the board's windows failed; retrying: ")
+	owed := func() bool {
+		ok, err := store.Meta(e.sv.S.DB, store.BoardCleanupMeta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !owed() {
+		t.Fatal("removal not recorded as owed")
+	}
+	// A new supervisor takes the removal up, and it succeeds once tmux works.
+	e.reopen()
+	e.waitStatus("off, but removing")
+	t.Setenv("PATH", path)
+	waitWindows(t, sock, "mine/mine//")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		e.tick()
+		if s, _, _ := store.LeaderBoard(e.sv.S.DB); s == "off" && !owed() {
+			break
+		}
+		if time.Now().After(deadline) {
+			s, _, _ := store.LeaderBoard(e.sv.S.DB)
+			t.Fatalf("status %q, owed %v", s, owed())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	e.want(id, "running")
+}

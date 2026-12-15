@@ -84,6 +84,11 @@ const BoardMeta = "board"
 // found keeping the board; see LeaderBoard.
 const BoardStatusMeta = "board_status"
 
+// BoardCleanupMeta is set while a supervisor owes removing the board's
+// windows after the board was switched off; it is cleared once that
+// succeeds, and a new supervisor takes up a removal still owed.
+const BoardCleanupMeta = "board_cleanup"
+
 // LeaderBoard reads what the current leader last said about the board.
 // known is false when there is no leader or it said nothing.
 func LeaderBoard(q Q) (status string, known bool, err error) {

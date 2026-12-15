@@ -20,6 +20,10 @@ func TestSetBoard(t *testing.T) {
 	c.ok("set_board", nil, "board: on", "supervisor: on, but workers run on hc here")
 	c.ok("set_board", map[string]any{"board": "on"}, "workers run on hc here")
 	c.ok("set_board", map[string]any{"board": "OFF"}, "board: off")
+	// A removal of the board's windows that keeps failing shows, with why.
+	store.SetMeta(s.DB, store.BoardCleanupMeta, "1")
+	store.SetMeta(s.DB, store.BoardStatusMeta, fmt.Sprintf("%d:off, but removing the board's windows failed; retrying: boom", l.Epoch))
+	c.ok("set_board", nil, "board: off", "supervisor: off, but removing the board's windows failed; retrying: boom")
 	if out, isErr := c.call("set_board", map[string]any{"board": "maybe"}); !isErr {
 		t.Fatalf("set_board maybe: %s", out)
 	}

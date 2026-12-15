@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/venkata91/agent-kernel/internal/session"
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -14,6 +15,10 @@ import (
 // boardEvery is seconds between full board syncs when nothing changed, so
 // windows the user closed or a tmux server started later catch up.
 const boardEvery = 60
+
+// A failed removal of the board's windows is retried, waiting from
+// boardRetryMin and doubling up to boardRetryMax.
+var boardRetryMin, boardRetryMax = 2 * time.Second, 5 * time.Minute
 
 // boardSync keeps the board off the tick: the tick works out which windows
 // the board should show, and one goroutine makes the tmux calls, so a slow or
@@ -29,15 +34,18 @@ type boardSync struct {
 	mu      sync.Mutex
 	want    []session.BoardWindow
 	clear   bool
+	gen     int    // counts requests
+	cleaned int    // the gen of the last request whose removal succeeded
 	status  string // what the last sync found
 	kick    chan struct{}
 	stop    chan struct{}
 	stopped chan struct{}
 
 	// Touched only by the tick.
-	sent   string // the plan last handed to the goroutine
-	sentAt int64
-	saved  string // the status last written to the store
+	sent     string // the plan last handed to the goroutine
+	sentAt   int64
+	saved    string // the status last written to the store
+	clearGen int    // the gen of a removal not yet seen to succeed, or 0
 }
 
 func startBoard(b session.Board, logf func(string, ...any)) *boardSync {
@@ -54,39 +62,60 @@ func (bs *boardSync) close() {
 	<-bs.stopped
 }
 
-func (bs *boardSync) request(want []session.BoardWindow, clear bool) {
+// request hands the goroutine a board to show, or with clear one to
+// remove, and returns the request's gen.
+func (bs *boardSync) request(want []session.BoardWindow, clear bool) int {
 	bs.mu.Lock()
 	bs.want, bs.clear = want, clear
+	bs.gen++
+	gen := bs.gen
 	bs.mu.Unlock()
 	select {
 	case bs.kick <- struct{}{}:
 	default:
 	}
+	return gen
 }
 
 func (bs *boardSync) loop() {
 	defer close(bs.stopped)
 	logged := ""
+	var retry <-chan time.Time
+	var backoff time.Duration
 	for {
 		select {
 		case <-bs.stop:
 			return
 		case <-bs.kick:
+		case <-retry:
 		}
+		retry = nil
 		bs.mu.Lock()
-		want, clear := bs.want, bs.clear
+		want, clear, gen := bs.want, bs.clear, bs.gen
 		bs.mu.Unlock()
 		var status string
+		cleaned := false
 		if clear {
-			status = "off"
 			if err := bs.b.Clear(bs.ctx); err != nil {
-				status = "off, but removing the board's windows failed: " + err.Error()
+				// Removal is owed until it succeeds, so it is retried
+				// without waiting for another request.
+				backoff = min(max(2*backoff, boardRetryMin), boardRetryMax)
+				retry = time.After(backoff)
+				status = "off, but removing the board's windows failed; retrying: " + err.Error()
+			} else {
+				status, cleaned = "off", true
 			}
 		} else {
 			n, err := bs.b.Sync(bs.ctx, want)
 			status = boardStatus(n, err)
 		}
+		if !clear || cleaned {
+			backoff = 0
+		}
 		bs.mu.Lock()
+		if cleaned {
+			bs.cleaned = gen
+		}
 		bs.status = status
 		bs.mu.Unlock()
 		if status != logged {
@@ -117,8 +146,15 @@ func (sv *Supervisor) tickBoard() {
 		return
 	}
 	bs.mu.Lock()
-	status := bs.status
+	status, cleaned := bs.status, bs.cleaned
 	bs.mu.Unlock()
+	if bs.clearGen != 0 && cleaned >= bs.clearGen {
+		if err := store.ClearMeta(sv.S.DB, store.BoardCleanupMeta); err != nil {
+			sv.logf("board: %v", err)
+		} else {
+			bs.clearGen = 0
+		}
+	}
 	if status != "" && status != bs.saved {
 		if err := store.SetMeta(sv.S.DB, store.BoardStatusMeta, fmt.Sprintf("%d:%s", sv.epoch, status)); err != nil {
 			sv.logf("board: %v", err)
@@ -148,12 +184,28 @@ func (sv *Supervisor) tickBoard() {
 			bs.sent, bs.sentAt = plan, now
 		}
 	default:
-		// Only when this supervisor saw the board switched off: while it
-		// is off, the board makes no tmux calls at all.
-		if strings.HasPrefix(bs.sent, "on") {
-			bs.request(nil, true)
-			bs.sent, bs.sentAt = "off", now
+		// Only when this supervisor saw the board switched off, or an
+		// earlier one left its removal owed: otherwise, while it is off,
+		// the board makes no tmux calls at all.
+		owed := false
+		if bs.sent == "" {
+			v, _, err := store.MetaValue(sv.S.DB, store.BoardCleanupMeta)
+			if err != nil {
+				sv.logf("board: %v", err)
+				return
+			}
+			owed = v != ""
 		}
+		if strings.HasPrefix(bs.sent, "on") || owed {
+			// Recorded first, so a removal this supervisor doesn't finish
+			// is owed by the next one.
+			if err := store.SetMeta(sv.S.DB, store.BoardCleanupMeta, "1"); err != nil {
+				sv.logf("board: %v", err)
+				return
+			}
+			bs.clearGen = bs.request(nil, true)
+		}
+		bs.sent, bs.sentAt = "off", now
 	}
 }
 

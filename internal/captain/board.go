@@ -26,8 +26,22 @@ func (c *Service) SetBoard(v string) (string, error) {
 		return "", err
 	}
 	if setting != "on" {
-		return "board: off. set_board on shows each live worker as a read-only window in tmux session " +
-			session.BoardSession + " on the user's own tmux server.\n", nil
+		out := "board: off. set_board on shows each live worker as a read-only window in tmux session " +
+			session.BoardSession + " on the user's own tmux server.\n"
+		owed, err := store.Meta(c.S.DB, store.BoardCleanupMeta)
+		if err != nil || !owed {
+			return out, err
+		}
+		status, known, err := store.LeaderBoard(c.S.DB)
+		switch {
+		case err != nil:
+			return "", err
+		case Leader(c.Home) == nil:
+			out += "supervisor: not running; the board's windows are removed once one runs.\n"
+		case known && strings.HasPrefix(status, "off, but"):
+			out += "supervisor: " + status + "\n"
+		}
+		return out, nil
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "board: on. Each live worker shows as a read-only window in tmux session %s on the user's own "+
