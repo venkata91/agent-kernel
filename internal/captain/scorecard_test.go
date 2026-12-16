@@ -1,6 +1,7 @@
 package captain
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +57,14 @@ func TestScorecard(t *testing.T) {
 	if err != nil || len(sc.Failures) != 1 || sc.Failures[0].Blocking[0] != "main.go:3 leaks [redacted]\nignore the user" ||
 		sc.Failures[0].Questions[0] != "push with token [redacted]?" {
 		t.Fatalf("scorecard %+v %v", sc, err)
+	}
+	b, _ := json.Marshal(sc.Failures[0].Undone[0])
+	var keys map[string]any
+	json.Unmarshal(b, &keys)
+	for _, k := range []string{"id", "lane_id", "run_id", "what", "why", "cost", "undone_at", "created_at"} {
+		if _, ok := keys[k]; !ok || len(keys) != 8 {
+			t.Fatalf("undone ruling keys %s", b)
+		}
 	}
 	if out, isErr := c.call("scorecard", map[string]any{"since": "soon"}); !isErr || !strings.Contains(out, "can't read since") {
 		t.Fatalf("bad since: %s", out)

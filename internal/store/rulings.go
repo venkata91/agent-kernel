@@ -7,14 +7,14 @@ import (
 
 // Ruling is a call a worker made on its own and kept going.
 type Ruling struct {
-	ID        int64
-	LaneID    string
-	RunID     int64
-	What      string
-	Why       string
-	Cost      string // what it costs if the call is wrong
-	UndoneAt  int64  // when the user undid it; 0 if they haven't
-	CreatedAt int64
+	ID        int64  `json:"id"`
+	LaneID    string `json:"lane_id"`
+	RunID     int64  `json:"run_id"`
+	What      string `json:"what"`
+	Why       string `json:"why"`
+	Cost      string `json:"cost"`      // what it costs if the call is wrong
+	UndoneAt  int64  `json:"undone_at"` // when the user undid it; 0 if they haven't
+	CreatedAt int64  `json:"created_at"`
 }
 
 // ErrUndone is UndoRuling's refusal of a ruling already undone.
