@@ -92,3 +92,26 @@ func TestSkillsUnavailableRefusesLaunch(t *testing.T) {
 		t.Fatalf("lane %s: %q", l.State, l.OutcomeReason)
 	}
 }
+
+// A pinned lane whose login doesn't reach the worker's own config dir is
+// refused as not logged in. A lane without the pack never asks.
+func TestSkillsLoginRefusesLaunch(t *testing.T) {
+	e := newEnv(t, skilled, nil)
+	e.ad.SkillsLogin = &adapter.Login{State: adapter.LoginMissing, Detail: "no login in the pack's config dir"}
+	plain := e.submit("task")
+	e.tick()
+	e.launches(1)
+	if e.lane(plain).Skills != "" {
+		t.Fatal("pinned before the pin")
+	}
+	url, _ := skillstest.Repo(t)
+	if _, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good"); err != nil {
+		t.Fatal(err)
+	}
+	id := e.submit("task")
+	e.tick()
+	if l := e.want(id, "failed"); l.OutcomeReason != "worker not logged in: no login in the pack's config dir" {
+		t.Fatalf("reason %q", l.OutcomeReason)
+	}
+	e.launches(1)
+}

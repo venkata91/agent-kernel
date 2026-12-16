@@ -29,6 +29,14 @@ func (h *harness) Version() (string, error) {
 }
 func (h *harness) Verified(v string) bool    { return v == "2.1.332" }
 func (h *harness) CheckLogin() adapter.Login { h.calls++; return h.login }
+
+// skillsHarness also checks the login a worker with the skills pack gets.
+type skillsHarness struct {
+	harness
+	skills adapter.Login
+}
+
+func (h *skillsHarness) CheckSkillsLogin() adapter.Login { return h.skills }
 func status(cs []Check, name string) Check {
 	for _, c := range cs {
 		if c.Name == name {
@@ -95,6 +103,30 @@ func TestSetupChecks(t *testing.T) {
 	h.ver, h.calls = "", 0
 	if cs := s.Run(true); status(cs, "claude-code").Status != Fail || status(cs, "worker login").Name != "" || h.calls != 0 {
 		t.Fatalf("login checked without a harness: %s", FormatChecks(cs))
+	}
+}
+
+// With a pin, a login a pinned worker can't use fails setup and refuses a
+// submit. Without one it isn't checked.
+func TestSetupSkillsLogin(t *testing.T) {
+	h := &skillsHarness{harness: harness{ver: "2.1.332", login: loggedIn}, skills: noLogin}
+	pinned := false
+	s := &Setup{Home: t.TempDir(), Bin: os.Args[0], Harness: h, Pinned: func() bool { return pinned }}
+	if c := status(s.Run(false), "worker login (skills)"); c.Name != "" {
+		t.Fatalf("checked without a pin: %+v", c)
+	}
+	pinned = true
+	c := status(s.Run(false), "worker login (skills)")
+	if c.Status != Fail || !strings.Contains(c.Fix, "CLAUDE_CODE_OAUTH_TOKEN") {
+		t.Fatalf("%+v", c)
+	}
+	if refuse, _ := (&Service{Setup: s}).checks(false, false); len(refuse) != 1 ||
+		!strings.HasPrefix(refuse[0], "worker not logged in (this environment: claude reports no login)") {
+		t.Fatalf("%q", refuse)
+	}
+	h.skills = loggedIn
+	if c := status(s.Run(false), "worker login (skills)"); c.Status != Pass {
+		t.Fatalf("%+v", c)
 	}
 }
 

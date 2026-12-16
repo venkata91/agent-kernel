@@ -1594,10 +1594,27 @@ func newSetup(h, backend, self string) *captain.Setup {
 		Probe:            func() adapter.Login { return ad.ProbeLogin(90 * time.Second) },
 		GHAuth:           func() error { return ghAuth(gh) },
 		GH:               gh,
+		Pinned:           func() bool { return pinned(h) },
 		Tools: []captain.Tool{{Name: "git", Bin: "git", Fix: "install git"},
 			{Name: "gh", Bin: gh, Scope: captain.ScopePR,
 				Fix: "install the GitHub CLI (https://cli.github.com) and run `gh auth login`; pr lanes open their PR with it, and reports on a PR read it with it. push and local lanes and other reports don't need it"},
 			sb}}
+}
+
+// pinned reports whether home's store has a skills pin. It never creates
+// the store.
+func pinned(home string) bool {
+	db := supervisor.DBPath(home)
+	if !isFile(db) {
+		return false
+	}
+	s, err := store.Open(db)
+	if err != nil {
+		return false
+	}
+	defer s.Close()
+	_, ok, _ := skills.Current(s.DB)
+	return ok
 }
 
 func ghAuth(gh string) error {

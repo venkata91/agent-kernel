@@ -56,6 +56,9 @@ type Setup struct {
 	// Config is an environment setting a supervisor started from here would
 	// exit on, such as a bad AK_MAX_LIVE.
 	Config error
+	// Pinned reports whether a skills pack is pinned, so new workers load it
+	// in a config dir of their own. nil means none is.
+	Pinned func() bool
 }
 
 // Tool is a binary lanes need. Scope is a Check scope.
@@ -83,6 +86,12 @@ const (
 	ScopePR   = "pr"
 	ScopeInfo = "info"
 )
+
+const skillsLoginFix = "a lane with the skills pack runs Claude Code in a config dir of its own, which a login stored " +
+	"by `claude /login` doesn't reach. Give workers a login in variables instead: CLAUDE_CODE_OAUTH_TOKEN from " +
+	"`claude setup-token`, ANTHROPIC_API_KEY, the ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN your proxy uses, " +
+	"a cloud provider's CLAUDE_CODE_USE_* variables, or a launcher that sets one (AK_CLAUDE=maigent-claude). " +
+	"See docs/skills.md."
 
 const loginFix = "give the front end (or the shell that runs `ak supervise`) a Claude login: run `claude /login`, " +
 	"or export ANTHROPIC_API_KEY, or the ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN your proxy uses, " +
@@ -208,6 +217,13 @@ func (s *Setup) run(live, pr bool) []Check {
 	if harnessOK {
 		l, src := WorkerLogin(s.Home, s.Harness.CheckLogin)
 		cs = append(cs, loginCheck("worker login", l, src, leader != nil))
+		if sc, ok := s.Harness.(adapter.SkillsLoginChecker); ok && s.Pinned != nil && s.Pinned() {
+			c := loginCheck("worker login (skills)", sc.CheckSkillsLogin(), "this environment", leader != nil)
+			if c.Status == Fail {
+				c.Fix = skillsLoginFix + strings.TrimPrefix(c.Fix, loginFix)
+			}
+			cs = append(cs, c)
+		}
 		if live && s.Probe != nil {
 			src := "test prompt from this environment"
 			if leader != nil {

@@ -223,6 +223,12 @@ type LoginChecker interface {
 	CheckLogin() Login
 }
 
+// SkillsLoginChecker is implemented by adapters whose worker loads a skills
+// pack in a config dir of its own, which some logins don't reach.
+type SkillsLoginChecker interface {
+	CheckSkillsLogin() Login
+}
+
 // LoginScreen is implemented by adapters that can tell from the screen of a
 // session that never sent a hook that it is stuck at a login prompt.
 type LoginScreen interface {

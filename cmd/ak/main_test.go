@@ -1105,6 +1105,12 @@ func TestSkillsCommand(t *testing.T) {
 	if out, _, code := ak(t, env, "", "skills", "show"); code != 0 || !strings.Contains(out, "skills: good@"+sha[:7]) {
 		t.Fatalf("show after pin: %d %s", code, out)
 	}
+	// A pinned worker can't use a stored login, so doctor checks for one it can.
+	fake, _ := filepath.Abs("../../demo/fake-claude")
+	if out, _, _ := ak(t, append(env, "AK_CLAUDE="+fake, "FAKE_CLAUDE_LOGIN=none"), "", "doctor"); !strings.Contains(out, "FAIL  worker login (skills)") ||
+		!strings.Contains(out, "claude setup-token") {
+		t.Fatalf("doctor: %s", out)
+	}
 	if _, stderr, code := ak(t, env, "", "skills", "pin", "good", "-repo", url, "extra"); code == 0 || !strings.Contains(stderr, "usage: ak skills") {
 		t.Fatalf("pin with two tags: %d %s", code, stderr)
 	}

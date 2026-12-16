@@ -219,6 +219,7 @@ const fakeClaude = `#!/bin/sh
 if [ "$1" = --version ]; then echo "2.1.332 (Claude Code)"; exit 0; fi
 for a in "$@"; do printf '%s\n' "$a"; done > "$AK_RUN_DIR/args"
 pwd > "$AK_RUN_DIR/cwd"
+echo "${CLAUDE_CONFIG_DIR-unset}" > "$AK_RUN_DIR/config"
 echo "token=$AK_TOKEN claudecode=${CLAUDECODE-unset} child=${CLAUDE_CODE_CHILD_SESSION-unset} suggest=$CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION autoupdate=${DISABLE_AUTOUPDATER-unset} hc=${HC_SESSION-unset}${HC_TERMINAL_ID-unset} git=${GIT_DIR-unset} pane=${TMUX_PANE-unset}" > "$AK_RUN_DIR/env"
 printf 'key=%s tok=%s port=%s\n' "${ANTHROPIC_API_KEY-unset}" "${ANTHROPIC_AUTH_TOKEN-unset}" "${MY_PROXY_PORT-unset}" > "$AK_RUN_DIR/login"
 exec sleep 600

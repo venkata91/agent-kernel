@@ -259,7 +259,7 @@ func (c *Service) checks(pr, running bool) (refuse, warn []string) {
 		if ck.Scope == ScopeInfo || ck.Scope == ScopePR && !pr || ck.Status == Pass {
 			continue
 		}
-		login := ck.Name == "worker login"
+		login := ck.Name == "worker login" || ck.Name == "worker login (skills)"
 		switch {
 		case ck.Status == Fail && !running && login:
 			refuse = append(refuse, fmt.Sprintf("worker not logged in (%s). fix: %s", ck.Detail, ck.Fix))

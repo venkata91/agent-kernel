@@ -1,0 +1,80 @@
+# Worker skills pack
+
+Workers load no skills pack until you pin one. With no pin, a worker starts exactly as it always has, with your own Claude Code or Copilot CLI setup, and `ak show` prints `skills none` for its lane. Once you pin a tag, every lane that launches after that runs with only the `factory-worker` plugin from that tag, in a worker home of its own.
+
+## Pinning
+
+```
+ak skills pin v0.3.0
+ak skills pin -repo https://github.com/you/your-fork v0.3.0
+ak skills show
+```
+
+From chat, the captain tool `pin_skills` does the same, with `tag` and an optional `repo`. With no tag it reports the pin. The default repo is https://github.com/venkata91/software-factory-skills.
+
+A pin resolves the tag to a commit with `git ls-remote`, clones that commit to `$AK_HOME/skills/<tag>` and checks that `plugins/factory-worker/skills/*/SKILL.md` exists, each with a `name` and a `description`. The pin is saved only if all of that works. It lives in the store's meta table as `skills_pin`.
+
+Each lane records the version it first launched with as `tag@sha`. A later pin changes only lanes that launch after it. A relaunch, retry or follow-up round of an older lane keeps its version, and if its clone is gone the kernel clones that commit again. If it can't, the launch is refused with `skills <tag@sha7> unavailable`. `ak show` prints `skills <tag>@<sha7>` or `skills none`, and `show_lane` prints `skills: <tag>@<sha7>` or `skills: none`.
+
+There's no unpin command yet. Only the Copilot CLI and Claude Code adapters load a pack. A lane on another agent, such as agy, launches with no pack and records `none`.
+
+## Copilot CLI workers
+
+A pinned Copilot worker runs with `COPILOT_HOME=$AK_HOME/worker-home/copilot` and the pack passed with `--plugin-dir`, next to the run's hook plugin. Every pinned lane shares that home, so a resume finds its session.
+
+On each launch the adapter copies three keys from your `config.json` into the worker home's: `authTokens`, `loggedInUsers` and `lastLoggedInUser`. That's the login `copilot login` stores in the file. Keys the worker's Copilot wrote there itself stay. The file is written with mode 0600. A login held in the system keychain instead wasn't tried. Variable logins (`COPILOT_GITHUB_TOKEN`) and the `gh` fallback don't depend on `COPILOT_HOME`, so they work unchanged.
+
+The worker home's `settings.json` is rebuilt on each launch. It keeps your `model`, `modelProviderId`, `effortLevel`, `contextTier`, `experimental`, `proxyUrl`, `proxyKerberosServicePrincipal`, `allowedUrls`, `deniedUrls`, `includeCoAuthoredBy` and `storeTokenPlaintext`. Your plugins, marketplaces, MCP servers and personal skills aren't copied. It also sets:
+
+- `disabledSkills`: `customize-cloud-agent`, `github-pr-media` and `pr-stack`, the built-in skills of 1.0.126-4. No setting turns built-in skills off as a group, so a new built-in shows up until it's added here.
+- `ignoredSkillsLocations`: `.github/skills`, `.agents/skills`, `.claude/skills` and `~/.agents/skills`, so the worktree's skills stay out.
+
+We checked this on Copilot CLI 1.0.126-4 with a home seeded from a real `~/.copilot`, in a checkout that has `.github`, `.agents` and `.claude` skill dirs:
+
+```
+COPILOT_HOME=<worker home> copilot --no-auto-update --plugin-dir <pack>/plugins/factory-worker skill list
+COPILOT_HOME=<worker home> copilot --no-auto-update --plugin-dir <pack>/plugins/factory-worker --allow-all-tools \
+  -p "List the names of every skill you can invoke, comma separated, nothing else."
+```
+
+`skill list` showed the five plugin skills (`diagnosing-bugs`, `implement`, `pr-fix`, `simplify`, `validate`) and the three built-ins marked disabled. The `-p` run logged in and answered `diagnosing-bugs, implement, pr-fix, simplify, validate`. With an empty home and no settings, the same checkout also listed its project skills and the three built-ins.
+
+Copilot's memory belongs to the GitHub account, not the home, so a separate `COPILOT_HOME` doesn't keep it out of a worker.
+
+## Claude Code workers
+
+A pinned Claude worker runs with `CLAUDE_CONFIG_DIR=$AK_HOME/worker-home/claude` and these extra flags:
+
+```
+claude --setting-sources user --plugin-dir <pack>/plugins/factory-worker --mcp-config <run>/mcp.json --strict-mcp-config ...
+```
+
+`--setting-sources user` reads settings from the worker home and the run's `--settings` file only, so a worktree's `.claude/settings.json` and its project skills stay out. Your `CLAUDE.md`, plugins, hooks and skills live in your own config dir, so they stay out too.
+
+On each launch the adapter writes the worker home's `settings.json` with `skipDangerousModePermissionPrompt`, `disableBundledSkills` and `"enabledPlugins": {"cc-plugin-plugin-authoring@builtin": false}`, plus your `model` if you set one. Into its `.claude.json` it copies `lastOnboardingVersion` and `customApiKeyResponses` from yours and sets `hasCompletedOnboarding`, keeping what the worker's Claude Code wrote there. Workspace trust for the worktree goes into that file, not yours.
+
+### What the spike found
+
+We ran Claude Code 2.1.348 by hand with a fresh `CLAUDE_CONFIG_DIR` in a checkout with a project skill, and read the skills from the `init` event of `-p --output-format stream-json --verbose`.
+
+- `--plugin-dir <pack>/plugins/factory-worker` on its own loads the pack, but next to it a fresh config dir still shows Claude Code's bundled skills and the project's skill.
+- `--setting-sources user` drops the project's skills and settings. It doesn't drop the project's `CLAUDE.md`, which still loaded.
+- `disableBundledSkills` plus turning off `cc-plugin-plugin-authoring@builtin` leaves the five pack skills plus `design` and `doctor`. With the seeded home and the flags above, the `init` event listed `factory-worker:diagnosing-bugs`, `factory-worker:implement`, `factory-worker:pr-fix`, `factory-worker:simplify`, `factory-worker:validate`, `design` and `doctor`, and asked for its skills the model answered with the five pack skills alone.
+- A `Skill(name)` deny rule in permissions doesn't hide a skill.
+- An interactive session starts with no onboarding, trust or bypass-permissions screen once `.claude.json` has the keys above and the trust entry, and `settings.json` has `skipDangerousModePermissionPrompt`. In tmux it listed the same five skills.
+
+### Which logins reach a pinned worker
+
+A pinned Claude worker gets your login variables as any worker does, but not your config dir. So a login held in variables works and a stored one doesn't.
+
+| Login | Isolated config dir | How we know |
+|---|---|---|
+| `ANTHROPIC_AUTH_TOKEN` with `ANTHROPIC_BASE_URL` | works | tried |
+| `ANTHROPIC_API_KEY` | works, with the "use this API key?" answer copied in | tried |
+| `AK_CLAUDE=maigent-claude` | works, since it sets `ANTHROPIC_API_KEY` | tried |
+| `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` | expected to work | not tried, it's a variable |
+| Bedrock, Vertex, Foundry (`CLAUDE_CODE_USE_*`) | expected to work | not tried, they're variables |
+| `claude /login` (`.credentials.json` or the keychain) | doesn't reach it | the refresh token rotates, so the kernel doesn't copy it |
+| `apiKeyHelper` or `env` in your `settings.json` | doesn't reach it | the worker home doesn't copy those settings |
+
+The kernel checks this before it launches. With a pin set, it runs `claude auth status --json` against a seeded temporary config dir with the variables a worker would get. If that reports no login, a pinned lane is refused with `worker not logged in: a lane with the skills pack runs Claude Code in a config dir of its own...`, and `ak doctor` and `check_setup` show a `worker login (skills)` failure. That failure refuses `submit_task` when no supervisor is running, and warns when one is, the same as the plain login check. The fix is a login in variables: `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, an API key, a proxy's token or a cloud provider. Lanes that launched before the pin aren't affected.

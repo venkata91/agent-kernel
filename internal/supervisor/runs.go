@@ -392,10 +392,10 @@ type preflight struct {
 }
 
 type harnessCheck struct {
-	verRead, loginRead bool
-	ver                string
-	login              adapter.Login
-	loginOK            bool
+	verRead, loginRead, skillsRead bool
+	ver                            string
+	login, skillsLogin             adapter.Login
+	loginOK, skillsOK              bool
 }
 
 func (p *preflight) of(a adapter.Adapter) *harnessCheck {
@@ -429,6 +429,18 @@ func (p *preflight) checkLogin(a adapter.Adapter) (adapter.Login, bool) {
 		c.loginRead = true
 	}
 	return c.login, c.loginOK
+}
+
+// checkSkillsLogin is checkLogin for a lane that loads a skills pack.
+func (p *preflight) checkSkillsLogin(a adapter.Adapter) (adapter.Login, bool) {
+	c := p.of(a)
+	if !c.skillsRead {
+		if sc, ok := a.(adapter.SkillsLoginChecker); ok {
+			c.skillsLogin, c.skillsOK = sc.CheckSkillsLogin(), true
+		}
+		c.skillsRead = true
+	}
+	return c.skillsLogin, c.skillsOK
 }
 
 // ActionRelaunchWait audits a lane held by leftovers, and
@@ -628,6 +640,11 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		AKBin: sv.cfg.AKBin, AKHome: sv.cfg.Home}
 	if spec.Skills, err = sv.laneSkills(l, a, inc); err != nil {
 		return refuse(err.Error())
+	}
+	if spec.Skills != "" {
+		if login, ok := pf.checkSkillsLogin(a); ok && login.State == adapter.LoginMissing {
+			return refuse("worker not logged in: " + login.Detail)
+		}
 	}
 	all, err := store.Decisions(sv.S.DB, l.ID, false)
 	if err != nil {

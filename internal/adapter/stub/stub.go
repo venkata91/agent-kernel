@@ -44,7 +44,9 @@ type Adapter struct {
 	LaunchErr  error
 	ExitErr    error          // Exit records the handle and returns this
 	Login      *adapter.Login // nil reports logged in
-	Screen     string         // what Capture returns; "" means "stub screen"
+	// SkillsLogin is what CheckSkillsLogin reports; nil reports logged in.
+	SkillsLogin *adapter.Login
+	Screen      string // what Capture returns; "" means "stub screen"
 
 	mu       sync.Mutex
 	runs     map[string]*Run
@@ -124,6 +126,16 @@ func (a *Adapter) CheckLogin() adapter.Login {
 		return adapter.Login{State: adapter.LoginOK, Detail: "stub"}
 	}
 	return *a.Login
+}
+
+func (a *Adapter) CheckSkillsLogin() adapter.Login {
+	a.count("skills login")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.SkillsLogin == nil {
+		return adapter.Login{State: adapter.LoginOK, Detail: "stub"}
+	}
+	return *a.SkillsLogin
 }
 
 // SetLogin changes what CheckLogin reports.
