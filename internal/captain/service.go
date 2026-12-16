@@ -254,17 +254,16 @@ func (c *Service) preflight(pr, pack bool) (string, error) {
 }
 
 // checks sorts failing setup checks into those that refuse a supervisor start
-// and warnings. With one running, nothing refuses. The skills login counts
-// only when pack is set, for a submit whose lane would load the pinned pack:
-// lanes without it don't need it, and the supervisor refuses a pinned lane's
-// launch on its own.
+// and warnings. With one running, nothing refuses. The skills login is
+// checked only when pack is set, for a submit whose lane would load the
+// pinned pack: lanes without it don't need it, and the supervisor refuses a
+// pinned lane's launch on its own.
 func (c *Service) checks(pr, running, pack bool) (refuse, warn []string) {
 	if c.Setup == nil {
 		return nil, nil
 	}
-	for _, ck := range c.Setup.run(false, pr) {
-		if ck.Scope == ScopeInfo || ck.Scope == ScopePR && !pr || ck.Status == Pass ||
-			ck.Name == skillsLoginCheck && !pack {
+	for _, ck := range c.Setup.run(false, pr, pack) {
+		if ck.Scope == ScopeInfo || ck.Scope == ScopePR && !pr || ck.Status == Pass {
 			continue
 		}
 		login := ck.Name == "worker login" || ck.Name == skillsLoginCheck

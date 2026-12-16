@@ -33,10 +33,11 @@ func (h *harness) CheckLogin() adapter.Login { h.calls++; return h.login }
 // skillsHarness also checks the login a worker with the skills pack gets.
 type skillsHarness struct {
 	harness
-	skills adapter.Login
+	skills      adapter.Login
+	skillsCalls int
 }
 
-func (h *skillsHarness) CheckSkillsLogin() adapter.Login { return h.skills }
+func (h *skillsHarness) CheckSkillsLogin() adapter.Login { h.skillsCalls++; return h.skills }
 func status(cs []Check, name string) Check {
 	for _, c := range cs {
 		if c.Name == name {
@@ -256,8 +257,12 @@ func TestSubmitSkillsLoginDevOnly(t *testing.T) {
 		!strings.Contains(out, "worker not logged in") {
 		t.Fatalf("dev lane: %v %s", isErr, out)
 	}
+	h.skillsCalls = 0
 	if out, isErr := c.call("submit_task", map[string]any{"repo": home, "task": "x", "kind": "report"}); isErr {
 		t.Fatalf("report lane: %s", out)
+	}
+	if h.skillsCalls != 0 {
+		t.Fatalf("a report submit checked the skills login %d times", h.skillsCalls)
 	}
 	if out, isErr := c.call("submit_task", map[string]any{"repo": home, "task": "x", "delivery": "local",
 		"harness": "copilot"}); isErr && strings.Contains(out, "worker not logged in") {

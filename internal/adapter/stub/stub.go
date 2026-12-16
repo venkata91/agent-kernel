@@ -41,6 +41,7 @@ type Adapter struct {
 	Ver        string
 	VerFails   int // how many Version calls fail before one succeeds
 	PrepareErr error
+	OnPrepare  func(adapter.LaunchSpec) // called by Prepare, if set
 	LaunchErr  error
 	ExitErr    error          // Exit records the handle and returns this
 	Login      *adapter.Login // nil reports logged in
@@ -116,7 +117,12 @@ func (a *Adapter) Version() (string, error) {
 
 func (a *Adapter) Verified(v string) bool { return v == "1.0.0" }
 
-func (a *Adapter) Prepare(adapter.LaunchSpec) error { return a.PrepareErr }
+func (a *Adapter) Prepare(s adapter.LaunchSpec) error {
+	if a.OnPrepare != nil {
+		a.OnPrepare(s)
+	}
+	return a.PrepareErr
+}
 
 func (a *Adapter) CheckLogin() adapter.Login {
 	a.count("login")

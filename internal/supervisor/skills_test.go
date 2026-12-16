@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
@@ -192,7 +193,7 @@ func TestSkillsCloneOffTick(t *testing.T) {
 		t.Fatalf("pinned lane %s: %q", l.State, l.OutcomeReason)
 	}
 	close(release)
-	<-e.sv.skillsJobs[pinned].done
+	e.waitClones()
 	e.tick()
 	if r := e.launches(3); r.Spec.LaneID != pinned || e.lane(pinned).Skills != "good@"+sha ||
 		r.Spec.Skills != skills.PluginDir(e.cfg.Home, "good") {
@@ -232,21 +233,22 @@ func TestSkillsCloneResultStale(t *testing.T) {
 	id := e.submit("task")
 	e.tick()
 	r1 := e.launches(1)
-	stale := func(p skills.Pin) *skillsJob {
+	stale := func(p skills.Pin) {
 		done := make(chan struct{})
 		close(done)
-		return &skillsJob{pin: p, cancel: func() {}, done: done, err: errors.New("skills other unavailable: old")}
+		e.sv.skillsJobs[p] = &skillsJob{pin: p, lanes: map[string]bool{id: true}, cancel: func() {}, done: done,
+			err: errors.New("skills other unavailable: old")}
 	}
 	// A lane that isn't queued loses its job at the next tick.
-	e.sv.skillsJobs[id] = stale(skills.Pin{Repo: url, Tag: "good", SHA: sha})
+	stale(skills.Pin{Repo: url, Tag: "good", SHA: sha})
 	e.tick()
-	if _, ok := e.sv.skillsJobs[id]; ok {
+	if len(e.sv.skillsJobs) != 0 {
 		t.Fatal("a running lane kept its clone job")
 	}
 	e.declare(r1, worker.Declaration{Kind: worker.Fail, Note: "broke"})
 	e.tick()
 	// A job for another version doesn't refuse the launch.
-	e.sv.skillsJobs[id] = stale(skills.Pin{Repo: url, Tag: "other", SHA: strings.Repeat("3", 40)})
+	stale(skills.Pin{Repo: url, Tag: "other", SHA: strings.Repeat("3", 40)})
 	e.send(CmdRetry, id, Command{})
 	if r := e.launches(2); r.Spec.Skills != skills.PluginDir(e.cfg.Home, "good") {
 		t.Fatalf("lane %q: spec %q", e.lane(id).OutcomeReason, r.Spec.Skills)
@@ -279,5 +281,148 @@ func TestSkillsDevLanesOnly(t *testing.T) {
 	e.tick()
 	if r := e.launches(3); e.lane(rep).Skills != "" || r.Spec.Skills != "" {
 		t.Fatalf("report lane %s: %q, spec %q", e.lane(rep).State, e.lane(rep).Skills, r.Spec.Skills)
+	}
+}
+
+// waitClones waits for every clone job the supervisor holds to end.
+func (e *env) waitClones() {
+	e.t.Helper()
+	for _, j := range e.sv.skillsJobs {
+		<-j.done
+	}
+}
+
+// release is a channel a blocked clone hook waits on, closed when the test
+// ends so a failing test doesn't hang in the supervisor's Close.
+func (e *env) release() chan struct{} {
+	c := make(chan struct{})
+	e.t.Cleanup(func() { e.unblock(c) })
+	return c
+}
+
+func (e *env) unblock(c chan struct{}) {
+	select {
+	case <-c:
+	default:
+		close(c)
+	}
+}
+
+// lostClone pins a pack, launches n lanes with it, removes its clone and
+// fails them, so their retries need the clone again.
+func (e *env) lostClone(n int) (ids []string, sha string) {
+	e.t.Helper()
+	url, sha := skillstest.Repo(e.t)
+	if _, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good"); err != nil {
+		e.t.Fatal(err)
+	}
+	for range n {
+		ids = append(ids, e.submit("task"))
+	}
+	e.tick()
+	e.launches(n)
+	os.RemoveAll(skills.Dir(e.cfg.Home, "good"))
+	for _, r := range e.ad.Launches() {
+		e.declare(r, worker.Declaration{Kind: worker.Fail, Note: "broke"})
+	}
+	e.tick()
+	return ids, sha
+}
+
+// A lane paused while its clone runs, and resumed before the clone ends,
+// doesn't take the stopped clone's error.
+func TestSkillsClonePauseResume(t *testing.T) {
+	e := newEnv(t, skilled, nil)
+	ids, sha := e.lostClone(1)
+	id := ids[0]
+	release := e.release()
+	var calls atomic.Int32
+	e.sv.beforeClone = func(ctx context.Context) {
+		if calls.Add(1) == 1 {
+			<-ctx.Done()
+			<-release
+		}
+	}
+	for _, kind := range []string{CmdRetry, CmdPause, CmdResume} {
+		if _, err := Send(e.sv.S, e.clk.Now(), kind, id, Command{}); err != nil {
+			t.Fatal(err)
+		}
+		e.tickOnce()
+	}
+	e.unblock(release)
+	e.waitClones()
+	e.tick()
+	if r := e.launches(2); e.lane(id).Skills != "good@"+sha || r.Spec.Skills == "" {
+		t.Fatalf("lane %s %q: spec %q", e.lane(id).State, e.lane(id).OutcomeReason, r.Spec.Skills)
+	}
+}
+
+// Lanes waiting on the same version share one clone.
+func TestSkillsCloneShared(t *testing.T) {
+	e := newEnv(t, skilled, nil)
+	ids, sha := e.lostClone(2)
+	a, b := ids[0], ids[1]
+	release := e.release()
+	e.sv.beforeClone = func(ctx context.Context) { <-release }
+	for _, id := range []string{a, b} {
+		if _, err := Send(e.sv.S, e.clk.Now(), CmdRetry, id, Command{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.tickOnce()
+	if n := len(e.sv.skillsJobs); n != 1 {
+		t.Fatalf("%d clone jobs for one version", n)
+	}
+	e.unblock(release)
+	e.waitClones()
+	e.tick()
+	e.launches(4)
+	for _, id := range []string{a, b} {
+		if l := e.lane(id); l.Skills != "good@"+sha || l.State != "running" {
+			t.Fatalf("lane %s %s %q", id, l.State, l.Skills)
+		}
+	}
+}
+
+// A pin that changes while a first launch prepares abandons that launch: the
+// lane stays queued and the next launch takes the pin as it is then.
+func TestSkillsPinChangesDuringPrepare(t *testing.T) {
+	e := newEnv(t, skilled, nil)
+	url, sha := skillstest.Repo(t)
+	if _, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good"); err != nil {
+		t.Fatal(err)
+	}
+	once := true
+	e.ad.OnPrepare = func(adapter.LaunchSpec) {
+		if once {
+			once = false
+			skills.Unpin(e.sv.S.DB)
+		}
+	}
+	id := e.submit("task")
+	e.tickOnce()
+	e.launches(0)
+	if l := e.lane(id); l.State != "queued" || l.Skills != "" {
+		t.Fatalf("lane %s %q %q", l.State, l.Skills, l.OutcomeReason)
+	}
+	e.tick()
+	if r := e.launches(1); e.lane(id).Skills != "" || r.Spec.Skills != "" {
+		t.Fatalf("after unpin: lane %q, spec %q", e.lane(id).Skills, r.Spec.Skills)
+	}
+
+	// And the other way: a pin made during the prepare of an unpinned launch.
+	once = true
+	e.ad.OnPrepare = func(adapter.LaunchSpec) {
+		if once {
+			once = false
+			skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good")
+		}
+	}
+	id = e.submit("task")
+	e.tickOnce()
+	e.launches(1)
+	e.tick()
+	if r := e.launches(2); e.lane(id).Skills != "good@"+sha || r.Spec.Skills == "" {
+		t.Fatalf("after pin: lane %q, spec %q", e.lane(id).Skills, r.Spec.Skills)
 	}
 }

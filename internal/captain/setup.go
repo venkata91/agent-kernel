@@ -103,10 +103,11 @@ const loginFix = "give the front end (or the shell that runs `ak supervise`) a C
 	"Variables outside the Claude set (a proxy port, say) need AK_PASS_ENV."
 
 // Run returns every check, in a fixed order. live also sends one test prompt.
-func (s *Setup) Run(live bool) []Check { return s.run(live, true) }
+func (s *Setup) Run(live bool) []Check { return s.run(live, true, true) }
 
-// run skips gh's login check, which can take seconds, unless pr.
-func (s *Setup) run(live, pr bool) []Check {
+// run skips gh's login check, which can take seconds, unless pr, and the
+// skills login check, which can take as long, unless pack.
+func (s *Setup) run(live, pr, pack bool) []Check {
 	var cs []Check
 	add := func(name, status, detail, fix string) { cs = append(cs, Check{name, status, detail, fix, ScopeAll}) }
 	info := func(name, status, detail, fix string) { cs = append(cs, Check{name, status, detail, fix, ScopeInfo}) }
@@ -221,7 +222,7 @@ func (s *Setup) run(live, pr bool) []Check {
 	if harnessOK {
 		l, src := WorkerLogin(s.Home, s.Harness.CheckLogin)
 		cs = append(cs, loginCheck("worker login", l, src, leader != nil))
-		if sc, ok := s.Harness.(adapter.SkillsLoginChecker); ok && s.Pinned != nil && s.Pinned() {
+		if sc, ok := s.Harness.(adapter.SkillsLoginChecker); ok && pack && s.Pinned != nil && s.Pinned() {
 			c := loginCheck(skillsLoginCheck, sc.CheckSkillsLogin(), "this environment", leader != nil)
 			if c.Status == Fail {
 				c.Fix = skillsLoginFix + strings.TrimPrefix(c.Fix, loginFix)

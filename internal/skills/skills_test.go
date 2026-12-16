@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/venkata91/agent-kernel/internal/skills/skillstest"
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -214,5 +215,35 @@ func TestVersionText(t *testing.T) {
 	tag, sha, ok := ParseVersion(p.Version())
 	if !ok || tag != p.Tag || sha != p.SHA {
 		t.Fatal(tag, sha, ok)
+	}
+}
+
+// A cancelled clone returns even when git left a child holding its output,
+// as an ssh or credential helper can, so the supervisor's shutdown doesn't
+// wait on it.
+func TestEnsureCancelKillsGitChildren(t *testing.T) {
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("no sleep")
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\n" + sleep + " 60 &\nexec " + sleep + " 60\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	done := make(chan error, 1)
+	go func() {
+		done <- Ensure(ctx, t.TempDir(), Pin{Repo: "file:///nonexistent", Tag: "good", SHA: strings.Repeat("4", 40)})
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a cancelled clone succeeded")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Ensure still waits on git's child after the cancel")
 	}
 }

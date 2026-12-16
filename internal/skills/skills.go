@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -21,6 +20,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/venkata91/agent-kernel/internal/adapter/term"
 	"github.com/venkata91/agent-kernel/internal/gitenv"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
@@ -286,7 +286,9 @@ func runCtx(ctx context.Context, dir string, args ...string) (string, error) {
 	if dir != "" {
 		args = append([]string{"-C", dir}, args...)
 	}
-	cmd := exec.CommandContext(ctx, "git", args...)
+	// A cancel or timeout kills git's whole group: a transport child left
+	// holding the output pipe would otherwise keep Wait blocked.
+	cmd := term.Bounded(ctx, "git", args...)
 	cmd.Env = append(gitenv.Without(os.Environ(), gitenv.RepoVars()), "GIT_TERMINAL_PROMPT=0")
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
