@@ -172,7 +172,9 @@ func (c *Service) Submit(cmd supervisor.Command) (string, error) {
 		return "", err
 	}
 	pr := k == lane.KindDev && d == devlane.DeliverPR || k == lane.KindReport && cmd.PR > 0
-	warn, err := c.preflight(pr, cmd.Harness)
+	// Only a dev lane on the default harness loads the pinned pack.
+	pack := k == lane.KindDev && (cmd.Harness == "" || c.Setup != nil && cmd.Harness == c.Setup.Harness.Name())
+	warn, err := c.preflight(pr, pack)
 	if err != nil {
 		return "", err
 	}
@@ -227,11 +229,12 @@ var onFinish = map[string]string{
 		"whose pipeline reviews and tests it, pushes it and opens the PR.",
 }
 
-// preflight runs the setup checks that matter to a submit for harness ("" is
-// the default). When the submit would start the supervisor, a failure
+// preflight runs the setup checks that matter to a submit, pack telling
+// whether its lane would load the pinned skills pack: a dev lane on the
+// default harness. When the submit would start the supervisor, a failure
 // refuses it, since every lane would fail; with one running (whose
 // environment may differ) failures only warn.
-func (c *Service) preflight(pr bool, harness string) (string, error) {
+func (c *Service) preflight(pr, pack bool) (string, error) {
 	if c.Setup == nil {
 		return "", nil
 	}
@@ -239,7 +242,6 @@ func (c *Service) preflight(pr bool, harness string) (string, error) {
 	if !running && c.Ensure == nil {
 		return "", nil // whoever starts the supervisor decides its environment
 	}
-	pack := harness == "" || harness == c.Setup.Harness.Name()
 	refuse, warn := c.checks(pr, running, pack)
 	if len(refuse) > 0 {
 		return "", fmt.Errorf("not submitted, nothing was queued:\n- %s\nFix these, then call check_setup to confirm and submit again.", strings.Join(refuse, "\n- "))

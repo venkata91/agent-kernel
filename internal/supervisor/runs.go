@@ -354,6 +354,7 @@ func (sv *Supervisor) launchQueued() error {
 	if err != nil {
 		return err
 	}
+	sv.sweepSkills(lanes)
 	live := len(runs)
 	// A judge has a deadline, and a review holds up a lane that is otherwise
 	// finished, so they go first.
@@ -796,9 +797,10 @@ type lanePack struct {
 }
 
 // laneSkills is the pack a lane's launch loads: the version the lane recorded
-// at its first run, or else, at its first launch, the pin if its harness can
-// load a pack. It doesn't change the lane: the launch records the version
-// with the run, so a refused launch takes the pin as it is at the next try.
+// at its first run, or else, at the first launch of a dev lane, the pin if
+// its harness can load a pack. Review, judge and report lanes load none. It
+// doesn't change the lane: the launch records the version with the run, so
+// a refused launch takes the pin as it is at the next try.
 func (sv *Supervisor) laneSkills(l *store.Lane, a adapter.Adapter, inc int) (lanePack, error) {
 	if tag, sha, ok := skills.ParseVersion(l.Skills); ok {
 		repo := l.SkillsRepo
@@ -807,7 +809,7 @@ func (sv *Supervisor) laneSkills(l *store.Lane, a adapter.Adapter, inc int) (lan
 		}
 		return lanePack{l.Skills, skills.Pin{Repo: repo, Tag: tag, SHA: sha}}, nil
 	}
-	if inc != 1 || l.Skills != "" || !a.Caps().LoadSkills {
+	if inc != 1 || l.Skills != "" || l.Pack != lane.KindDev || !a.Caps().LoadSkills {
 		return lanePack{}, nil
 	}
 	cur, pinned, err := skills.Current(sv.S.DB)
@@ -819,6 +821,7 @@ func (sv *Supervisor) laneSkills(l *store.Lane, a adapter.Adapter, inc int) (lan
 
 // skillsJob clones a lane's lost skills pack off the tick.
 type skillsJob struct {
+	pin    skills.Pin // the version it clones
 	cancel context.CancelFunc
 	done   chan struct{}
 	err    error
@@ -829,13 +832,18 @@ type skillsJob struct {
 // until it ends: the lane stays queued, and other lanes launch meanwhile.
 func (sv *Supervisor) skillsReady(l *store.Lane, p skills.Pin) (wait bool, err error) {
 	if job, ok := sv.skillsJobs[l.ID]; ok {
+		// A job for another version, from before a re-pin, say, is no
+		// answer for this one: it is stopped and its result dropped.
+		if job.pin != p {
+			job.cancel()
+		}
 		select {
 		case <-job.done:
 		default:
 			return true, nil
 		}
 		delete(sv.skillsJobs, l.ID)
-		if job.err != nil {
+		if job.err != nil && job.pin == p {
 			return false, job.err
 		}
 	}
@@ -844,7 +852,7 @@ func (sv *Supervisor) skillsReady(l *store.Lane, p skills.Pin) (wait bool, err e
 		return false, err
 	}
 	ctx, cancel := context.WithCancel(sv.runCtx())
-	job := &skillsJob{cancel: cancel, done: make(chan struct{})}
+	job := &skillsJob{pin: p, cancel: cancel, done: make(chan struct{})}
 	sv.skillsJobs[l.ID] = job
 	sv.logf("lane %s: cloning skills %s again", l.ID, skills.Short(p.Version()))
 	home, hook := sv.cfg.Home, sv.beforeClone
@@ -857,6 +865,26 @@ func (sv *Supervisor) skillsReady(l *store.Lane, p skills.Pin) (wait bool, err e
 		job.err = skills.Ensure(ctx, home, p)
 	}()
 	return true, nil
+}
+
+// sweepSkills stops the clones of lanes that left the queue, and forgets
+// them once they end, so a result never waits for a lane's next launch.
+func (sv *Supervisor) sweepSkills(queued []store.Lane) {
+	in := map[string]bool{}
+	for i := range queued {
+		in[queued[i].ID] = true
+	}
+	for id, job := range sv.skillsJobs {
+		if in[id] {
+			continue
+		}
+		job.cancel()
+		select {
+		case <-job.done:
+			delete(sv.skillsJobs, id)
+		default:
+		}
+	}
 }
 
 // stopSkills stops the clones and waits for them to end.

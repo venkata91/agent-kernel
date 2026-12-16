@@ -130,11 +130,11 @@ func TestSetupSkillsLogin(t *testing.T) {
 		t.Fatalf("without the pack: %q %q", refuse, warn)
 	}
 	svc := &Service{Home: s.Home, Setup: s, Ensure: func() (int, error) { return 0, nil }}
-	if _, err := svc.preflight(false, ""); err == nil || !strings.Contains(err.Error(), "worker not logged in") {
-		t.Fatalf("default harness: %v", err)
+	if _, err := svc.preflight(false, true); err == nil || !strings.Contains(err.Error(), "worker not logged in") {
+		t.Fatalf("a lane with the pack: %v", err)
 	}
-	if _, err := svc.preflight(false, "copilot"); err != nil {
-		t.Fatalf("another harness: %v", err)
+	if _, err := svc.preflight(false, false); err != nil {
+		t.Fatalf("a lane without it: %v", err)
 	}
 	if note := svc.ensureNote(); strings.Contains(note, "not started") {
 		t.Fatalf("supervisor not started: %s", note)
@@ -240,6 +240,31 @@ func TestSubmitRefusedWithoutLogin(t *testing.T) {
 	}
 }
 
+// With a pin, only a submit whose dev lane would load the pack needs the
+// pack's login: a report or a lane on another harness doesn't.
+func TestSubmitSkillsLoginDevOnly(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(filepath.Join(home, "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &skillsHarness{harness: harness{ver: "2.1.332", login: loggedIn}, skills: noLogin}
+	c := connect(t, &Service{S: s, Home: home, Setup: &Setup{Home: home, Harness: h, Pinned: func() bool { return true }},
+		Ensure: func() (int, error) { return 0, nil }})
+	if out, isErr := c.call("submit_task", map[string]any{"repo": home, "task": "x", "delivery": "local"}); !isErr ||
+		!strings.Contains(out, "worker not logged in") {
+		t.Fatalf("dev lane: %v %s", isErr, out)
+	}
+	if out, isErr := c.call("submit_task", map[string]any{"repo": home, "task": "x", "kind": "report"}); isErr {
+		t.Fatalf("report lane: %s", out)
+	}
+	if out, isErr := c.call("submit_task", map[string]any{"repo": home, "task": "x", "delivery": "local",
+		"harness": "copilot"}); isErr && strings.Contains(out, "worker not logged in") {
+		t.Fatalf("another harness: %s", out)
+	}
+}
+
 // With no supervisor and none to start (-no-autostart), whoever starts it
 // decides its environment, so this process's missing login refuses nothing.
 func TestSubmitWithoutAutostartSkipsLogin(t *testing.T) {
@@ -326,31 +351,31 @@ func TestPreflight(t *testing.T) {
 			{Name: "tmux", Bin: "ak-test-no-such-tmux", Fix: "install tmux"}}}
 	c := &Service{Home: home, Setup: s, Ensure: func() (int, error) { return 0, nil }}
 
-	_, err := c.preflight(false, "")
+	_, err := c.preflight(false, true)
 	if err == nil || err.Error() != "not submitted, nothing was queued:\n- tmux: ak-test-no-such-tmux not found. fix: install tmux\n"+
 		"Fix these, then call check_setup to confirm and submit again." {
 		t.Fatalf("%v", err)
 	}
 	s.Tools[2].Bin = "git"
-	if warn, err := c.preflight(false, ""); err != nil || warn != "" {
+	if warn, err := c.preflight(false, true); err != nil || warn != "" {
 		t.Fatalf("push lane: %q %v", warn, err)
 	}
-	if warn, err := c.preflight(true, ""); err != nil || !strings.Contains(warn, "\nWARNING: gh login: `gh auth status` failed: You are not logged") ||
+	if warn, err := c.preflight(true, true); err != nil || !strings.Contains(warn, "\nWARNING: gh login: `gh auth status` failed: You are not logged") ||
 		!strings.Contains(warn, "fix: run `gh auth login`") {
 		t.Fatalf("pr lane: %q %v", warn, err)
 	}
 	s.Tools[1].Bin = "ak-test-no-such-gh"
-	if _, err := c.preflight(false, ""); err != nil {
+	if _, err := c.preflight(false, true); err != nil {
 		t.Fatalf("a push lane needs no gh: %v", err)
 	}
 	s.Tools[1].Bin = "git"
 	asked := false
 	s.GHAuth = func() error { asked = true; return ghErr }
-	if _, err := c.preflight(false, ""); err != nil || asked {
+	if _, err := c.preflight(false, true); err != nil || asked {
 		t.Fatalf("a push lane checked gh's login: %v %v", asked, err)
 	}
 	s.Tools[1].Bin = "ak-test-no-such-gh"
-	if _, err := c.preflight(true, ""); err == nil || !strings.Contains(err.Error(), "- gh: ak-test-no-such-gh not found") {
+	if _, err := c.preflight(true, true); err == nil || !strings.Contains(err.Error(), "- gh: ak-test-no-such-gh not found") {
 		t.Fatalf("pr lane without gh: %v", err)
 	}
 
@@ -385,7 +410,7 @@ func TestPreflight(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 	c.Ensure = nil
-	if warn, err := c.preflight(true, ""); warn != "" || err != nil {
+	if warn, err := c.preflight(true, true); warn != "" || err != nil {
 		t.Fatalf("with no autostart the checks are the supervisor's business: %q %v", warn, err)
 	}
 }

@@ -3,11 +3,13 @@ package supervisor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/skills"
 	"github.com/venkata91/agent-kernel/internal/skills/skillstest"
 	"github.com/venkata91/agent-kernel/internal/store"
@@ -216,5 +218,66 @@ func TestSkillsCloneFails(t *testing.T) {
 	e.launches(1)
 	if l := e.want(id, "failed"); !strings.Contains(l.OutcomeReason, "unavailable") {
 		t.Fatalf("reason %q", l.OutcomeReason)
+	}
+}
+
+// A clone's result counts only for the version the lane needs now, and a
+// lane that leaves the queue drops its clone.
+func TestSkillsCloneResultStale(t *testing.T) {
+	e := newEnv(t, skilled, nil)
+	url, sha := skillstest.Repo(t)
+	if _, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good"); err != nil {
+		t.Fatal(err)
+	}
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	stale := func(p skills.Pin) *skillsJob {
+		done := make(chan struct{})
+		close(done)
+		return &skillsJob{pin: p, cancel: func() {}, done: done, err: errors.New("skills other unavailable: old")}
+	}
+	// A lane that isn't queued loses its job at the next tick.
+	e.sv.skillsJobs[id] = stale(skills.Pin{Repo: url, Tag: "good", SHA: sha})
+	e.tick()
+	if _, ok := e.sv.skillsJobs[id]; ok {
+		t.Fatal("a running lane kept its clone job")
+	}
+	e.declare(r1, worker.Declaration{Kind: worker.Fail, Note: "broke"})
+	e.tick()
+	// A job for another version doesn't refuse the launch.
+	e.sv.skillsJobs[id] = stale(skills.Pin{Repo: url, Tag: "other", SHA: strings.Repeat("3", 40)})
+	e.send(CmdRetry, id, Command{})
+	if r := e.launches(2); r.Spec.Skills != skills.PluginDir(e.cfg.Home, "good") {
+		t.Fatalf("lane %q: spec %q", e.lane(id).OutcomeReason, r.Spec.Skills)
+	}
+}
+
+// Only dev lanes load the pack. A review or report lane launches as without
+// a pin, and never asks for the pack's login.
+func TestSkillsDevLanesOnly(t *testing.T) {
+	e := newEnv(t, skilled, nil)
+	url, sha := skillstest.Repo(t)
+	if _, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good"); err != nil {
+		t.Fatal(err)
+	}
+	id := e.submitReviewed("add a greeting")
+	e.tick()
+	r1 := e.launches(1)
+	if e.lane(id).Skills != "good@"+sha || r1.Spec.Skills == "" {
+		t.Fatalf("dev lane: %q, spec %q", e.lane(id).Skills, r1.Spec.Skills)
+	}
+	e.ad.SkillsLogin = &adapter.Login{State: adapter.LoginMissing, Detail: "no login in the pack's config dir"}
+	rv, rr := e.finish(id, r1, "a.txt")
+	if e.lane(rv.ID).Skills != "" || rr.Spec.Skills != "" {
+		t.Fatalf("review lane: %q, spec %q", e.lane(rv.ID).Skills, rr.Spec.Skills)
+	}
+	rep, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "why", Repo: e.repo, Kind: lane.KindReport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	if r := e.launches(3); e.lane(rep).Skills != "" || r.Spec.Skills != "" {
+		t.Fatalf("report lane %s: %q, spec %q", e.lane(rep).State, e.lane(rep).Skills, r.Spec.Skills)
 	}
 }
