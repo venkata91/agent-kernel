@@ -1,6 +1,7 @@
 package copilot
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,5 +130,23 @@ exit 1
 	t.Setenv("COPILOT_GITHUB_TOKEN", "slow")
 	if l := a.CheckLogin(); l.State != adapter.LoginUnknown || !strings.Contains(l.Detail, "no answer within") {
 		t.Fatalf("slow probe: %+v", l)
+	}
+
+	// The supervisor's shutdown stops a probe at once, and what it stopped
+	// isn't kept, so the next supervisor asks again.
+	probeTimeout = 30 * time.Second
+	t.Setenv("HTTPS_PROXY", "http://proxy.invalid")
+	n := len(probes())
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if l := a.CheckLoginContext(ctx); l.State != adapter.LoginUnknown || !strings.Contains(l.Detail, "stopped") ||
+		time.Since(start) > 3*time.Second || len(probes()) != n+1 {
+		t.Fatalf("stopped probe: %+v after %s, %d probes", l, time.Since(start), len(probes())-n)
+	}
+	probeTimeout = 500 * time.Millisecond
+	if l := a.CheckLogin(); l.State != adapter.LoginUnknown || !strings.Contains(l.Detail, "no answer within") ||
+		len(probes()) != n+2 {
+		t.Fatalf("a stopped probe was kept: %+v, %d probes", l, len(probes())-n)
 	}
 }

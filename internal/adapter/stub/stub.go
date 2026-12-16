@@ -4,6 +4,7 @@
 package stub
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -45,6 +46,8 @@ type Adapter struct {
 	LaunchErr  error
 	ExitErr    error          // Exit records the handle and returns this
 	Login      *adapter.Login // nil reports logged in
+	// OnLogin, if set, answers CheckLoginContext in place of Login.
+	OnLogin func(context.Context) adapter.Login
 	// SkillsLogin is what CheckSkillsLogin reports; nil reports logged in.
 	SkillsLogin *adapter.Login
 	Screen      string // what Capture returns; "" means "stub screen"
@@ -132,6 +135,14 @@ func (a *Adapter) CheckLogin() adapter.Login {
 		return adapter.Login{State: adapter.LoginOK, Detail: "stub"}
 	}
 	return *a.Login
+}
+
+func (a *Adapter) CheckLoginContext(ctx context.Context) adapter.Login {
+	if a.OnLogin == nil {
+		return a.CheckLogin()
+	}
+	a.count("login")
+	return a.OnLogin(ctx)
 }
 
 func (a *Adapter) CheckSkillsLogin() adapter.Login {
