@@ -1,10 +1,14 @@
 package captain
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/skills"
+	"github.com/venkata91/agent-kernel/internal/store"
 )
 
 // PinSkills pins tag of the skills pack in repo ("" is the default repo), so
@@ -18,8 +22,19 @@ func (c *Service) PinSkills(tag, repo string) (string, error) {
 		}
 		return c.SkillsText()
 	}
-	p, err := skills.PinTag(c.S.DB, c.Home, strings.TrimSpace(repo), tag)
+	p, err := skills.Fetch(c.Home, strings.TrimSpace(repo), tag)
 	if err != nil {
+		return "", err
+	}
+	if err := c.S.Tx(func(tx *sql.Tx) error {
+		if l, err := store.CurrentLeader(tx); err == nil && !l.Skills && proc.Alive(l.PID, l.PIDStart) {
+			return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which would launch "+
+				"workers without the pack; ask the user before restarting it with this ak, then pin again", l.PID)
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		return skills.Save(tx, p)
+	}); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("skills: pinned %s from %s.\nLanes that launch from now on load its %s plugin. "+

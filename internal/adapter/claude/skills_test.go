@@ -148,3 +148,40 @@ echo '{"loggedIn": false, "authMethod": "none"}'; exit 1
 		t.Fatalf("variable login %+v", l)
 	}
 }
+
+// A worker home that is the user's config dir by another path, through a
+// symlink to it or in a parent, is refused, and the user's files stay as
+// they were.
+func TestSkillsHomeAliasRefused(t *testing.T) {
+	for _, c := range []string{"link to the worker home", "link in a parent"} {
+		t.Run(c, func(t *testing.T) {
+			_, wt := scratch(t)
+			akHome := t.TempDir()
+			home := WorkerHome(akHome)
+			os.MkdirAll(home, 0o700)
+			user := filepath.Join(t.TempDir(), "claude")
+			if c == "link to the worker home" {
+				os.Symlink(home, user)
+			} else {
+				user = home
+				link := filepath.Join(t.TempDir(), "ak")
+				os.Symlink(akHome, link)
+				akHome = link
+			}
+			settings := []byte(`{"model": "opus", "hooks": {"Stop": []}}`)
+			os.WriteFile(filepath.Join(user, "settings.json"), settings, 0o600)
+			t.Setenv("CLAUDE_CONFIG_DIR", user)
+			t.Setenv("ANTHROPIC_API_KEY", "sk-key")
+			a := &Adapter{Bin: "/bin/true"}
+			spec := adapter.LaunchSpec{LaneID: "l1", Incarnation: 1, Token: "tok", Worktree: wt,
+				RunDir: filepath.Join(t.TempDir(), "run"), SessionName: "ak-l1-1", Prompt: "Do it.",
+				HarnessSessionID: "sid-1", AKBin: "/x/ak", AKHome: akHome, Skills: "/pack/plugins/factory-worker"}
+			if err := a.Prepare(spec); err == nil || !strings.Contains(err.Error(), "your own Claude Code config dir") {
+				t.Fatalf("prepared: %v", err)
+			}
+			if b, _ := os.ReadFile(filepath.Join(user, "settings.json")); string(b) != string(settings) {
+				t.Fatalf("settings.json changed: %s", b)
+			}
+		})
+	}
+}

@@ -638,13 +638,22 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	spec := adapter.LaunchSpec{LaneID: l.ID, Incarnation: inc, Token: randHex(16), Worktree: l.Worktree,
 		RunDir: sv.runDir(l.ID, inc), SessionName: fmt.Sprintf("ak-%s-%d", l.ID, inc), HarnessSessionID: newUUID(),
 		AKBin: sv.cfg.AKBin, AKHome: sv.cfg.Home}
-	if spec.Skills, err = sv.laneSkills(l, a, inc); err != nil {
-		return refuse(err.Error())
+	pack, err := sv.laneSkills(l, a, inc)
+	if err != nil {
+		return false, err
 	}
-	if spec.Skills != "" {
+	if pack.version != "" {
 		if login, ok := pf.checkSkillsLogin(a); ok && login.State == adapter.LoginMissing {
 			return refuse("worker not logged in: " + login.Detail)
 		}
+		wait, err := sv.skillsReady(l, pack.pin)
+		if err != nil {
+			return refuse(err.Error())
+		}
+		if wait {
+			return false, nil
+		}
+		spec.Skills = skills.PluginDir(sv.cfg.Home, pack.pin.Tag)
 	}
 	all, err := store.Decisions(sv.S.DB, l.ID, false)
 	if err != nil {
@@ -717,6 +726,7 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 			return err
 		}
 		l.CurrentRunID, l.NotBefore = r.ID, 0
+		l.Skills, l.SkillsRepo = pack.version, pack.pin.Repo
 		detail := fmt.Sprintf("run %d (incarnation %d, %s %s)", r.ID, inc, a.Name(), ver)
 		if spec.Resume {
 			detail += ", resuming " + spec.HarnessSessionID
@@ -779,32 +789,82 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	})
 }
 
-// laneSkills gives a lane the skills pin at its first launch, if its harness
-// can load a pack, and returns the plugin dir of the lane's version, cloned
-// again if it is gone. A lane keeps its version: a later pin changes only
-// lanes that launch after it.
-func (sv *Supervisor) laneSkills(l *store.Lane, a adapter.Adapter, inc int) (string, error) {
+// lanePack is the skills pack a launch loads; version "" is none.
+type lanePack struct {
+	version string
+	pin     skills.Pin
+}
+
+// laneSkills is the pack a lane's launch loads: the version the lane recorded
+// at its first run, or else, at its first launch, the pin if its harness can
+// load a pack. It doesn't change the lane: the launch records the version
+// with the run, so a refused launch takes the pin as it is at the next try.
+func (sv *Supervisor) laneSkills(l *store.Lane, a adapter.Adapter, inc int) (lanePack, error) {
+	if tag, sha, ok := skills.ParseVersion(l.Skills); ok {
+		repo := l.SkillsRepo
+		if repo == "" {
+			repo = skills.DefaultRepo
+		}
+		return lanePack{l.Skills, skills.Pin{Repo: repo, Tag: tag, SHA: sha}}, nil
+	}
+	if inc != 1 || l.Skills != "" || !a.Caps().LoadSkills {
+		return lanePack{}, nil
+	}
 	cur, pinned, err := skills.Current(sv.S.DB)
-	if err != nil {
-		return "", err
+	if err != nil || !pinned {
+		return lanePack{}, err
 	}
-	if inc == 1 && l.Skills == "" && pinned && a.Caps().LoadSkills {
-		l.Skills = cur.Version()
+	return lanePack{cur.Version(), cur}, nil
+}
+
+// skillsJob clones a lane's lost skills pack off the tick.
+type skillsJob struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	err    error
+}
+
+// skillsReady checks the lane's clone of p, and clones it again if it is gone.
+// A clone can take minutes, so it runs in the background and wait is true
+// until it ends: the lane stays queued, and other lanes launch meanwhile.
+func (sv *Supervisor) skillsReady(l *store.Lane, p skills.Pin) (wait bool, err error) {
+	if job, ok := sv.skillsJobs[l.ID]; ok {
+		select {
+		case <-job.done:
+		default:
+			return true, nil
+		}
+		delete(sv.skillsJobs, l.ID)
+		if job.err != nil {
+			return false, job.err
+		}
 	}
-	tag, sha, ok := skills.ParseVersion(l.Skills)
-	if !ok {
-		return "", nil
+	missing, err := skills.Check(sv.cfg.Home, p)
+	if !missing {
+		return false, err
 	}
-	// The lane records only tag@sha; a clone made again comes from the
-	// pin's repo.
-	p := skills.Pin{Repo: skills.DefaultRepo, Tag: tag, SHA: sha}
-	if pinned {
-		p.Repo = cur.Repo
+	ctx, cancel := context.WithCancel(sv.runCtx())
+	job := &skillsJob{cancel: cancel, done: make(chan struct{})}
+	sv.skillsJobs[l.ID] = job
+	sv.logf("lane %s: cloning skills %s again", l.ID, skills.Short(p.Version()))
+	home, hook := sv.cfg.Home, sv.beforeClone
+	go func() {
+		defer close(job.done)
+		defer cancel()
+		if hook != nil {
+			hook(ctx)
+		}
+		job.err = skills.Ensure(ctx, home, p)
+	}()
+	return true, nil
+}
+
+// stopSkills stops the clones and waits for them to end.
+func (sv *Supervisor) stopSkills() {
+	for _, job := range sv.skillsJobs {
+		job.cancel()
+		<-job.done
 	}
-	if err := skills.Ensure(sv.cfg.Home, p); err != nil {
-		return "", err
-	}
-	return skills.PluginDir(sv.cfg.Home, tag), nil
 }
 
 func newUUID() string {

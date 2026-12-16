@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"strings"
@@ -31,15 +32,16 @@ func TestLaneKeepsItsSkills(t *testing.T) {
 		t.Fatalf("lane skills %q, spec %q", l.Skills, r1.Spec.Skills)
 	}
 
-	// A new pin, and the lane's clone gone.
-	b, _ := json.Marshal(skills.Pin{Repo: url, Tag: "later", SHA: strings.Repeat("1", 40)})
+	// A new pin from another repo, and the lane's clone gone. It is cloned
+	// again from the repo the lane took it from.
+	b, _ := json.Marshal(skills.Pin{Repo: "file:///nonexistent", Tag: "good", SHA: strings.Repeat("1", 40)})
 	store.SetMeta(e.sv.S.DB, skills.MetaKey, string(b))
 	os.RemoveAll(skills.Dir(e.cfg.Home, "good"))
 	e.declare(r1, worker.Declaration{Kind: worker.Fail, Note: "broke"})
 	e.tick()
 	e.send(CmdRetry, id, Command{})
 	r2 := e.launches(2)
-	if l := e.lane(id); l.Skills != p.Version() || r2.Spec.Skills != r1.Spec.Skills {
+	if l := e.lane(id); l.Skills != p.Version() || l.SkillsRepo != url || r2.Spec.Skills != r1.Spec.Skills {
 		t.Fatalf("after a re-pin: lane skills %q, spec %q", l.Skills, r2.Spec.Skills)
 	}
 	if _, err := os.Stat(skills.PluginDir(e.cfg.Home, "good")); err != nil {
@@ -140,4 +142,79 @@ func TestSkillsLoginRefusesLaunch(t *testing.T) {
 		t.Fatalf("reason %q", l.OutcomeReason)
 	}
 	e.launches(1)
+
+	// A refused launch recorded no version, so after an unpin a retry runs
+	// without the pack.
+	if _, ok, err := skills.Unpin(e.sv.S.DB); !ok || err != nil {
+		t.Fatalf("unpin %v %v", ok, err)
+	}
+	e.send(CmdRetry, id, Command{})
+	if r := e.launches(2); e.lane(id).Skills != "" || r.Spec.Skills != "" {
+		t.Fatalf("after unpin: lane skills %q, spec %q", e.lane(id).Skills, r.Spec.Skills)
+	}
+}
+
+// A lost clone is cloned again off the tick: its lane stays queued while
+// other lanes launch.
+func TestSkillsCloneOffTick(t *testing.T) {
+	e := newEnv(t, skilled, nil)
+	url, sha := skillstest.Repo(t)
+	if _, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good"); err != nil {
+		t.Fatal(err)
+	}
+	pinned := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	skills.Unpin(e.sv.S.DB)
+	os.RemoveAll(skills.Dir(e.cfg.Home, "good"))
+	e.declare(r1, worker.Declaration{Kind: worker.Fail, Note: "broke"})
+	e.tick()
+
+	release := make(chan struct{})
+	e.sv.beforeClone = func(ctx context.Context) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	if _, err := Send(e.sv.S, e.clk.Now(), CmdRetry, pinned, Command{}); err != nil {
+		t.Fatal(err)
+	}
+	plain := e.submit("task")
+	e.tickOnce()
+	e.tickOnce()
+	if r := e.launches(2); r.Spec.LaneID != plain || r.Spec.Skills != "" {
+		t.Fatalf("launched %s with %q", r.Spec.LaneID, r.Spec.Skills)
+	}
+	if l := e.lane(pinned); l.State != "queued" {
+		t.Fatalf("pinned lane %s: %q", l.State, l.OutcomeReason)
+	}
+	close(release)
+	<-e.sv.skillsJobs[pinned].done
+	e.tick()
+	if r := e.launches(3); r.Spec.LaneID != pinned || e.lane(pinned).Skills != "good@"+sha ||
+		r.Spec.Skills != skills.PluginDir(e.cfg.Home, "good") {
+		t.Fatalf("launched %s with %q", r.Spec.LaneID, r.Spec.Skills)
+	}
+}
+
+// A clone that fails refuses its lane's launch.
+func TestSkillsCloneFails(t *testing.T) {
+	e := newEnv(t, skilled, nil)
+	url, _ := skillstest.Repo(t)
+	if _, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good"); err != nil {
+		t.Fatal(err)
+	}
+	id := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	os.RemoveAll(skills.Dir(e.cfg.Home, "good"))
+	os.RemoveAll(strings.TrimPrefix(url, "file://"))
+	e.declare(r1, worker.Declaration{Kind: worker.Fail, Note: "broke"})
+	e.tick()
+	e.send(CmdRetry, id, Command{})
+	e.launches(1)
+	if l := e.want(id, "failed"); !strings.Contains(l.OutcomeReason, "unavailable") {
+		t.Fatalf("reason %q", l.OutcomeReason)
+	}
 }

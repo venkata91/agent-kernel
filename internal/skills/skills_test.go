@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,7 +81,7 @@ func TestEnsureReclonesAMissingVersion(t *testing.T) {
 	if err := os.RemoveAll(Dir(home, "good")); err != nil {
 		t.Fatal(err)
 	}
-	if err := Ensure(home, p); err != nil {
+	if err := Ensure(context.Background(), home, p); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(PluginDir(home, "good"), "skills", "implement", "SKILL.md")); err != nil {
@@ -88,7 +89,7 @@ func TestEnsureReclonesAMissingVersion(t *testing.T) {
 	}
 	// A clone of another commit isn't the lane's version.
 	other := Pin{Repo: repo, Tag: "good", SHA: strings.Repeat("0", 40)}
-	if err := Ensure(home, other); err == nil || !strings.Contains(err.Error(), "unavailable") {
+	if err := Ensure(context.Background(), home, other); err == nil || !strings.Contains(err.Error(), "unavailable") {
 		t.Fatalf("ensure accepted a different commit: %v", err)
 	}
 }
@@ -115,7 +116,7 @@ func TestEnsureRefusesAnotherRepoTag(t *testing.T) {
 	}
 	other := "file://" + dir
 	os.RemoveAll(Dir(home, "good"))
-	err = Ensure(home, Pin{Repo: other, Tag: "good", SHA: p.SHA})
+	err = Ensure(context.Background(), home, Pin{Repo: other, Tag: "good", SHA: p.SHA})
 	if err == nil || !strings.HasPrefix(err.Error(), "skills good@"+sha[:7]+" unavailable") {
 		t.Fatalf("ensure from another repo: %v", err)
 	}
@@ -142,6 +143,60 @@ func TestUnpin(t *testing.T) {
 	}
 	if _, err := os.Stat(PluginDir(home, "good")); err != nil {
 		t.Fatalf("unpin removed the clone lanes still use: %v", err)
+	}
+}
+
+// A clone with any change in its tree isn't trusted, and isn't replaced.
+func TestDirtyCloneRefused(t *testing.T) {
+	repo, _ := skillstest.Repo(t)
+	home, s := t.TempDir(), open(t)
+	p, err := PinTag(s.DB, home, repo, "good")
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill := filepath.Join(PluginDir(home, "good"), "skills", "implement", "SKILL.md")
+	orig, _ := os.ReadFile(skill)
+	for name, dirty := range map[string]func() func(){
+		"modified": func() func() {
+			os.WriteFile(skill, []byte("---\nname: implement\ndescription: changed\n---\n"), 0o644)
+			return func() { os.WriteFile(skill, orig, 0o644) }
+		},
+		"untracked": func() func() {
+			extra := filepath.Join(PluginDir(home, "good"), "skills", "extra", "SKILL.md")
+			os.MkdirAll(filepath.Dir(extra), 0o755)
+			os.WriteFile(extra, []byte("---\nname: extra\ndescription: more\n---\n"), 0o644)
+			return func() { os.RemoveAll(filepath.Dir(extra)) }
+		},
+		"ignored": func() func() {
+			exclude := filepath.Join(Dir(home, "good"), ".git", "info", "exclude")
+			os.MkdirAll(filepath.Dir(exclude), 0o755)
+			os.WriteFile(exclude, []byte("*.cache\n"), 0o644)
+			junk := filepath.Join(Dir(home, "good"), "x.cache")
+			os.WriteFile(junk, []byte("x"), 0o644)
+			return func() { os.Remove(junk); os.Remove(exclude) }
+		},
+	} {
+		undo := dirty()
+		if missing, err := Check(home, p); missing || err == nil || !strings.Contains(err.Error(), "changes in its tree") {
+			t.Fatalf("%s: check %v %v", name, missing, err)
+		}
+		if err := Ensure(context.Background(), home, p); err == nil || !strings.Contains(err.Error(), "unavailable") {
+			t.Fatalf("%s: ensure %v", name, err)
+		}
+		if _, err := PinTag(s.DB, home, repo, "good"); err == nil {
+			t.Fatalf("%s: pinned over a dirty clone", name)
+		}
+		undo()
+	}
+	if b, _ := os.ReadFile(skill); string(b) != string(orig) {
+		t.Fatalf("the clone was rewritten: %s", b)
+	}
+	if missing, err := Check(home, p); missing || err != nil {
+		t.Fatalf("clean clone: %v %v", missing, err)
+	}
+	os.RemoveAll(Dir(home, "good"))
+	if missing, err := Check(home, p); !missing || err != nil {
+		t.Fatalf("gone clone: %v %v", missing, err)
 	}
 }
 

@@ -80,10 +80,18 @@ func Current(q store.Q) (p Pin, ok bool, err error) {
 // tagName keeps a tag to one plain path element.
 var tagName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 
-// PinTag resolves tag in repo ("" is DefaultRepo), clones it if this home has
-// no clone yet, checks it holds the worker plugin and saves it as the pin. On
-// any error the pin stays as it was.
+// PinTag is Fetch then Save.
 func PinTag(q store.Q, home, repo, tag string) (Pin, error) {
+	p, err := Fetch(home, repo, tag)
+	if err != nil {
+		return Pin{}, err
+	}
+	return p, Save(q, p)
+}
+
+// Fetch resolves tag in repo ("" is DefaultRepo), clones it if this home has
+// no clone yet and checks it holds the worker plugin. It saves nothing.
+func Fetch(home, repo, tag string) (Pin, error) {
 	if repo == "" {
 		repo = DefaultRepo
 	}
@@ -95,11 +103,16 @@ func PinTag(q store.Q, home, repo, tag string) (Pin, error) {
 		return Pin{}, err
 	}
 	p := Pin{Repo: repo, Tag: tag, SHA: sha}
-	if err := ensure(home, p); err != nil {
+	if err := ensure(context.Background(), home, p); err != nil {
 		return Pin{}, err
 	}
+	return p, nil
+}
+
+// Save makes p the pin.
+func Save(q store.Q, p Pin) error {
 	b, _ := json.Marshal(p)
-	return p, store.SetMeta(q, MetaKey, string(b))
+	return store.SetMeta(q, MetaKey, string(b))
 }
 
 // Unpin clears the pin and returns the one it cleared; ok is false when none
@@ -111,19 +124,35 @@ func Unpin(q store.Q) (p Pin, ok bool, err error) {
 	return p, true, store.ClearMeta(q, MetaKey)
 }
 
-// Ensure makes sure p's commit is cloned at Dir(home, p.Tag), cloning it again
-// if the dir is gone.
-func Ensure(home string, p Pin) error {
-	if err := ensure(home, p); err != nil {
-		return fmt.Errorf("skills %s unavailable: %w", Short(p.Version()), err)
+// Check confirms p's clone in home is usable without touching the network.
+// missing is true when there is no clone, which Ensure makes.
+func Check(home string, p Pin) (missing bool, err error) {
+	dir := Dir(home, p.Tag)
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		return true, nil
+	} else if err != nil {
+		return false, unavailable(p, err)
 	}
-	return nil
+	return false, unavailable(p, check(context.Background(), dir, p))
 }
 
-func ensure(home string, p Pin) error {
+// Ensure makes sure p's commit is cloned at Dir(home, p.Tag), cloning it again
+// if the dir is gone.
+func Ensure(ctx context.Context, home string, p Pin) error {
+	return unavailable(p, ensure(ctx, home, p))
+}
+
+func unavailable(p Pin, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("skills %s unavailable: %w", Short(p.Version()), err)
+}
+
+func ensure(ctx context.Context, home string, p Pin) error {
 	dir := Dir(home, p.Tag)
 	if _, err := os.Stat(dir); err == nil {
-		return check(dir, p)
+		return check(ctx, dir, p)
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -132,24 +161,24 @@ func ensure(home string, p Pin) error {
 	}
 	tmp := filepath.Join(filepath.Dir(dir), "."+p.Tag+".tmp-"+randHex())
 	defer os.RemoveAll(tmp)
-	if _, err := run("", "clone", "--quiet", "--depth", "1", "--branch", p.Tag, "-c", "advice.detachedHead=false",
+	if _, err := runCtx(ctx, "", "clone", "--quiet", "--depth", "1", "--branch", p.Tag, "-c", "advice.detachedHead=false",
 		p.Repo, tmp); err != nil {
 		return err
 	}
-	if head, err := run(tmp, "rev-parse", "HEAD"); err != nil {
+	if head, err := runCtx(ctx, tmp, "rev-parse", "HEAD"); err != nil {
 		return err
 	} else if head != p.SHA {
 		// The tag moved since the pin; fetch the pinned commit itself.
-		if _, err := run(tmp, "fetch", "--quiet", "--depth", "1", "origin", p.SHA); err != nil {
+		if _, err := runCtx(ctx, tmp, "fetch", "--quiet", "--depth", "1", "origin", p.SHA); err != nil {
 			return fmt.Errorf("%s now points at %s, and commit %s can't be fetched: %w", p.Tag, head, p.SHA, err)
 		}
-		if _, err := run(tmp, "checkout", "--quiet", "--detach", p.SHA); err != nil {
+		if _, err := runCtx(ctx, tmp, "checkout", "--quiet", "--detach", p.SHA); err != nil {
 			return err
 		}
 	}
 	// The clone may come from a repo other than the one pinned, so trust
 	// only the commit it holds.
-	if head, err := run(tmp, "rev-parse", "HEAD"); err != nil {
+	if head, err := runCtx(ctx, tmp, "rev-parse", "HEAD"); err != nil {
 		return err
 	} else if head != p.SHA {
 		return fmt.Errorf("the clone of %s holds commit %s, not %s", p.Repo, head, p.SHA)
@@ -160,21 +189,35 @@ func ensure(home string, p Pin) error {
 	if err := os.Rename(tmp, dir); err != nil {
 		// Another process cloned it first.
 		if _, serr := os.Stat(dir); serr == nil {
-			return check(dir, p)
+			return check(ctx, dir, p)
 		}
 		return err
 	}
 	return nil
 }
 
-// check confirms an existing clone holds p's commit and the worker plugin.
-func check(dir string, p Pin) error {
-	head, err := run(dir, "rev-parse", "HEAD")
+// check confirms an existing clone holds p's commit, with nothing changed,
+// added or left in its tree, and the worker plugin.
+func check(ctx context.Context, dir string, p Pin) error {
+	head, err := runCtx(ctx, dir, "rev-parse", "HEAD")
 	if err != nil {
 		return err
 	}
 	if head != p.SHA {
-		return fmt.Errorf("%s holds commit %s, not %s; a pinned tag shouldn't move, so pin a new tag", dir, head, p.SHA)
+		return fmt.Errorf("%s holds commit %s, not %s. A pinned tag shouldn't move, so pin a new tag", dir, head, p.SHA)
+	}
+	st, err := runCtx(ctx, dir, "status", "--porcelain", "--ignored", "--untracked-files=all")
+	if err != nil {
+		return err
+	}
+	if st != "" {
+		files := strings.Split(st, "\n")
+		more := ""
+		if len(files) > 3 {
+			files, more = files[:3], fmt.Sprintf(" and %d more", len(files)-3)
+		}
+		return fmt.Errorf("%s has changes in its tree (%s%s). Workers load these files, so the kernel won't use "+
+			"or replace them: move the dir aside, and the next launch clones it again", dir, strings.Join(files, ", "), more)
 	}
 	return validate(dir, p.Tag)
 }
@@ -234,7 +277,11 @@ var gitTimeout = 2 * time.Minute
 // run runs git without the repo variables a hook may have set and without
 // prompting, and returns its trimmed output, or its output in the error.
 func run(dir string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	return runCtx(context.Background(), dir, args...)
+}
+
+func runCtx(ctx context.Context, dir string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	if dir != "" {
 		args = append([]string{"-C", dir}, args...)

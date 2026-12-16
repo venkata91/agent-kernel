@@ -87,6 +87,9 @@ const (
 	ScopeInfo = "info"
 )
 
+// skillsLoginCheck is the check of the login a lane with the skills pack uses.
+const skillsLoginCheck = "worker login (skills)"
+
 const skillsLoginFix = "a lane with the skills pack runs Claude Code in a config dir of its own, which a login stored " +
 	"by `claude /login` doesn't reach. Give workers a login in variables instead: CLAUDE_CODE_OAUTH_TOKEN from " +
 	"`claude setup-token`, ANTHROPIC_API_KEY, the ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN your proxy uses, " +
@@ -219,7 +222,7 @@ func (s *Setup) run(live, pr bool) []Check {
 		l, src := WorkerLogin(s.Home, s.Harness.CheckLogin)
 		cs = append(cs, loginCheck("worker login", l, src, leader != nil))
 		if sc, ok := s.Harness.(adapter.SkillsLoginChecker); ok && s.Pinned != nil && s.Pinned() {
-			c := loginCheck("worker login (skills)", sc.CheckSkillsLogin(), "this environment", leader != nil)
+			c := loginCheck(skillsLoginCheck, sc.CheckSkillsLogin(), "this environment", leader != nil)
 			if c.Status == Fail {
 				c.Fix = skillsLoginFix + strings.TrimPrefix(c.Fix, loginFix)
 			}

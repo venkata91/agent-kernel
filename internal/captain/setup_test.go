@@ -96,7 +96,7 @@ func TestSetupChecks(t *testing.T) {
 		t.Fatalf("%s", FormatChecks(cs))
 	}
 	svc := &Service{Setup: s}
-	if _, warn := svc.checks(false, false); len(warn) != 1 || strings.HasSuffix(warn[0], "fix: ") {
+	if _, warn := svc.checks(false, false, true); len(warn) != 1 || strings.HasSuffix(warn[0], "fix: ") {
 		t.Fatalf("%q", warn)
 	}
 	s.AllowUnverified = false
@@ -120,9 +120,24 @@ func TestSetupSkillsLogin(t *testing.T) {
 	if c.Status != Fail || !strings.Contains(c.Fix, "CLAUDE_CODE_OAUTH_TOKEN") || !strings.Contains(c.Fix, "ak skills unpin") {
 		t.Fatalf("%+v", c)
 	}
-	if refuse, _ := (&Service{Setup: s}).checks(false, false); len(refuse) != 1 ||
+	if refuse, _ := (&Service{Setup: s}).checks(false, false, true); len(refuse) != 1 ||
 		!strings.HasPrefix(refuse[0], "worker not logged in (this environment: claude reports no login)") {
 		t.Fatalf("%q", refuse)
+	}
+	// Only a submit whose lane loads the pack needs that login: one for
+	// another harness, and other tools starting the supervisor, don't.
+	if refuse, warn := (&Service{Setup: s}).checks(false, false, false); len(refuse) != 0 || len(warn) != 0 {
+		t.Fatalf("without the pack: %q %q", refuse, warn)
+	}
+	svc := &Service{Home: s.Home, Setup: s, Ensure: func() (int, error) { return 0, nil }}
+	if _, err := svc.preflight(false, ""); err == nil || !strings.Contains(err.Error(), "worker not logged in") {
+		t.Fatalf("default harness: %v", err)
+	}
+	if _, err := svc.preflight(false, "copilot"); err != nil {
+		t.Fatalf("another harness: %v", err)
+	}
+	if note := svc.ensureNote(); strings.Contains(note, "not started") {
+		t.Fatalf("supervisor not started: %s", note)
 	}
 	h.skills = loggedIn
 	if c := status(s.Run(false), "worker login (skills)"); c.Status != Pass {
@@ -311,31 +326,31 @@ func TestPreflight(t *testing.T) {
 			{Name: "tmux", Bin: "ak-test-no-such-tmux", Fix: "install tmux"}}}
 	c := &Service{Home: home, Setup: s, Ensure: func() (int, error) { return 0, nil }}
 
-	_, err := c.preflight(false)
+	_, err := c.preflight(false, "")
 	if err == nil || err.Error() != "not submitted, nothing was queued:\n- tmux: ak-test-no-such-tmux not found. fix: install tmux\n"+
 		"Fix these, then call check_setup to confirm and submit again." {
 		t.Fatalf("%v", err)
 	}
 	s.Tools[2].Bin = "git"
-	if warn, err := c.preflight(false); err != nil || warn != "" {
+	if warn, err := c.preflight(false, ""); err != nil || warn != "" {
 		t.Fatalf("push lane: %q %v", warn, err)
 	}
-	if warn, err := c.preflight(true); err != nil || !strings.Contains(warn, "\nWARNING: gh login: `gh auth status` failed: You are not logged") ||
+	if warn, err := c.preflight(true, ""); err != nil || !strings.Contains(warn, "\nWARNING: gh login: `gh auth status` failed: You are not logged") ||
 		!strings.Contains(warn, "fix: run `gh auth login`") {
 		t.Fatalf("pr lane: %q %v", warn, err)
 	}
 	s.Tools[1].Bin = "ak-test-no-such-gh"
-	if _, err := c.preflight(false); err != nil {
+	if _, err := c.preflight(false, ""); err != nil {
 		t.Fatalf("a push lane needs no gh: %v", err)
 	}
 	s.Tools[1].Bin = "git"
 	asked := false
 	s.GHAuth = func() error { asked = true; return ghErr }
-	if _, err := c.preflight(false); err != nil || asked {
+	if _, err := c.preflight(false, ""); err != nil || asked {
 		t.Fatalf("a push lane checked gh's login: %v %v", asked, err)
 	}
 	s.Tools[1].Bin = "ak-test-no-such-gh"
-	if _, err := c.preflight(true); err == nil || !strings.Contains(err.Error(), "- gh: ak-test-no-such-gh not found") {
+	if _, err := c.preflight(true, ""); err == nil || !strings.Contains(err.Error(), "- gh: ak-test-no-such-gh not found") {
 		t.Fatalf("pr lane without gh: %v", err)
 	}
 
@@ -370,7 +385,7 @@ func TestPreflight(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 	c.Ensure = nil
-	if warn, err := c.preflight(true); warn != "" || err != nil {
+	if warn, err := c.preflight(true, ""); warn != "" || err != nil {
 		t.Fatalf("with no autostart the checks are the supervisor's business: %q %v", warn, err)
 	}
 }

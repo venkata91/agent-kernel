@@ -3,10 +3,11 @@ package copilot
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/venkata91/agent-kernel/internal/adapter/term"
 )
 
 // WorkerHome is the COPILOT_HOME of a run that loads a skills pack. It is
@@ -41,8 +42,11 @@ func (a *Adapter) seedHome(dir string) error {
 		return err
 	}
 	user := p.ConfigPaths[0]
-	if filepath.Clean(user) == filepath.Clean(dir) {
-		return errors.New("COPILOT_HOME is the kernel's worker home; set it to your own Copilot home")
+	if same, err := term.SameDir(user, dir); err != nil {
+		return err
+	} else if same {
+		return fmt.Errorf("COPILOT_HOME %s and the kernel's worker home %s are the same dir: "+
+			"set COPILOT_HOME to your own Copilot home", user, dir)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err

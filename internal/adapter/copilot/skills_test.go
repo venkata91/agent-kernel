@@ -132,3 +132,38 @@ func TestSkillsLaunchWithTmux(t *testing.T) {
 		t.Fatalf("login env %q", got)
 	}
 }
+
+// A worker home that is the user's Copilot home by another path, through a
+// symlink to it or in a parent, is refused, and the user's files stay as
+// they were.
+func TestSkillsHomeAliasRefused(t *testing.T) {
+	for _, c := range []string{"link to the worker home", "link in a parent"} {
+		t.Run(c, func(t *testing.T) {
+			akHome := t.TempDir()
+			home := WorkerHome(akHome)
+			os.MkdirAll(home, 0o700)
+			user := filepath.Join(t.TempDir(), "copilot")
+			if c == "link to the worker home" {
+				os.Symlink(home, user)
+			} else {
+				user = home
+				link := filepath.Join(t.TempDir(), "ak")
+				os.Symlink(akHome, link)
+				akHome = link
+			}
+			settings := []byte(`{"model": "x", "enabledPlugins": {"slack@m": true}}`)
+			os.WriteFile(filepath.Join(user, "settings.json"), settings, 0o644)
+			os.WriteFile(filepath.Join(user, "config.json"), []byte(`{"authTokens": {"a": "b"}}`), 0o600)
+			t.Setenv("COPILOT_HOME", user)
+			f := &fakeEnv{a: &Adapter{Bin: "/bin/true"}, akBin: "/x/ak", wt: t.TempDir()}
+			spec := f.spec(t, 1)
+			spec.AKHome, spec.Skills = akHome, "/pack/plugins/factory-worker"
+			if err := f.a.Prepare(spec); err == nil || !strings.Contains(err.Error(), "your own Copilot home") {
+				t.Fatalf("prepared: %v", err)
+			}
+			if b, _ := os.ReadFile(filepath.Join(user, "settings.json")); string(b) != string(settings) {
+				t.Fatalf("settings.json changed: %s", b)
+			}
+		})
+	}
+}

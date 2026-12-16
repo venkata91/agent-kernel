@@ -111,7 +111,7 @@ func SupervisorLine(home string) string {
 // start a supervisor that setup checks say would fail every lane.
 func (c *Service) ensureNote() string {
 	if c.Ensure != nil && Leader(c.Home) == nil {
-		if refuse, _ := c.checks(false, false); len(refuse) > 0 {
+		if refuse, _ := c.checks(false, false, false); len(refuse) > 0 {
 			return "supervisor: NOT running, and not started, since its workers would fail:\n- " + strings.Join(refuse, "\n- ") +
 				"\nCommands stay queued until a supervisor starts. Fix these (check_setup confirms), and the next call starts one."
 		}
@@ -172,7 +172,7 @@ func (c *Service) Submit(cmd supervisor.Command) (string, error) {
 		return "", err
 	}
 	pr := k == lane.KindDev && d == devlane.DeliverPR || k == lane.KindReport && cmd.PR > 0
-	warn, err := c.preflight(pr)
+	warn, err := c.preflight(pr, cmd.Harness)
 	if err != nil {
 		return "", err
 	}
@@ -227,10 +227,11 @@ var onFinish = map[string]string{
 		"whose pipeline reviews and tests it, pushes it and opens the PR.",
 }
 
-// preflight runs the setup checks that matter to a submit. When the submit
-// would start the supervisor, a failure refuses it, since every lane would
-// fail; with one running (whose environment may differ) failures only warn.
-func (c *Service) preflight(pr bool) (string, error) {
+// preflight runs the setup checks that matter to a submit for harness ("" is
+// the default). When the submit would start the supervisor, a failure
+// refuses it, since every lane would fail; with one running (whose
+// environment may differ) failures only warn.
+func (c *Service) preflight(pr bool, harness string) (string, error) {
 	if c.Setup == nil {
 		return "", nil
 	}
@@ -238,7 +239,8 @@ func (c *Service) preflight(pr bool) (string, error) {
 	if !running && c.Ensure == nil {
 		return "", nil // whoever starts the supervisor decides its environment
 	}
-	refuse, warn := c.checks(pr, running)
+	pack := harness == "" || harness == c.Setup.Harness.Name()
+	refuse, warn := c.checks(pr, running, pack)
 	if len(refuse) > 0 {
 		return "", fmt.Errorf("not submitted, nothing was queued:\n- %s\nFix these, then call check_setup to confirm and submit again.", strings.Join(refuse, "\n- "))
 	}
@@ -250,16 +252,20 @@ func (c *Service) preflight(pr bool) (string, error) {
 }
 
 // checks sorts failing setup checks into those that refuse a supervisor start
-// and warnings. With one running, nothing refuses.
-func (c *Service) checks(pr, running bool) (refuse, warn []string) {
+// and warnings. With one running, nothing refuses. The skills login counts
+// only when pack is set, for a submit whose lane would load the pinned pack:
+// lanes without it don't need it, and the supervisor refuses a pinned lane's
+// launch on its own.
+func (c *Service) checks(pr, running, pack bool) (refuse, warn []string) {
 	if c.Setup == nil {
 		return nil, nil
 	}
 	for _, ck := range c.Setup.run(false, pr) {
-		if ck.Scope == ScopeInfo || ck.Scope == ScopePR && !pr || ck.Status == Pass {
+		if ck.Scope == ScopeInfo || ck.Scope == ScopePR && !pr || ck.Status == Pass ||
+			ck.Name == skillsLoginCheck && !pack {
 			continue
 		}
-		login := ck.Name == "worker login" || ck.Name == "worker login (skills)"
+		login := ck.Name == "worker login" || ck.Name == skillsLoginCheck
 		switch {
 		case ck.Status == Fail && !running && login:
 			refuse = append(refuse, fmt.Sprintf("worker not logged in (%s). fix: %s", ck.Detail, ck.Fix))

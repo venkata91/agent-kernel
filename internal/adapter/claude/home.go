@@ -54,8 +54,11 @@ func (a *Adapter) seedHome(dir string) error {
 	if err != nil {
 		return err
 	}
-	if filepath.Clean(p.ConfigPaths[0]) == filepath.Clean(dir) {
-		return fmt.Errorf("%s is the kernel's worker home; set it to your own Claude Code config dir", ConfigEnv)
+	if same, err := term.SameDir(p.ConfigPaths[0], dir); err != nil {
+		return err
+	} else if same {
+		return fmt.Errorf("%[1]s %[2]s and the kernel's worker home %[3]s are the same dir: "+
+			"set %[1]s to your own Claude Code config dir", ConfigEnv, p.ConfigPaths[0], dir)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
