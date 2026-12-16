@@ -222,6 +222,21 @@ CREATE TABLE IF NOT EXISTS forge_prs (
   finished   INTEGER NOT NULL DEFAULT 0  -- the PR merged or closed: no more polls
 );
 
+-- Calls a worker made on its own when its task was unclear (the ruling
+-- tool), so the user can see and undo them. The text is the worker's,
+-- redacted, and reaches the user quoted.
+CREATE TABLE IF NOT EXISTS rulings (
+  id         INTEGER PRIMARY KEY,
+  lane_id    TEXT    NOT NULL,
+  run_id     INTEGER NOT NULL,
+  what       TEXT    NOT NULL,
+  why        TEXT    NOT NULL,
+  cost       TEXT    NOT NULL,
+  undone_at  INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rulings_lane ON rulings (lane_id);
+
 -- Captain messages to a lane's worker. A running worker is told to read them;
 -- otherwise they go in the next run's prompt.
 CREATE TABLE IF NOT EXISTS messages (

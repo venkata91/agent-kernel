@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -146,7 +147,7 @@ func TestMCPServer(t *testing.T) {
 	}
 	text := func(res *mcp.CallToolResult) string { return res.Content[0].(*mcp.TextContent).Text }
 
-	if got := text(call(r.Token, "", nil)); got != "blocked,complete,fail,needs_decision,progress,read_messages,remember" {
+	if got := text(call(r.Token, "", nil)); got != "blocked,complete,fail,needs_decision,progress,read_messages,remember,ruling" {
 		t.Fatalf("tools %s", got)
 	}
 	res := call(r.Token, "needs_decision", map[string]any{"question": "Which API?", "options": []string{"v1", "v2"}})
@@ -175,22 +176,30 @@ func TestMCPServer(t *testing.T) {
 		!strings.Contains(text(res), "secret") {
 		t.Fatalf("secret remembered: %s", text(res))
 	}
+	res = call(r.Token, "ruling", map[string]any{"what": "kept the v1 API", "why": "v2 is unreleased", "cost": "a port later"})
+	if res.IsError || !strings.Contains(text(res), "Ruling noted") {
+		t.Fatalf("ruling: %s", text(res))
+	}
 	if res := call(r.Token, "complete", map[string]any{"summary": "done", "memory_used": []int64{4, 7}}); res.IsError {
 		t.Fatalf("complete: %s", text(res))
 	}
 	evs, _ = store.ListEvents(s.DB, "", "l1", 10)
 	var learned Learning
 	var done Declaration
+	var ruled Ruling
 	for _, ev := range evs {
 		switch ev.Type {
+		case "worker.ruling":
+			json.Unmarshal(ev.Payload, &ruled)
 		case "worker.remember":
 			json.Unmarshal(ev.Payload, &learned)
 		case "worker.complete":
 			json.Unmarshal(ev.Payload, &done)
 		}
 	}
-	if learned.Note != "Run make gen before make test." || learned.Corrects != 4 || len(done.MemoryUsed) != 2 {
-		t.Fatalf("payloads %+v %+v", learned, done)
+	if learned.Note != "Run make gen before make test." || learned.Corrects != 4 || len(done.MemoryUsed) != 2 ||
+		ruled.What != "kept the v1 API" {
+		t.Fatalf("payloads %+v %+v %+v", learned, done, ruled)
 	}
 	newRun(t, s, l, 2)
 	if res := call(r.Token, "read_messages", nil); !res.IsError || !strings.Contains(text(res), "stale token") {
@@ -336,6 +345,54 @@ func TestReviewVerdicts(t *testing.T) {
 	if len(evs) != 1 || evs[0].Type != "worker.complete" || json.Unmarshal(evs[0].Payload, &d) != nil ||
 		d.Verdict != VerdictChanges || d.Note != "main.go:3 drops the error" {
 		t.Fatalf("events %+v", evs)
+	}
+}
+
+func TestRule(t *testing.T) {
+	s, l, r := setup(t)
+	id1, err := Rule(s, 1, r.Token, Ruling{What: " kept v1 ", Why: "v2 is unreleased", Cost: "a port later"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id2, err := Rule(s, 2, r.Token, Ruling{What: "kept v1", Why: "v2 is unreleased", Cost: "a port later"}); err != nil || id2 != id1 {
+		t.Fatalf("restated: %d %v, want %d", id2, err, id1)
+	}
+	ev, _ := store.GetEvent(s.DB, id1)
+	var p Ruling
+	json.Unmarshal(ev.Payload, &p)
+	if ev.Type != "worker.ruling" || ev.RunID != r.ID || p.What != "kept v1" {
+		t.Fatalf("event %+v payload %+v", ev, p)
+	}
+	for _, bad := range []Ruling{
+		{What: "", Why: "w", Cost: "c"},
+		{What: "w", Why: " ", Cost: "c"},
+		{What: "w", Why: "w", Cost: ""},
+		{What: strings.Repeat("é", MaxRulingWhat+1), Why: "w", Cost: "c"},
+		{What: "w", Why: strings.Repeat("x", MaxRulingWhy+1), Cost: "c"},
+		{What: "w", Why: "w", Cost: strings.Repeat("x", MaxRulingCost+1)},
+	} {
+		if _, err := Rule(s, 3, r.Token, bad); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+	if _, err := Rule(s, 3, r.Token, Ruling{What: strings.Repeat("é", MaxRulingWhat), Why: "w", Cost: "c"}); err != nil {
+		t.Fatalf("at the bound: %v", err)
+	}
+	for i := 2; i < MaxRulings; i++ {
+		if _, err := Rule(s, 4, r.Token, Ruling{What: fmt.Sprint("call ", i), Why: "w", Cost: "c"}); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	if _, err := Rule(s, 5, r.Token, Ruling{What: "one more", Why: "w", Cost: "c"}); err == nil ||
+		!strings.Contains(err.Error(), "rulings") {
+		t.Fatalf("past the cap: %v", err)
+	}
+	rl := &store.Lane{ID: "l1-r1", Pack: "review", State: "running", ReviewOf: l.ID}
+	if err := store.InsertLane(s.DB, rl); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rule(s, 6, newRun(t, s, rl, 5).Token, Ruling{What: "w", Why: "w", Cost: "c"}); err == nil {
+		t.Fatal("a reviewer made a ruling")
 	}
 }
 

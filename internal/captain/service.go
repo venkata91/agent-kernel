@@ -734,7 +734,7 @@ var cliNames = strings.NewReplacer("answer_question", "ak answer", "check_setup"
 	"cancel_lane", "ak cancel", "cleanup_lane", "ak cleanup", "discard_lane", "ak discard",
 	"pause_lane", "ak pause", "resume_lane", "ak resume", "retry_lane", "ak retry",
 	"show_lane", "ak show", "steer_lane", "ak steer", "follow_lane", "ak follow", "catch_up", "ak catchup", "set_mode", "ak mode",
-	"set_board", "ak board", "pin_skills", "ak skills pin",
+	"set_board", "ak board", "pin_skills", "ak skills pin", "undo_ruling", "ak ruling undo",
 	"repo_checks", "ak checks", "set_lane_checks", "ak lane-checks",
 	"add_repo", "ak repo add", "list_repos", "ak repo list", "remove_repo", "ak repo remove",
 	"list_memory", "ak memory list", "add_memory", "ak memory add",
@@ -992,6 +992,9 @@ func (c *Service) Show(laneID string) (string, error) {
 		fmt.Fprintf(&b, "\nmessage %d (%s): %s\n", m.Seq, messageState(l, &m), clip(m.Text, 400))
 	}
 	if err := c.laneNotes(&b, l.ID); err != nil {
+		return "", err
+	}
+	if err := c.laneRulings(&b, l.ID); err != nil {
 		return "", err
 	}
 	audit, err := store.AuditLog(c.S.DB, l.ID, 15)

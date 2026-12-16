@@ -139,6 +139,10 @@ type SkillsArg struct {
 	Unpin bool   `json:"unpin,omitempty" jsonschema:"clear the pin instead, so lanes that launch from now on load no skills pack. It takes no tag or repo"`
 }
 
+type RulingArg struct {
+	ID int64 `json:"id" jsonschema:"the ruling's id, as show_lane lists it"`
+}
+
 type MemoryListArg struct {
 	Repo     string `json:"repo,omitempty" jsonschema:"a local checkout's path, or a repo key list_memory shows: list that repo's notes in full. Omit for the user's notes and a line per repo"`
 	Archived bool   `json:"archived,omitempty" jsonschema:"also list archived notes, newest first, with why each was archived"`
@@ -311,6 +315,11 @@ func NewServer(c *Service, version string) *mcp.Server {
 				return text(c.UnpinSkills())
 			}
 			return text(c.PinSkills(in.Tag, in.Repo))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "undo_ruling", Annotations: change,
+		Description: "Mark a worker's ruling undone: a call it made on its own that the user says was wrong. show_lane lists a lane's rulings with their ids. It changes no code, so to change the work, steer or retry the lane. The scorecard counts undone rulings. Only when the user says a ruling was wrong."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in RulingArg) (*mcp.CallToolResult, any, error) {
+			return text(c.UndoRuling(in.ID))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "check_setup", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Check that agent-kernel can run lanes here: the ak binary, AK_HOME, git, gh and its login, the session backend (tmux), the Claude Code version, the supervisor, and whether a worker would be logged in. Each problem comes with a fix; relay every FAIL and warn line with its fix to the user. Use it when the user asks to set up or check agent-kernel, when submit_task is refused, and when a lane fails with \"worker not logged in\"."},

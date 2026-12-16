@@ -105,6 +105,8 @@ func (b *Broker) answer(req request) (resp response) {
 		resp.Event, err = b.k.Declare(req.Declaration)
 	case opPropose:
 		resp.Event, err = b.k.Propose(req.Learning)
+	case opRule:
+		resp.Event, err = b.k.Rule(req.Ruling)
 	case opRead:
 		resp.Messages, err = b.k.ReadMessages()
 	case opReview:

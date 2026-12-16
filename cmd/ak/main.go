@@ -80,6 +80,9 @@ Captain:
   skills show               the pinned skills version, or none
   skills unpin              clear the pin: lanes that launch from now on load
                             no skills pack, and launched lanes keep theirs
+  ruling undo ID            mark a worker's ruling (ak show lists them) undone;
+                            the lane's change still holds it until you steer
+                            or retry the lane
   answer LANE TEXT...       answer the lane's open question
   steer LANE TEXT...        send the lane's worker new instructions (TEXT "-"
                             reads stdin); a running worker is told at once
@@ -118,7 +121,7 @@ Captain:
   version
 
 Worker side (run by the kernel inside a session):
-  worker progress|needs_decision|blocked|complete|fail [flags]
+  worker progress|needs_decision|blocked|complete|fail|remember|ruling [flags]
   worker read               print and acknowledge the captain's messages
   mcp                       worker MCP server on stdio
   hook claude|copilot EVENT Claude Code or Copilot CLI hook entry point
@@ -149,7 +152,7 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	flush := func() {}
 	switch cmd {
-	case "status", "show", "attention", "events", "catchup", "mode", "board", "memory", "repo", "skills":
+	case "status", "show", "attention", "events", "catchup", "mode", "board", "memory", "repo", "skills", "ruling":
 		flush = cleanStdout()
 	}
 	var err error
@@ -172,6 +175,8 @@ func main() {
 		err = board(args)
 	case "skills":
 		err = skillsCmd(args)
+	case "ruling":
+		err = rulingCmd(args)
 	case supervisor.CmdFollow:
 		err = follow(args)
 	case supervisor.CmdAnswer, supervisor.CmdPause, supervisor.CmdResume, supervisor.CmdCancel, supervisor.CmdRetry,
@@ -836,11 +841,17 @@ func show(args []string) error {
 		}
 		fmt.Printf("):\n  %s\n", strings.ReplaceAll(m.Text, "\n", "\n  "))
 	}
-	notes, err := (&captain.Service{S: s, Home: home(), CLI: true}).LaneNotes(l.ID)
+	cs := &captain.Service{S: s, Home: home(), CLI: true}
+	notes, err := cs.LaneNotes(l.ID)
 	if err != nil {
 		return err
 	}
 	fmt.Print(notes)
+	rulings, err := cs.LaneRulings(l.ID)
+	if err != nil {
+		return err
+	}
+	fmt.Print(rulings)
 	audit, err := store.AuditLog(s.DB, l.ID, 30)
 	if err != nil {
 		return err
@@ -1066,6 +1077,33 @@ func skillsCmd(args []string) error {
 		return err
 	}
 	fmt.Print(captain.ForCLI(text))
+	return nil
+}
+
+const rulingUsage = "usage: ak ruling undo ID"
+
+func rulingCmd(args []string) error {
+	if len(args) != 2 || args[0] != "undo" {
+		return errors.New(rulingUsage)
+	}
+	id, err := strconv.ParseInt(strings.TrimPrefix(args[1], "#"), 10, 64)
+	if err != nil {
+		return errors.New(rulingUsage)
+	}
+	if os.Getenv("AK_TOKEN") != "" {
+		return errors.New("ak ruling undo records the user's word that a worker's call was wrong, " +
+			"and this is a worker run (AK_TOKEN is set)")
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	text, err := (&captain.Service{S: s, Home: home(), CLI: true}).UndoRuling(id)
+	if err != nil {
+		return errors.New(captain.ForCLI(err.Error()))
+	}
+	fmt.Print(text)
 	return nil
 }
 
@@ -1317,6 +1355,8 @@ The worker MCP tools as commands, for this run ($AK_TOKEN):
   complete -summary TEXT [-no-change] [-used ID,ID...] [-side-finding TEXT]...
   fail -reason TEXT
   remember -note TEXT [-until TEXT] [-corrects ID]
+  ruling -what TEXT -why TEXT -cost TEXT
+                            a call you made on your own when the task was unclear
   read                      read_messages: print and acknowledge the captain's messages
 
 A reviewer has only progress, blocked and these:
@@ -1357,9 +1397,24 @@ func workerCmd(args []string) error {
 	used := fs.String("used", "", "complete: ids of memory notes you relied on and found true, comma-separated")
 	until := fs.String("until", "", "remember: when the fact stops holding (a label; the note is archived after 7 days unconfirmed)")
 	corrects := fs.Int64("corrects", 0, "remember: the id of a note about this repo, written by a worker and not pinned, that this one shows is wrong")
+	what := fs.String("what", "", "ruling: the call you made")
+	why := fs.String("why", "", "ruling: why you chose it")
+	cost := fs.String("cost", "", "ruling: what it costs if the call is wrong")
 	fs.Parse(args[1:])
 	if kind == worker.Remember {
 		return remember(*note, *until, *corrects)
+	}
+	if kind == worker.RulingTool {
+		k, err := relay(relayWait)
+		if err != nil {
+			return err
+		}
+		id, err := k.Rule(worker.Ruling{What: *what, Why: *why, Cost: *cost})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("ruling noted as event %d\n", id)
+		return nil
 	}
 	d := worker.Declaration{Kind: kind}
 	switch kind {
