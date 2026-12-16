@@ -58,9 +58,11 @@ Every skill a session can load goes in a table in `~/AGENTS.md`, mirrored to ven
 
 ### Worker skill pack
 
-Workers get pinned copies of four skills and nothing else: relay `implement`, `simplify` and `validate`, plus Pocock's `diagnosing-bugs`. They live in `plugins/agent-kernel-worker/` with their MIT notices, and `make sync-worker-skills` refreshes them as a reviewed change.
+Workers can get pinned copies of five skills and nothing else: relay `implement`, `pr-fix`, `simplify` and `validate`, plus Pocock's `diagnosing-bugs`. They live in the `factory-worker` plugin of venkata91/software-factory-skills with their MIT notices, not in this repo. `ak skills pin <tag>` (or the captain's `pin_skills`) clones that tag to `$AK_HOME/skills/<tag>` and records the tag and commit. Pinning is opt-in. With no pin, workers launch as they always have and the lane shows `skills: none`. A lane records the pin at its first launch and keeps it, so a new pin reaches only lanes that start after it. [Skills](../skills.md) has the details.
 
-Each worker gets its own `COPILOT_HOME` at `$AK_HOME/worker-home`. A spike on Copilot 1.0.126 showed that an empty `COPILOT_HOME` loads only the `--plugin-dir` pack plus three built-ins, and login still works. That makes it an allow list, so a new captain skill never leaks into workers. The worker home's `settings.json` disables the three built-ins (`pr-stack`, `customize-cloud-agent`, `github-pr-media`). It also lists the repo skill folders (`.github/skills`, `.agents/skills`, `.claude/skills`) in `ignoredSkillsLocations`, so a repo can't bring in a second TDD skill.
+A pinned Copilot worker gets its own `COPILOT_HOME` at `$AK_HOME/worker-home/copilot`. A spike on Copilot 1.0.126 showed that a home holding only the login loads just the `--plugin-dir` pack plus three built-ins, and login still works. That makes it an allow list, so a new captain skill never leaks into workers. The worker home's `settings.json` disables the three built-ins (`pr-stack`, `customize-cloud-agent`, `github-pr-media`). It also lists the repo skill folders (`.github/skills`, `.agents/skills`, `.claude/skills`) in `ignoredSkillsLocations`, so a repo can't bring in a second TDD skill.
+
+A pinned Claude Code worker gets its own `CLAUDE_CONFIG_DIR` at `$AK_HOME/worker-home/claude`, with `--setting-sources user` and `--plugin-dir` for the pack. A spike on Claude Code 2.1.348 showed it loads the pack's five skills plus a few built-in ones. A stored `claude /login` lives in your own config dir and doesn't reach the worker's, so only a login that comes from the environment (an `ANTHROPIC_*` key or token, or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`) works there. The kernel checks that before launching a pinned lane and fails the lane with `worker not logged in` when it doesn't.
 
 The pinned `implement` also gets superpowers' "Rulings, not stalls" rule. When the worker hits an ambiguity or a plan defect, it decides, writes `Ruling: <what> - <why> - <cost if wrong>` in its report and keeps going. It only stops for something irreversible, something security-sensitive, a side effect outside the worktree, or a plan so broken every path is a guess. I see the rulings when the lane finishes and can undo a wrong one.
 
@@ -135,7 +137,7 @@ That's about 8.5 days. Phases 0 and 1 come first because duplicate skills hit me
 - **No fallback, so a bad treehouse release blocks every new lane.** The version check refuses an unverified release at submit, and I only upgrade on purpose.
 - **Skill hiding read as a security boundary.** It isn't one, as R3 says.
 - **Ignored files left in a slot carry over to the next lane.** The brief treats them as untrusted cache.
-- **Pinned skills go stale.** Updates go through `make sync-worker-skills` as a reviewed change.
+- **Pinned skills go stale.** An update is a new tag in software-factory-skills and a new `ak skills pin`, both on purpose.
 - **The worker home doesn't see captain settings changes.** The adapter copies a short list of keys on every launch.
 
 If we do nothing, lanes stay cold, workers can still ship on their own, and a change can get two or three AI reviews.
@@ -143,6 +145,6 @@ If we do nothing, lanes stay cold, workers can still ship on their own, and a ch
 ## 9. Open questions
 
 - Q1. How much faster is a warm treehouse slot than today's path on the monorepo? Phase 2 answers it.
-- Q2. Does Copilot resume work from the worker home across a supervisor restart? Phase 1 checks it.
+- Q2. Does Copilot resume work from the worker home across a supervisor restart? Phase 1 checks it. Copilot keeps its session state under `COPILOT_HOME`, and the worker home stays put across restarts, but no restart has been tried with a pinned lane yet.
 - Q3. Can we read treehouse hooks reliably from its config, or do we need an upstream flag that turns hooks off for one call?
 - Q4. Does a no-mistakes lane still need kernel checks if the pipeline runs the same tests? I'm keeping them until the numbers say otherwise.
