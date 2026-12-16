@@ -101,15 +101,33 @@ func Fetch(home, repo, tag string) (Pin, error) {
 	if !tagName.MatchString(tag) || strings.Contains(tag, "..") {
 		return Pin{}, fmt.Errorf("tag %q isn't a plain tag name", tag)
 	}
+	repo, err := absRepo(repo)
+	if err != nil {
+		return Pin{}, err
+	}
 	sha, err := resolve(repo, tag)
 	if err != nil {
 		return Pin{}, err
 	}
 	p := Pin{Repo: repo, Tag: tag, SHA: sha}
-	if err := ensure(context.Background(), home, p); err != nil {
+	if err := ensure(context.Background(), home, p, true); err != nil {
 		return Pin{}, err
 	}
 	return p, nil
+}
+
+// absRepo makes a local repo path absolute, since the supervisor runs git in
+// another dir. A URL or an scp-style host:path stays as given.
+func absRepo(repo string) (string, error) {
+	if strings.Contains(repo, "://") {
+		return repo, nil
+	}
+	if colon := strings.IndexByte(repo, ':'); colon > 0 {
+		if slash := strings.IndexByte(repo, '/'); slash < 0 || colon < slash {
+			return repo, nil
+		}
+	}
+	return filepath.Abs(repo)
 }
 
 // Save makes p the pin.
@@ -142,7 +160,7 @@ func Check(home string, p Pin) (missing bool, err error) {
 // Ensure makes sure p's commit is cloned at Dir(home, p), cloning it again
 // if the dir is gone.
 func Ensure(ctx context.Context, home string, p Pin) error {
-	return unavailable(p, ensure(ctx, home, p))
+	return unavailable(p, ensure(ctx, home, p, false))
 }
 
 func unavailable(p Pin, err error) error {
@@ -152,7 +170,10 @@ func unavailable(p Pin, err error) error {
 	return fmt.Errorf("skills %s unavailable: %w", Short(p.Version()), err)
 }
 
-func ensure(ctx context.Context, home string, p Pin) error {
+// ensure clones p if its dir is missing. A pin clones the tag it just
+// resolved, and a clone made again for a lane fetches the recorded commit, so
+// it works after the tag is gone.
+func ensure(ctx context.Context, home string, p Pin, byTag bool) error {
 	dir := Dir(home, p)
 	if _, err := os.Stat(dir); err == nil {
 		return check(ctx, dir, p)
@@ -164,20 +185,12 @@ func ensure(ctx context.Context, home string, p Pin) error {
 	}
 	tmp := filepath.Join(filepath.Dir(dir), "."+p.Tag+".tmp-"+randHex())
 	defer os.RemoveAll(tmp)
-	if _, err := runCtx(ctx, "", "clone", "--quiet", "--depth", "1", "--branch", p.Tag, "-c", "advice.detachedHead=false",
-		p.Repo, tmp); err != nil {
-		return err
+	clone := cloneCommit
+	if byTag {
+		clone = cloneTag
 	}
-	if head, err := runCtx(ctx, tmp, "rev-parse", "HEAD"); err != nil {
+	if err := clone(ctx, tmp, p); err != nil {
 		return err
-	} else if head != p.SHA {
-		// The tag moved since the pin; fetch the pinned commit itself.
-		if _, err := runCtx(ctx, tmp, "fetch", "--quiet", "--depth", "1", "origin", p.SHA); err != nil {
-			return fmt.Errorf("%s now points at %s, and commit %s can't be fetched: %w", p.Tag, head, p.SHA, err)
-		}
-		if _, err := runCtx(ctx, tmp, "checkout", "--quiet", "--detach", p.SHA); err != nil {
-			return err
-		}
 	}
 	// The clone may come from a repo other than the one pinned, so trust
 	// only the commit it holds.
@@ -197,6 +210,41 @@ func ensure(ctx context.Context, home string, p Pin) error {
 		return err
 	}
 	return nil
+}
+
+// cloneTag clones p's tag, and fetches p's commit if the tag moved since.
+func cloneTag(ctx context.Context, tmp string, p Pin) error {
+	if _, err := runCtx(ctx, "", "clone", "--quiet", "--depth", "1", "--branch", p.Tag, "-c", "advice.detachedHead=false",
+		p.Repo, tmp); err != nil {
+		return err
+	}
+	head, err := runCtx(ctx, tmp, "rev-parse", "HEAD")
+	if err != nil || head == p.SHA {
+		return err
+	}
+	if _, err := runCtx(ctx, tmp, "fetch", "--quiet", "--depth", "1", "origin", p.SHA); err != nil {
+		return fmt.Errorf("%s now points at %s, and commit %s can't be fetched: %w", p.Tag, head, p.SHA, err)
+	}
+	_, err = runCtx(ctx, tmp, "checkout", "--quiet", "--detach", p.SHA)
+	return err
+}
+
+// cloneCommit fetches p's commit by its sha and checks it out. A server that
+// won't serve a commit by sha gets a fetch of its branches and tags instead.
+func cloneCommit(ctx context.Context, tmp string, p Pin) error {
+	if _, err := runCtx(ctx, "", "init", "--quiet", tmp); err != nil {
+		return err
+	}
+	if _, err := runCtx(ctx, tmp, "remote", "add", "origin", p.Repo); err != nil {
+		return err
+	}
+	if _, err := runCtx(ctx, tmp, "fetch", "--quiet", "--depth", "1", "origin", p.SHA); err != nil {
+		if _, ferr := runCtx(ctx, tmp, "fetch", "--quiet", "--tags", "origin"); ferr != nil {
+			return fmt.Errorf("commit %s can't be fetched from %s: %w", p.SHA, p.Repo, err)
+		}
+	}
+	_, err := runCtx(ctx, tmp, "checkout", "--quiet", "--detach", p.SHA)
+	return err
 }
 
 // check confirms an existing clone holds p's commit, with nothing changed,

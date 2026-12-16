@@ -273,3 +273,47 @@ func TestEnsureCancelKillsGitChildren(t *testing.T) {
 		t.Fatal("Ensure still waits on git's child after the cancel")
 	}
 }
+
+// A repo given as a relative path is saved absolute, since the supervisor
+// runs in another dir. A URL is saved as given.
+func TestPinRelativeRepoPath(t *testing.T) {
+	url, _ := skillstest.Repo(t)
+	dir := strings.TrimPrefix(url, "file://")
+	t.Chdir(filepath.Dir(dir))
+	home := t.TempDir()
+	p, err := Fetch(home, "./"+filepath.Base(dir), "good")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Repo != dir {
+		t.Fatalf("repo saved as %q, want %q", p.Repo, dir)
+	}
+	if q, err := Fetch(t.TempDir(), url, "good"); err != nil || q.Repo != url {
+		t.Fatalf("url saved as %q: %v", q.Repo, err)
+	}
+}
+
+// A lost clone is made again from the recorded commit, even after its tag
+// is gone from the repo.
+func TestEnsureAfterTagDeleted(t *testing.T) {
+	url, _ := skillstest.Repo(t)
+	home, s := t.TempDir(), open(t)
+	p, err := PinTag(s.DB, home, url, "good")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := strings.TrimPrefix(url, "file://")
+	for _, args := range [][]string{{"tag", "-d", "good"}, {"commit", "-q", "--allow-empty", "-m", "later"}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@t"},
+			args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	os.RemoveAll(Dir(home, p))
+	if err := Ensure(context.Background(), home, p); err != nil {
+		t.Fatal(err)
+	}
+	if missing, err := Check(home, p); missing || err != nil {
+		t.Fatalf("check %v %v", missing, err)
+	}
+}
