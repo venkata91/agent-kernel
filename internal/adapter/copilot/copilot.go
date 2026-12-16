@@ -53,6 +53,11 @@ type Adapter struct {
 	// EnvTimeout bounds how long a launch waits for the session to read its
 	// environment; zero means 20 seconds.
 	EnvTimeout time.Duration
+	// Home is AK_HOME, where the login check makes its scratch Copilot home;
+	// "" makes it in the system temp dir.
+	Home string
+
+	login loginCache
 }
 
 func (a *Adapter) term() term.Host { return term.Host{Backend: a.Backend, Others: a.Others} }
@@ -298,15 +303,32 @@ var loginLines = []string{"Please use /login to sign in to use Copilot", " ✗ Y
 // fires, the session stays up, and the footer names the model.
 const modelLinePrefix, modelLineSuffix = ` ✗ Execution failed: Model "`, `" is not available.`
 
+// What Copilot 1.0.128-2 shows, as whole lines, for a token GitHub rejects,
+// with "GitHub returned: Bad credentials" on the next line. A network error
+// gets the same first line. No hook fires and -i's prompt isn't sent.
+const badTokenLine, badTokenWhy = "Authentication token found but could not be validated.", "Bad credentials"
+
+// What `copilot -p` printed in CI when Copilot's model list didn't load with
+// the login; on screen it is matched as a whole line.
+const rejectedLine = "Your GitHub token may be invalid, expired, or lacking the required permissions."
+
 // LoginScreen is read at launch grace, at each idle check and at a judge's
 // deadline. It also reports a model Copilot can't use.
 func (a *Adapter) LoginScreen(screen string) (string, bool) {
-	for _, line := range strings.Split(screen, "\n") {
+	lines := strings.Split(screen, "\n")
+	for i, line := range lines {
 		line = strings.TrimRight(line, " \t\r")
 		for _, l := range loginLines {
 			if line == l {
 				return "worker not logged in: the screen says " + strconv.Quote(strings.TrimPrefix(l, " ✗ ")), true
 			}
+		}
+		if line == badTokenLine && i+1 < len(lines) && strings.Contains(lines[i+1], badTokenWhy) {
+			return "worker not logged in: the screen says " + strconv.Quote(strings.TrimSuffix(badTokenLine, ".")) +
+				" and " + strconv.Quote(badTokenWhy) + "; " + tokenFix, true
+		}
+		if strings.TrimPrefix(line, " ✗ ") == rejectedLine {
+			return "worker not logged in: the screen says " + strconv.Quote(rejectedLine) + "; " + loginFix, true
 		}
 		if m, ok := strings.CutPrefix(line, modelLinePrefix); ok {
 			if m, ok = strings.CutSuffix(m, modelLineSuffix); ok && m != "" && len(m) <= 100 && !strings.ContainsAny(m, `"`) {
