@@ -1,0 +1,244 @@
+// Package skills pins the version of the software-factory-skills pack that
+// workers load. A pin names a tag of the pack's repo and the commit it points
+// at. Each pinned version is cloned once into AK_HOME/skills/<tag>, and a
+// lane keeps the version it first launched with.
+package skills
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/venkata91/agent-kernel/internal/gitenv"
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+// DefaultRepo is the pack's repo when a pin names none.
+const DefaultRepo = "https://github.com/venkata91/software-factory-skills"
+
+// MetaKey holds the current pin in meta, as JSON.
+const MetaKey = "skills_pin"
+
+// Plugin is the plugin in the pack that workers load.
+const Plugin = "factory-worker"
+
+// Pin is a tag of the pack's repo and the commit it pointed at when pinned.
+type Pin struct {
+	Repo string `json:"repo"`
+	Tag  string `json:"tag"`
+	SHA  string `json:"sha"`
+}
+
+// Version is how a lane records the pin: tag@sha.
+func (p Pin) Version() string { return p.Tag + "@" + p.SHA }
+
+// ParseVersion splits a lane's tag@sha.
+func ParseVersion(v string) (tag, sha string, ok bool) {
+	tag, sha, ok = strings.Cut(v, "@")
+	return tag, sha, ok && tag != "" && sha != ""
+}
+
+// Short is a lane's version as people read it, tag@sha7, or none.
+func Short(v string) string {
+	tag, sha, ok := ParseVersion(v)
+	if !ok {
+		return "none"
+	}
+	return tag + "@" + sha[:min(7, len(sha))]
+}
+
+// Dir is where a tag's clone lives.
+func Dir(home, tag string) string { return filepath.Join(home, "skills", tag) }
+
+// PluginDir is the worker plugin inside a tag's clone.
+func PluginDir(home, tag string) string { return filepath.Join(Dir(home, tag), "plugins", Plugin) }
+
+// Current reads the pin; ok is false when none is set.
+func Current(q store.Q) (p Pin, ok bool, err error) {
+	v, ok, err := store.MetaValue(q, MetaKey)
+	if err != nil || !ok {
+		return p, false, err
+	}
+	if err := json.Unmarshal([]byte(v), &p); err != nil {
+		return p, false, fmt.Errorf("meta %s: %w", MetaKey, err)
+	}
+	return p, true, nil
+}
+
+// tagName keeps a tag to one plain path element.
+var tagName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+
+// PinTag resolves tag in repo ("" is DefaultRepo), clones it if this home has
+// no clone yet, checks it holds the worker plugin and saves it as the pin. On
+// any error the pin stays as it was.
+func PinTag(q store.Q, home, repo, tag string) (Pin, error) {
+	if repo == "" {
+		repo = DefaultRepo
+	}
+	if !tagName.MatchString(tag) || strings.Contains(tag, "..") {
+		return Pin{}, fmt.Errorf("tag %q isn't a plain tag name", tag)
+	}
+	sha, err := resolve(repo, tag)
+	if err != nil {
+		return Pin{}, err
+	}
+	p := Pin{Repo: repo, Tag: tag, SHA: sha}
+	if err := ensure(home, p); err != nil {
+		return Pin{}, err
+	}
+	b, _ := json.Marshal(p)
+	return p, store.SetMeta(q, MetaKey, string(b))
+}
+
+// Ensure makes sure p's commit is cloned at Dir(home, p.Tag), cloning it again
+// if the dir is gone.
+func Ensure(home string, p Pin) error {
+	if err := ensure(home, p); err != nil {
+		return fmt.Errorf("skills %s unavailable: %w", Short(p.Version()), err)
+	}
+	return nil
+}
+
+func ensure(home string, p Pin) error {
+	dir := Dir(home, p.Tag)
+	if _, err := os.Stat(dir); err == nil {
+		return check(dir, p)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return err
+	}
+	tmp := filepath.Join(filepath.Dir(dir), "."+p.Tag+".tmp-"+randHex())
+	defer os.RemoveAll(tmp)
+	if _, err := run("", "clone", "--quiet", "--depth", "1", "--branch", p.Tag, "-c", "advice.detachedHead=false",
+		p.Repo, tmp); err != nil {
+		return err
+	}
+	if head, err := run(tmp, "rev-parse", "HEAD"); err != nil {
+		return err
+	} else if head != p.SHA {
+		// The tag moved since the pin; fetch the pinned commit itself.
+		if _, err := run(tmp, "fetch", "--quiet", "--depth", "1", "origin", p.SHA); err != nil {
+			return fmt.Errorf("%s now points at %s, and commit %s can't be fetched: %w", p.Tag, head, p.SHA, err)
+		}
+		if _, err := run(tmp, "checkout", "--quiet", "--detach", p.SHA); err != nil {
+			return err
+		}
+	}
+	if err := validate(tmp, p.Tag); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, dir); err != nil {
+		// Another process cloned it first.
+		if _, serr := os.Stat(dir); serr == nil {
+			return check(dir, p)
+		}
+		return err
+	}
+	return nil
+}
+
+// check confirms an existing clone holds p's commit and the worker plugin.
+func check(dir string, p Pin) error {
+	head, err := run(dir, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	if head != p.SHA {
+		return fmt.Errorf("%s holds commit %s, not %s; a pinned tag shouldn't move, so pin a new tag", dir, head, p.SHA)
+	}
+	return validate(dir, p.Tag)
+}
+
+// validate checks a clone has plugins/factory-worker/skills with at least one
+// skill, and that every skill's frontmatter parses with a name and a
+// description, as the harnesses need.
+func validate(dir, tag string) error {
+	skills := filepath.Join(dir, "plugins", Plugin, "skills")
+	paths, err := filepath.Glob(filepath.Join(skills, "*", "SKILL.md"))
+	if err != nil {
+		return err
+	}
+	if len(paths) == 0 {
+		return fmt.Errorf("tag %s has no skills in plugins/%s/skills", tag, Plugin)
+	}
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		rest, ok := bytes.CutPrefix(b, []byte("---\n"))
+		fm, _, closed := bytes.Cut(rest, []byte("\n---\n"))
+		var meta struct{ Name, Description string }
+		if !ok || !closed || yaml.Unmarshal(fm, &meta) != nil || meta.Name == "" || meta.Description == "" {
+			rel, _ := filepath.Rel(dir, p)
+			return fmt.Errorf("tag %s: %s has no frontmatter with a name and a description", tag, rel)
+		}
+	}
+	return nil
+}
+
+// resolve finds the commit tag points at in repo, peeling an annotated tag.
+func resolve(repo, tag string) (string, error) {
+	out, err := run("", "ls-remote", "--tags", repo, "refs/tags/"+tag, "refs/tags/"+tag+"^{}")
+	if err != nil {
+		return "", err
+	}
+	var sha string
+	for _, line := range strings.Split(out, "\n") {
+		id, ref, _ := strings.Cut(line, "\t")
+		switch ref {
+		case "refs/tags/" + tag + "^{}":
+			return id, nil
+		case "refs/tags/" + tag:
+			sha = id
+		}
+	}
+	if sha == "" {
+		return "", fmt.Errorf("no tag %s in %s", tag, repo)
+	}
+	return sha, nil
+}
+
+var gitTimeout = 2 * time.Minute
+
+// run runs git without the repo variables a hook may have set and without
+// prompting, and returns its trimmed output, or its output in the error.
+func run(dir string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
+	if dir != "" {
+		args = append([]string{"-C", dir}, args...)
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Env = append(gitenv.Without(os.Environ(), gitenv.RepoVars()), "GIT_TERMINAL_PROMPT=0")
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(errb.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", errors.New("git " + args[0] + ": " + msg)
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+func randHex() string {
+	b := make([]byte, 4)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
