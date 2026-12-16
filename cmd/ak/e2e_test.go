@@ -572,21 +572,26 @@ func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(
 
 // TestLoginFailureTmux runs the real binary with a harness the API rejects,
 // then with one that has no login, then through a launcher whose key Claude
-// Code would ask about: the first run fails at its StopFailure hook and the
-// others never launch. Each says why in status and show.
+// Code would ask about, then with a Copilot token Copilot rejects: the first
+// run fails at its StopFailure hook and the others never launch. Each says why
+// in status and show.
 func TestLoginFailureTmux(t *testing.T) {
 	needTmux(t)
 	for _, c := range []struct {
-		name, mode, reason string
-		launcher           bool
+		name, mode, reason, harness string
+		launcher                    bool
 	}{
-		{"rejected", "rejected", `worker not logged in: the StopFailure hook said "Invalid API key · Fix external API key"`, false},
-		{"none", "none", "worker not logged in: claude reports no login (login variables set: ", false},
-		{"launcher-key", "ok", "worker not logged in: Claude Code has no answer on record for the ANTHROPIC_API_KEY workers get", true},
+		{"rejected", "rejected", `worker not logged in: the StopFailure hook said "Invalid API key · Fix external API key"`, "", false},
+		{"none", "none", "worker not logged in: claude reports no login (login variables set: ", "", false},
+		{"launcher-key", "ok", "worker not logged in: Claude Code has no answer on record for the ANTHROPIC_API_KEY workers get", "", true},
+		{"copilot-rejected", "rejected", `worker not logged in: Copilot rejected the login when it loaded its models ("Error: Authentication failed")`, "copilot", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			// FAKE_CLAUDE_LOGIN reaches the worker only through AK_PASS_ENV.
 			env := []string{"FAKE_CLAUDE_LOGIN=" + c.mode, "AK_PASS_ENV=FAKE_CLAUDE_LOGIN"}
+			if c.harness == "copilot" {
+				env = append(env, "FAKE_COPILOT_LOGIN="+c.mode)
+			}
 			if c.launcher {
 				l, _ := launcherEnv(t)
 				env = append(append(env, l...), "MAIGENT_API_KEY=sk-maigent-never-answered-0123456789")
@@ -594,7 +599,9 @@ func TestLoginFailureTmux(t *testing.T) {
 			d := newDemo(t, env...)
 			var svLog syncBuf
 			sv := exec.Command(d.bin, "supervise", "-interval", "200ms")
-			sv.Env, sv.Stdout, sv.Stderr = noLoginEnv(d.env), &svLog, &svLog
+			// The login check seeds its home from COPILOT_HOME, never the
+			// user's.
+			sv.Env, sv.Stdout, sv.Stderr = append(noLoginEnv(d.env), "COPILOT_HOME="+t.TempDir()), &svLog, &svLog
 			if err := sv.Start(); err != nil {
 				t.Fatal(err)
 			}
@@ -614,7 +621,11 @@ func TestLoginFailureTmux(t *testing.T) {
 				}
 				time.Sleep(50 * time.Millisecond)
 			}
-			id := strings.Fields(d.run(d.bin, "submit", "-repo", d.repo, "add a file"))[0]
+			args := []string{"submit", "-repo", d.repo}
+			if c.harness != "" {
+				args = append(args, "-harness", c.harness)
+			}
+			id := strings.Fields(d.run(d.bin, append(args, "add a file")...))[0]
 			start := time.Now()
 			var v supervisor.LaneView
 			for {

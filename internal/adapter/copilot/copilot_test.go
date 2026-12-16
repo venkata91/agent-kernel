@@ -127,6 +127,13 @@ func TestLoginScreen(t *testing.T) {
 		" ● Copilot says Please use /login to sign in to use Copilot when it has no login.\n":              "",
 		"   │ copilot.go:251: \"You must be logged in to send messages. Please run /login\"}\n":            "",
 		" ✗ You must be logged in to send messages. Please run /login, it said, so I fixed the matcher.\n": "",
+		// Copilot 1.0.128-2 with a token GitHub rejects, which leaves -i's
+		// prompt unsent and sends no hook.
+		"╰──╯\nAuthentication token found but could not be validated.\nGitHub returned: Bad credentials\nCheck your network connection and credentials, then restart Copilot. Use /login to re-authenticate.\n ❯\n": `worker not logged in: the screen says "Authentication token found but could not be validated" and "Bad credentials"; ` + tokenFix,
+		// The same header for a network error isn't a login failure.
+		"Authentication token found but could not be validated.\nerror sending request for url\n ❯\n":               "",
+		" ● It printed Authentication token found but could not be validated.\n GitHub returned: Bad credentials\n": "",
+		"Your GitHub token may be invalid, expired, or lacking the required permissions.\n":                         `worker not logged in: the screen says "Your GitHub token may be invalid, expired, or lacking the required permissions."; ` + loginFix,
 		// Copilot 1.0.123-2 refusing --model, with no hook; the footer
 		// names the model.
 		" ❯ Judge it.\n\n ✗ Execution failed: Model \"claude-haiku-5-5\" is not available.\n\n\n ← open sidebar · Interactive   claude-haiku-5-5\n": `worker's model isn't available: the screen says "Execution failed: Model \"claude-haiku-5-5\" is not available."`,
