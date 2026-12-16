@@ -46,6 +46,14 @@ func TestRelay(t *testing.T) {
 	if _, err := k.Propose(Learning{Note: "Tests need Docker."}); err != nil {
 		t.Fatal(err)
 	}
+	if id, err := k.Rule(Ruling{What: "kept v1", Why: "v2 is unreleased", Cost: "a port"}); err != nil {
+		t.Fatal(err)
+	} else if ev, _ := store.GetEvent(s.DB, id); ev.Type != "worker.ruling" {
+		t.Fatalf("ruling event %+v", ev)
+	}
+	if _, err := k.Rule(Ruling{What: "kept v1"}); err == nil || !strings.Contains(err.Error(), "needs why") {
+		t.Fatalf("ruling without why: %v", err)
+	}
 	if err := store.InsertMessage(s.DB, &store.Message{LaneID: l.ID, Text: "use hi", CreatedAt: 1}); err != nil {
 		t.Fatal(err)
 	}

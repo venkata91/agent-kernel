@@ -907,6 +907,90 @@ func TestWorkerMemoryCLI(t *testing.T) {
 	}
 }
 
+// A worker's ruling without MCP, and the user's undo.
+func TestRulingCLI(t *testing.T) {
+	s, runDir := liveRun(t)
+	env := []string{"AK_RUN_DIR=" + runDir, "AK_TOKEN=tok"}
+	out, stderr, code := ak(t, env, "", "worker", "ruling", "-what", "kept v1", "-why", "v2 is unreleased", "-cost", "a port")
+	if code != 0 || !strings.HasPrefix(out, "ruling noted as event ") {
+		t.Fatalf("ruling: code %d %s %s", code, out, stderr)
+	}
+	if _, stderr, code := ak(t, env, "", "worker", "ruling", "-what", "x"); code == 0 || !strings.Contains(stderr, "needs why") {
+		t.Fatalf("ruling without why: code %d %s", code, stderr)
+	}
+	if evs, _ := store.ListEvents(s.DB, "", "l1", 10); len(evs) != 1 ||
+		string(evs[0].Payload) != `{"what":"kept v1","why":"v2 is unreleased","cost":"a port"}` {
+		t.Fatalf("events %+v", evs)
+	}
+
+	home := t.TempDir()
+	us, err := store.Open(supervisor.DBPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer us.Close()
+	if err := store.InsertLane(us.DB, &store.Lane{ID: "l1", Pack: "dev", Repo: "/r", State: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InsertRuling(us.DB, &store.Ruling{LaneID: "l1", RunID: 1, What: "kept v1", Why: "v2 is unreleased",
+		Cost: "a port", CreatedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	user := []string{"AK_HOME=" + home, "AK_TOKEN="}
+	if out, stderr, code := ak(t, user, "", "show", "l1"); code != 0 ||
+		!strings.Contains(out, "rulings its workers made (ak ruling undo undoes one):\n  #1 (open) worker's text") ||
+		!strings.Contains(out, "    | cost if wrong: a port\n") {
+		t.Fatalf("show: code %d %s %s", code, out, stderr)
+	}
+	if _, stderr, code := ak(t, append(user, "AK_TOKEN=tok"), "", "ruling", "undo", "1"); code == 0 ||
+		!strings.Contains(stderr, "this is a worker run (AK_TOKEN is set)") {
+		t.Fatalf("a worker undid a ruling: %d %s", code, stderr)
+	}
+	if out, stderr, code := ak(t, user, "", "ruling", "undo", "1"); code != 0 ||
+		!strings.Contains(out, "ruling #1 on lane l1 undone") || !strings.Contains(out, "ak steer") {
+		t.Fatalf("undo: code %d %s %s", code, out, stderr)
+	}
+	if _, stderr, code := ak(t, user, "", "ruling", "undo", "1"); code == 0 || !strings.Contains(stderr, "already undone") {
+		t.Fatalf("second undo: code %d %s", code, stderr)
+	}
+	for _, args := range [][]string{{"ruling"}, {"ruling", "undo"}, {"ruling", "undo", "x"}, {"ruling", "redo", "1"}} {
+		if _, stderr, code := ak(t, user, "", args...); code == 0 || !strings.Contains(stderr, "usage: ak ruling undo ID") {
+			t.Fatalf("%v: code %d %s", args, code, stderr)
+		}
+	}
+}
+
+func TestScorecardCLI(t *testing.T) {
+	home := t.TempDir()
+	user := []string{"AK_HOME=" + home, "AK_TOKEN="}
+	if out, stderr, code := ak(t, user, "", "scorecard"); code != 0 || out != "scorecard: no dev lanes yet.\n" {
+		t.Fatalf("empty: code %d %q %s", code, out, stderr)
+	}
+	us, err := store.Open(supervisor.DBPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer us.Close()
+	if err := store.InsertLane(us.DB, &store.Lane{ID: "l1", Pack: "dev", Repo: "/r", State: "done", Title: "add a file",
+		Skills: "v1@aaaaaaaaaaaa", FirstCheck: "fail", CreatedAt: time.Now().UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	if out, stderr, code := ak(t, user, "", "scorecard", "-failures"); code != 0 ||
+		!strings.Contains(out, "v1@aaaaaaa  1      0% (0/1)") || !strings.Contains(out, "lanes that went wrong:\n  l1 (v1@aaaaaaa, first check fail)") {
+		t.Fatalf("text: code %d %s %s", code, out, stderr)
+	}
+	out, stderr, code := ak(t, user, "", "scorecard", "-json", "-since", "1d")
+	var sc captain.Score
+	if code != 0 || json.Unmarshal([]byte(out), &sc) != nil || len(sc.Rows) != 1 || sc.Rows[0].Lanes != 1 || sc.Rows[0].FirstPassRate == nil {
+		t.Fatalf("json: code %d %s %s", code, out, stderr)
+	}
+	for _, args := range [][]string{{"scorecard", "-since", "never"}, {"scorecard", "x"}} {
+		if _, _, code := ak(t, user, "", args...); code == 0 {
+			t.Fatalf("%v succeeded", args)
+		}
+	}
+}
+
 // The user's memory commands, which name ak commands in their hints.
 func TestMemoryCLI(t *testing.T) {
 	home := t.TempDir()

@@ -18,6 +18,7 @@ import (
 type Kernel interface {
 	Declare(Declaration) (int64, error)
 	Propose(Learning) (int64, error)
+	Rule(Ruling) (int64, error)
 	ReadMessages() ([]Message, error)
 	Hook(kind, harnessEvent, detail string) error
 	// Role says what the run's tools are for.
@@ -32,6 +33,8 @@ type Role struct {
 	Severities bool `json:"severities,omitempty"`
 	// Judge lists a judge lane's actions; its run makes one decision.
 	Judge []string `json:"judge,omitempty"`
+	// Dev: the run changes code, so it can make rulings.
+	Dev bool `json:"dev,omitempty"`
 }
 
 // Local is a Kernel on the store for the run Token belongs to.
@@ -50,6 +53,7 @@ func (k Local) now() int64 {
 
 func (k Local) Declare(d Declaration) (int64, error) { return Declare(k.S, k.now(), k.Token, d) }
 func (k Local) Propose(n Learning) (int64, error)    { return Propose(k.S, k.now(), k.Token, n) }
+func (k Local) Rule(r Ruling) (int64, error)         { return Rule(k.S, k.now(), k.Token, r) }
 func (k Local) Hook(kind, ev, detail string) error {
 	return Hook(k.S, k.now(), k.Token, kind, ev, detail)
 }
@@ -85,6 +89,8 @@ func (k Local) Role() (Role, error) {
 		}
 		// Never empty, so a judge never gets a worker's tools.
 		return Role{Judge: spec.Tools()}, nil
+	case lane.KindDev:
+		return Role{Dev: true}, nil
 	}
 	return Role{}, nil
 }
@@ -110,6 +116,7 @@ type Relay struct {
 const (
 	opDeclare = "declare"
 	opPropose = "propose"
+	opRule    = "rule"
 	opRead    = "read"
 	opHook    = "hook"
 	opReview  = "review" // the run's role; named before there were judges
@@ -120,6 +127,7 @@ type request struct {
 	Op          string      `json:"op"`
 	Declaration Declaration `json:"declaration,omitzero"`
 	Learning    Learning    `json:"learning,omitzero"`
+	Ruling      Ruling      `json:"ruling,omitzero"`
 	Hook        hookReport  `json:"hook,omitzero"`
 }
 
@@ -145,6 +153,11 @@ func (k Relay) Declare(d Declaration) (int64, error) {
 
 func (k Relay) Propose(n Learning) (int64, error) {
 	resp, err := k.call(request{Op: opPropose, Learning: n})
+	return resp.Event, err
+}
+
+func (k Relay) Rule(r Ruling) (int64, error) {
+	resp, err := k.call(request{Op: opRule, Ruling: r})
 	return resp.Event, err
 }
 

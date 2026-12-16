@@ -5,7 +5,8 @@
 # "ASK FIRST" makes it ask the captain before working; "WAIT FOR CAPTAIN" makes
 # it wait for the steer doorbell and use the message; "ALREADY DONE" makes it
 # report that no change is needed; "FAKE DELAY 1.5" makes it work that many
-# seconds first; "FAKE CRASH" makes it print an error and exit. On a report lane it reports findings and
+# seconds first; "FAKE CRASH" makes it print an error and exit; "MAKE A RULING" makes it
+# record a ruling before it completes. On a report lane it reports findings and
 # commits nothing. FAKE_CLAUDE_LOGIN=none
 # makes it report no login; =rejected makes the API refuse it at run time.
 set -euo pipefail
@@ -68,6 +69,9 @@ git add GREETING.txt
 hook PostToolUse
 # A relaunched run may find its commit already made.
 git diff --cached --quiet || git commit -qm "Add GREETING.txt"
+if [[ $prompt == *"MAKE A RULING"* ]]; then
+  "$ak" worker ruling -what "wrote the greeting in English" -why "the task names no language" -cost "a one-line change"
+fi
 "$ak" worker complete -summary "added GREETING.txt"
 hook Stop
 exec sleep 3600

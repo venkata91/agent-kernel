@@ -35,9 +35,9 @@ func (sv *Supervisor) currentRun(ev *store.Event) (*store.Lane, *store.Run, erro
 }
 
 func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
-	if ev.Type == "worker."+worker.Remember {
-		// The run was live when the note was sent. A complete sent with it
-		// may be consumed first, and the note still stands.
+	if ev.Type == "worker."+worker.Remember || ev.Type == "worker."+worker.RulingTool {
+		// The run was live when the note or ruling was sent. A complete
+		// sent with it may be consumed first, and it still stands.
 		r, err := store.GetRunByToken(sv.S.DB, ev.Token)
 		if errors.Is(err, store.ErrNotFound) || err == nil && r.ID != ev.RunID {
 			return outcome{}, reject("stale: unknown token")
@@ -48,6 +48,9 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 		l, err := store.GetLane(sv.S.DB, r.LaneID)
 		if err != nil {
 			return outcome{}, err
+		}
+		if ev.Type == "worker."+worker.RulingTool {
+			return sv.handleRuling(ev, l, r)
 		}
 		return sv.handleRemember(ev, l, r)
 	}

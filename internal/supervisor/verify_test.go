@@ -117,6 +117,65 @@ func TestChecksReturnThenDeliver(t *testing.T) {
 	}
 }
 
+// A lane's first check result is kept: later rounds don't change it.
+func TestFirstCheck(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.repoChecks(devlane.RepoConfig{Checks: []string{"test -f ok.txt"}})
+	fails := e.submit("fails first")
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.waitChecks()
+	e.tick()
+	if l := e.want(fails, "running"); l.FirstCheck != "fail" {
+		t.Fatalf("after a failed check: %q", l.FirstCheck)
+	}
+	r = e.launches(2)
+	e.commit(r, "ok.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.waitChecks()
+	e.tick()
+	if l := e.want(fails, "done"); l.FirstCheck != "fail" {
+		t.Fatalf("a pass after a fail: %q", l.FirstCheck)
+	}
+
+	passes := e.submit("passes")
+	e.tick()
+	r = e.launches(3)
+	e.commit(r, "ok.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.waitChecks()
+	e.tick()
+	if l := e.want(passes, "done"); l.FirstCheck != "pass" {
+		t.Fatalf("a first pass: %q", l.FirstCheck)
+	}
+}
+
+// Checks that ran but left a worktree the kernel could not reset still
+// record how they went first: the lane fails for its cleanup, not its checks.
+func TestFirstCheckCleanupError(t *testing.T) {
+	for _, c := range []struct{ check, want string }{{"true", "pass"}, {"false", "fail"}} {
+		e := newEnv(t, hooked, nil)
+		e.repoChecks(devlane.RepoConfig{Checks: []string{
+			`touch junk "$(git rev-parse --git-dir)/index.lock"; ` + c.check}})
+		id := e.submit("task")
+		e.tick()
+		r := e.launches(1)
+		e.commit(r, "a.txt")
+		e.declare(r, worker.Declaration{Kind: worker.Complete})
+		e.tick()
+		e.waitChecks()
+		e.tick()
+		if l := e.want(id, "failed"); l.FirstCheck != c.want || !strings.HasPrefix(l.OutcomeReason, "checks could not run: ") {
+			t.Fatalf("%s: first check %q, reason %q", c.check, l.FirstCheck, l.OutcomeReason)
+		}
+	}
+}
+
 func TestChecksFailFinal(t *testing.T) {
 	e := newEnv(t, hooked, func(c *Config) { c.MaxVerifyRejects = 1 })
 	e.repoChecks(devlane.RepoConfig{Checks: []string{"echo broken >&2; false"}})
@@ -160,7 +219,7 @@ func TestChecksNotRun(t *testing.T) {
 	e.waitChecks()
 	e.tick()
 	l := e.want(id, "failed")
-	if l.VerifyAttempts != 0 ||
+	if l.VerifyAttempts != 0 || l.FirstCheck != "" ||
 		!strings.HasPrefix(l.OutcomeReason, "checks could not run: check `mak-ak-test test` could not run: mak-ak-test is not on") ||
 		!strings.Contains(l.Feedback, "mak-ak-test: ") || len(e.ad.Launches()) != 1 {
 		t.Fatalf("lane %+v", l)

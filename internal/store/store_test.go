@@ -542,7 +542,8 @@ func TestOpenAddsMissingColumns(t *testing.T) {
 		Branch: "ak/old", State: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	qs := []string{"DROP TRIGGER leader_kinds", "DROP TRIGGER leader_verify", "DROP TRIGGER leader_judge",
+	// An index on a column must go before the column can.
+	qs := []string{"DROP INDEX lanes_review", "DROP INDEX decisions_lane", "DROP TRIGGER leader_kinds", "DROP TRIGGER leader_verify", "DROP TRIGGER leader_judge",
 		"DROP TRIGGER leader_act", "DROP TRIGGER leader_follow", "DROP TRIGGER leader_account", "DROP TRIGGER leader_skills", "ALTER TABLE lanes DROP COLUMN delivery", "ALTER TABLE lanes DROP COLUMN report",
 		"ALTER TABLE runs DROP COLUMN memory_ids", "ALTER TABLE verdicts DROP COLUMN run_id",
 		"ALTER TABLE verdicts DROP COLUMN answer"}
@@ -553,7 +554,7 @@ func TestOpenAddsMissingColumns(t *testing.T) {
 		qs = append(qs, "ALTER TABLE decisions DROP COLUMN "+c)
 	}
 	for _, c := range []string{"checks", "no_checks", "review", "summary", "verify_step", "verify_round", "checked_head",
-		"reviewed_head", "review_lane", "review_of", "start_at", "verdict", "verify_head"} {
+		"reviewed_head", "review_lane", "review_of", "start_at", "verdict", "verify_head", "first_check"} {
 		qs = append(qs, "ALTER TABLE lanes DROP COLUMN "+c)
 	}
 	for _, q := range qs {
@@ -568,6 +569,11 @@ func TestOpenAddsMissingColumns(t *testing.T) {
 	defer s.Close()
 	if _, err := BumpEpoch(s.DB, Leader{PID: 1, BootID: "b", Host: "h"}); err != nil {
 		t.Fatalf("leader: %v", err)
+	}
+	var idx int
+	if err := s.DB.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name IN ('lanes_review', 'decisions_lane')`).
+		Scan(&idx); err != nil || idx != 2 {
+		t.Fatalf("indexes: %d %v", idx, err)
 	}
 	if l, err := GetLane(s.DB, "old"); err != nil || l.Delivery != "pr" || l.Report != "" {
 		t.Fatalf("old lane: %+v %v", l, err)

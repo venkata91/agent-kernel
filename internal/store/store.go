@@ -208,6 +208,7 @@ var added = []struct{ table, column, def string }{
 	{"lanes", "skills", "TEXT NOT NULL DEFAULT ''"},
 	{"lanes", "skills_repo", "TEXT NOT NULL DEFAULT ''"},
 	{"leader", "skills_epoch", "INTEGER NOT NULL DEFAULT 0"},
+	{"lanes", "first_check", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func (s *Store) addColumns() error {
@@ -223,6 +224,12 @@ func (s *Store) addColumns() error {
 					return err
 				}
 			}
+		}
+		// After the columns, so an older database has them. The scorecard
+		// reads a lane's reviews and questions by these.
+		if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS lanes_review ON lanes(review_of, pack);
+			CREATE INDEX IF NOT EXISTS decisions_lane ON decisions(lane_id)`); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(kindsGuard); err != nil {
 			return err

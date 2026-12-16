@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -146,7 +149,7 @@ func TestMCPServer(t *testing.T) {
 	}
 	text := func(res *mcp.CallToolResult) string { return res.Content[0].(*mcp.TextContent).Text }
 
-	if got := text(call(r.Token, "", nil)); got != "blocked,complete,fail,needs_decision,progress,read_messages,remember" {
+	if got := text(call(r.Token, "", nil)); got != "blocked,complete,fail,needs_decision,progress,read_messages,remember,ruling" {
 		t.Fatalf("tools %s", got)
 	}
 	res := call(r.Token, "needs_decision", map[string]any{"question": "Which API?", "options": []string{"v1", "v2"}})
@@ -175,22 +178,30 @@ func TestMCPServer(t *testing.T) {
 		!strings.Contains(text(res), "secret") {
 		t.Fatalf("secret remembered: %s", text(res))
 	}
+	res = call(r.Token, "ruling", map[string]any{"what": "kept the v1 API", "why": "v2 is unreleased", "cost": "a port later"})
+	if res.IsError || !strings.Contains(text(res), "Ruling noted") {
+		t.Fatalf("ruling: %s", text(res))
+	}
 	if res := call(r.Token, "complete", map[string]any{"summary": "done", "memory_used": []int64{4, 7}}); res.IsError {
 		t.Fatalf("complete: %s", text(res))
 	}
 	evs, _ = store.ListEvents(s.DB, "", "l1", 10)
 	var learned Learning
 	var done Declaration
+	var ruled Ruling
 	for _, ev := range evs {
 		switch ev.Type {
+		case "worker.ruling":
+			json.Unmarshal(ev.Payload, &ruled)
 		case "worker.remember":
 			json.Unmarshal(ev.Payload, &learned)
 		case "worker.complete":
 			json.Unmarshal(ev.Payload, &done)
 		}
 	}
-	if learned.Note != "Run make gen before make test." || learned.Corrects != 4 || len(done.MemoryUsed) != 2 {
-		t.Fatalf("payloads %+v %+v", learned, done)
+	if learned.Note != "Run make gen before make test." || learned.Corrects != 4 || len(done.MemoryUsed) != 2 ||
+		ruled.What != "kept the v1 API" {
+		t.Fatalf("payloads %+v %+v %+v", learned, done, ruled)
 	}
 	newRun(t, s, l, 2)
 	if res := call(r.Token, "read_messages", nil); !res.IsError || !strings.Contains(text(res), "stale token") {
@@ -336,6 +347,128 @@ func TestReviewVerdicts(t *testing.T) {
 	if len(evs) != 1 || evs[0].Type != "worker.complete" || json.Unmarshal(evs[0].Payload, &d) != nil ||
 		d.Verdict != VerdictChanges || d.Note != "main.go:3 drops the error" {
 		t.Fatalf("events %+v", evs)
+	}
+}
+
+func TestRule(t *testing.T) {
+	s, l, r := setup(t)
+	id1, err := Rule(s, 1, r.Token, Ruling{What: " kept v1 ", Why: "v2 is unreleased", Cost: "a port later"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id2, err := Rule(s, 2, r.Token, Ruling{What: "kept v1", Why: "v2 is unreleased", Cost: "a port later"}); err != nil || id2 != id1 {
+		t.Fatalf("restated: %d %v, want %d", id2, err, id1)
+	}
+	ev, _ := store.GetEvent(s.DB, id1)
+	var p Ruling
+	json.Unmarshal(ev.Payload, &p)
+	if ev.Type != "worker.ruling" || ev.RunID != r.ID || p.What != "kept v1" {
+		t.Fatalf("event %+v payload %+v", ev, p)
+	}
+	for _, bad := range []Ruling{
+		{What: "", Why: "w", Cost: "c"},
+		{What: "w", Why: " ", Cost: "c"},
+		{What: "w", Why: "w", Cost: ""},
+		{What: strings.Repeat("é", MaxRulingWhat+1), Why: "w", Cost: "c"},
+		{What: "w", Why: strings.Repeat("x", MaxRulingWhy+1), Cost: "c"},
+		{What: "w", Why: "w", Cost: strings.Repeat("x", MaxRulingCost+1)},
+	} {
+		if _, err := Rule(s, 3, r.Token, bad); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+	if _, err := Rule(s, 3, r.Token, Ruling{What: strings.Repeat("é", MaxRulingWhat), Why: "w", Cost: "c"}); err != nil {
+		t.Fatalf("at the bound: %v", err)
+	}
+	for i := 2; i < MaxRulings; i++ {
+		if _, err := Rule(s, 4, r.Token, Ruling{What: fmt.Sprint("call ", i), Why: "w", Cost: "c"}); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	if _, err := Rule(s, 5, r.Token, Ruling{What: "one more", Why: "w", Cost: "c"}); err == nil ||
+		!strings.Contains(err.Error(), "rulings") {
+		t.Fatalf("past the cap: %v", err)
+	}
+	rl := &store.Lane{ID: "l1-r1", Pack: "review", State: "running", ReviewOf: l.ID}
+	if err := store.InsertLane(s.DB, rl); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rule(s, 6, newRun(t, s, rl, 5).Token, Ruling{What: "w", Why: "w", Cost: "c"}); err == nil {
+		t.Fatal("a reviewer made a ruling")
+	}
+	rp := &store.Lane{ID: "l2", Pack: "report", State: "running"}
+	if err := store.InsertLane(s.DB, rp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rule(s, 6, newRun(t, s, rp, 6).Token, Ruling{What: "w", Why: "w", Cost: "c"}); err == nil {
+		t.Fatal("a report lane made a ruling")
+	}
+}
+
+// Rulings made at once still stop at the cap. A race shows only now and
+// then, so each round is a new run.
+func TestRuleCapConcurrent(t *testing.T) {
+	s, l, r := setup(t)
+	for inc := 2; inc <= 9; inc++ {
+		const before = MaxRulings - 5
+		for i := range before {
+			if _, err := Rule(s, 1, r.Token, Ruling{What: fmt.Sprint("call ", i), Why: "w", Cost: "c"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var wg sync.WaitGroup
+		var made atomic.Int32
+		for i := range 20 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, err := Rule(s, 2, r.Token, Ruling{What: fmt.Sprint("at once ", i), Why: "w", Cost: "c"}); err == nil {
+					made.Add(1)
+				} else if !strings.Contains(err.Error(), "the most there can be") {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+		var n int
+		s.DB.QueryRow(`SELECT count(*) FROM events WHERE type = 'worker.ruling' AND run_id = ?`, r.ID).Scan(&n)
+		if made.Load() != 5 || n != MaxRulings {
+			t.Fatalf("run %d: %d made at once, %d in all", r.ID, made.Load(), n)
+		}
+		r = newRun(t, s, l, inc)
+	}
+}
+
+// A report lane changes no code, so it gets no ruling tool.
+func TestMCPReportHasNoRuling(t *testing.T) {
+	s, _, _ := setup(t)
+	rp := &store.Lane{ID: "l2", Pack: "report", State: "running"}
+	if err := store.InsertLane(s.DB, rp); err != nil {
+		t.Fatal(err)
+	}
+	ct, st := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	ss, err := server(t, Local{s, newRun(t, s, rp, 2).Token, nil}).Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	list, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tl := range list.Tools {
+		names = append(names, tl.Name)
+	}
+	sort.Strings(names)
+	if got := strings.Join(names, ","); got != "blocked,complete,fail,needs_decision,progress,read_messages,remember" {
+		t.Fatalf("tools %s", got)
 	}
 }
 

@@ -23,6 +23,30 @@ Each lane records the version it first launched with as `tag@sha`, and the repo 
 
 `ak skills unpin` clears the pin and leaves the clones in place. Lanes that launched with a version keep it, and lanes that launch after the unpin load no pack and show `skills: none`. Only the Copilot CLI and Claude Code adapters load a pack. A lane on another agent, such as agy, launches with no pack and records `none`, and so does a review, judge or report lane on any agent.
 
+## Rulings
+
+A dev worker that makes a call the task didn't settle records it with the `ruling` tool: what it chose, why, and what it costs if wrong. The pack's implement skill does this. A worker with no tool writes a `Ruling: what - why - cost` line in its report instead. Each field is trimmed and refused when empty or too long (300 characters for what and cost, 500 for why), and a run can record 20. The same ruling twice in a run is kept once. Review, judge and report lanes can't record one. The supervisor redacts secrets in the text, as it does for other worker text, and `ak show` and `show_lane` quote each ruling with its id.
+
+`ak ruling undo ID`, or the captain tool `undo_ruling`, marks a ruling undone. It doesn't change the lane's code. To change the call, steer the worker or retry the lane. A second undo of the same ruling is refused with the time of the first.
+
+## Scorecard
+
+```
+ak scorecard
+ak scorecard -since 7d -failures
+ak scorecard -json
+```
+
+From chat, the captain tool `scorecard` takes `since` and `failures`. The scorecard groups dev lanes by the skills version they loaded, `none` for lanes with no pack, and counts lanes made since `-since`, or all of them. For each version it shows:
+
+- first pass: lanes whose first check passed, out of lanes whose checks ran. A check that couldn't run doesn't count.
+- blocking/PR: blocking findings from the review lanes of lanes with a PR, per lane with a PR. A review that asks for changes with no severities counts as one.
+- rounds/merge: follow rounds per merged PR.
+- questions/PR: questions the workers of lanes with a PR asked, per lane with a PR.
+- rulings and undone: rulings the workers made, and how many the user undid.
+
+The per-PR ratios count only lanes that reached a PR, on both sides of the ratio. A lane that ended without one still shows in `-failures`. A ratio with nothing to divide by shows `-`, and is `null` in `-json`, which also has the raw counts. `-failures` lists each lane that went wrong: a failed first check, blocking findings, questions or undone rulings, with their text quoted.
+
 ## Copilot CLI workers
 
 A pinned Copilot worker runs with `COPILOT_HOME=$AK_HOME/worker-home/copilot` and the pack passed with `--plugin-dir`, next to the run's hook plugin. The worker home is isolated from your own Copilot home, but it is shared between workers: every pinned lane uses the same one, so a resume finds its session. If your `COPILOT_HOME` is the worker home by another path, such as a symlink to it or a symlink in one of its parents, the launch is refused and your files aren't touched.

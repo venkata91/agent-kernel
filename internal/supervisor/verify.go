@@ -439,6 +439,17 @@ func (sv *Supervisor) checked(ev *store.Event, l *store.Lane) (app.Step, app.Cha
 			l.VerifyStep, l.VerifyRound)
 	}
 	ran := p.Result.Command != ""
+	// The checks ran when they passed or a command failed by itself, even if
+	// the kernel then could not clean up after them.
+	first := func() {
+		switch {
+		case l.FirstCheck != "":
+		case p.Result.Passed:
+			l.FirstCheck = "pass"
+		case ran && p.Result.Missing == "":
+			l.FirstCheck = "fail"
+		}
+	}
 	if p.Error != "" || p.Result.Missing != "" {
 		// Not the worker's to fix: fail the lane at once, for the captain to
 		// fix the cause and retry.
@@ -451,6 +462,7 @@ func (sv *Supervisor) checked(ev *store.Event, l *store.Lane) (app.Step, app.Cha
 		}
 		why = "checks could not run: " + why
 		return app.Step{Kind: app.BackToWorkerFinal, Result: why, Detail: why}, func(tx *sql.Tx) error {
+			first()
 			l.VerifyStep = ""
 			l.OutcomeReason = why
 			if ran {
@@ -460,9 +472,11 @@ func (sv *Supervisor) checked(ev *store.Event, l *store.Lane) (app.Step, app.Cha
 		}, nil
 	}
 	if !p.Result.Passed {
-		return sv.verifyReject(l, p.Result.Feedback(), p.Result.Summary())
+		st, _, err := sv.verifyReject(l, p.Result.Feedback(), p.Result.Summary())
+		return st, func(*sql.Tx) error { first(); return nil }, err
 	}
 	return app.Step{Kind: app.Wait, Result: p.Result.Summary()}, func(tx *sql.Tx) error {
+		first()
 		l.CheckedHead, l.VerifyStep = p.Key, ""
 		if err := store.SaveLane(tx, l, sv.now()); err != nil {
 			return err
