@@ -960,6 +960,37 @@ func TestRulingCLI(t *testing.T) {
 	}
 }
 
+func TestScorecardCLI(t *testing.T) {
+	home := t.TempDir()
+	user := []string{"AK_HOME=" + home, "AK_TOKEN="}
+	if out, stderr, code := ak(t, user, "", "scorecard"); code != 0 || out != "scorecard: no dev lanes yet.\n" {
+		t.Fatalf("empty: code %d %q %s", code, out, stderr)
+	}
+	us, err := store.Open(supervisor.DBPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer us.Close()
+	if err := store.InsertLane(us.DB, &store.Lane{ID: "l1", Pack: "dev", Repo: "/r", State: "done", Title: "add a file",
+		Skills: "v1@aaaaaaaaaaaa", FirstCheck: "fail", CreatedAt: time.Now().UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	if out, stderr, code := ak(t, user, "", "scorecard", "-failures"); code != 0 ||
+		!strings.Contains(out, "v1@aaaaaaa  1      0% (0/1)") || !strings.Contains(out, "lanes that went wrong:\n  l1 (v1@aaaaaaa, first check fail)") {
+		t.Fatalf("text: code %d %s %s", code, out, stderr)
+	}
+	out, stderr, code := ak(t, user, "", "scorecard", "-json", "-since", "1d")
+	var sc captain.Score
+	if code != 0 || json.Unmarshal([]byte(out), &sc) != nil || len(sc.Rows) != 1 || sc.Rows[0].Lanes != 1 || sc.Rows[0].FirstPassRate == nil {
+		t.Fatalf("json: code %d %s %s", code, out, stderr)
+	}
+	for _, args := range [][]string{{"scorecard", "-since", "never"}, {"scorecard", "x"}} {
+		if _, _, code := ak(t, user, "", args...); code == 0 {
+			t.Fatalf("%v succeeded", args)
+		}
+	}
+}
+
 // The user's memory commands, which name ak commands in their hints.
 func TestMemoryCLI(t *testing.T) {
 	home := t.TempDir()

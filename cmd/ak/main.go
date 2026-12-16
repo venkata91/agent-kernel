@@ -80,6 +80,11 @@ Captain:
   skills show               the pinned skills version, or none
   skills unpin              clear the pin: lanes that launch from now on load
                             no skills pack, and launched lanes keep theirs
+  scorecard [-since T] [-failures] [-json]
+                            score the dev lanes by the skills version they
+                            loaded: first passes, blocking findings, follow
+                            rounds and questions per PR, rulings and undos;
+                            -failures lists the lanes that went wrong
   ruling undo ID            mark a worker's ruling (ak show lists them) undone;
                             the lane's change still holds it until you steer
                             or retry the lane
@@ -152,7 +157,7 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	flush := func() {}
 	switch cmd {
-	case "status", "show", "attention", "events", "catchup", "mode", "board", "memory", "repo", "skills", "ruling":
+	case "status", "show", "attention", "events", "catchup", "mode", "board", "memory", "repo", "skills", "ruling", "scorecard":
 		flush = cleanStdout()
 	}
 	var err error
@@ -177,6 +182,8 @@ func main() {
 		err = skillsCmd(args)
 	case "ruling":
 		err = rulingCmd(args)
+	case "scorecard":
+		err = scorecard(args)
 	case supervisor.CmdFollow:
 		err = follow(args)
 	case supervisor.CmdAnswer, supervisor.CmdPause, supervisor.CmdResume, supervisor.CmdCancel, supervisor.CmdRetry,
@@ -1078,6 +1085,38 @@ func skillsCmd(args []string) error {
 	}
 	fmt.Print(captain.ForCLI(text))
 	return nil
+}
+
+func scorecard(args []string) error {
+	fs := flag.NewFlagSet("scorecard", flag.ExitOnError)
+	since := fs.String("since", "", "score only lanes created since: 3h, 2d, 09:00, 2026-11-28, 2026-11-28 09:00 or RFC 3339 (default: all time)")
+	failures := fs.Bool("failures", false, "also list the lanes that went wrong, with their findings, questions and undone rulings")
+	asJSON := fs.Bool("json", false, "print JSON")
+	fs.Parse(args)
+	if fs.NArg() > 0 {
+		return errors.New("usage: ak scorecard [-since T] [-failures] [-json]")
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	svc := &captain.Service{S: s, Home: home(), CLI: true}
+	if !*asJSON {
+		text, err := svc.ScorecardText(*since, *failures)
+		if err != nil {
+			return err
+		}
+		fmt.Print(text)
+		return nil
+	}
+	sc, err := svc.Scorecard(*since, *failures)
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(sc)
 }
 
 const rulingUsage = "usage: ak ruling undo ID"

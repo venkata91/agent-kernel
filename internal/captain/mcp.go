@@ -139,6 +139,11 @@ type SkillsArg struct {
 	Unpin bool   `json:"unpin,omitempty" jsonschema:"clear the pin instead, so lanes that launch from now on load no skills pack. It takes no tag or repo"`
 }
 
+type ScorecardArg struct {
+	Since    string `json:"since,omitempty" jsonschema:"score only lanes created since: a duration back from now (3h, 2d), a time today (09:00), a date (2026-11-28), a date and time (2026-11-28 09:00) or RFC 3339. Default: all time"`
+	Failures bool   `json:"failures,omitempty" jsonschema:"also list the lanes that went wrong, with their blocking findings, questions and undone rulings"`
+}
+
 type RulingArg struct {
 	ID int64 `json:"id" jsonschema:"the ruling's id, as show_lane lists it"`
 }
@@ -315,6 +320,11 @@ func NewServer(c *Service, version string) *mcp.Server {
 				return text(c.UnpinSkills())
 			}
 			return text(c.PinSkills(in.Tag, in.Repo))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "scorecard", Annotations: readOnly,
+		Description: "Score the dev lanes by the skills version they loaded (none for no pack): lanes, the share whose checks passed the first time, blocking review findings per PR, follow rounds per merged PR, questions per PR, and rulings made and undone. A ratio is - when there was nothing to divide by. Use it when the user asks how a skills version is doing or to compare versions."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in ScorecardArg) (*mcp.CallToolResult, any, error) {
+			return text(c.ScorecardText(in.Since, in.Failures))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "undo_ruling", Annotations: change,
 		Description: "Mark a worker's ruling undone: a call it made on its own that the user says was wrong. show_lane lists a lane's rulings with their ids. It changes no code, so to change the work, steer or retry the lane. The scorecard counts undone rulings. Only when the user says a ruling was wrong."},
