@@ -459,10 +459,21 @@ func (sv *Supervisor) checked(ev *store.Event, l *store.Lane) (app.Step, app.Cha
 			return nil
 		}, nil
 	}
+	first := func() {
+		switch {
+		case l.FirstCheck != "":
+		case p.Result.Passed:
+			l.FirstCheck = "pass"
+		default:
+			l.FirstCheck = "fail"
+		}
+	}
 	if !p.Result.Passed {
-		return sv.verifyReject(l, p.Result.Feedback(), p.Result.Summary())
+		st, _, err := sv.verifyReject(l, p.Result.Feedback(), p.Result.Summary())
+		return st, func(*sql.Tx) error { first(); return nil }, err
 	}
 	return app.Step{Kind: app.Wait, Result: p.Result.Summary()}, func(tx *sql.Tx) error {
+		first()
 		l.CheckedHead, l.VerifyStep = p.Key, ""
 		if err := store.SaveLane(tx, l, sv.now()); err != nil {
 			return err

@@ -553,7 +553,7 @@ func TestOpenAddsMissingColumns(t *testing.T) {
 		qs = append(qs, "ALTER TABLE decisions DROP COLUMN "+c)
 	}
 	for _, c := range []string{"checks", "no_checks", "review", "summary", "verify_step", "verify_round", "checked_head",
-		"reviewed_head", "review_lane", "review_of", "start_at", "verdict", "verify_head"} {
+		"reviewed_head", "review_lane", "review_of", "start_at", "verdict", "verify_head", "first_check"} {
 		qs = append(qs, "ALTER TABLE lanes DROP COLUMN "+c)
 	}
 	for _, q := range qs {

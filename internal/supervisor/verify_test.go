@@ -117,6 +117,44 @@ func TestChecksReturnThenDeliver(t *testing.T) {
 	}
 }
 
+// A lane's first check result is kept: later rounds don't change it.
+func TestFirstCheck(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	e.repoChecks(devlane.RepoConfig{Checks: []string{"test -f ok.txt"}})
+	fails := e.submit("fails first")
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.waitChecks()
+	e.tick()
+	if l := e.want(fails, "running"); l.FirstCheck != "fail" {
+		t.Fatalf("after a failed check: %q", l.FirstCheck)
+	}
+	r = e.launches(2)
+	e.commit(r, "ok.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.waitChecks()
+	e.tick()
+	if l := e.want(fails, "done"); l.FirstCheck != "fail" {
+		t.Fatalf("a pass after a fail: %q", l.FirstCheck)
+	}
+
+	passes := e.submit("passes")
+	e.tick()
+	r = e.launches(3)
+	e.commit(r, "ok.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete})
+	e.tick()
+	e.waitChecks()
+	e.tick()
+	if l := e.want(passes, "done"); l.FirstCheck != "pass" {
+		t.Fatalf("a first pass: %q", l.FirstCheck)
+	}
+}
+
 func TestChecksFailFinal(t *testing.T) {
 	e := newEnv(t, hooked, func(c *Config) { c.MaxVerifyRejects = 1 })
 	e.repoChecks(devlane.RepoConfig{Checks: []string{"echo broken >&2; false"}})
