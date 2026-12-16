@@ -5,6 +5,7 @@ import (
 
 	"github.com/venkata91/agent-kernel/internal/skills"
 	"github.com/venkata91/agent-kernel/internal/skills/skillstest"
+	"github.com/venkata91/agent-kernel/internal/store"
 )
 
 func TestPinSkills(t *testing.T) {
@@ -21,4 +22,13 @@ func TestPinSkills(t *testing.T) {
 	if p, _, _ := skills.Current(s.DB); p.Tag != "good" {
 		t.Fatalf("pin %+v after a refused pin", p)
 	}
+
+	// A lane shows the version it launched with, not the pin.
+	for id, v := range map[string]string{"l1": "", "l2": "good@" + sha} {
+		if err := store.InsertLane(s.DB, &store.Lane{ID: id, Title: "t", State: "running", Skills: v}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.ok("show_lane", map[string]any{"lane": "l1"}, "skills: none\n")
+	c.ok("show_lane", map[string]any{"lane": "l2"}, "skills: good@"+sha[:7]+"\n")
 }

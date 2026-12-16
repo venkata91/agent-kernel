@@ -753,6 +753,7 @@ func show(args []string) error {
 	if rc, err := devlane.LoadRepoConfig(s.DB, l.Repo); err == nil && rc.Account != "" {
 		fmt.Printf("account   %s (github)\n", rc.Account)
 	}
+	fmt.Printf("skills    %s\n", skills.Short(l.Skills))
 	if l.State == string(lane.Done) && l.WorktreeState == "present" && l.Report == "" && l.Delivery != devlane.DeliverPR {
 		fmt.Printf("ready     %s\n", devlane.Ready(l))
 		if l.Delivery == devlane.DeliverLocal {

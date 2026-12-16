@@ -20,6 +20,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/memory"
 	"github.com/venkata91/agent-kernel/internal/proc"
+	"github.com/venkata91/agent-kernel/internal/skills"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
@@ -625,6 +626,9 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	spec := adapter.LaunchSpec{LaneID: l.ID, Incarnation: inc, Token: randHex(16), Worktree: l.Worktree,
 		RunDir: sv.runDir(l.ID, inc), SessionName: fmt.Sprintf("ak-%s-%d", l.ID, inc), HarnessSessionID: newUUID(),
 		AKBin: sv.cfg.AKBin, AKHome: sv.cfg.Home}
+	if spec.Skills, err = sv.laneSkills(l, a, inc); err != nil {
+		return refuse(err.Error())
+	}
 	all, err := store.Decisions(sv.S.DB, l.ID, false)
 	if err != nil {
 		return false, err
@@ -756,6 +760,34 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		}
 		return sv.audit(tx, l, r.ID, 0, "live", fmt.Sprintf("pid %d, session %s", h.PID, h.SessionName))
 	})
+}
+
+// laneSkills gives a lane the skills pin at its first launch, if its harness
+// can load a pack, and returns the plugin dir of the lane's version, cloned
+// again if it is gone. A lane keeps its version: a later pin changes only
+// lanes that launch after it.
+func (sv *Supervisor) laneSkills(l *store.Lane, a adapter.Adapter, inc int) (string, error) {
+	cur, pinned, err := skills.Current(sv.S.DB)
+	if err != nil {
+		return "", err
+	}
+	if inc == 1 && l.Skills == "" && pinned && a.Caps().LoadSkills {
+		l.Skills = cur.Version()
+	}
+	tag, sha, ok := skills.ParseVersion(l.Skills)
+	if !ok {
+		return "", nil
+	}
+	// The lane records only tag@sha; a clone made again comes from the
+	// pin's repo.
+	p := skills.Pin{Repo: skills.DefaultRepo, Tag: tag, SHA: sha}
+	if pinned {
+		p.Repo = cur.Repo
+	}
+	if err := skills.Ensure(sv.cfg.Home, p); err != nil {
+		return "", err
+	}
+	return skills.PluginDir(sv.cfg.Home, tag), nil
 }
 
 func newUUID() string {

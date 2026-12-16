@@ -13,6 +13,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
+	"github.com/venkata91/agent-kernel/internal/skills"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
@@ -906,6 +907,7 @@ func (c *Service) Show(laneID string) (string, error) {
 	if rc, err := devlane.LoadRepoConfig(c.S.DB, l.Repo); err == nil && rc.Account != "" {
 		fmt.Fprintf(&b, "github account: %s\n", rc.Account)
 	}
+	fmt.Fprintf(&b, "skills: %s\n", skills.Short(l.Skills))
 	byWorker, err := supervisor.ReasonByWorker(c.S.DB, l)
 	if err != nil {
 		return "", err
