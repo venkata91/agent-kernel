@@ -83,8 +83,9 @@ Captain:
   scorecard [-since T] [-failures] [-json]
                             score the dev lanes by the skills version they
                             loaded: first passes, blocking findings, follow
-                            rounds and questions per PR, rulings and undos;
-                            -failures lists the lanes that went wrong
+                            rounds and questions per PR (lanes that reached
+                            a PR only), rulings and undos. -failures lists
+                            the lanes that went wrong, with a PR or not
   ruling undo ID            mark a worker's ruling (ak show lists them) undone;
                             the lane's change still holds it until you steer
                             or retry the lane

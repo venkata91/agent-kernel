@@ -10,10 +10,10 @@ type ScoreRow struct {
 	Checked      int    `json:"checked"`    // lanes whose checks ran
 	FirstPass    int    `json:"first_pass"` // of those, lanes that passed the first time
 	PRs          int    `json:"prs"`
-	Blocking     int    `json:"blocking"` // blocking review findings on the lanes
+	Blocking     int    `json:"blocking"` // blocking review findings on the lanes with a PR
 	Merged       int    `json:"merged"`
 	FollowRounds int    `json:"follow_rounds"` // fix rounds on the merged PRs
-	Questions    int    `json:"questions"`
+	Questions    int    `json:"questions"`     // asked on the lanes with a PR
 	Rulings      int    `json:"rulings"`
 	Undone       int    `json:"undone"`
 
@@ -41,11 +41,12 @@ const scoreLanes = `WITH d AS (
 	FROM lanes l WHERE l.pack = 'dev' AND l.created_at >= ?)`
 
 // Scorecard scores the dev lanes created at or after since (0 is all of
-// them) by the skills version they loaded, oldest version first.
+// them) by the skills version they loaded, oldest version first. The per-PR
+// counts take only lanes that reached a PR, as their ratios divide by those.
 func Scorecard(q Q, since int64) ([]ScoreRow, error) {
 	rows, err := q.Query(scoreLanes+` SELECT sk, count(*), sum(first_check != ''), sum(first_check = 'pass'),
-		sum(pr_url != ''), sum(blocking), sum(merged), sum(CASE WHEN merged THEN follow_total ELSE 0 END),
-		sum(questions), sum(rulings), sum(undone)
+		sum(pr_url != ''), sum(CASE WHEN pr_url != '' THEN blocking ELSE 0 END), sum(merged), sum(CASE WHEN merged THEN follow_total ELSE 0 END),
+		sum(CASE WHEN pr_url != '' THEN questions ELSE 0 END), sum(rulings), sum(undone)
 		FROM d GROUP BY sk ORDER BY min(created_at), sk`, since)
 	if err != nil {
 		return nil, err

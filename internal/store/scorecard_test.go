@@ -32,6 +32,8 @@ func scoreDB(t *testing.T) *Store {
 	lane(Lane{ID: "a2", Skills: v1, FirstCheck: "fail", PRURL: "u2", FollowTotal: 1, FollowEnd: "merged", CreatedAt: 110})
 	lane(Lane{ID: "a2-r1", Pack: "review", ReviewOf: "a2", Verdict: "changes", Report: "main.go:3 leaks", CreatedAt: 111})
 	lane(Lane{ID: "a3", Skills: v1, FollowTotal: 3, CreatedAt: 120})
+	// a3 never reached a PR, so its finding and question count only in the failures.
+	lane(Lane{ID: "a3-r1", Pack: "review", ReviewOf: "a3", Verdict: "changes", Report: "no tests", CreatedAt: 121})
 	lane(Lane{ID: "b1", Skills: v2, FirstCheck: "pass", CreatedAt: 200})
 	lane(Lane{ID: "b2", Skills: v2, FirstCheck: "pass", CreatedAt: 210})
 	lane(Lane{ID: "b3", Pack: "report", Skills: v2, CreatedAt: 220})
@@ -46,7 +48,7 @@ func scoreDB(t *testing.T) *Store {
 		}
 	}
 	for _, d := range []Decision{{LaneID: "a1", Question: "v1 or v2?"}, {LaneID: "a2", Question: "which db?"},
-		{LaneID: "a2", Question: "which port?"}, {LaneID: "old", Question: "x"}} {
+		{LaneID: "a2", Question: "which port?"}, {LaneID: "old", Question: "x"}, {LaneID: "a3", Question: "why?"}} {
 		if err := InsertDecision(s.DB, &d); err != nil {
 			t.Fatal(err)
 		}
@@ -99,7 +101,7 @@ func TestScoreFailures(t *testing.T) {
 	for _, f := range got {
 		ids = append(ids, f.LaneID)
 	}
-	if !reflect.DeepEqual(ids, []string{"a1", "a2", "n1"}) {
+	if !reflect.DeepEqual(ids, []string{"a1", "a2", "a3", "n1"}) {
 		t.Fatalf("lanes %v", ids)
 	}
 	a1, a2 := got[0], got[1]
@@ -112,7 +114,10 @@ func TestScoreFailures(t *testing.T) {
 		len(a2.Undone) != 0 {
 		t.Fatalf("a2 %+v", a2)
 	}
-	if n1 := got[2]; n1.Skills != "none" || n1.FirstCheck != "fail" || n1.Blocking != nil {
+	if a3 := got[2]; !reflect.DeepEqual(a3.Blocking, []string{"no tests"}) || !reflect.DeepEqual(a3.Questions, []string{"why?"}) {
+		t.Fatalf("a3 %+v", a3)
+	}
+	if n1 := got[3]; n1.Skills != "none" || n1.FirstCheck != "fail" || n1.Blocking != nil {
 		t.Fatalf("n1 %+v", n1)
 	}
 }

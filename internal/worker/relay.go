@@ -33,6 +33,8 @@ type Role struct {
 	Severities bool `json:"severities,omitempty"`
 	// Judge lists a judge lane's actions; its run makes one decision.
 	Judge []string `json:"judge,omitempty"`
+	// Dev: the run changes code, so it can make rulings.
+	Dev bool `json:"dev,omitempty"`
 }
 
 // Local is a Kernel on the store for the run Token belongs to.
@@ -87,6 +89,8 @@ func (k Local) Role() (Role, error) {
 		}
 		// Never empty, so a judge never gets a worker's tools.
 		return Role{Judge: spec.Tools()}, nil
+	case lane.KindDev:
+		return Role{Dev: true}, nil
 	}
 	return Role{}, nil
 }

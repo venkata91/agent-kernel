@@ -40,12 +40,12 @@ ak scorecard -json
 From chat, the captain tool `scorecard` takes `since` and `failures`. The scorecard groups dev lanes by the skills version they loaded, `none` for lanes with no pack, and counts lanes made since `-since`, or all of them. For each version it shows:
 
 - first pass: lanes whose first check passed, out of lanes whose checks ran. A check that couldn't run doesn't count.
-- blocking/PR: blocking findings from the lanes' review lanes, per lane with a PR. A review that asks for changes with no severities counts as one.
+- blocking/PR: blocking findings from the review lanes of lanes with a PR, per lane with a PR. A review that asks for changes with no severities counts as one.
 - rounds/merge: follow rounds per merged PR.
-- questions/PR: questions the workers asked, per lane with a PR.
+- questions/PR: questions the workers of lanes with a PR asked, per lane with a PR.
 - rulings and undone: rulings the workers made, and how many the user undid.
 
-A ratio with nothing to divide by shows `-`, and is `null` in `-json`, which also has the raw counts. `-failures` lists each lane that went wrong: a failed first check, blocking findings, questions or undone rulings, with their text quoted.
+The per-PR ratios count only lanes that reached a PR, on both sides of the ratio. A lane that ended without one still shows in `-failures`. A ratio with nothing to divide by shows `-`, and is `null` in `-json`, which also has the raw counts. `-failures` lists each lane that went wrong: a failed first check, blocking findings, questions or undone rulings, with their text quoted.
 
 ## Copilot CLI workers
 

@@ -2,10 +2,12 @@ package captain
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/skills"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
@@ -38,8 +40,27 @@ func (c *Service) Scorecard(since string, failures bool) (*Score, error) {
 		if sc.Failures, err = store.ScoreFailures(c.S.DB, sc.Since); err != nil {
 			return nil, err
 		}
+		redactFailures(sc.Failures)
 	}
 	return &sc, nil
+}
+
+// redactFailures takes what looks like a secret out of the worker text in
+// fs, which the store keeps as the workers wrote it.
+func redactFailures(fs []store.LaneFailure) {
+	env := os.Environ()
+	for i := range fs {
+		f := &fs[i]
+		for _, l := range [][]string{f.Blocking, f.Questions} {
+			for j := range l {
+				l[j] = devlane.Redact(l[j], env)
+			}
+		}
+		for j := range f.Undone {
+			r := &f.Undone[j]
+			r.What, r.Why, r.Cost = devlane.Redact(r.What, env), devlane.Redact(r.Why, env), devlane.Redact(r.Cost, env)
+		}
+	}
 }
 
 // ScorecardText is Scorecard as a table.
@@ -70,7 +91,8 @@ func (c *Service) ScorecardText(since string, failures bool) (string, error) {
 	}
 	w.Flush()
 	b.WriteString("first pass: the lanes whose checks passed the first time they ran. rounds/merge: the follow rounds " +
-		"a merged PR took. A ratio is - when nothing was there to divide by.\n")
+		"a merged PR took. The per-PR ratios count only lanes that reached a PR. -failures still lists a lane without one. " +
+		"A ratio is - when nothing was there to divide by.\n")
 	if failures {
 		writeFailures(&b, sc.Failures)
 	}

@@ -225,6 +225,12 @@ func (s *Store) addColumns() error {
 				}
 			}
 		}
+		// After the columns, so an older database has them. The scorecard
+		// reads a lane's reviews and questions by these.
+		if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS lanes_review ON lanes(review_of, pack);
+			CREATE INDEX IF NOT EXISTS decisions_lane ON decisions(lane_id)`); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(kindsGuard); err != nil {
 			return err
 		}

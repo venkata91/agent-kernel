@@ -2,6 +2,7 @@ package worker
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -63,23 +64,32 @@ func Rule(s *store.Store, now int64, token string, r Ruling) (int64, error) {
 		return 0, err
 	}
 	switch l.Pack {
+	case lane.KindDev:
 	case lane.KindReview:
 		return 0, errors.New("you are reviewing, and a reviewer makes no rulings: put what you found in your verdict")
 	case lane.KindJudge:
 		return 0, errors.New("you are judging, and a judge makes no rulings")
+	default:
+		return 0, errors.New("only a worker changing code makes rulings: put your calls in your findings")
 	}
 	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%s\x00%s", r.What, r.Why, r.Cost))
 	key := fmt.Sprintf("worker:%d:ruling:%x", run.ID, sum[:8])
-	var made int
-	if err := s.DB.QueryRow(`SELECT count(*) FROM events WHERE run_id = ? AND type = ? AND dedup_key != ?`,
-		run.ID, "worker."+RulingTool, key).Scan(&made); err != nil {
-		return 0, err
-	}
-	if made >= MaxRulings {
-		return 0, fmt.Errorf("you made %d rulings in this run, the most there can be. If the task is this unclear, "+
-			"ask with needs_decision", made)
-	}
-	id, _, err := store.InsertEvent(s.DB, now, store.NewEvent{Source: "worker", Type: "worker." + RulingTool,
-		LaneID: run.LaneID, RunID: run.ID, Token: token, DedupKey: key, Payload: r})
+	var id int64
+	// One transaction, so rulings made at once can't pass the cap.
+	err = s.Tx(func(tx *sql.Tx) error {
+		var made int
+		if err := tx.QueryRow(`SELECT count(*) FROM events WHERE run_id = ? AND type = ? AND dedup_key != ?`,
+			run.ID, "worker."+RulingTool, key).Scan(&made); err != nil {
+			return err
+		}
+		if made >= MaxRulings {
+			return fmt.Errorf("you made %d rulings in this run, the most there can be. If the task is this unclear, "+
+				"ask with needs_decision", made)
+		}
+		var err error
+		id, _, err = store.InsertEvent(tx, now, store.NewEvent{Source: "worker", Type: "worker." + RulingTool,
+			LaneID: run.LaneID, RunID: run.ID, Token: token, DedupKey: key, Payload: r})
+		return err
+	})
 	return id, err
 }

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -393,6 +395,80 @@ func TestRule(t *testing.T) {
 	}
 	if _, err := Rule(s, 6, newRun(t, s, rl, 5).Token, Ruling{What: "w", Why: "w", Cost: "c"}); err == nil {
 		t.Fatal("a reviewer made a ruling")
+	}
+	rp := &store.Lane{ID: "l2", Pack: "report", State: "running"}
+	if err := store.InsertLane(s.DB, rp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rule(s, 6, newRun(t, s, rp, 6).Token, Ruling{What: "w", Why: "w", Cost: "c"}); err == nil {
+		t.Fatal("a report lane made a ruling")
+	}
+}
+
+// Rulings made at once still stop at the cap. A race shows only now and
+// then, so each round is a new run.
+func TestRuleCapConcurrent(t *testing.T) {
+	s, l, r := setup(t)
+	for inc := 2; inc <= 9; inc++ {
+		const before = MaxRulings - 5
+		for i := range before {
+			if _, err := Rule(s, 1, r.Token, Ruling{What: fmt.Sprint("call ", i), Why: "w", Cost: "c"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var wg sync.WaitGroup
+		var made atomic.Int32
+		for i := range 20 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, err := Rule(s, 2, r.Token, Ruling{What: fmt.Sprint("at once ", i), Why: "w", Cost: "c"}); err == nil {
+					made.Add(1)
+				} else if !strings.Contains(err.Error(), "the most there can be") {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+		var n int
+		s.DB.QueryRow(`SELECT count(*) FROM events WHERE type = 'worker.ruling' AND run_id = ?`, r.ID).Scan(&n)
+		if made.Load() != 5 || n != MaxRulings {
+			t.Fatalf("run %d: %d made at once, %d in all", r.ID, made.Load(), n)
+		}
+		r = newRun(t, s, l, inc)
+	}
+}
+
+// A report lane changes no code, so it gets no ruling tool.
+func TestMCPReportHasNoRuling(t *testing.T) {
+	s, _, _ := setup(t)
+	rp := &store.Lane{ID: "l2", Pack: "report", State: "running"}
+	if err := store.InsertLane(s.DB, rp); err != nil {
+		t.Fatal(err)
+	}
+	ct, st := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	ss, err := server(t, Local{s, newRun(t, s, rp, 2).Token, nil}).Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	list, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tl := range list.Tools {
+		names = append(names, tl.Name)
+	}
+	sort.Strings(names)
+	if got := strings.Join(names, ","); got != "blocked,complete,fail,needs_decision,progress,read_messages,remember" {
+		t.Fatalf("tools %s", got)
 	}
 }
 

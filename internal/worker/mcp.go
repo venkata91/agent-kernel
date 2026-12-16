@@ -206,15 +206,17 @@ func NewServer(k Kernel, version string) (*mcp.Server, error) {
 			}
 			return nil, Ack{Accepted: true, Event: id, Next: "Noted for this repo. Carry on."}, nil
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: RulingTool, Description: "Record a call you made on your own when the task or plan was unclear, " +
-		"then keep going. One call per ruling. The user sees your rulings when the lane finishes and can undo one."},
-		func(_ context.Context, _ *mcp.CallToolRequest, in RulingIn) (*mcp.CallToolResult, Ack, error) {
-			id, err := k.Rule(Ruling{What: in.What, Why: in.Why, Cost: in.Cost})
-			if err != nil {
-				return nil, Ack{}, err
-			}
-			return nil, Ack{Accepted: true, Event: id, Next: "Ruling noted. Carry on."}, nil
-		})
+	if role.Dev {
+		mcp.AddTool(srv, &mcp.Tool{Name: RulingTool, Description: "Record a call you made on your own when the task or plan was unclear, " +
+			"then keep going. One call per ruling. The user sees your rulings when the lane finishes and can undo one."},
+			func(_ context.Context, _ *mcp.CallToolRequest, in RulingIn) (*mcp.CallToolResult, Ack, error) {
+				id, err := k.Rule(Ruling{What: in.What, Why: in.Why, Cost: in.Cost})
+				if err != nil {
+					return nil, Ack{}, err
+				}
+				return nil, Ack{Accepted: true, Event: id, Next: "Ruling noted. Carry on."}, nil
+			})
+	}
 	mcp.AddTool(srv, &mcp.Tool{Name: "read_messages", Description: "Read and acknowledge the captain's messages to you. Call it when agent-kernel says the captain sent you a message."},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ NoArgs) (*mcp.CallToolResult, Messages, error) {
 			ms, err := k.ReadMessages()
