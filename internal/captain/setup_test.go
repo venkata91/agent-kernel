@@ -117,7 +117,7 @@ func TestSetupSkillsLogin(t *testing.T) {
 	}
 	pinned = true
 	c := status(s.Run(false), "worker login (skills)")
-	if c.Status != Fail || !strings.Contains(c.Fix, "CLAUDE_CODE_OAUTH_TOKEN") {
+	if c.Status != Fail || !strings.Contains(c.Fix, "CLAUDE_CODE_OAUTH_TOKEN") || !strings.Contains(c.Fix, "ak skills unpin") {
 		t.Fatalf("%+v", c)
 	}
 	if refuse, _ := (&Service{Setup: s}).checks(false, false); len(refuse) != 1 ||

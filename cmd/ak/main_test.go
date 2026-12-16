@@ -1108,8 +1108,23 @@ func TestSkillsCommand(t *testing.T) {
 	// A pinned worker can't use a stored login, so doctor checks for one it can.
 	fake, _ := filepath.Abs("../../demo/fake-claude")
 	if out, _, _ := ak(t, append(env, "AK_CLAUDE="+fake, "FAKE_CLAUDE_LOGIN=none"), "", "doctor"); !strings.Contains(out, "FAIL  worker login (skills)") ||
-		!strings.Contains(out, "claude setup-token") {
+		!strings.Contains(out, "claude setup-token") || !strings.Contains(out, "ak skills unpin") {
 		t.Fatalf("doctor: %s", out)
+	}
+	if _, stderr, code := ak(t, append(env, "AK_TOKEN=tok"), "", "skills", "unpin"); code == 0 || !strings.Contains(stderr, "worker run") {
+		t.Fatalf("a worker unpinned skills: %d %s", code, stderr)
+	}
+	if out, stderr, code := ak(t, env, "", "skills", "unpin"); code != 0 || !strings.Contains(out, "skills: unpinned good@"+sha[:7]) {
+		t.Fatalf("unpin: %d %s %s", code, out, stderr)
+	}
+	if out, _, _ := ak(t, append(env, "AK_CLAUDE="+fake, "FAKE_CLAUDE_LOGIN=none"), "", "doctor"); strings.Contains(out, "worker login (skills)") {
+		t.Fatalf("doctor checked the skills login with no pin: %s", out)
+	}
+	if out, _, code := ak(t, env, "", "skills", "show"); code != 0 || !strings.Contains(out, "skills: none pinned") {
+		t.Fatalf("show after unpin: %d %s", code, out)
+	}
+	if _, stderr, code := ak(t, env, "", "skills", "unpin", "good"); code == 0 || !strings.Contains(stderr, "usage: ak skills") {
+		t.Fatalf("unpin with a tag: %d %s", code, stderr)
 	}
 	if _, stderr, code := ak(t, env, "", "skills", "pin", "good", "-repo", url, "extra"); code == 0 || !strings.Contains(stderr, "usage: ak skills") {
 		t.Fatalf("pin with two tags: %d %s", code, stderr)

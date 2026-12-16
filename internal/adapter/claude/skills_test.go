@@ -139,7 +139,8 @@ echo '{"loggedIn": false, "authMethod": "none"}'; exit 1
 		t.Fatalf("user login %+v", l)
 	}
 	l := a.CheckSkillsLogin()
-	if l.State != adapter.LoginMissing || !strings.Contains(l.Detail, "skills pack") {
+	if l.State != adapter.LoginMissing || !strings.Contains(l.Detail, "skills pack") ||
+		!strings.Contains(l.Detail, "claude setup-token") || !strings.Contains(l.Detail, "ak skills unpin") {
 		t.Fatalf("skills login %+v", l)
 	}
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "tok")

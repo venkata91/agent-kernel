@@ -91,6 +91,7 @@ const skillsLoginFix = "a lane with the skills pack runs Claude Code in a config
 	"by `claude /login` doesn't reach. Give workers a login in variables instead: CLAUDE_CODE_OAUTH_TOKEN from " +
 	"`claude setup-token`, ANTHROPIC_API_KEY, the ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN your proxy uses, " +
 	"a cloud provider's CLAUDE_CODE_USE_* variables, or a launcher that sets one (AK_CLAUDE=maigent-claude). " +
+	"Or unpin the skills pack (`ak skills unpin`, or pin_skills with unpin from chat), so new lanes launch with no pack and your stored login. " +
 	"See docs/skills.md."
 
 const loginFix = "give the front end (or the shell that runs `ak supervise`) a Claude login: run `claude /login`, " +

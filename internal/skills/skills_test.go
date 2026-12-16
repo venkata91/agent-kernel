@@ -2,6 +2,7 @@ package skills
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -89,6 +90,58 @@ func TestEnsureReclonesAMissingVersion(t *testing.T) {
 	other := Pin{Repo: repo, Tag: "good", SHA: strings.Repeat("0", 40)}
 	if err := Ensure(home, other); err == nil || !strings.Contains(err.Error(), "unavailable") {
 		t.Fatalf("ensure accepted a different commit: %v", err)
+	}
+}
+
+// A clone made again for a lane holds the lane's commit or fails: a pin moved
+// to another repo whose tag has other skills doesn't load them.
+func TestEnsureRefusesAnotherRepoTag(t *testing.T) {
+	repo, sha := skillstest.Repo(t)
+	home, s := t.TempDir(), open(t)
+	p, err := PinTag(s.DB, home, repo, "good")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "plugins", Plugin, "skills", "implement"), 0o755)
+	os.WriteFile(filepath.Join(dir, "plugins", Plugin, "skills", "implement", "SKILL.md"),
+		[]byte("---\nname: implement\ndescription: something else\n---\n"), 0o644)
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "."}, {"commit", "-qm", "other"},
+		{"tag", "-a", "-m", "good", "good"}} {
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	other := "file://" + dir
+	os.RemoveAll(Dir(home, "good"))
+	err = Ensure(home, Pin{Repo: other, Tag: "good", SHA: p.SHA})
+	if err == nil || !strings.HasPrefix(err.Error(), "skills good@"+sha[:7]+" unavailable") {
+		t.Fatalf("ensure from another repo: %v", err)
+	}
+	if _, err := os.Stat(Dir(home, "good")); !os.IsNotExist(err) {
+		t.Fatalf("kept a clone of the other repo: %v", err)
+	}
+}
+
+func TestUnpin(t *testing.T) {
+	repo, _ := skillstest.Repo(t)
+	home, s := t.TempDir(), open(t)
+	if _, ok, err := Unpin(s.DB); ok || err != nil {
+		t.Fatalf("unpinned with no pin: %v %v", ok, err)
+	}
+	p, err := PinTag(s.DB, home, repo, "good")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old, ok, err := Unpin(s.DB); !ok || err != nil || old != p {
+		t.Fatalf("unpin %+v %v %v", old, ok, err)
+	}
+	if _, ok, _ := Current(s.DB); ok {
+		t.Fatal("still pinned")
+	}
+	if _, err := os.Stat(PluginDir(home, "good")); err != nil {
+		t.Fatalf("unpin removed the clone lanes still use: %v", err)
 	}
 }
 

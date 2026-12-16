@@ -134,8 +134,9 @@ type BoardArg struct {
 }
 
 type SkillsArg struct {
-	Tag  string `json:"tag,omitempty" jsonschema:"a tag of the skills repo to pin, such as v0.1.0; empty reports the current pin"`
-	Repo string `json:"repo,omitempty" jsonschema:"the skills repo's git URL; default https://github.com/venkata91/software-factory-skills"`
+	Tag   string `json:"tag,omitempty" jsonschema:"a tag of the skills repo to pin, such as v0.1.0; empty reports the current pin"`
+	Repo  string `json:"repo,omitempty" jsonschema:"the skills repo's git URL; default https://github.com/venkata91/software-factory-skills"`
+	Unpin bool   `json:"unpin,omitempty" jsonschema:"clear the pin instead, so lanes that launch from now on load no skills pack. It takes no tag or repo"`
 }
 
 type MemoryListArg struct {
@@ -301,8 +302,14 @@ func NewServer(c *Service, version string) *mcp.Server {
 			return text(c.SetBoard(in.Board))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "pin_skills", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false)},
-		Description: "Pin a version of the skills pack workers load, or report the pin. Off by default: with no pin, workers launch with no pack. Pinning clones the tag into the kernel's home once and refuses a tag without plugins/factory-worker/skills. Each lane keeps the version it first launched with, so a new pin changes only lanes that launch after it. Only when the user asks to pin or change the skills version."},
+		Description: "Pin a version of the skills pack workers load, or report the pin. Off by default: with no pin, workers launch with no pack. Pinning clones the tag into the kernel's home once and refuses a tag without plugins/factory-worker/skills. Each lane keeps the version it first launched with, so a new pin or an unpin changes only lanes that launch after it. With unpin it clears the pin, and new lanes go back to no pack. Only when the user asks to pin, change or unpin the skills version."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in SkillsArg) (*mcp.CallToolResult, any, error) {
+			if in.Unpin {
+				if in.Tag != "" || in.Repo != "" {
+					return text("", fmt.Errorf("unpin takes no tag or repo"))
+				}
+				return text(c.UnpinSkills())
+			}
 			return text(c.PinSkills(in.Tag, in.Repo))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "check_setup", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},

@@ -31,4 +31,15 @@ func TestPinSkills(t *testing.T) {
 	}
 	c.ok("show_lane", map[string]any{"lane": "l1"}, "skills: none\n")
 	c.ok("show_lane", map[string]any{"lane": "l2"}, "skills: good@"+sha[:7]+"\n")
+
+	c.ok("pin_skills", map[string]any{"unpin": true}, "skills: unpinned good@"+sha[:7],
+		"Lanes that launch from now on load no skills pack", "Lanes already launched keep the version they started with")
+	if _, ok, _ := skills.Current(s.DB); ok {
+		t.Fatal("still pinned")
+	}
+	c.ok("show_lane", map[string]any{"lane": "l2"}, "skills: good@"+sha[:7]+"\n")
+	c.ok("pin_skills", map[string]any{"unpin": true}, "skills: none pinned, so there was nothing to unpin")
+	if out, isErr := c.call("pin_skills", map[string]any{"unpin": true, "tag": "good"}); !isErr {
+		t.Fatalf("unpin with a tag: %s", out)
+	}
 }

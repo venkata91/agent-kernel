@@ -102,6 +102,15 @@ func PinTag(q store.Q, home, repo, tag string) (Pin, error) {
 	return p, store.SetMeta(q, MetaKey, string(b))
 }
 
+// Unpin clears the pin and returns the one it cleared; ok is false when none
+// was set. Clones stay, since lanes that launched with them keep them.
+func Unpin(q store.Q) (p Pin, ok bool, err error) {
+	if p, ok, err = Current(q); err != nil || !ok {
+		return p, ok, err
+	}
+	return p, true, store.ClearMeta(q, MetaKey)
+}
+
 // Ensure makes sure p's commit is cloned at Dir(home, p.Tag), cloning it again
 // if the dir is gone.
 func Ensure(home string, p Pin) error {
@@ -137,6 +146,13 @@ func ensure(home string, p Pin) error {
 		if _, err := run(tmp, "checkout", "--quiet", "--detach", p.SHA); err != nil {
 			return err
 		}
+	}
+	// The clone may come from a repo other than the one pinned, so trust
+	// only the commit it holds.
+	if head, err := run(tmp, "rev-parse", "HEAD"); err != nil {
+		return err
+	} else if head != p.SHA {
+		return fmt.Errorf("the clone of %s holds commit %s, not %s", p.Repo, head, p.SHA)
 	}
 	if err := validate(tmp, p.Tag); err != nil {
 		return err

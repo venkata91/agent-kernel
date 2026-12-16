@@ -114,7 +114,8 @@ func (a *Adapter) CheckSkillsLogin() adapter.Login {
 	l := a.checkLogin(append(a.authEnv(), ConfigEnv+"="+dir))
 	if l.State == adapter.LoginMissing {
 		l.Detail = "a lane with the skills pack runs Claude Code in a config dir of its own, which a stored /login doesn't reach: " +
-			l.Detail
+			l.Detail + ". Give workers a login in variables (CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`, say), " +
+			"or unpin the pack with `ak skills unpin` so new lanes launch as before"
 	}
 	return l
 }

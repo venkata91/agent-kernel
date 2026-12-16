@@ -78,6 +78,8 @@ Captain:
                             off until pinned, and a lane keeps the version it
                             first launched with
   skills show               the pinned skills version, or none
+  skills unpin              clear the pin: lanes that launch from now on load
+                            no skills pack, and launched lanes keep theirs
   answer LANE TEXT...       answer the lane's open question
   steer LANE TEXT...        send the lane's worker new instructions (TEXT "-"
                             reads stdin); a running worker is told at once
@@ -1018,7 +1020,7 @@ func board(args []string) error {
 	return nil
 }
 
-const skillsUsage = "usage: ak skills pin [-repo URL] TAG | ak skills show"
+const skillsUsage = "usage: ak skills pin [-repo URL] TAG | ak skills show | ak skills unpin"
 
 func skillsCmd(args []string) error {
 	if len(args) == 0 {
@@ -1040,9 +1042,9 @@ func skillsCmd(args []string) error {
 	}
 	switch {
 	case sub == "show" && tag == "" && *repo == "":
-	case sub == "pin" && tag != "" && len(rest) == 0:
+	case (sub == "pin" && tag != "" || sub == "unpin" && tag == "" && *repo == "") && len(rest) == 0:
 		if os.Getenv("AK_TOKEN") != "" {
-			return errors.New("ak skills pin changes the skills every new worker loads, at the user's word, " +
+			return errors.New("ak skills " + sub + " changes the skills every new worker loads, at the user's word, " +
 				"and this is a worker run (AK_TOKEN is set)")
 		}
 	default:
@@ -1053,7 +1055,13 @@ func skillsCmd(args []string) error {
 		return err
 	}
 	defer s.Close()
-	text, err := (&captain.Service{S: s, Home: home()}).PinSkills(tag, *repo)
+	c := &captain.Service{S: s, Home: home()}
+	var text string
+	if sub == "unpin" {
+		text, err = c.UnpinSkills()
+	} else {
+		text, err = c.PinSkills(tag, *repo)
+	}
 	if err != nil {
 		return err
 	}

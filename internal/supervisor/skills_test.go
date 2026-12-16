@@ -47,6 +47,32 @@ func TestLaneKeepsItsSkills(t *testing.T) {
 	}
 }
 
+// After an unpin a launched lane keeps its version and a new lane gets none.
+func TestUnpinKeepsLaunchedLanes(t *testing.T) {
+	e := newEnv(t, skilled, nil)
+	url, sha := skillstest.Repo(t)
+	if _, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good"); err != nil {
+		t.Fatal(err)
+	}
+	old := e.submit("task")
+	e.tick()
+	r1 := e.launches(1)
+	if _, ok, err := skills.Unpin(e.sv.S.DB); !ok || err != nil {
+		t.Fatalf("unpin %v %v", ok, err)
+	}
+	e.declare(r1, worker.Declaration{Kind: worker.Fail, Note: "broke"})
+	e.tick()
+	e.send(CmdRetry, old, Command{})
+	if r := e.launches(2); e.lane(old).Skills != "good@"+sha || r.Spec.Skills != r1.Spec.Skills {
+		t.Fatalf("launched lane after unpin: %q, spec %q", e.lane(old).Skills, r.Spec.Skills)
+	}
+	id := e.submit("task")
+	e.tick()
+	if r := e.launches(3); e.lane(id).Skills != "" || r.Spec.Skills != "" {
+		t.Fatalf("new lane after unpin: %q, spec %q", e.lane(id).Skills, r.Spec.Skills)
+	}
+}
+
 func TestNoPinNoSkills(t *testing.T) {
 	e := newEnv(t, skilled, nil)
 	id := e.submit("task")

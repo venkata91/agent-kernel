@@ -26,6 +26,19 @@ func (c *Service) PinSkills(tag, repo string) (string, error) {
 		"Lanes already launched keep the version they started with.\n", skills.Short(p.Version()), p.Repo, skills.Plugin), nil
 }
 
+// UnpinSkills clears the pin, so lanes that launch from now on load no pack.
+func (c *Service) UnpinSkills() (string, error) {
+	p, ok, err := skills.Unpin(c.S.DB)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "skills: none pinned, so there was nothing to unpin.\n", nil
+	}
+	return fmt.Sprintf("skills: unpinned %s.\nLanes that launch from now on load no skills pack. "+
+		"Lanes already launched keep the version they started with.\n", skills.Short(p.Version())), nil
+}
+
 // SkillsText reports the pin.
 func (c *Service) SkillsText() (string, error) {
 	p, ok, err := skills.Current(c.S.DB)

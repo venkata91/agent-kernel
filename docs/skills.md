@@ -8,15 +8,16 @@ Workers load no skills pack until you pin one. With no pin, a worker starts exac
 ak skills pin v0.3.0
 ak skills pin -repo https://github.com/you/your-fork v0.3.0
 ak skills show
+ak skills unpin
 ```
 
-From chat, the captain tool `pin_skills` does the same, with `tag` and an optional `repo`. With no tag it reports the pin. The default repo is https://github.com/venkata91/software-factory-skills.
+From chat, the captain tool `pin_skills` does the same, with `tag` and an optional `repo`. With no tag it reports the pin, and with `unpin: true` it clears it. The default repo is https://github.com/venkata91/software-factory-skills.
 
 A pin resolves the tag to a commit with `git ls-remote`, clones that commit to `$AK_HOME/skills/<tag>` and checks that `plugins/factory-worker/skills/*/SKILL.md` exists, each with a `name` and a `description`. The pin is saved only if all of that works. It lives in the store's meta table as `skills_pin`.
 
-Each lane records the version it first launched with as `tag@sha`. A later pin changes only lanes that launch after it. A relaunch, retry or follow-up round of an older lane keeps its version, and if its clone is gone the kernel clones that commit again. If it can't, the launch is refused with `skills <tag@sha7> unavailable`. `ak show` prints `skills <tag>@<sha7>` or `skills none`, and `show_lane` prints `skills: <tag>@<sha7>` or `skills: none`.
+Each lane records the version it first launched with as `tag@sha`. A later pin changes only lanes that launch after it. A relaunch, retry or follow-up round of an older lane keeps its version, and if its clone is gone the kernel clones that commit again. The clone comes from the current pin's repo, or the default repo with no pin, and it must hold the lane's commit. If it can't be cloned, or it holds a different commit, the launch is refused with `skills <tag@sha7> unavailable`. So a pin moved to another repo whose tag has other skills doesn't load them into an older lane. `ak show` prints `skills <tag>@<sha7>` or `skills none`, and `show_lane` prints `skills: <tag>@<sha7>` or `skills: none`.
 
-There's no unpin command yet. Only the Copilot CLI and Claude Code adapters load a pack. A lane on another agent, such as agy, launches with no pack and records `none`.
+`ak skills unpin` clears the pin and leaves the clones in place. Lanes that launched with a version keep it, and lanes that launch after the unpin load no pack and show `skills: none`. Only the Copilot CLI and Claude Code adapters load a pack. A lane on another agent, such as agy, launches with no pack and records `none`.
 
 ## Copilot CLI workers
 
@@ -77,4 +78,4 @@ A pinned Claude worker gets your login variables as any worker does, but not you
 | `claude /login` (`.credentials.json` or the keychain) | doesn't reach it | the refresh token rotates, so the kernel doesn't copy it |
 | `apiKeyHelper` or `env` in your `settings.json` | doesn't reach it | the worker home doesn't copy those settings |
 
-The kernel checks this before it launches. With a pin set, it runs `claude auth status --json` against a seeded temporary config dir with the variables a worker would get. If that reports no login, a pinned lane is refused with `worker not logged in: a lane with the skills pack runs Claude Code in a config dir of its own...`, and `ak doctor` and `check_setup` show a `worker login (skills)` failure. That failure refuses `submit_task` when no supervisor is running, and warns when one is, the same as the plain login check. The fix is a login in variables: `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, an API key, a proxy's token or a cloud provider. Lanes that launched before the pin aren't affected.
+The kernel checks this before it launches. With a pin set, it runs `claude auth status --json` against a seeded temporary config dir with the variables a worker would get. If that reports no login, a pinned lane is refused with `worker not logged in: a lane with the skills pack runs Claude Code in a config dir of its own...`, and `ak doctor` and `check_setup` show a `worker login (skills)` failure. That failure refuses `submit_task` when no supervisor is running, and warns when one is, the same as the plain login check. There are two fixes. One is a login in variables: `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, an API key, a proxy's token or a cloud provider. The other is `ak skills unpin`, after which new lanes launch with no pack and your stored login. Lanes that launched before the pin aren't affected.
