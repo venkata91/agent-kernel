@@ -1,6 +1,6 @@
 // Package skills pins the version of the software-factory-skills pack that
 // workers load. A pin names a tag of the pack's repo and the commit it points
-// at. Each pinned version is cloned once into AK_HOME/skills/<tag>, and a
+// at. Each pinned version is cloned once into AK_HOME/skills/<tag>-<sha12>, and a
 // lane keeps the version it first launched with.
 package skills
 
@@ -59,11 +59,14 @@ func Short(v string) string {
 	return tag + "@" + sha[:min(7, len(sha))]
 }
 
-// Dir is where a tag's clone lives.
-func Dir(home, tag string) string { return filepath.Join(home, "skills", tag) }
+// Dir is where a version's clone lives: its tag and the start of its
+// commit, so two versions of one tag, from two repos say, each keep their own.
+func Dir(home string, p Pin) string {
+	return filepath.Join(home, "skills", p.Tag+"-"+p.SHA[:min(12, len(p.SHA))])
+}
 
-// PluginDir is the worker plugin inside a tag's clone.
-func PluginDir(home, tag string) string { return filepath.Join(Dir(home, tag), "plugins", Plugin) }
+// PluginDir is the worker plugin inside a version's clone.
+func PluginDir(home string, p Pin) string { return filepath.Join(Dir(home, p), "plugins", Plugin) }
 
 // Current reads the pin; ok is false when none is set.
 func Current(q store.Q) (p Pin, ok bool, err error) {
@@ -127,7 +130,7 @@ func Unpin(q store.Q) (p Pin, ok bool, err error) {
 // Check confirms p's clone in home is usable without touching the network.
 // missing is true when there is no clone, which Ensure makes.
 func Check(home string, p Pin) (missing bool, err error) {
-	dir := Dir(home, p.Tag)
+	dir := Dir(home, p)
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
 		return true, nil
 	} else if err != nil {
@@ -136,7 +139,7 @@ func Check(home string, p Pin) (missing bool, err error) {
 	return false, unavailable(p, check(context.Background(), dir, p))
 }
 
-// Ensure makes sure p's commit is cloned at Dir(home, p.Tag), cloning it again
+// Ensure makes sure p's commit is cloned at Dir(home, p), cloning it again
 // if the dir is gone.
 func Ensure(ctx context.Context, home string, p Pin) error {
 	return unavailable(p, ensure(ctx, home, p))
@@ -150,7 +153,7 @@ func unavailable(p Pin, err error) error {
 }
 
 func ensure(ctx context.Context, home string, p Pin) error {
-	dir := Dir(home, p.Tag)
+	dir := Dir(home, p)
 	if _, err := os.Stat(dir); err == nil {
 		return check(ctx, dir, p)
 	} else if !os.IsNotExist(err) {
@@ -204,7 +207,7 @@ func check(ctx context.Context, dir string, p Pin) error {
 		return err
 	}
 	if head != p.SHA {
-		return fmt.Errorf("%s holds commit %s, not %s. A pinned tag shouldn't move, so pin a new tag", dir, head, p.SHA)
+		return fmt.Errorf("%s holds commit %s, not %s: move the dir aside, and the next launch clones it again", dir, head, p.SHA)
 	}
 	st, err := runCtx(ctx, dir, "status", "--porcelain", "--ignored", "--untracked-files=all")
 	if err != nil {

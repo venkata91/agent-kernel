@@ -654,7 +654,7 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		if wait {
 			return false, nil
 		}
-		spec.Skills = skills.PluginDir(sv.cfg.Home, pack.pin.Tag)
+		spec.Skills = skills.PluginDir(sv.cfg.Home, pack.pin)
 	}
 	all, err := store.Decisions(sv.S.DB, l.ID, false)
 	if err != nil {
@@ -852,6 +852,11 @@ type skillsJob struct {
 // it ends: the lane stays queued, and other lanes launch meanwhile. A clone's
 // result counts only for the lanes that waited on it.
 func (sv *Supervisor) skillsReady(l *store.Lane, p skills.Pin) (wait bool, err error) {
+	// A supervisor shutting down stopped its clones: the lane waits for the
+	// next one.
+	if sv.runCtx().Err() != nil {
+		return true, nil
+	}
 	// A lane waits on one version: the one it needs now.
 	for q, job := range sv.skillsJobs {
 		if q != p {
@@ -890,7 +895,10 @@ func (sv *Supervisor) skillsReady(l *store.Lane, p skills.Pin) (wait bool, err e
 		if hook != nil {
 			hook(ctx)
 		}
-		job.err = skills.Ensure(ctx, home, p)
+		// A stopped clone has no result.
+		if err := skills.Ensure(ctx, home, p); ctx.Err() == nil {
+			job.err = err
+		}
 	}()
 	return true, nil
 }

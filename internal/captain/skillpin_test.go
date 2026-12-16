@@ -18,7 +18,7 @@ func TestPinSkills(t *testing.T) {
 	url, sha := skillstest.Repo(t)
 	c.ok("pin_skills", map[string]any{"tag": "good", "repo": url}, "skills: pinned good@"+sha[:7], url,
 		"Lanes already launched keep the version they started with")
-	c.ok("pin_skills", nil, "skills: good@"+sha[:7], url, skills.Dir(home, "good"))
+	c.ok("pin_skills", nil, "skills: good@"+sha[:7], url, skills.Dir(home, skills.Pin{Tag: "good", SHA: sha}))
 	if out, isErr := c.call("pin_skills", map[string]any{"tag": "bare", "repo": url}); !isErr {
 		t.Fatalf("pinned a tag with no pack: %s", out)
 	}

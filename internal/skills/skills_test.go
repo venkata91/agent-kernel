@@ -39,7 +39,7 @@ func TestPinClonesTheTagAndSavesIt(t *testing.T) {
 	if p != (Pin{Repo: repo, Tag: "good", SHA: sha}) {
 		t.Fatalf("pin %+v, want the tag's commit %s", p, sha)
 	}
-	if _, err := os.Stat(filepath.Join(PluginDir(home, "good"), "skills", "implement", "SKILL.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(PluginDir(home, p), "skills", "implement", "SKILL.md")); err != nil {
 		t.Fatal(err)
 	}
 	got, ok, err := Current(s.DB)
@@ -61,8 +61,8 @@ func TestPinRefusesATagWithoutTheWorkerPack(t *testing.T) {
 	if got, _, _ := Current(s.DB); got != first {
 		t.Fatalf("pin changed to %+v", got)
 	}
-	if _, err := os.Stat(Dir(home, "bare")); !os.IsNotExist(err) {
-		t.Fatalf("the refused tag's clone stayed: %v", err)
+	if clones, _ := filepath.Glob(filepath.Join(home, "skills", "bare*")); len(clones) != 0 {
+		t.Fatalf("the refused tag's clone stayed: %v", clones)
 	}
 	if _, err := PinTag(s.DB, home, repo, "missing"); err == nil || !strings.Contains(err.Error(), "no tag missing") {
 		t.Fatalf("pinned a tag the repo lacks: %v", err)
@@ -79,13 +79,13 @@ func TestEnsureReclonesAMissingVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(Dir(home, "good")); err != nil {
+	if err := os.RemoveAll(Dir(home, p)); err != nil {
 		t.Fatal(err)
 	}
 	if err := Ensure(context.Background(), home, p); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(PluginDir(home, "good"), "skills", "implement", "SKILL.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(PluginDir(home, p), "skills", "implement", "SKILL.md")); err != nil {
 		t.Fatal(err)
 	}
 	// A clone of another commit isn't the lane's version.
@@ -104,24 +104,13 @@ func TestEnsureRefusesAnotherRepoTag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	os.MkdirAll(filepath.Join(dir, "plugins", Plugin, "skills", "implement"), 0o755)
-	os.WriteFile(filepath.Join(dir, "plugins", Plugin, "skills", "implement", "SKILL.md"),
-		[]byte("---\nname: implement\ndescription: something else\n---\n"), 0o644)
-	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "."}, {"commit", "-qm", "other"},
-		{"tag", "-a", "-m", "good", "good"}} {
-		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	other := "file://" + dir
-	os.RemoveAll(Dir(home, "good"))
+	other := otherRepo(t)
+	os.RemoveAll(Dir(home, p))
 	err = Ensure(context.Background(), home, Pin{Repo: other, Tag: "good", SHA: p.SHA})
 	if err == nil || !strings.HasPrefix(err.Error(), "skills good@"+sha[:7]+" unavailable") {
 		t.Fatalf("ensure from another repo: %v", err)
 	}
-	if _, err := os.Stat(Dir(home, "good")); !os.IsNotExist(err) {
+	if _, err := os.Stat(Dir(home, p)); !os.IsNotExist(err) {
 		t.Fatalf("kept a clone of the other repo: %v", err)
 	}
 }
@@ -142,7 +131,7 @@ func TestUnpin(t *testing.T) {
 	if _, ok, _ := Current(s.DB); ok {
 		t.Fatal("still pinned")
 	}
-	if _, err := os.Stat(PluginDir(home, "good")); err != nil {
+	if _, err := os.Stat(PluginDir(home, p)); err != nil {
 		t.Fatalf("unpin removed the clone lanes still use: %v", err)
 	}
 }
@@ -155,7 +144,7 @@ func TestDirtyCloneRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	skill := filepath.Join(PluginDir(home, "good"), "skills", "implement", "SKILL.md")
+	skill := filepath.Join(PluginDir(home, p), "skills", "implement", "SKILL.md")
 	orig, _ := os.ReadFile(skill)
 	for name, dirty := range map[string]func() func(){
 		"modified": func() func() {
@@ -163,16 +152,16 @@ func TestDirtyCloneRefused(t *testing.T) {
 			return func() { os.WriteFile(skill, orig, 0o644) }
 		},
 		"untracked": func() func() {
-			extra := filepath.Join(PluginDir(home, "good"), "skills", "extra", "SKILL.md")
+			extra := filepath.Join(PluginDir(home, p), "skills", "extra", "SKILL.md")
 			os.MkdirAll(filepath.Dir(extra), 0o755)
 			os.WriteFile(extra, []byte("---\nname: extra\ndescription: more\n---\n"), 0o644)
 			return func() { os.RemoveAll(filepath.Dir(extra)) }
 		},
 		"ignored": func() func() {
-			exclude := filepath.Join(Dir(home, "good"), ".git", "info", "exclude")
+			exclude := filepath.Join(Dir(home, p), ".git", "info", "exclude")
 			os.MkdirAll(filepath.Dir(exclude), 0o755)
 			os.WriteFile(exclude, []byte("*.cache\n"), 0o644)
-			junk := filepath.Join(Dir(home, "good"), "x.cache")
+			junk := filepath.Join(Dir(home, p), "x.cache")
 			os.WriteFile(junk, []byte("x"), 0o644)
 			return func() { os.Remove(junk); os.Remove(exclude) }
 		},
@@ -195,7 +184,7 @@ func TestDirtyCloneRefused(t *testing.T) {
 	if missing, err := Check(home, p); missing || err != nil {
 		t.Fatalf("clean clone: %v %v", missing, err)
 	}
-	os.RemoveAll(Dir(home, "good"))
+	os.RemoveAll(Dir(home, p))
 	if missing, err := Check(home, p); !missing || err != nil {
 		t.Fatalf("gone clone: %v %v", missing, err)
 	}
@@ -215,6 +204,43 @@ func TestVersionText(t *testing.T) {
 	tag, sha, ok := ParseVersion(p.Version())
 	if !ok || tag != p.Tag || sha != p.SHA {
 		t.Fatal(tag, sha, ok)
+	}
+}
+
+// otherRepo makes a repo whose tag good holds other skills.
+func otherRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "plugins", Plugin, "skills", "implement"), 0o755)
+	os.WriteFile(filepath.Join(dir, "plugins", Plugin, "skills", "implement", "SKILL.md"),
+		[]byte("---\nname: implement\ndescription: something else\n---\n"), 0o644)
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "."}, {"commit", "-qm", "other"},
+		{"tag", "-a", "-m", "good", "good"}} {
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	return "file://" + dir
+}
+
+// Two versions with the same tag, from two repos, each keep a clone of
+// their own.
+func TestSameTagTwoVersions(t *testing.T) {
+	repo, _ := skillstest.Repo(t)
+	home, s := t.TempDir(), open(t)
+	a, err := PinTag(s.DB, home, repo, "good")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := PinTag(s.DB, home, otherRepo(t), "good")
+	if err != nil {
+		t.Fatalf("pin the same tag from another repo: %v", err)
+	}
+	for _, p := range []Pin{a, b} {
+		if missing, err := Check(home, p); missing || err != nil {
+			t.Fatalf("%s: missing %v, %v", p.Version(), missing, err)
+		}
 	}
 }
 

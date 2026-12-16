@@ -17,6 +17,9 @@ import (
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
+// good is the version of tag good at sha, enough to name its clone.
+func good(sha string) skills.Pin { return skills.Pin{Tag: "good", SHA: sha} }
+
 var skilled = adapter.Caps{HookLiveness: true, CanResume: true, LoadSkills: true}
 
 // A lane takes the pin at its first launch and keeps it: a later pin changes
@@ -31,7 +34,7 @@ func TestLaneKeepsItsSkills(t *testing.T) {
 	id := e.submit("task")
 	e.tick()
 	r1 := e.launches(1)
-	if l := e.lane(id); l.Skills != "good@"+sha || r1.Spec.Skills != skills.PluginDir(e.cfg.Home, "good") {
+	if l := e.lane(id); l.Skills != "good@"+sha || r1.Spec.Skills != skills.PluginDir(e.cfg.Home, good(sha)) {
 		t.Fatalf("lane skills %q, spec %q", l.Skills, r1.Spec.Skills)
 	}
 
@@ -39,7 +42,7 @@ func TestLaneKeepsItsSkills(t *testing.T) {
 	// again from the repo the lane took it from.
 	b, _ := json.Marshal(skills.Pin{Repo: "file:///nonexistent", Tag: "good", SHA: strings.Repeat("1", 40)})
 	store.SetMeta(e.sv.S.DB, skills.MetaKey, string(b))
-	os.RemoveAll(skills.Dir(e.cfg.Home, "good"))
+	os.RemoveAll(skills.Dir(e.cfg.Home, good(sha)))
 	e.declare(r1, worker.Declaration{Kind: worker.Fail, Note: "broke"})
 	e.tick()
 	e.send(CmdRetry, id, Command{})
@@ -47,7 +50,7 @@ func TestLaneKeepsItsSkills(t *testing.T) {
 	if l := e.lane(id); l.Skills != p.Version() || l.SkillsRepo != url || r2.Spec.Skills != r1.Spec.Skills {
 		t.Fatalf("after a re-pin: lane skills %q, spec %q", l.Skills, r2.Spec.Skills)
 	}
-	if _, err := os.Stat(skills.PluginDir(e.cfg.Home, "good")); err != nil {
+	if _, err := os.Stat(skills.PluginDir(e.cfg.Home, good(sha))); err != nil {
 		t.Fatalf("not cloned again: %v", err)
 	}
 }
@@ -169,7 +172,7 @@ func TestSkillsCloneOffTick(t *testing.T) {
 	e.tick()
 	r1 := e.launches(1)
 	skills.Unpin(e.sv.S.DB)
-	os.RemoveAll(skills.Dir(e.cfg.Home, "good"))
+	os.RemoveAll(skills.Dir(e.cfg.Home, good(sha)))
 	e.declare(r1, worker.Declaration{Kind: worker.Fail, Note: "broke"})
 	e.tick()
 
@@ -196,7 +199,7 @@ func TestSkillsCloneOffTick(t *testing.T) {
 	e.waitClones()
 	e.tick()
 	if r := e.launches(3); r.Spec.LaneID != pinned || e.lane(pinned).Skills != "good@"+sha ||
-		r.Spec.Skills != skills.PluginDir(e.cfg.Home, "good") {
+		r.Spec.Skills != skills.PluginDir(e.cfg.Home, good(sha)) {
 		t.Fatalf("launched %s with %q", r.Spec.LaneID, r.Spec.Skills)
 	}
 }
@@ -204,14 +207,14 @@ func TestSkillsCloneOffTick(t *testing.T) {
 // A clone that fails refuses its lane's launch.
 func TestSkillsCloneFails(t *testing.T) {
 	e := newEnv(t, skilled, nil)
-	url, _ := skillstest.Repo(t)
+	url, sha := skillstest.Repo(t)
 	if _, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good"); err != nil {
 		t.Fatal(err)
 	}
 	id := e.submit("task")
 	e.tick()
 	r1 := e.launches(1)
-	os.RemoveAll(skills.Dir(e.cfg.Home, "good"))
+	os.RemoveAll(skills.Dir(e.cfg.Home, good(sha)))
 	os.RemoveAll(strings.TrimPrefix(url, "file://"))
 	e.declare(r1, worker.Declaration{Kind: worker.Fail, Note: "broke"})
 	e.tick()
@@ -250,7 +253,7 @@ func TestSkillsCloneResultStale(t *testing.T) {
 	// A job for another version doesn't refuse the launch.
 	stale(skills.Pin{Repo: url, Tag: "other", SHA: strings.Repeat("3", 40)})
 	e.send(CmdRetry, id, Command{})
-	if r := e.launches(2); r.Spec.Skills != skills.PluginDir(e.cfg.Home, "good") {
+	if r := e.launches(2); r.Spec.Skills != skills.PluginDir(e.cfg.Home, good(sha)) {
 		t.Fatalf("lane %q: spec %q", e.lane(id).OutcomeReason, r.Spec.Skills)
 	}
 }
@@ -321,7 +324,7 @@ func (e *env) lostClone(n int) (ids []string, sha string) {
 	}
 	e.tick()
 	e.launches(n)
-	os.RemoveAll(skills.Dir(e.cfg.Home, "good"))
+	os.RemoveAll(skills.Dir(e.cfg.Home, good(sha)))
 	for _, r := range e.ad.Launches() {
 		e.declare(r, worker.Declaration{Kind: worker.Fail, Note: "broke"})
 	}
@@ -425,4 +428,31 @@ func TestSkillsPinChangesDuringPrepare(t *testing.T) {
 	if r := e.launches(2); e.lane(id).Skills != "good@"+sha || r.Spec.Skills == "" {
 		t.Fatalf("after pin: lane %q, spec %q", e.lane(id).Skills, r.Spec.Skills)
 	}
+}
+
+// A clone the supervisor's shutdown stops has no result: a tick that runs
+// after it leaves the waiting lane queued for the next supervisor.
+func TestSkillsCloneStoppedByShutdown(t *testing.T) {
+	e := newEnv(t, skilled, nil)
+	ids, _ := e.lostClone(1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.sv.ctx = ctx
+	started := make(chan struct{})
+	e.sv.beforeClone = func(ctx context.Context) {
+		close(started)
+		<-ctx.Done()
+	}
+	if _, err := Send(e.sv.S, e.clk.Now(), CmdRetry, ids[0], Command{}); err != nil {
+		t.Fatal(err)
+	}
+	e.tickOnce()
+	<-started
+	cancel()
+	e.waitClones()
+	e.tickOnce()
+	if l := e.lane(ids[0]); l.State != "queued" {
+		t.Fatalf("lane %s: %q", l.State, l.OutcomeReason)
+	}
+	e.launches(1)
 }

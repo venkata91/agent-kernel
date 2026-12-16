@@ -64,5 +64,5 @@ func (c *Service) SkillsText() (string, error) {
 		return fmt.Sprintf("skills: none pinned. New workers launch with no skills pack.\n"+
 			"next: pin_skills TAG pins a tag of %s.\n", skills.DefaultRepo), nil
 	}
-	return fmt.Sprintf("skills: %s from %s\nclone: %s\n", skills.Short(p.Version()), p.Repo, skills.Dir(c.Home, p.Tag)), nil
+	return fmt.Sprintf("skills: %s from %s\nclone: %s\n", skills.Short(p.Version()), p.Repo, skills.Dir(c.Home, p)), nil
 }

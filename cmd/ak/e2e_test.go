@@ -678,7 +678,7 @@ func TestEndToEndSkillsTmux(t *testing.T) {
 	script, _ := os.ReadFile(filepath.Join(supervisor.RunDir(d.home, id, 1), "launch.sh"))
 	home := filepath.Join(d.home, "worker-home", "claude")
 	if !strings.Contains(string(script), "export CLAUDE_CONFIG_DIR='"+home+"'") ||
-		!strings.Contains(string(script), "--plugin-dir '"+filepath.Join(d.home, "skills", "good", "plugins", "factory-worker")+"'") {
+		!strings.Contains(string(script), "--plugin-dir '"+filepath.Join(d.home, "skills", "good-"+sha[:12], "plugins", "factory-worker")+"'") {
 		t.Fatalf("launch.sh:\n%s", script)
 	}
 }
