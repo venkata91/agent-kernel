@@ -18,7 +18,10 @@ import (
 	"github.com/venkata91/agent-kernel/internal/adapter/term"
 )
 
-var _ adapter.LoginChecker = (*Adapter)(nil)
+var (
+	_ adapter.LoginChecker        = (*Adapter)(nil)
+	_ adapter.ContextLoginChecker = (*Adapter)(nil)
+)
 
 // probeModel is a model no Copilot offers. Copilot loads its model list from
 // the Copilot API with the worker's login before it checks --model, so a test
@@ -63,7 +66,11 @@ const (
 // get, from a home seeded with the user's stored login as a pinned worker's
 // is, so no MCP server, plugin or session of the user's is touched. It runs
 // again when that environment or the stored login changes.
-func (a *Adapter) CheckLogin() adapter.Login {
+func (a *Adapter) CheckLogin() adapter.Login { return a.CheckLoginContext(context.Background()) }
+
+// CheckLoginContext is CheckLogin, stopped when ctx ends. A stopped check is
+// unknown and isn't kept.
+func (a *Adapter) CheckLoginContext(ctx context.Context) adapter.Login {
 	env := a.authEnv()
 	_, login, set, err := a.userSeed()
 	if err != nil {
@@ -77,7 +84,10 @@ func (a *Adapter) CheckLogin() adapter.Login {
 	if c.key == key && now().Before(c.until) {
 		return c.login
 	}
-	l := a.probe(env)
+	l := a.probe(ctx, env)
+	if ctx.Err() != nil {
+		return adapter.Login{State: adapter.LoginUnknown, Detail: "login check stopped: " + ctx.Err().Error()}
+	}
 	c.key, c.login, c.until = key, l, time.Time{}
 	switch l.State {
 	case adapter.LoginOK:
@@ -91,7 +101,7 @@ func (a *Adapter) CheckLogin() adapter.Login {
 	return l
 }
 
-func (a *Adapter) probe(env []string) adapter.Login {
+func (a *Adapter) probe(ctx context.Context, env []string) adapter.Login {
 	parent := os.TempDir()
 	if a.Home != "" {
 		parent = filepath.Join(a.Home, "worker-home")
@@ -107,7 +117,7 @@ func (a *Adapter) probe(env []string) adapter.Login {
 	if err := a.seedHome(dir); err != nil {
 		return adapter.Login{State: adapter.LoginUnknown, Detail: "login check home: " + err.Error()}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	cmd := term.Bounded(ctx, a.bin(), "--no-auto-update", "--no-ask-user", "--disable-builtin-mcps",
 		"--model", probeModel, "-p", "Reply with exactly: OK")

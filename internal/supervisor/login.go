@@ -31,13 +31,19 @@ func ReadLogin(home string) (LoginRecord, error) {
 }
 
 // checkLogin asks a whether a worker launched now would be logged in, and
-// records the default adapter's answer. ok is false when a cannot tell.
+// records the default adapter's answer. ok is false when a cannot tell,
+// including when the supervisor's shutdown stopped the check.
 func (sv *Supervisor) checkLogin(a adapter.Adapter) (l adapter.Login, ok bool) {
-	c, ok := a.(adapter.LoginChecker)
-	if !ok {
+	if c, ok := a.(adapter.ContextLoginChecker); ok {
+		ctx := sv.runCtx()
+		if l = c.CheckLoginContext(ctx); ctx.Err() != nil {
+			return adapter.Login{}, false
+		}
+	} else if c, ok := a.(adapter.LoginChecker); ok {
+		l = c.CheckLogin()
+	} else {
 		return adapter.Login{}, false
 	}
-	l = c.CheckLogin()
 	// The record is the default adapter's: status and doctor show one login.
 	if a != sv.cfg.Adapter {
 		return l, true
