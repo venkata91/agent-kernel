@@ -33,6 +33,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/lock"
 	"github.com/venkata91/agent-kernel/internal/session"
+	"github.com/venkata91/agent-kernel/internal/skills"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 	"github.com/venkata91/agent-kernel/internal/worker"
@@ -71,6 +72,14 @@ Captain:
   board [on|off]            show or set the board: a tmux session named ak on
                             your own tmux server with a read-only window per
                             live worker (tmux backend; off by default)
+  skills pin [-repo URL] TAG
+                            pin a tag of the skills pack workers load (default
+                            repo: github.com/venkata91/software-factory-skills);
+                            off until pinned, and a lane keeps the version it
+                            first launched with
+  skills show               the pinned skills version, or none
+  skills unpin              clear the pin: lanes that launch from now on load
+                            no skills pack, and launched lanes keep theirs
   answer LANE TEXT...       answer the lane's open question
   steer LANE TEXT...        send the lane's worker new instructions (TEXT "-"
                             reads stdin); a running worker is told at once
@@ -140,7 +149,7 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	flush := func() {}
 	switch cmd {
-	case "status", "show", "attention", "events", "catchup", "mode", "board", "memory", "repo":
+	case "status", "show", "attention", "events", "catchup", "mode", "board", "memory", "repo", "skills":
 		flush = cleanStdout()
 	}
 	var err error
@@ -161,6 +170,8 @@ func main() {
 		err = mode(args)
 	case "board":
 		err = board(args)
+	case "skills":
+		err = skillsCmd(args)
 	case supervisor.CmdFollow:
 		err = follow(args)
 	case supervisor.CmdAnswer, supervisor.CmdPause, supervisor.CmdResume, supervisor.CmdCancel, supervisor.CmdRetry,
@@ -744,6 +755,7 @@ func show(args []string) error {
 	if rc, err := devlane.LoadRepoConfig(s.DB, l.Repo); err == nil && rc.Account != "" {
 		fmt.Printf("account   %s (github)\n", rc.Account)
 	}
+	fmt.Printf("skills    %s\n", skills.Short(l.Skills))
 	if l.State == string(lane.Done) && l.WorktreeState == "present" && l.Report == "" && l.Delivery != devlane.DeliverPR {
 		fmt.Printf("ready     %s\n", devlane.Ready(l))
 		if l.Delivery == devlane.DeliverLocal {
@@ -1001,6 +1013,55 @@ func board(args []string) error {
 	}
 	defer s.Close()
 	text, err := (&captain.Service{S: s, Home: home()}).SetBoard(strings.Join(args, ""))
+	if err != nil {
+		return err
+	}
+	fmt.Print(captain.ForCLI(text))
+	return nil
+}
+
+const skillsUsage = "usage: ak skills pin [-repo URL] TAG | ak skills show | ak skills unpin"
+
+func skillsCmd(args []string) error {
+	if len(args) == 0 {
+		return errors.New(skillsUsage)
+	}
+	fs := flag.NewFlagSet("skills "+args[0], flag.ExitOnError)
+	repo := fs.String("repo", "", "the skills repo's git URL (default "+skills.DefaultRepo+")")
+	sub, rest := args[0], args[1:]
+	// The tag may come before or after -repo.
+	var tag string
+	if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+		tag, rest = rest[0], rest[1:]
+	}
+	fs.Parse(rest)
+	if tag == "" && fs.NArg() > 0 {
+		tag, rest = fs.Arg(0), fs.Args()[1:]
+	} else {
+		rest = fs.Args()
+	}
+	switch {
+	case sub == "show" && tag == "" && *repo == "":
+	case (sub == "pin" && tag != "" || sub == "unpin" && tag == "" && *repo == "") && len(rest) == 0:
+		if os.Getenv("AK_TOKEN") != "" {
+			return errors.New("ak skills " + sub + " changes the skills every new worker loads, at the user's word, " +
+				"and this is a worker run (AK_TOKEN is set)")
+		}
+	default:
+		return errors.New(skillsUsage)
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	c := &captain.Service{S: s, Home: home()}
+	var text string
+	if sub == "unpin" {
+		text, err = c.UnpinSkills()
+	} else {
+		text, err = c.PinSkills(tag, *repo)
+	}
 	if err != nil {
 		return err
 	}
@@ -1541,10 +1602,27 @@ func newSetup(h, backend, self string) *captain.Setup {
 		Probe:            func() adapter.Login { return ad.ProbeLogin(90 * time.Second) },
 		GHAuth:           func() error { return ghAuth(gh) },
 		GH:               gh,
+		Pinned:           func() bool { return pinned(h) },
 		Tools: []captain.Tool{{Name: "git", Bin: "git", Fix: "install git"},
 			{Name: "gh", Bin: gh, Scope: captain.ScopePR,
 				Fix: "install the GitHub CLI (https://cli.github.com) and run `gh auth login`; pr lanes open their PR with it, and reports on a PR read it with it. push and local lanes and other reports don't need it"},
 			sb}}
+}
+
+// pinned reports whether home's store has a skills pin. It never creates
+// the store.
+func pinned(home string) bool {
+	db := supervisor.DBPath(home)
+	if !isFile(db) {
+		return false
+	}
+	s, err := store.Open(db)
+	if err != nil {
+		return false
+	}
+	defer s.Close()
+	_, ok, _ := skills.Current(s.DB)
+	return ok
 }
 
 func ghAuth(gh string) error {

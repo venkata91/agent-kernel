@@ -13,6 +13,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
+	"github.com/venkata91/agent-kernel/internal/skills"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
@@ -110,7 +111,7 @@ func SupervisorLine(home string) string {
 // start a supervisor that setup checks say would fail every lane.
 func (c *Service) ensureNote() string {
 	if c.Ensure != nil && Leader(c.Home) == nil {
-		if refuse, _ := c.checks(false, false); len(refuse) > 0 {
+		if refuse, _ := c.checks(false, false, false); len(refuse) > 0 {
 			return "supervisor: NOT running, and not started, since its workers would fail:\n- " + strings.Join(refuse, "\n- ") +
 				"\nCommands stay queued until a supervisor starts. Fix these (check_setup confirms), and the next call starts one."
 		}
@@ -171,7 +172,9 @@ func (c *Service) Submit(cmd supervisor.Command) (string, error) {
 		return "", err
 	}
 	pr := k == lane.KindDev && d == devlane.DeliverPR || k == lane.KindReport && cmd.PR > 0
-	warn, err := c.preflight(pr)
+	// Only a dev lane on the default harness loads the pinned pack.
+	pack := k == lane.KindDev && (cmd.Harness == "" || c.Setup != nil && cmd.Harness == c.Setup.Harness.Name())
+	warn, err := c.preflight(pr, pack)
 	if err != nil {
 		return "", err
 	}
@@ -226,10 +229,12 @@ var onFinish = map[string]string{
 		"whose pipeline reviews and tests it, pushes it and opens the PR.",
 }
 
-// preflight runs the setup checks that matter to a submit. When the submit
-// would start the supervisor, a failure refuses it, since every lane would
-// fail; with one running (whose environment may differ) failures only warn.
-func (c *Service) preflight(pr bool) (string, error) {
+// preflight runs the setup checks that matter to a submit, pack telling
+// whether its lane would load the pinned skills pack: a dev lane on the
+// default harness. When the submit would start the supervisor, a failure
+// refuses it, since every lane would fail; with one running (whose
+// environment may differ) failures only warn.
+func (c *Service) preflight(pr, pack bool) (string, error) {
 	if c.Setup == nil {
 		return "", nil
 	}
@@ -237,7 +242,7 @@ func (c *Service) preflight(pr bool) (string, error) {
 	if !running && c.Ensure == nil {
 		return "", nil // whoever starts the supervisor decides its environment
 	}
-	refuse, warn := c.checks(pr, running)
+	refuse, warn := c.checks(pr, running, pack)
 	if len(refuse) > 0 {
 		return "", fmt.Errorf("not submitted, nothing was queued:\n- %s\nFix these, then call check_setup to confirm and submit again.", strings.Join(refuse, "\n- "))
 	}
@@ -249,16 +254,19 @@ func (c *Service) preflight(pr bool) (string, error) {
 }
 
 // checks sorts failing setup checks into those that refuse a supervisor start
-// and warnings. With one running, nothing refuses.
-func (c *Service) checks(pr, running bool) (refuse, warn []string) {
+// and warnings. With one running, nothing refuses. The skills login is
+// checked only when pack is set, for a submit whose lane would load the
+// pinned pack: lanes without it don't need it, and the supervisor refuses a
+// pinned lane's launch on its own.
+func (c *Service) checks(pr, running, pack bool) (refuse, warn []string) {
 	if c.Setup == nil {
 		return nil, nil
 	}
-	for _, ck := range c.Setup.run(false, pr) {
+	for _, ck := range c.Setup.run(false, pr, pack) {
 		if ck.Scope == ScopeInfo || ck.Scope == ScopePR && !pr || ck.Status == Pass {
 			continue
 		}
-		login := ck.Name == "worker login"
+		login := ck.Name == "worker login" || ck.Name == skillsLoginCheck
 		switch {
 		case ck.Status == Fail && !running && login:
 			refuse = append(refuse, fmt.Sprintf("worker not logged in (%s). fix: %s", ck.Detail, ck.Fix))
@@ -726,7 +734,7 @@ var cliNames = strings.NewReplacer("answer_question", "ak answer", "check_setup"
 	"cancel_lane", "ak cancel", "cleanup_lane", "ak cleanup", "discard_lane", "ak discard",
 	"pause_lane", "ak pause", "resume_lane", "ak resume", "retry_lane", "ak retry",
 	"show_lane", "ak show", "steer_lane", "ak steer", "follow_lane", "ak follow", "catch_up", "ak catchup", "set_mode", "ak mode",
-	"set_board", "ak board",
+	"set_board", "ak board", "pin_skills", "ak skills pin",
 	"repo_checks", "ak checks", "set_lane_checks", "ak lane-checks",
 	"add_repo", "ak repo add", "list_repos", "ak repo list", "remove_repo", "ak repo remove",
 	"list_memory", "ak memory list", "add_memory", "ak memory add",
@@ -906,6 +914,7 @@ func (c *Service) Show(laneID string) (string, error) {
 	if rc, err := devlane.LoadRepoConfig(c.S.DB, l.Repo); err == nil && rc.Account != "" {
 		fmt.Fprintf(&b, "github account: %s\n", rc.Account)
 	}
+	fmt.Fprintf(&b, "skills: %s\n", skills.Short(l.Skills))
 	byWorker, err := supervisor.ReasonByWorker(c.S.DB, l)
 	if err != nil {
 		return "", err

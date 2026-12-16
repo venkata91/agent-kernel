@@ -22,6 +22,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/lock"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/session"
+	"github.com/venkata91/agent-kernel/internal/skills"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
@@ -160,6 +161,13 @@ type Supervisor struct {
 	// beforePush, if set, runs in a delivery job just before it pushes; tests
 	// stall it there.
 	beforePush func(ctx context.Context, laneID string)
+	// beforeClone, if set, runs in a skills clone job before it clones; tests
+	// stall it there.
+	beforeClone func(ctx context.Context)
+	skillsJobs  map[skills.Pin]*skillsJob // skills clones, by version; touched only by the tick
+	// skillsStopping holds cancelled clones until they end, so Close can wait
+	// for them. Their results are dropped.
+	skillsStopping []*skillsJob
 
 	brokers      map[string]*worker.Broker // by run token
 	brokerFailed map[string]bool           // runs whose broker failed to start, logged once
@@ -246,7 +254,7 @@ func Open(cfg Config) (*Supervisor, error) {
 	}
 	sv := &Supervisor{cfg: cfg, S: s, lock: lk, epoch: epoch, owner: claimOwner(o.PID, epoch, o.PIDStart),
 		checks: map[string]*checkJob{}, deliveries: map[int64]*deliverJob{}, forgeJobs: map[string]*forgeJob{},
-		forgeSkip: map[string]int64{}, forgeLogins: map[string]string{}}
+		skillsJobs: map[skills.Pin]*skillsJob{}, forgeSkip: map[string]int64{}, forgeLogins: map[string]string{}}
 	sv.logf("leader epoch %d (pid %d)", epoch, o.PID)
 	// A database from before attention was recorded has open items that are
 	// not news; record them unannounced rather than notify each at once. This
@@ -362,6 +370,7 @@ func (sv *Supervisor) releaseClaims() error {
 // The next supervisor adopts them.
 func (sv *Supervisor) Close() {
 	sv.closeBrokers()
+	sv.stopSkills()
 	for _, a := range sv.apps() {
 		a.Close()
 	}

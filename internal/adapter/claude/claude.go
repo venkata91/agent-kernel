@@ -48,9 +48,10 @@ func (a *Adapter) term() term.Host { return term.Host{Backend: a.Backend, Others
 
 func (a *Adapter) Name() string { return "claude-code" }
 
+// Caps: a skills pack loads with --plugin-dir in WorkerHome.
 func (a *Adapter) Caps() adapter.Caps {
 	return adapter.Caps{HookLiveness: true, CanResume: true, CanInterrupt: true, NeedsTrustPrep: true, PickModel: true,
-		NoBuiltinTools: true}
+		NoBuiltinTools: true, LoadSkills: true}
 }
 
 func (a *Adapter) bin() string {
@@ -172,6 +173,14 @@ func (a *Adapter) launchScript(s adapter.LaunchSpec) string {
 		sessionFlag += " --tools ''"
 	}
 	run := func(name string) string { return shq(filepath.Join(s.RunDir, name)) }
+	// A pinned run's config dir replaces the user's, after the login
+	// variables. Settings come from it and the run's --settings alone, so a
+	// worktree's .claude settings and skills stay out.
+	home, pack := "", ""
+	if s.Skills != "" {
+		home = "export " + ConfigEnv + "=" + shq(WorkerHome(s.AKHome)) + "\n"
+		pack = "--setting-sources user --plugin-dir " + shq(s.Skills) + " "
+	}
 	// --mcp-config is variadic, so the prompt must not follow it directly;
 	// --settings takes one value and sits last.
 	return fmt.Sprintf(`#!/usr/bin/env bash
@@ -181,15 +190,15 @@ func (a *Adapter) launchScript(s adapter.LaunchSpec) string {
 # pipe at launch; their values are never on disk.
 %s
 . %s || exit 1
-# A worker's environment may point XDG at a lab or container, and an update
+%s# A worker's environment may point XDG at a lab or container, and an update
 # there re-points the user's shared claude install.
 export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 DISABLE_AUTOUPDATER=1
 export AK_HOME=%s AK_LANE=%s AK_TOKEN=%s AK_BIN=%s AK_RUN_DIR=%s
 cd %s || exit 1
-exec %s --mcp-config %s --strict-mcp-config %s --dangerously-skip-permissions --settings %s "$(cat %s)"
+exec %s %s--mcp-config %s --strict-mcp-config %s --dangerously-skip-permissions --settings %s "$(cat %s)"
 `, s.LaneID, s.Incarnation, term.DropLine(),
-		term.UnsetScript(a.patterns()), run(term.EnvPipe), shq(s.AKHome), shq(s.LaneID), shq(s.Token), shq(s.AKBin), shq(s.RunDir),
-		shq(s.Worktree), shq(a.bin()), run("mcp.json"), sessionFlag, run("settings.json"), run("prompt.md"))
+		term.UnsetScript(a.patterns()), run(term.EnvPipe), home, shq(s.AKHome), shq(s.LaneID), shq(s.Token), shq(s.AKBin), shq(s.RunDir),
+		shq(s.Worktree), shq(a.bin()), pack, run("mcp.json"), sessionFlag, run("settings.json"), run("prompt.md"))
 }
 
 // Prepare writes the run's config files and records workspace trust for the
@@ -221,6 +230,12 @@ func (a *Adapter) Prepare(s adapter.LaunchSpec) error {
 	p, err := a.Profile(os.Environ())
 	if err != nil {
 		return err
+	}
+	if s.Skills != "" {
+		if err := a.seedHome(WorkerHome(s.AKHome)); err != nil {
+			return fmt.Errorf("worker home: %w", err)
+		}
+		p.TrustStore = filepath.Join(WorkerHome(s.AKHome), ".claude.json")
 	}
 	if s.NoTools {
 		return TrustRun(p.TrustStore, s)

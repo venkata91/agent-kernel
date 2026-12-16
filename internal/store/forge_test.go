@@ -242,3 +242,55 @@ func TestRepoAccountMigrates(t *testing.T) {
 		}
 	}
 }
+
+// An ak from before skills bumps the epoch but not skills_epoch. It would
+// launch workers without the pack, so it may not lead while a pin is set or
+// an open lane has a skills version.
+func TestPreSkillsLeaderRefused(t *testing.T) {
+	const old = `INSERT INTO leader (id, epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch, verify_epoch,
+		judge_epoch, act_epoch, follow_epoch, account_epoch) VALUES (1, 1, 9, 's', 'b', 'h', 1, 1, 1, 1, 1, 1, 1)
+		ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, kinds_epoch = epoch + 1, verify_epoch = epoch + 1,
+		judge_epoch = epoch + 1, act_epoch = epoch + 1, follow_epoch = epoch + 1, account_epoch = epoch + 1, pid = excluded.pid`
+	refused := func(err error) bool { return err != nil && strings.Contains(err.Error(), "skills") }
+	s := open(t)
+	l := &Lane{ID: "l1", Pack: "dev", Title: "t", Task: "do", Repo: "/r", BaseBranch: "main", Branch: "ak/l1",
+		WorktreeState: "present", State: "running", Delivery: "pr"}
+	if err := InsertLane(s.DB, l); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(old); err != nil {
+		t.Fatalf("no pin, no pinned lane: %v", err)
+	}
+	if err := SetMeta(s.DB, "skills_pin", `{"tag":"v1"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(old); !refused(err) {
+		t.Fatalf("pinned: %v", err)
+	}
+	if err := ClearMeta(s.DB, "skills_pin"); err != nil {
+		t.Fatal(err)
+	}
+	l.Skills = "v1@abc"
+	if err := SaveLane(s.DB, l, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(old); !refused(err) {
+		t.Fatalf("a lane with skills: %v", err)
+	}
+	l.State = "closed"
+	if err := SaveLane(s.DB, l, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(old); err != nil {
+		t.Fatalf("closed lane: %v", err)
+	}
+	if err := SetMeta(s.DB, "skills_pin", `{"tag":"v1"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BumpEpoch(s.DB, Leader{PID: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if ld, _ := CurrentLeader(s.DB); !ld.Skills {
+		t.Fatalf("%+v", ld)
+	}
+}

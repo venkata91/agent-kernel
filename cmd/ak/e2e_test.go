@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/session"
+	"github.com/venkata91/agent-kernel/internal/skills/skillstest"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
@@ -650,4 +651,34 @@ func noLoginEnv(env []string) []string {
 		}
 	}
 	return out
+}
+
+// A lane submitted after a pin runs Claude Code in the worker home with the
+// pack's plugin, and show says which version it has.
+func TestEndToEndSkillsTmux(t *testing.T) {
+	needTmux(t)
+	d := newDemo(t)
+	url, sha := skillstest.Repo(t)
+	d.run(d.bin, "skills", "pin", "-repo", url, "good")
+	d.supervise(t)
+	id := strings.Fields(d.run(d.bin, "submit", "-repo", d.repo, "add a greeting file"))[0]
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		var vs []supervisor.LaneView
+		json.Unmarshal([]byte(d.run(d.bin, "status", "-json")), &vs)
+		if vs[0].State == "following" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("lane is %s\n%s", vs[0].State, d.run(d.bin, "show", id))
+		}
+	}
+	if out := d.run(d.bin, "show", id); !strings.Contains(out, "skills    good@"+sha[:7]+"\n") {
+		t.Fatalf("show:\n%s", out)
+	}
+	script, _ := os.ReadFile(filepath.Join(supervisor.RunDir(d.home, id, 1), "launch.sh"))
+	home := filepath.Join(d.home, "worker-home", "claude")
+	if !strings.Contains(string(script), "export CLAUDE_CONFIG_DIR='"+home+"'") ||
+		!strings.Contains(string(script), "--plugin-dir '"+filepath.Join(d.home, "skills", "good-"+sha[:12], "plugins", "factory-worker")+"'") {
+		t.Fatalf("launch.sh:\n%s", script)
+	}
 }

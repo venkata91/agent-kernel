@@ -26,6 +26,9 @@ type Caps struct {
 	// NoBuiltinTools: a launch can drop every built-in tool, so the session
 	// has only its MCP tools (LaunchSpec.NoTools). A judge lane needs it.
 	NoBuiltinTools bool
+	// LoadSkills: a launch can load a skills pack (LaunchSpec.Skills) in a
+	// harness home of its own, without the user's skills and plugins.
+	LoadSkills bool
 }
 
 // Refuses says why an adapter with these caps can't launch s, or "".
@@ -35,6 +38,8 @@ func (c Caps) Refuses(s LaunchSpec) string {
 		return "the harness can't pick a model, and this run names " + s.Model
 	case s.NoTools && !c.NoBuiltinTools:
 		return "the harness can't start without its built-in tools, which a judge lane needs"
+	case s.Skills != "" && !c.LoadSkills:
+		return "the harness can't load a skills pack, and this lane has one"
 	}
 	return ""
 }
@@ -62,6 +67,9 @@ type LaunchSpec struct {
 	// Tools names the tools of the kernel's MCP server a NoTools run keeps,
 	// for a harness that allows tools by name.
 	Tools []string
+	// Skills is the plugin dir of the lane's pinned skills pack, or "" for
+	// none.
+	Skills string
 }
 
 // Handle identifies a live run. The kernel persists it in the runs table, so
@@ -213,6 +221,12 @@ type Login struct {
 // whether a worker would be logged in.
 type LoginChecker interface {
 	CheckLogin() Login
+}
+
+// SkillsLoginChecker is implemented by adapters whose worker loads a skills
+// pack in a config dir of its own, which some logins don't reach.
+type SkillsLoginChecker interface {
+	CheckSkillsLogin() Login
 }
 
 // LoginScreen is implemented by adapters that can tell from the screen of a

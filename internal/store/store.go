@@ -205,6 +205,9 @@ var added = []struct{ table, column, def string }{
 	{"leader", "follow_epoch", "INTEGER NOT NULL DEFAULT 0"},
 	{"leader", "account_epoch", "INTEGER NOT NULL DEFAULT 0"},
 	{"repos", "account", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "skills", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "skills_repo", "TEXT NOT NULL DEFAULT ''"},
+	{"leader", "skills_epoch", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 func (s *Store) addColumns() error {
@@ -259,7 +262,13 @@ func (s *Store) addColumns() error {
 		if _, err := tx.Exec(`DROP TRIGGER IF EXISTS leader_account`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(accountGuard)
+		if _, err := tx.Exec(accountGuard); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DROP TRIGGER IF EXISTS leader_skills`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(skillsGuard)
 		return err
 	})
 }
@@ -349,6 +358,16 @@ const accountGuard = `CREATE TRIGGER IF NOT EXISTS leader_account BEFORE INSERT 
 				AND type = 'captain.submit' AND json_extract(payload, '$.repo') = r.path)))
 	BEGIN SELECT RAISE(ABORT, 'this ak is older than the lanes in ak.db: some are of a repo with a github account, '
 		|| 'and it would push and open their PR as gh''s active account; supervise with a newer ak'); END`
+
+// skillsGuard is kindsGuard for the skills pack: an ak older than
+// skills_epoch would launch workers without the pinned pack, and in the
+// user's own harness home. A pin counts, since every new lane would get it,
+// and so does an open lane with a skills version.
+const skillsGuard = `CREATE TRIGGER IF NOT EXISTS leader_skills BEFORE INSERT ON leader
+	WHEN NEW.skills_epoch != NEW.epoch AND (EXISTS (SELECT 1 FROM meta WHERE key = 'skills_pin')
+		OR EXISTS (SELECT 1 FROM lanes WHERE state != 'closed' AND skills != ''))
+	BEGIN SELECT RAISE(ABORT, 'this ak is older than the lanes in ak.db: a skills pack is pinned, '
+		|| 'and it would launch workers without it; supervise with a newer ak'); END`
 
 func (s *Store) Close() error { return s.DB.Close() }
 

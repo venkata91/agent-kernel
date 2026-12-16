@@ -265,6 +265,7 @@ if [ "$*" = "--no-auto-update --version" ]; then
 fi
 for a in "$@"; do printf '%s\n' "$a"; done > "$AK_RUN_DIR/args"
 pwd > "$AK_RUN_DIR/cwd"
+echo "${COPILOT_HOME-unset}" > "$AK_RUN_DIR/home"
 echo "token=$AK_TOKEN lane=$AK_LANE bin=$AK_BIN allow=${COPILOT_ALLOW_ALL-unset} update=${COPILOT_AUTO_UPDATE-unset} claudecode=${CLAUDECODE-unset} parent=${COPILOT_AGENT_SESSION_ID-unset} git=${GIT_DIR-unset} pane=${TMUX_PANE-unset}" > "$AK_RUN_DIR/env"
 printf 'token=%s proxy=%s extra=%s stale=%s gh=%s\n' "${COPILOT_GITHUB_TOKEN-unset}" "${HTTPS_PROXY-unset}" "${MY_EXTRA-unset}" "${STALE-unset}" "${GH_TOKEN-unset}" > "$AK_RUN_DIR/login"
 while [ $# -gt 0 ]; do [ "$1" = --plugin-dir ] && plugin=$2; shift; done

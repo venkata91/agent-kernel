@@ -29,6 +29,15 @@ func (h *harness) Version() (string, error) {
 }
 func (h *harness) Verified(v string) bool    { return v == "2.1.332" }
 func (h *harness) CheckLogin() adapter.Login { h.calls++; return h.login }
+
+// skillsHarness also checks the login a worker with the skills pack gets.
+type skillsHarness struct {
+	harness
+	skills      adapter.Login
+	skillsCalls int
+}
+
+func (h *skillsHarness) CheckSkillsLogin() adapter.Login { h.skillsCalls++; return h.skills }
 func status(cs []Check, name string) Check {
 	for _, c := range cs {
 		if c.Name == name {
@@ -88,13 +97,52 @@ func TestSetupChecks(t *testing.T) {
 		t.Fatalf("%s", FormatChecks(cs))
 	}
 	svc := &Service{Setup: s}
-	if _, warn := svc.checks(false, false); len(warn) != 1 || strings.HasSuffix(warn[0], "fix: ") {
+	if _, warn := svc.checks(false, false, true); len(warn) != 1 || strings.HasSuffix(warn[0], "fix: ") {
 		t.Fatalf("%q", warn)
 	}
 	s.AllowUnverified = false
 	h.ver, h.calls = "", 0
 	if cs := s.Run(true); status(cs, "claude-code").Status != Fail || status(cs, "worker login").Name != "" || h.calls != 0 {
 		t.Fatalf("login checked without a harness: %s", FormatChecks(cs))
+	}
+}
+
+// With a pin, a login a pinned worker can't use fails setup and refuses a
+// submit. Without one it isn't checked.
+func TestSetupSkillsLogin(t *testing.T) {
+	h := &skillsHarness{harness: harness{ver: "2.1.332", login: loggedIn}, skills: noLogin}
+	pinned := false
+	s := &Setup{Home: t.TempDir(), Bin: os.Args[0], Harness: h, Pinned: func() bool { return pinned }}
+	if c := status(s.Run(false), "worker login (skills)"); c.Name != "" {
+		t.Fatalf("checked without a pin: %+v", c)
+	}
+	pinned = true
+	c := status(s.Run(false), "worker login (skills)")
+	if c.Status != Fail || !strings.Contains(c.Fix, "CLAUDE_CODE_OAUTH_TOKEN") || !strings.Contains(c.Fix, "ak skills unpin") {
+		t.Fatalf("%+v", c)
+	}
+	if refuse, _ := (&Service{Setup: s}).checks(false, false, true); len(refuse) != 1 ||
+		!strings.HasPrefix(refuse[0], "worker not logged in (this environment: claude reports no login)") {
+		t.Fatalf("%q", refuse)
+	}
+	// Only a submit whose lane loads the pack needs that login: one for
+	// another harness, and other tools starting the supervisor, don't.
+	if refuse, warn := (&Service{Setup: s}).checks(false, false, false); len(refuse) != 0 || len(warn) != 0 {
+		t.Fatalf("without the pack: %q %q", refuse, warn)
+	}
+	svc := &Service{Home: s.Home, Setup: s, Ensure: func() (int, error) { return 0, nil }}
+	if _, err := svc.preflight(false, true); err == nil || !strings.Contains(err.Error(), "worker not logged in") {
+		t.Fatalf("a lane with the pack: %v", err)
+	}
+	if _, err := svc.preflight(false, false); err != nil {
+		t.Fatalf("a lane without it: %v", err)
+	}
+	if note := svc.ensureNote(); strings.Contains(note, "not started") {
+		t.Fatalf("supervisor not started: %s", note)
+	}
+	h.skills = loggedIn
+	if c := status(s.Run(false), "worker login (skills)"); c.Status != Pass {
+		t.Fatalf("%+v", c)
 	}
 }
 
@@ -193,6 +241,35 @@ func TestSubmitRefusedWithoutLogin(t *testing.T) {
 	}
 }
 
+// With a pin, only a submit whose dev lane would load the pack needs the
+// pack's login: a report or a lane on another harness doesn't.
+func TestSubmitSkillsLoginDevOnly(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(filepath.Join(home, "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &skillsHarness{harness: harness{ver: "2.1.332", login: loggedIn}, skills: noLogin}
+	c := connect(t, &Service{S: s, Home: home, Setup: &Setup{Home: home, Harness: h, Pinned: func() bool { return true }},
+		Ensure: func() (int, error) { return 0, nil }})
+	if out, isErr := c.call("submit_task", map[string]any{"repo": home, "task": "x", "delivery": "local"}); !isErr ||
+		!strings.Contains(out, "worker not logged in") {
+		t.Fatalf("dev lane: %v %s", isErr, out)
+	}
+	h.skillsCalls = 0
+	if out, isErr := c.call("submit_task", map[string]any{"repo": home, "task": "x", "kind": "report"}); isErr {
+		t.Fatalf("report lane: %s", out)
+	}
+	if h.skillsCalls != 0 {
+		t.Fatalf("a report submit checked the skills login %d times", h.skillsCalls)
+	}
+	if out, isErr := c.call("submit_task", map[string]any{"repo": home, "task": "x", "delivery": "local",
+		"harness": "copilot"}); isErr && strings.Contains(out, "worker not logged in") {
+		t.Fatalf("another harness: %s", out)
+	}
+}
+
 // With no supervisor and none to start (-no-autostart), whoever starts it
 // decides its environment, so this process's missing login refuses nothing.
 func TestSubmitWithoutAutostartSkipsLogin(t *testing.T) {
@@ -279,31 +356,31 @@ func TestPreflight(t *testing.T) {
 			{Name: "tmux", Bin: "ak-test-no-such-tmux", Fix: "install tmux"}}}
 	c := &Service{Home: home, Setup: s, Ensure: func() (int, error) { return 0, nil }}
 
-	_, err := c.preflight(false)
+	_, err := c.preflight(false, true)
 	if err == nil || err.Error() != "not submitted, nothing was queued:\n- tmux: ak-test-no-such-tmux not found. fix: install tmux\n"+
 		"Fix these, then call check_setup to confirm and submit again." {
 		t.Fatalf("%v", err)
 	}
 	s.Tools[2].Bin = "git"
-	if warn, err := c.preflight(false); err != nil || warn != "" {
+	if warn, err := c.preflight(false, true); err != nil || warn != "" {
 		t.Fatalf("push lane: %q %v", warn, err)
 	}
-	if warn, err := c.preflight(true); err != nil || !strings.Contains(warn, "\nWARNING: gh login: `gh auth status` failed: You are not logged") ||
+	if warn, err := c.preflight(true, true); err != nil || !strings.Contains(warn, "\nWARNING: gh login: `gh auth status` failed: You are not logged") ||
 		!strings.Contains(warn, "fix: run `gh auth login`") {
 		t.Fatalf("pr lane: %q %v", warn, err)
 	}
 	s.Tools[1].Bin = "ak-test-no-such-gh"
-	if _, err := c.preflight(false); err != nil {
+	if _, err := c.preflight(false, true); err != nil {
 		t.Fatalf("a push lane needs no gh: %v", err)
 	}
 	s.Tools[1].Bin = "git"
 	asked := false
 	s.GHAuth = func() error { asked = true; return ghErr }
-	if _, err := c.preflight(false); err != nil || asked {
+	if _, err := c.preflight(false, true); err != nil || asked {
 		t.Fatalf("a push lane checked gh's login: %v %v", asked, err)
 	}
 	s.Tools[1].Bin = "ak-test-no-such-gh"
-	if _, err := c.preflight(true); err == nil || !strings.Contains(err.Error(), "- gh: ak-test-no-such-gh not found") {
+	if _, err := c.preflight(true, true); err == nil || !strings.Contains(err.Error(), "- gh: ak-test-no-such-gh not found") {
 		t.Fatalf("pr lane without gh: %v", err)
 	}
 
@@ -338,7 +415,7 @@ func TestPreflight(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 	c.Ensure = nil
-	if warn, err := c.preflight(true); warn != "" || err != nil {
+	if warn, err := c.preflight(true, true); warn != "" || err != nil {
 		t.Fatalf("with no autostart the checks are the supervisor's business: %q %v", warn, err)
 	}
 }

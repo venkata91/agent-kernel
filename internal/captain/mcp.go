@@ -133,6 +133,12 @@ type BoardArg struct {
 	Board string `json:"board,omitempty" jsonschema:"on or off; empty reports the current setting"`
 }
 
+type SkillsArg struct {
+	Tag   string `json:"tag,omitempty" jsonschema:"a tag of the skills repo to pin, such as v0.1.0; empty reports the current pin"`
+	Repo  string `json:"repo,omitempty" jsonschema:"the skills repo's git URL; default https://github.com/venkata91/software-factory-skills"`
+	Unpin bool   `json:"unpin,omitempty" jsonschema:"clear the pin instead, so lanes that launch from now on load no skills pack. It takes no tag or repo"`
+}
+
 type MemoryListArg struct {
 	Repo     string `json:"repo,omitempty" jsonschema:"a local checkout's path, or a repo key list_memory shows: list that repo's notes in full. Omit for the user's notes and a line per repo"`
 	Archived bool   `json:"archived,omitempty" jsonschema:"also list archived notes, newest first, with why each was archived"`
@@ -294,6 +300,17 @@ func NewServer(c *Service, version string) *mcp.Server {
 		Description: "Turn the board on or off, or report it. The board is a tmux session named ak on the user's own tmux server with one read-only window per live worker (tmux backend only), so the user can glance at every worker at once; it survives supervisor restarts. Off by default. Without board it reports the setting and what the supervisor last found."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in BoardArg) (*mcp.CallToolResult, any, error) {
 			return text(c.SetBoard(in.Board))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "pin_skills", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false)},
+		Description: "Pin a version of the skills pack workers load, or report the pin. Off by default: with no pin, workers launch with no pack. Pinning clones the tag into the kernel's home once and refuses a tag without plugins/factory-worker/skills. Each lane keeps the version it first launched with, so a new pin or an unpin changes only lanes that launch after it. With unpin it clears the pin, and new lanes go back to no pack. Only when the user asks to pin, change or unpin the skills version."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in SkillsArg) (*mcp.CallToolResult, any, error) {
+			if in.Unpin {
+				if in.Tag != "" || in.Repo != "" {
+					return text("", fmt.Errorf("unpin takes no tag or repo"))
+				}
+				return text(c.UnpinSkills())
+			}
+			return text(c.PinSkills(in.Tag, in.Repo))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "check_setup", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Check that agent-kernel can run lanes here: the ak binary, AK_HOME, git, gh and its login, the session backend (tmux), the Claude Code version, the supervisor, and whether a worker would be logged in. Each problem comes with a fix; relay every FAIL and warn line with its fix to the user. Use it when the user asks to set up or check agent-kernel, when submit_task is refused, and when a lane fails with \"worker not logged in\"."},

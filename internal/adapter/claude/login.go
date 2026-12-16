@@ -104,11 +104,13 @@ func clip(s string, n int) string {
 // CheckLogin asks `claude auth status` whether a worker started from this
 // supervisor's environment would be logged in. A key the API rejects still
 // counts as logged in here; the StopFailure hook catches that at run time.
-func (a *Adapter) CheckLogin() adapter.Login {
+func (a *Adapter) CheckLogin() adapter.Login { return a.checkLogin(a.authEnv()) }
+
+func (a *Adapter) checkLogin(env []string) adapter.Login {
 	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
 	cmd := term.Bounded(ctx, a.bin(), "auth", "status", "--json")
-	cmd.Env = a.authEnv()
+	cmd.Env = env
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	err := cmd.Run()

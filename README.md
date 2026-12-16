@@ -89,6 +89,7 @@ The first submit starts a supervisor in the background. It logs to `~/.agent-ker
 - [Using it from chat](docs/usage.md): a sample session and everything you can ask for
 - [Setup details](docs/setup.md) and [configuration](docs/configuration.md)
 - [Worker login](docs/worker-login.md)
+- [Worker skills pack](docs/skills.md)
 - [Attention, catch-up and away mode](docs/attention.md)
 - [Repos](docs/repos.md)
 - [Checks and review](docs/checks-and-review.md)

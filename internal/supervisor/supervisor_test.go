@@ -175,11 +175,33 @@ func (e *env) reopen() {
 // again to take its result, as the next ticks would.
 func (e *env) tick() {
 	e.t.Helper()
-	e.tickOnce()
-	for len(e.sv.deliveries) > 0 {
+	for started := e.tickClones(); len(e.sv.deliveries) > 0 || started; started = e.tickClones() {
 		e.waitDeliveries()
-		e.tickOnce()
 	}
+}
+
+// tickClones ticks once and waits for the skills clones that tick started,
+// reporting whether there were any.
+func (e *env) tickClones() bool {
+	e.t.Helper()
+	before := map[*skillsJob]bool{}
+	for _, j := range e.sv.skillsJobs {
+		before[j] = true
+	}
+	e.tickOnce()
+	started := false
+	for _, j := range e.sv.skillsJobs {
+		if before[j] {
+			continue
+		}
+		started = true
+		select {
+		case <-j.done:
+		case <-time.After(30 * time.Second):
+			e.t.Fatal("skills clone still running")
+		}
+	}
+	return started
 }
 
 func (e *env) tickOnce() {
