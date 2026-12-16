@@ -33,6 +33,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/lock"
 	"github.com/venkata91/agent-kernel/internal/session"
+	"github.com/venkata91/agent-kernel/internal/skills"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 	"github.com/venkata91/agent-kernel/internal/worker"
@@ -71,6 +72,12 @@ Captain:
   board [on|off]            show or set the board: a tmux session named ak on
                             your own tmux server with a read-only window per
                             live worker (tmux backend; off by default)
+  skills pin [-repo URL] TAG
+                            pin a tag of the skills pack workers load (default
+                            repo: github.com/venkata91/software-factory-skills);
+                            off until pinned, and a lane keeps the version it
+                            first launched with
+  skills show               the pinned skills version, or none
   answer LANE TEXT...       answer the lane's open question
   steer LANE TEXT...        send the lane's worker new instructions (TEXT "-"
                             reads stdin); a running worker is told at once
@@ -140,7 +147,7 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	flush := func() {}
 	switch cmd {
-	case "status", "show", "attention", "events", "catchup", "mode", "board", "memory", "repo":
+	case "status", "show", "attention", "events", "catchup", "mode", "board", "memory", "repo", "skills":
 		flush = cleanStdout()
 	}
 	var err error
@@ -161,6 +168,8 @@ func main() {
 		err = mode(args)
 	case "board":
 		err = board(args)
+	case "skills":
+		err = skillsCmd(args)
 	case supervisor.CmdFollow:
 		err = follow(args)
 	case supervisor.CmdAnswer, supervisor.CmdPause, supervisor.CmdResume, supervisor.CmdCancel, supervisor.CmdRetry,
@@ -1001,6 +1010,49 @@ func board(args []string) error {
 	}
 	defer s.Close()
 	text, err := (&captain.Service{S: s, Home: home()}).SetBoard(strings.Join(args, ""))
+	if err != nil {
+		return err
+	}
+	fmt.Print(captain.ForCLI(text))
+	return nil
+}
+
+const skillsUsage = "usage: ak skills pin [-repo URL] TAG | ak skills show"
+
+func skillsCmd(args []string) error {
+	if len(args) == 0 {
+		return errors.New(skillsUsage)
+	}
+	fs := flag.NewFlagSet("skills "+args[0], flag.ExitOnError)
+	repo := fs.String("repo", "", "the skills repo's git URL (default "+skills.DefaultRepo+")")
+	sub, rest := args[0], args[1:]
+	// The tag may come before or after -repo.
+	var tag string
+	if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+		tag, rest = rest[0], rest[1:]
+	}
+	fs.Parse(rest)
+	if tag == "" && fs.NArg() > 0 {
+		tag, rest = fs.Arg(0), fs.Args()[1:]
+	} else {
+		rest = fs.Args()
+	}
+	switch {
+	case sub == "show" && tag == "" && *repo == "":
+	case sub == "pin" && tag != "" && len(rest) == 0:
+		if os.Getenv("AK_TOKEN") != "" {
+			return errors.New("ak skills pin changes the skills every new worker loads, at the user's word, " +
+				"and this is a worker run (AK_TOKEN is set)")
+		}
+	default:
+		return errors.New(skillsUsage)
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	text, err := (&captain.Service{S: s, Home: home()}).PinSkills(tag, *repo)
 	if err != nil {
 		return err
 	}

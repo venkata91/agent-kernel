@@ -1,0 +1,40 @@
+package captain
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/venkata91/agent-kernel/internal/skills"
+)
+
+// PinSkills pins tag of the skills pack in repo ("" is the default repo), so
+// lanes that launch from now on load that version. With no tag it reports the
+// pin.
+func (c *Service) PinSkills(tag, repo string) (string, error) {
+	tag = strings.TrimSpace(tag)
+	if tag == "" {
+		if repo != "" {
+			return "", fmt.Errorf("repo needs a tag to pin")
+		}
+		return c.SkillsText()
+	}
+	p, err := skills.PinTag(c.S.DB, c.Home, strings.TrimSpace(repo), tag)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("skills: pinned %s from %s.\nLanes that launch from now on load its %s plugin. "+
+		"Lanes already launched keep the version they started with.\n", skills.Short(p.Version()), p.Repo, skills.Plugin), nil
+}
+
+// SkillsText reports the pin.
+func (c *Service) SkillsText() (string, error) {
+	p, ok, err := skills.Current(c.S.DB)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return fmt.Sprintf("skills: none pinned. New workers launch with no skills pack.\n"+
+			"next: pin_skills TAG pins a tag of %s.\n", skills.DefaultRepo), nil
+	}
+	return fmt.Sprintf("skills: %s from %s\nclone: %s\n", skills.Short(p.Version()), p.Repo, skills.Dir(c.Home, p.Tag)), nil
+}
