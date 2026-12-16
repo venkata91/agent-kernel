@@ -4,6 +4,7 @@
 package adapter
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
@@ -221,6 +222,12 @@ type Login struct {
 // whether a worker would be logged in.
 type LoginChecker interface {
 	CheckLogin() Login
+}
+
+// ContextLoginChecker is a LoginChecker whose check stops when ctx ends. What
+// a stopped check returns is no answer.
+type ContextLoginChecker interface {
+	CheckLoginContext(ctx context.Context) Login
 }
 
 // SkillsLoginChecker is implemented by adapters whose worker loads a skills

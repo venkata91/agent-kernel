@@ -1697,6 +1697,29 @@ func TestLaunchRefusedWithoutLogin(t *testing.T) {
 	e.want(id, "running")
 }
 
+// A login check the supervisor's shutdown stops answers nothing: the lane
+// stays queued for the next supervisor rather than launching on "unknown".
+func TestLaunchStoppedByShutdownDuringLoginCheck(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.sv.ctx = ctx
+	e.ad.OnLogin = func(ctx context.Context) adapter.Login {
+		cancel()
+		<-ctx.Done()
+		return adapter.Login{State: adapter.LoginUnknown, Detail: "stopped"}
+	}
+	id := e.submit("task")
+	e.tickOnce()
+	if l := e.want(id, "queued"); l.OutcomeReason != "" {
+		t.Fatalf("reason %q", l.OutcomeReason)
+	}
+	e.launches(0)
+	if rec, err := ReadLogin(e.cfg.Home); err != nil || rec.State != adapter.LoginOK {
+		t.Fatalf("the stopped check was recorded: %+v %v", rec, err)
+	}
+}
+
 func messages(t *testing.T, e *env, id string) []store.Message {
 	t.Helper()
 	ms, err := store.Messages(e.sv.S.DB, id, false)

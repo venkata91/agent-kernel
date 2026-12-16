@@ -365,7 +365,7 @@ func (sv *Supervisor) launchQueued() error {
 	}
 	pf := &preflight{sv: sv}
 	for i := range lanes {
-		if live >= sv.cfg.MaxLive {
+		if live >= sv.cfg.MaxLive || sv.runCtx().Err() != nil {
 			break
 		}
 		if lanes[i].NotBefore > sv.now() {
@@ -607,7 +607,13 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		return refuse(fmt.Sprintf("%s %s is outside the verified range; allow unverified versions to run it anyway",
 			a.Name(), ver))
 	}
-	if login, ok := pf.checkLogin(a); ok && login.State == adapter.LoginMissing {
+	login, ok := pf.checkLogin(a)
+	if sv.runCtx().Err() != nil {
+		// Shutdown stopped the check, so there is no answer to launch on.
+		// The lane stays queued for the next supervisor.
+		return false, nil
+	}
+	if ok && login.State == adapter.LoginMissing {
 		return refuse("worker not logged in: " + login.Detail)
 	}
 	var prev *store.Run

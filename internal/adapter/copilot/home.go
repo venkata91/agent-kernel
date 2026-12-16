@@ -37,11 +37,10 @@ var ignoredSkills = []string{".github/skills", ".agents/skills", ".claude/skills
 // seedHome copies the user's login and settingKeys from the supervisor's
 // COPILOT_HOME into dir. Keys the worker's copilot wrote to config.json stay.
 func (a *Adapter) seedHome(dir string) error {
-	p, err := a.Profile(os.Environ())
+	user, login, set, err := a.userSeed()
 	if err != nil {
 		return err
 	}
-	user := p.ConfigPaths[0]
 	if same, err := term.SameDir(user, dir); err != nil {
 		return err
 	} else if same {
@@ -51,35 +50,52 @@ func (a *Adapter) seedHome(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	src, err := readConfig(filepath.Join(user, "config.json"))
-	if err != nil {
-		return err
-	}
 	cfg, err := readConfig(filepath.Join(dir, "config.json"))
 	if err != nil {
 		return err
 	}
 	for _, k := range loginKeys {
-		if v, ok := src[k]; ok {
+		if v, ok := login[k]; ok {
 			cfg[k] = v
 		} else {
 			delete(cfg, k)
-		}
-	}
-	userSet, err := readConfig(filepath.Join(user, "settings.json"))
-	if err != nil {
-		return err
-	}
-	set := map[string]any{"disabledSkills": builtinSkills, "ignoredSkillsLocations": ignoredSkills}
-	for _, k := range settingKeys {
-		if v, ok := userSet[k]; ok {
-			set[k] = v
 		}
 	}
 	if err := writeJSON(filepath.Join(dir, "config.json"), cfg); err != nil {
 		return err
 	}
 	return writeJSON(filepath.Join(dir, "settings.json"), set)
+}
+
+// userSeed reads what seedHome copies from the supervisor's COPILOT_HOME
+// (user): its loginKeys, and the settings.json a seeded home gets.
+func (a *Adapter) userSeed() (user string, login, set map[string]any, err error) {
+	p, err := a.Profile(os.Environ())
+	if err != nil {
+		return "", nil, nil, err
+	}
+	user = p.ConfigPaths[0]
+	src, err := readConfig(filepath.Join(user, "config.json"))
+	if err != nil {
+		return "", nil, nil, err
+	}
+	login = map[string]any{}
+	for _, k := range loginKeys {
+		if v, ok := src[k]; ok {
+			login[k] = v
+		}
+	}
+	userSet, err := readConfig(filepath.Join(user, "settings.json"))
+	if err != nil {
+		return "", nil, nil, err
+	}
+	set = map[string]any{"disabledSkills": builtinSkills, "ignoredSkillsLocations": ignoredSkills}
+	for _, k := range settingKeys {
+		if v, ok := userSet[k]; ok {
+			set[k] = v
+		}
+	}
+	return user, login, set, nil
 }
 
 // readConfig reads a Copilot JSON file, which may open with // comment lines.

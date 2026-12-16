@@ -401,7 +401,7 @@ func supervise(args []string) error {
 	switch {
 	case err == nil:
 		harnesses = append(harnesses, &copilot.Adapter{Backend: ad.Backend, Others: ad.Others, Bin: copilotPath,
-			Pass: copilotPass})
+			Pass: copilotPass, Home: h})
 	case *copilotBin != "copilot":
 		return fmt.Errorf("copilot binary: %w", err)
 	}
