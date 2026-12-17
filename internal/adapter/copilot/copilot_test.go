@@ -177,6 +177,27 @@ func TestLaunchModelNoTools(t *testing.T) {
 	}
 }
 
+func TestWorkerModelArgument(t *testing.T) {
+	for _, model := range []string{"mai-experimental-internal", "model with spaces and 'quotes'; $(exit 91)"} {
+		t.Run(model, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "copilot")
+			os.WriteFile(bin, []byte("#!/bin/sh\nprintf '[%s]\\n' \"$@\"\n"), 0o755)
+			os.WriteFile(filepath.Join(dir, "prompt.md"), []byte("task"), 0o600)
+			a := &Adapter{Bin: bin}
+			script := a.launchScript(adapter.LaunchSpec{RunDir: dir, Worktree: dir, Model: model})
+			i := strings.Index(script, "\nexec ")
+			if i < 0 {
+				t.Fatal("no launch command")
+			}
+			out, err := exec.Command("bash", "-c", strings.SplitN(script[i+1:], "\n", 2)[0]).CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "[--model]\n["+model+"]\n") {
+				t.Fatalf("model argument changed: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
 // judgeSpec is a judge's launch as the supervisor builds it: an empty work
 // dir in its run dir under AK_HOME/runs, a model, and only its verdict tools.
 func judgeSpec(t *testing.T, akBin string) adapter.LaunchSpec {

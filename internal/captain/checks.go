@@ -17,8 +17,10 @@ type RepoChange struct {
 	Off            bool     // run no checks
 	TimeoutMinutes int      // the time limit, when positive
 	Review         string   // on or off, or "" to leave it
-	Follow         string   // on or off: follow PR lanes' PRs once delivered, or "" to leave it
-	FollowRounds   int      // the automatic fix rounds a followed PR gets, when positive
+	ReviewHarness  string
+	ReviewModel    string
+	Follow         string // on or off: follow PR lanes' PRs once delivered, or "" to leave it
+	FollowRounds   int    // the automatic fix rounds a followed PR gets, when positive
 }
 
 // RepoChecks shows a repo's check settings, after applying ch. The settings
@@ -50,7 +52,11 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 	if ch.FollowRounds < 0 || ch.FollowRounds > devlane.MaxFollowRounds {
 		return "", fmt.Errorf("follow_rounds must be from 1 to %d", devlane.MaxFollowRounds)
 	}
-	changed := set || ch.TimeoutMinutes > 0 || ch.Review != "" || ch.Follow != "" || ch.FollowRounds > 0
+	if err := supervisor.ValidateHarnessModel(ch.ReviewHarness, ch.ReviewModel); err != nil {
+		return "", err
+	}
+	changed := set || ch.TimeoutMinutes > 0 || ch.Review != "" || ch.Follow != "" || ch.FollowRounds > 0 ||
+		ch.ReviewHarness != "" || ch.ReviewModel != ""
 	var rc devlane.RepoConfig
 	if changed {
 		rc, err = devlane.UpdateRepoConfig(s, now, root, func(rc *devlane.RepoConfig) {
@@ -68,6 +74,12 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 			if ch.Review != "" {
 				rc.Review = ch.Review == supervisor.ReviewOn
 			}
+			if ch.ReviewHarness != "" {
+				rc.ReviewHarness = ch.ReviewHarness
+			}
+			if ch.ReviewModel != "" {
+				rc.ReviewModel = ch.ReviewModel
+			}
 			if ch.Follow != "" {
 				rc.NoFollow = ch.Follow == devlane.FollowOff
 			}
@@ -81,13 +93,13 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 	if err != nil {
 		return "", err
 	}
-
 	var b strings.Builder
 	if r, err := store.RepoAt(s.DB, root); err == nil {
 		fmt.Fprintf(&b, "repo %s (%s)\n", r.Name, root)
 	} else {
 		fmt.Fprintf(&b, "repo %s\n", root)
 	}
+	fmt.Fprintf(&b, "review harness: %s, model: %s\n", firstOf(rc.ReviewHarness, "worker harness"), firstOf(rc.ReviewModel, "harness default"))
 	switch {
 	case rc.NoChecks:
 		b.WriteString("saved setting: no checks\n")

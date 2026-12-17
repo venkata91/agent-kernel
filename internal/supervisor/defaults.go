@@ -1,15 +1,34 @@
 package supervisor
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
 // DefaultHarness is the configured global default, before a repo override.
 func DefaultHarness() string { return firstOf(os.Getenv("AK_HARNESS"), "claude-code") }
+
+// LeaderHarness is the running supervisor's default, or "" without one.
+func LeaderHarness(q store.Q) (string, error) {
+	l, err := store.CurrentLeader(q)
+	if errors.Is(err, store.ErrNotFound) || err == nil && !proc.Alive(l.PID, l.PIDStart) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	names, known, err := store.LeaderHarnesses(q)
+	if err != nil || !known || len(names) == 0 {
+		return "", err
+	}
+	return names[0], nil
+}
 
 func defaultModel(harness string) string {
 	key := map[string]string{"copilot": "AK_COPILOT_MODEL", "claude-code": "AK_CLAUDE_MODEL"}[harness]
@@ -22,6 +41,7 @@ func resolveLaunch(c *Command, rc devlane.RepoConfig, harness string) {
 }
 
 func resolveCommand(q store.Q, c *Command, harness string) error {
+	c.Harness = strings.TrimSpace(c.Harness)
 	root, err := devlane.RepoRoot(c.Repo)
 	if err != nil {
 		root = c.Repo // the submit path reports an invalid checkout

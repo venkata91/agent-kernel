@@ -1,14 +1,18 @@
 package supervisor
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
 func TestLaunchDefaults(t *testing.T) {
 	t.Setenv("AK_HARNESS", "copilot")
 	t.Setenv("AK_MODEL", "global")
+	t.Setenv("AK_CLAUDE_MODEL", "")
 	t.Setenv("AK_COPILOT_MODEL", "mai-experimental-internal")
 	t.Setenv("AK_REVIEW_HARNESS", "")
 	t.Setenv("AK_REVIEW_MODEL", "")
@@ -16,6 +20,17 @@ func TestLaunchDefaults(t *testing.T) {
 	resolveLaunch(&c, devlane.RepoConfig{}, "")
 	if c.Harness != "copilot" || c.Model != "mai-experimental-internal" {
 		t.Fatalf("global defaults: %+v", c)
+	}
+	t.Setenv("AK_COPILOT_MODEL", "")
+	c = Command{}
+	resolveLaunch(&c, devlane.RepoConfig{}, "")
+	if c.Model != "global" {
+		t.Fatalf("AK_MODEL fallback: %+v", c)
+	}
+	c = Command{}
+	resolveLaunch(&c, devlane.RepoConfig{}, "claude-code")
+	if c.Harness != "claude-code" {
+		t.Fatalf("supervisor override lost to AK_HARNESS: %+v", c)
 	}
 
 	c = Command{}
@@ -84,6 +99,14 @@ func TestReviewDefaults(t *testing.T) {
 	rc.ReviewHarness, rc.ReviewModel = "copilot", "repo-review"
 	check("", "", "copilot", "repo-review")
 	check("claude-code", "lane-review", "claude-code", "lane-review")
+	t.Setenv("AK_REVIEW_HARNESS", "")
+	t.Setenv("AK_REVIEW_MODEL", "")
+	t.Setenv("AK_COPILOT_MODEL", "")
+	t.Setenv("AK_MODEL", "global-model")
+	rc = devlane.RepoConfig{}
+	check("", "", "copilot", "global-model")
+	t.Setenv("AK_MODEL", "")
+	check("", "", "copilot", "")
 }
 
 func TestReviewUsesLaneHarnessAndModel(t *testing.T) {
@@ -99,5 +122,110 @@ func TestReviewUsesLaneHarnessAndModel(t *testing.T) {
 	rv, rr := e.finish(id, e.launches(1), "a.txt")
 	if rv.Harness != e.ad.Name() || rv.Model != "review-model" || rr.Spec.Model != "review-model" {
 		t.Fatalf("review settings: %+v, spec model %q", rv, rr.Spec.Model)
+	}
+}
+
+func TestSubmitRejectsAgyModel(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	for _, c := range []Command{
+		{Harness: "agy", Model: "mai-experimental-internal"},
+		{ReviewHarness: "agy", ReviewModel: "review-model"},
+	} {
+		c.Repo, c.Task = e.repo, "task"
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil {
+			t.Fatalf("accepted %+v", c)
+		}
+	}
+	events, err := store.ListEvents(e.sv.S.DB, "", "", 10)
+	if err != nil || len(events) != 0 {
+		t.Fatalf("refusal queued work: %+v %v", events, err)
+	}
+}
+
+func TestRepoLaunchDefaultsPersist(t *testing.T) {
+	caps := hooked
+	caps.PickModel = true
+	e := newEnv(t, caps, nil)
+	e.repoChecks(devlane.RepoConfig{Harness: e.ad.Name(), Model: "repo-model"})
+	id := e.submit("task")
+	e.tick()
+	l := e.lane(id)
+	if l.Harness != e.ad.Name() || l.Model != "repo-model" || e.launches(1).Spec.Model != "repo-model" {
+		t.Fatalf("lane %+v", l)
+	}
+	e.repoChecks(devlane.RepoConfig{Model: "changed"})
+	e.send(CmdPause, id, Command{})
+	e.send(CmdResume, id, Command{})
+	if e.launches(2).Spec.Model != "repo-model" {
+		t.Fatal("repo change replaced the lane model")
+	}
+}
+
+func TestReviewDifferentHarness(t *testing.T) {
+	e, sc := newScreenEnv(t, nil)
+	sc.Capability = hooked
+	sc.Capability.PickModel = true
+	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "task", Repo: e.repo,
+		NoChecks: true, Review: ReviewOn, ReviewHarness: "screeny", ReviewModel: "different-model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "change.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "private worker reasoning"})
+	e.tick()
+	e.tick()
+	reviews := sc.Launches()
+	if len(reviews) != 1 || reviews[0].Spec.Model != "different-model" {
+		t.Fatalf("review launches %+v", reviews)
+	}
+	if e.lane(id).ReviewLane != reviews[0].Spec.LaneID {
+		t.Fatal("review lane was not recorded on its worker lane")
+	}
+	if len(e.ad.Launches()) != 1 || strings.Contains(reviews[0].Spec.Prompt, "private worker reasoning") {
+		t.Fatal("review used the worker harness or leaked its report")
+	}
+}
+
+func TestOldSupervisorRefusesModels(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	if err := store.ClearMeta(e.sv.S.DB, store.ModelsMeta); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "task", Repo: e.repo, Model: "model"}); err == nil ||
+		!strings.Contains(err.Error(), "older ak") {
+		t.Fatalf("old supervisor accepted model: %v", err)
+	}
+}
+
+func TestLeaderHarnessIgnoresDeadSupervisor(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	if h, err := LeaderHarness(e.sv.S.DB); err != nil || h != e.ad.Name() {
+		t.Fatalf("live default %q %v", h, err)
+	}
+	if _, err := e.sv.S.DB.Exec("UPDATE leader SET pid = -1"); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := LeaderHarness(e.sv.S.DB); err != nil || h != "" {
+		t.Fatalf("dead supervisor's default retained: %q %v", h, err)
+	}
+}
+
+func TestSetReviewerModelRestartsReview(t *testing.T) {
+	caps := hooked
+	caps.PickModel = true
+	e := newEnv(t, caps, nil)
+	id := e.submitReviewed("task")
+	e.tick()
+	old, _ := e.finish(id, e.launches(1), "change.txt")
+	e.send(CmdSetChecks, id, Command{ReviewModel: "new-reviewer"})
+	e.tick()
+	e.want(old.ID, "closed")
+	r := e.launches(3)
+	l := e.lane(id)
+	if l.ReviewLane == old.ID || l.ReviewModel != "new-reviewer" ||
+		r.Spec.LaneID != l.ReviewLane || r.Spec.Model != "new-reviewer" {
+		t.Fatalf("review setting was not applied: lane %+v, spec %+v", l, r.Spec)
 	}
 }

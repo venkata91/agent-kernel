@@ -7,8 +7,12 @@ State lives in `AK_HOME` (default `~/.agent-kernel`). With the plugin, the super
 | `AK_HOME` | state directory |
 | `AK_ALLOW_UNVERIFIED` | `1` launches Claude Code versions other than 2.1.332, 2.1.349 and 2.1.351, agy versions other than 1.2.0 and 1.2.1, and Copilot CLI versions other than 1.0.123-2 |
 | `AK_CLAUDE` | the `claude` binary, or a launcher like `maigent-claude` ([worker login](worker-login.md)) |
+| `AK_HARNESS` | default harness for new lanes: `claude-code` (the kernel default), `copilot` or `agy`. `ak supervise -harness` overrides it |
+| `AK_MODEL` | default model ID for new worker and review lanes, unless a per-harness variable is set |
+| `AK_COPILOT_MODEL`, `AK_CLAUDE_MODEL` | default model IDs for Copilot CLI and Claude Code, over `AK_MODEL` |
+| `AK_REVIEW_HARNESS`, `AK_REVIEW_MODEL` | global review overrides. Without them a review uses the reviewed lane's harness and that harness's model default, not the worker's explicit model |
 | `AK_AGY` | the `agy` binary, for lanes submitted with harness `agy`. With the default, a supervisor that finds no `agy` on `PATH` runs without it |
-| `AK_COPILOT` | the `copilot` binary, for lanes submitted with harness `copilot` and for judges whose repo's `judge` block names `"harness": "copilot"` ([the judge](checks-and-review.md#the-judge)). With the default, a supervisor that finds no `copilot` on `PATH` runs without it |
+| `AK_COPILOT` | the `copilot` binary, for workers, reviews and judges on Copilot CLI. It can be absent only when Copilot is not the default and no custom binary was configured |
 | `AK_GH` | the `gh` binary |
 | `AK_PASS_ENV` | extra variable names to pass to workers, comma separated, names ending in `*` match a prefix |
 | `AK_NOTIFY_CMD` | a command to run for each new attention item ([notifications](attention.md#notifications)) |
@@ -18,3 +22,13 @@ State lives in `AK_HOME` (default `~/.agent-kernel`). With the plugin, the super
 | `AK_BIN`, `AK_SRC`, `AK_GO`, `AK_LAUNCH_WAIT` | the plugin's launcher ([setup](setup.md)) |
 
 Workers log in the way you do. The supervisor passes them its own login variables (`ANTHROPIC_*`, cloud provider and proxy ones, and `COPILOT_GITHUB_TOKEN` for Copilot workers) through a FIFO, so the values never touch disk. See [worker login](worker-login.md).
+
+## Harness and model selection
+
+Set `AK_HARNESS=copilot` where you start your assistant to make Copilot CLI the default for workers and reviews. `check_setup` fails if the default harness's binary is missing. Claude Code need not be installed when another harness is the default.
+
+The worker harness comes from the lane's `harness` (`ak submit -harness`), then the repo's `harness` (`add_repo` or `ak repo add -path DIR -harness copilot`), then the supervisor's global default, then `claude-code`. The model comes from the lane's `model` (`ak submit -model`), then the repo's `model` (`add_repo` or `ak repo add -path DIR -model ID`), then the selected harness's model variable, then `AK_MODEL`. With none set, the harness chooses its own model. The effective harness and model are saved on the lane, so relaunches, retries and PR follow-up rounds keep them. `show_lane` and `list_lanes` display both.
+
+Model IDs pass through unchanged as shell-quoted arguments. For MAI Experimental on Copilot CLI, use `model: "mai-experimental-internal"` or `ak submit -harness copilot -model mai-experimental-internal "TASK"`. `agy` cannot select models, so a submit that resolves to `agy` with a model is refused.
+
+Repo defaults live in the registry, not the checkout. Environment changes apply to a new supervisor. An existing supervisor keeps its startup environment, so ask the user before restarting it. [Review settings](checks-and-review.md#review-by-a-fresh-worker) can choose another harness or model without changing the worker.

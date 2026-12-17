@@ -126,6 +126,16 @@ func oldLeader(s *store.Store, c Command) error {
 	if err != nil || !proc.Alive(l.PID, l.PIDStart) {
 		return nil
 	}
+	if c.Model != "" || c.ReviewHarness != "" || c.ReviewModel != "" {
+		v, _, err := store.MetaValue(s.DB, store.ModelsMeta)
+		if err != nil {
+			return err
+		}
+		if v != fmt.Sprint(l.Epoch) {
+			return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which ignores lane models and "+
+				"review harness settings, ask the user before restarting it with this ak, then try again", l.PID)
+		}
+	}
 	switch {
 	case !l.Kinds && (c.Kind != lane.KindDev || c.Delivery != devlane.DeliverPR):
 		return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which may run this "+
@@ -199,16 +209,13 @@ func Submit(s *store.Store, now int64, gh string, c Command) (string, int64, err
 	if err := ApplyRegistry(s.DB, &c); err != nil {
 		return "", 0, err
 	}
-	harness := ""
-	if names, known, err := store.LeaderHarnesses(s.DB); err != nil {
+	harness, err := LeaderHarness(s.DB)
+	if err != nil {
 		return "", 0, err
-	} else if known && len(names) > 0 {
-		harness = names[0]
 	}
 	if err := resolveCommand(s.DB, &c, harness); err != nil {
 		return "", 0, err
 	}
-	var err error
 	if c.Kind, c.Delivery, err = KindDelivery(c.Kind, c.Delivery); err != nil {
 		return "", 0, err
 	}
@@ -230,6 +237,11 @@ func Submit(s *store.Store, now int64, gh string, c Command) (string, int64, err
 		}
 		if err := leaderHarness(s, c.Harness); err != nil {
 			return "", 0, fmt.Errorf("not submitted: %w", err)
+		}
+	}
+	if c.ReviewHarness != "" {
+		if err := leaderHarness(s, c.ReviewHarness); err != nil {
+			return "", 0, fmt.Errorf("review not configured: %w", err)
 		}
 	}
 	repo, err := filepath.Abs(c.Repo)
@@ -334,7 +346,8 @@ func Send(s *store.Store, now int64, kind, laneID string, c Command) (int64, err
 		if err := VerifyOptions(&c, true); err != nil {
 			return 0, err
 		}
-		if err := oldLeader(s, Command{Kind: lane.KindDev, Delivery: devlane.DeliverPR, NoChecks: true}); err != nil {
+		if err := oldLeader(s, Command{Kind: lane.KindDev, Delivery: devlane.DeliverPR, NoChecks: true,
+			ReviewHarness: c.ReviewHarness, ReviewModel: c.ReviewModel}); err != nil {
 			return 0, fmt.Errorf("not sent: %w", err)
 		}
 	case kind == CmdFollow && c.Follow != devlane.FollowOff:

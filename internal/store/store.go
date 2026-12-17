@@ -76,6 +76,9 @@ const NotifyMeta = "notify_cmd"
 // could pick a harness never writes it; see LeaderHarnesses.
 const HarnessesMeta = "harnesses"
 
+// ModelsMeta is the epoch of a supervisor that honors lane and review models.
+const ModelsMeta = "lane_models"
+
 // BoardMeta is the user's board setting, "on" or "off"; absent is off and
 // never set. The captain writes it; the supervisor reads it each tick.
 const BoardMeta = "board"

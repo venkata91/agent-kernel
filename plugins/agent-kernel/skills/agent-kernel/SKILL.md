@@ -27,6 +27,10 @@ If the only agent-kernel tool is `check_setup`, the plugin is still getting its 
 | "make sure tests pass before you open the PR" | `submit_task` as usual, then tell the user which checks it reports. If none, ask for the command and pass it in `checks` |
 | "skip checks for this one" | `submit_task` with `skip_checks: true`, or `set_lane_checks` on a submitted lane |
 | "also review it", "have someone review it" | `submit_task` or `set_lane_checks` with `review: "on"` |
+| "use Copilot", "use Claude Code", "use MAI Experimental" | Pass `harness` and `model` on `submit_task`, not just in the task text. MAI Experimental is `harness: "copilot"`, `model: "mai-experimental-internal"`. IDs pass through unchanged |
+| "review with another model" | Pass `review: "on"`, `review_harness` and `review_model` on `submit_task` or `set_lane_checks`. Without an override, reviews use the worker harness and the review harness's model default |
+| "default to Copilot in this repo", "use this model in this repo" | `add_repo` with its existing `path` and `harness: "copilot"` or `model: ID`. Lane settings beat repo settings, which beat environment defaults |
+| "default to Copilot everywhere" | Set `AK_HARNESS=copilot` in the assistant's startup environment. `AK_COPILOT_MODEL` sets its default model, over `AK_MODEL`. An existing supervisor needs a restart, with the user's approval |
 | "always run X in this repo", "stop running checks here", "review everything in this repo" | `repo_checks` (`checks`, `off`, `auto`, `review`) |
 | "add ~/src/app to agent-kernel", "clone <url> for agent-kernel", "this repo only ever ships locally", "push to this repo as my other GitHub account" | `add_repo` (`path` or `origin`, `name`, `delivery`, `base`, `account`: a gh login for a repo gh's active account can't reach) |
 | "which repos do you know?" | `list_repos` |

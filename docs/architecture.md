@@ -161,5 +161,5 @@ agent-kernel is a kernel with apps on top. The kernel runs workers and tracks th
 Where it's weaker:
 
 - Rules first. A case the rules don't cover goes to you, where firstmate's model would decide. The exception is a repo that turns on the [judge lane](design/judge-lane.md) ([#187](https://github.com/venkata91/agent-kernel/issues/187)), whose model decides some of them behind the kernel's rules.
-- Claude-first. Workers are Claude Code unless a lane asks for `agy` or Copilot CLI, and the `agy` adapter has only run against a fake. Review lanes always run on Claude Code. A judge runs on Claude Code or Copilot CLI, not `agy`.
+- Harness capability gaps. Workers and reviews can default to Copilot CLI through `AK_HARNESS` or use repo and lane overrides. Each can select a model, but `agy` cannot and its adapter has only run against a fake. A judge runs on Claude Code or Copilot CLI, not `agy`.
 - No credential boundary yet (see [safety](../README.md#safety)).
