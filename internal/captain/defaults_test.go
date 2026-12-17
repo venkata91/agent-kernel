@@ -20,6 +20,7 @@ func TestHarnessModelMCPFields(t *testing.T) {
 		rc.ReviewHarness != "claude-code" || rc.ReviewModel != "reviewer" {
 		t.Fatalf("repo settings %+v %v", rc, err)
 	}
+
 	c.ok("submit_task", map[string]any{"repo": repo, "task": "task", "model": "lane-model",
 		"review_harness": "copilot", "review_model": "another-model"}, "queued")
 	events, err := store.ListEvents(s.DB, "", "", 10)
@@ -49,5 +50,17 @@ func TestHarnessModelMCPFields(t *testing.T) {
 	}
 	if cmd.ReviewHarness != "copilot" || cmd.ReviewModel != "new-reviewer" {
 		t.Fatalf("set_lane_checks lost reviewer fields: %+v", cmd)
+	}
+}
+
+func TestRepoHarnessPreflight(t *testing.T) {
+	c, s, home, _, repo := repoKit(t)
+	c.ok("add_repo", map[string]any{"path": repo, "harness": "copilot"}, "harness: copilot")
+	h := &skillsHarness{harness: harness{ver: "2.1.332", login: loggedIn}, skills: noLogin}
+	c = connect(t, &Service{S: s, Home: home, Setup: &Setup{Home: home, Harness: h, Pinned: func() bool { return true }},
+		Ensure: func() (int, error) { return 0, nil }})
+	out, isErr := c.call("submit_task", map[string]any{"repo": repo, "task": "task"})
+	if isErr || h.skillsCalls != 0 {
+		t.Fatalf("repo's Copilot lane checked the Claude skills login: %s (%d calls)", out, h.skillsCalls)
 	}
 }
