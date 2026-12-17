@@ -10,7 +10,7 @@ It's one static Go binary, `ak`, with all state in one SQLite database. It's ins
 
 ## A kernel with apps on top
 
-The kernel is a set of primitives: lanes, workers, events, attention, memory and notifications. An app decides what the work is and what happens to the result. The software factory, which takes a task to a PR and follows it to merge, is the only app so far. It's still compiled into the kernel ([split design](docs/design/kernel-app-split.md)), and once you pin a skills pack, its dev workers load it from [venkata91/software-factory-skills](https://github.com/venkata91/software-factory-skills) ([skills](docs/skills.md)). Until then, workers run on your own Claude Code or Copilot CLI setup.
+The kernel is a set of primitives: lanes, workers, events, attention, memory and notifications. An app decides what the work is and what happens to the result. The software factory, which takes a task to a PR and follows it to merge, is the only app so far. It's still compiled into the kernel ([split design](docs/design/kernel-app-split.md)), and once you pin a skills pack, its Claude Code and Copilot CLI dev workers load it from [venkata91/software-factory-skills](https://github.com/venkata91/software-factory-skills) ([skills](docs/skills.md)). Until then, workers run on your own Claude Code or Copilot CLI setup.
 
 ## Install
 
@@ -34,7 +34,7 @@ You don't run any `ak` commands. Open a chat and ask:
 
 > Using agent-kernel, start a task on ~/src/app to fix the flaky retry test.
 
-The repo needs an `origin` remote. Each lane starts from `origin/<base>` (origin's default branch, or `main`), so push anything the worker should see.
+The repo needs an `origin` remote. A dev lane starts from `origin/<base>` (origin's default branch, or `main`), so push anything the worker should see. A PR review lane starts from the PR's head.
 
 The first time, the plugin builds `ak`, which can take a minute or two. Until then your assistant has only a `check_setup` tool, and the setup skill fixes what's missing. It asks before it installs anything, clones a repo, stops a process or spends a model call on a live login check.
 
@@ -48,7 +48,7 @@ The first submit starts a supervisor in the background. It logs to `~/.agent-ker
 4. **Checks.** When the worker says it's done, the kernel runs the repo's tests and lint itself ([checks and review](docs/checks-and-review.md)).
 5. **Review.** If you turn it on, a fresh worker reviews the change. Its prompt holds only the task and the change. It isn't sandboxed, though. It runs as you in a full worktree and could find the first worker's session on disk.
 6. **Deliver.** The kernel pushes the branch and opens a PR. A lane can also end in a pushed or local branch. A report lane ("find out why X", "review PR 12") ends with findings and no commit.
-7. **Follow the PR.** Review comments, red CI and conflicts go back to the same worker, up to 5 rounds, and you hear only when it needs you. Once you merge, the kernel removes the worktree and branch and tells you ([following a PR](docs/internals.md#following-a-pr)).
+7. **Follow the PR.** Review comments, red CI and conflicts go back to the same worker, up to 5 rounds by default, and you hear only when it needs you. Once you merge, the kernel removes the worktree and branch and tells you ([following a PR](docs/internals.md#following-a-pr)).
 
 ## Status
 
