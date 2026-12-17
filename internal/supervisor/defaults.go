@@ -1,0 +1,43 @@
+package supervisor
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/venkata91/agent-kernel/internal/devlane"
+)
+
+// DefaultHarness is the configured global default, before a repo override.
+func DefaultHarness() string { return firstOf(os.Getenv("AK_HARNESS"), "claude-code") }
+
+func defaultModel(harness string) string {
+	key := map[string]string{"copilot": "AK_COPILOT_MODEL", "claude-code": "AK_CLAUDE_MODEL"}[harness]
+	return firstOf(os.Getenv(key), os.Getenv("AK_MODEL"))
+}
+
+func resolveLaunch(c *Command, rc devlane.RepoConfig, harness string) {
+	c.Harness = firstOf(c.Harness, firstOf(rc.Harness, firstOf(harness, DefaultHarness())))
+	c.Model = firstOf(c.Model, firstOf(rc.Model, defaultModel(c.Harness)))
+}
+
+func resolveReview(harness, model string, rc devlane.RepoConfig, workerHarness string) (string, string) {
+	harness = firstOf(harness, firstOf(rc.ReviewHarness, firstOf(os.Getenv("AK_REVIEW_HARNESS"), workerHarness)))
+	model = firstOf(model, firstOf(rc.ReviewModel, firstOf(os.Getenv("AK_REVIEW_MODEL"), defaultModel(harness))))
+	return harness, model
+}
+
+// ValidateHarnessModel checks public harness settings without rewriting model IDs.
+func ValidateHarnessModel(harness, model string) error {
+	switch harness {
+	case "", "claude-code", "copilot":
+	case "agy":
+		if model != "" {
+			return fmt.Errorf("harness agy can't pick a model, so drop model %q or choose copilot or claude-code", model)
+		}
+	default:
+		if !harnessRe.MatchString(harness) {
+			return fmt.Errorf("bad harness %q", harness)
+		}
+	}
+	return nil
+}

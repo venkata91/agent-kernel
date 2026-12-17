@@ -32,6 +32,10 @@ const MaxTimeoutMinutes = 24 * 60
 // repo registry, not in the repo, so a worker's commits never carry or change
 // them.
 type RepoConfig struct {
+	Harness        string       `json:"harness,omitempty"`
+	Model          string       `json:"model,omitempty"`
+	ReviewHarness  string       `json:"review_harness,omitempty"`
+	ReviewModel    string       `json:"review_model,omitempty"`
 	Checks         []string     `json:"checks,omitempty"`    // nil: detect them
 	NoChecks       bool         `json:"no_checks,omitempty"` // run none
 	Review         bool         `json:"review,omitempty"`    // review every lane by default
@@ -50,7 +54,8 @@ type RepoConfig struct {
 
 func (c RepoConfig) IsZero() bool {
 	return c.Checks == nil && !c.NoChecks && !c.Review && c.TimeoutMinutes == 0 && c.Judge == nil && !c.NoFollow &&
-		c.FollowRounds == 0 && c.Account == ""
+		c.FollowRounds == 0 && c.Account == "" && c.Harness == "" && c.Model == "" &&
+		c.ReviewHarness == "" && c.ReviewModel == ""
 }
 
 // MaxFollowRounds is the fix rounds the kernel starts on one PR before it

@@ -65,7 +65,10 @@ type Command struct {
 	Review   string   `json:"review,omitempty"`
 	// Harness names the adapter that runs the lane, such as agy; empty means
 	// the supervisor's default.
-	Harness string `json:"harness,omitempty"`
+	Harness       string `json:"harness,omitempty"`
+	Model         string `json:"model,omitempty"`
+	ReviewHarness string `json:"review_harness,omitempty"`
+	ReviewModel   string `json:"review_model,omitempty"`
 	// PR is the number of a PR on the repo's origin for a report lane to
 	// review; see store.Lane.PR.
 	PR int `json:"pr,omitempty"`
