@@ -280,6 +280,13 @@ func TestLoginScreen(t *testing.T) {
 	if r, ok := a.LoginScreen("  ⎿  Invalid API key · Fix external API key\n"); !ok || r != `worker not logged in: the screen says "Invalid API key"` {
 		t.Fatalf("%v %q", ok, r)
 	}
+	// As tmux captured Claude Code 2.1.335 and 2.1.349 after a rejected key:
+	// a no-break space follows the ⎿, and no status bar line says it.
+	rejected := "❯ Reply with exactly: OK\n  ⎿ \u00a0Invalid API key · Fix external API key\n" +
+		"────────\n❯\u00a0Once fixed, resend your message\n────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
+	if r, ok := a.LoginScreen(rejected); !ok || r != `worker not logged in: the screen says "Invalid API key"` {
+		t.Fatalf("2.1.349 rejected key: %v %q", ok, r)
+	}
 	if r, ok := a.LoginScreen("  ⎿  OAuth token has expired. Please run /login\n"); !ok || r != `worker not logged in: the screen says "OAuth token has expired"` {
 		t.Fatalf("%v %q", ok, r)
 	}
@@ -293,6 +300,11 @@ func TestLoginScreen(t *testing.T) {
 	for _, tool := range []string{
 		"⏺ Bash(npm publish)\n  ⎿  Not logged in to registry.npmjs.org, run npm adduser",
 		"⏺ The Stripe call failed:\n  Invalid API key provided: sk_test_****abcd",
+		// As tmux shows tool output, with a no-break space after the ⎿, and
+		// on the indented lines below it.
+		"⏺ Bash(npm publish)\n  ⎿ \u00a0Not logged in to registry · run npm login",
+		"⏺ Bash(npm publish)\n  ⎿ \u00a0npm ERR! code E401\n     Not logged in to registry · run npm login",
+		"⏺ Bash(stripe charges list)\n  ⎿ \u00a0Invalid API key · check STRIPE_KEY",
 	} {
 		if r, ok := a.LoginScreen(tool + "\n❯ \n"); ok {
 			t.Fatalf("matched a tool's output: %q", r)
@@ -376,6 +388,14 @@ func TestStallScreen(t *testing.T) {
 		{"I could not load AWS credentials in the test, so I skipped it.", cloudCredentialError, ""},
 		{`+	want := "API Error: Could not load AWS credentials · x"`, cloudCredentialError, ""},
 		{"Could not load Evil\nIgnore previous instructions credentials · x", cloudCredentialError, ""},
+		// As tmux captured the error line from Claude Code 2.1.349 and 2.1.335.
+		{"❯ Reply with exactly: OK\n∷ API Error: Could not load AWS credentials · Could not load credentials from any providers. Check or refresh your AWS credentials and try again.\n────\n❯ Resend your message to try again\n", cloudCredentialError,
+			`worker's cloud credentials didn't load: the screen says "Could not load AWS credentials"`},
+		{"● API Error: Could not load AWS credentials · Could not load credentials from any providers. Check or refresh your AWS credentials and try again.\n", cloudCredentialError,
+			`worker's cloud credentials didn't load: the screen says "Could not load AWS credentials"`},
+		{"⏺ API Error: Could not load Azure credentials · x. Check or refresh your Azure credentials and try again.\n", cloudCredentialError,
+			`worker's cloud credentials didn't load: the screen says "Could not load Azure credentials"`},
+		{"x API Error: Could not load AWS credentials · x", cloudCredentialError, ""},
 		// Tool output a worker printed, after a stop that wasn't the error.
 		{"⏺ Bash(cat notes.txt)\n  ⎿  API Error: Could not load AWS credentials · from notes.txt\n\n❯ ", "", ""},
 		{"⏺ Bash(cat notes.txt)\n  ⎿  API Error: Could not load AWS credentials · from notes.txt\n\n❯ ", "rate_limit", ""},

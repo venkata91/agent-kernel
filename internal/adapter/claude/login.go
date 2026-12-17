@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
@@ -57,7 +58,7 @@ func LoginFailure(event string, payload []byte) (string, bool) {
 	return lead + ": the StopFailure hook said " + strconv.Quote(clip(detail, 200)), true
 }
 
-// accountErrors are the other StopFailure errors Claude Code 2.1.332 stops on
+// accountErrors are the other StopFailure errors Claude Code 2.1.332, 2.1.349 and 2.1.351 stop on
 // as auth, billing or verification failures, so a nudge would meet them
 // again. It marks
 // cloud_credential_error transient and tells the user to resend, so that one
@@ -71,15 +72,24 @@ func loginText(s string) bool {
 	return slices.ContainsFunc(loginMarks, func(m string) bool { return strings.Contains(s, m) })
 }
 
+// screenEdge is what Claude Code draws around a line's text: indents, the
+// no-break space after ⎿ and ❯, and box edges.
+const screenEdge = " \t\u00a0⎿❯>│"
+
+// rejectedKeyLine is the whole line Claude Code 2.1.335 to 2.1.351 shows under
+// ⎿ when the API rejects its key. It has no "/login" hint.
+const rejectedKeyLine = "Invalid API key · Fix external API key"
+
 // loginLine is loginText for a screen line, which may be the worker's own
-// words or a tool's output ("Not logged in to registry..."): the harness's
-// error ends in "run /login", or starts its line and has its " · " hint.
+// words or a tool's output ("Not logged in to registry · run npm login"),
+// drawn under ⎿ like the harness's own errors. So only the harness's forms
+// count: a line ending in its "run /login" hint, or rejectedKeyLine.
 func loginLine(line string) bool {
-	t := strings.Trim(line, " \t⎿❯>│")
-	if strings.HasSuffix(t, "· Please run /login") || strings.HasSuffix(t, "· run /login") {
+	t := strings.Trim(line, screenEdge)
+	if strings.HasSuffix(t, "· Please run /login") || strings.HasSuffix(t, "· run /login") || t == rejectedKeyLine {
 		return true
 	}
-	return (strings.Contains(t, " · ") || strings.HasSuffix(t, "run /login")) &&
+	return strings.HasSuffix(t, "run /login") &&
 		slices.ContainsFunc(loginMarks, func(m string) bool { return strings.HasPrefix(t, m) })
 }
 
@@ -220,15 +230,20 @@ func (a *Adapter) LoginScreen(screen string) (string, bool) {
 // StallScreen recognizes the error Claude Code 2.1 shows when a Bedrock, Vertex
 // or Foundry worker's credentials don't load: "API Error: Could not load AWS
 // credentials · <why>. Check or refresh your AWS credentials and try again."
-// Claude Code marks that error transient, so the worker is nudged, not failed.
-// A worker can print or read that line, so it counts only after a StopFailure
-// hook with cloud_credential_error.
+// The line starts with a message bullet, ∷ in 2.1.349 and 2.1.351, ● in 2.1.335, from
+// a set of such glyphs Claude Code picks among. Claude Code marks that
+// error transient, so the worker is nudged, not failed. A worker can print or
+// read that line, so it counts only after a StopFailure hook with
+// cloud_credential_error.
 func (a *Adapter) StallScreen(screen, stopError string) (string, bool) {
 	if stopError != cloudCredentialError {
 		return "", false
 	}
 	for _, line := range strings.Split(screen, "\n") {
-		t := strings.Trim(line, " \t⎿❯>│")
+		t := strings.Trim(line, screenEdge)
+		if r, n := utf8.DecodeRuneInString(t); unicode.IsSymbol(r) {
+			t = strings.TrimLeft(t[n:], screenEdge)
+		}
 		for _, p := range cloudProviders {
 			if strings.HasPrefix(t, "API Error: Could not load "+p+" credentials · ") {
 				return adapter.CredentialsNotLoaded + ": the screen says " + strconv.Quote("Could not load "+p+" credentials"), true
@@ -240,7 +255,7 @@ func (a *Adapter) StallScreen(screen, stopError string) (string, bool) {
 
 var cloudProviders = []string{"AWS", "Google Cloud", "Azure"}
 
-// cloudCredentialError is the StopFailure error Claude Code 2.1.332 gives with
+// cloudCredentialError is the StopFailure error Claude Code 2.1.332, 2.1.349 and 2.1.351 give with
 // "Could not load <provider> credentials".
 const cloudCredentialError = "cloud_credential_error"
 
