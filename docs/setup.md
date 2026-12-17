@@ -46,7 +46,7 @@ The supervisor pushes and opens PRs with the one `gh` and git login it was start
 
 After a plugin upgrade, restart the supervisor as described above. The running one keeps the old build until you do. This matters most for the upgrade that brought the worker socket ([#196](https://github.com/venkata91/agent-kernel/pull/196)): workers reach the kernel through a socket the supervisor serves, and an older supervisor serves none, so until the restart their reports fail after 30 seconds and their hooks are dropped.
 
-ak stops at the PR. It doesn't answer review comments or merge, so those are still yours. A repo can have it watch the PR and tell you about red CI, conflicts, reviews and a PR that's ready to merge ([reading the PR](checks-and-review.md#reading-the-pr-after-delivery)).
+ak never merges, so that's still yours. A `pr` lane follows its PR by default and sends review comments, red CI and conflicts back to its worker ([following a PR](internals.md#following-a-pr)). For a lane it doesn't follow, a repo can have it watch the PR and tell you about red CI, conflicts, reviews and a PR that's ready to merge ([reading the PR](checks-and-review.md#reading-the-pr-after-delivery)).
 
 ## Without the plugin
 

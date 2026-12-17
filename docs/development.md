@@ -2,7 +2,14 @@
 
 `go test ./...` runs offline. It covers the store, lane table, lock and landed check against local bare repos, the Claude Code adapter launching a fake `claude` in real tmux, the supervisor over a stub adapter, check detection and verification end to end, delivery SIGKILLed before and after each git and gh call and then restarted, every captain tool and setup check, the memory rules, and in `cmd/ak` the real binary end to end over tmux with `demo/fake-claude` and `demo/fake-gh` plus the plugin launcher with a fake `go`.
 
-`go test ./cmd/ak -run EndToEnd` is the quickest demo. Commits should pass `CGO_ENABLED=0 go vet ./...` and `go test ./...`.
+`go test ./cmd/ak -run EndToEnd` is the quickest demo. CI runs these on every PR, and a PR should pass them:
+
+```sh
+CGO_ENABLED=0 go vet ./...
+CGO_ENABLED=0 go test ./...                    # offline, fake claude and gh over real tmux
+CGO_ENABLED=1 go test -race -timeout 20m ./... # race detector, needs a C compiler
+gofmt -l .                                     # should print nothing
+```
 
 `CGO_ENABLED=1 go test -race ./...` runs the suite under the race detector, which needs cgo and a C compiler. The `ak` binaries that the `cmd/ak` tests build get `-race` too, and their race reports go to files that fail the run, since their stderr ends up in tmux panes and logs that no test reads.
 
