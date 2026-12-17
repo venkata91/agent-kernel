@@ -95,9 +95,28 @@ This crosses into your tmux server, which the private server avoided, so the boa
 - It checks its marks in the same tmux command that acts on them: a window is added only if the `ak` session still carries `@ak-board`, and a pane is killed only if it still has the start command the board listed (both with `if-shell -F`). So a session named `ak` that replaced the board's gets nothing, and a reused pane id, as after your server restarts, kills nothing.
 - It never starts your tmux server: every call passes `tmux -N`. If none is running it waits, and the board fills in within a minute of one starting. A server it started would carry the supervisor's environment, which may be a chat front end's, and keep running when the kernel is done with it.
 - While a window shows a worker, the worker's screen takes that window's size, as it does for any attach.
-- Off, the default, it makes no tmux calls at all. Switching it off removes its windows if a supervisor is running. If that fails, the supervisor retries, waiting from 2 seconds and doubling up to 5 minutes, until it succeeds, and `ak board` shows the latest failure meanwhile. Switching it off records the removal as owed, so if no supervisor is running then, or it stops first, the next one removes the windows. With the hc backend it does nothing, and `ak board` says why.
+- Off, the default, it makes no tmux calls at all. Switching it off removes its windows if a supervisor is running. If that fails, the supervisor retries, waiting from 2 seconds and doubling up to 5 minutes, until it succeeds, and `ak board` shows the latest failure meanwhile. Switching it off records the removal as owed, so if no supervisor is running then, or it stops first, the next one removes the windows. With the hc backend the tmux board does nothing, and `ak board` says why. The Herdr board below shows hc runs.
 
 `AK_BOARD_SOCKET` points the board at another tmux server (`tmux -L <name>`). Tests use it so they never touch yours.
+
+### On Herdr
+
+If you live in the Herdr app, put the board there instead: `ak board on -target herdr`, `set_board` with target `herdr` from chat, or `AK_BOARD_TARGET=herdr` so a plain `ak board on` picks it. The board then shows on one target only, and moving it to the other removes what it showed on the first. The supervisor keeps one viewer terminal per live worker, review lanes included, in your own hc core: the `default` session plain `hc` reaches from your shell, whose socket is `~/.local/state/herdr-core/default/default.sock` (under `$XDG_RUNTIME_DIR` when that is set). It never puts viewers in the kernel's private core, and makes no hc call if `AK_BOARD_HC_SOCKET` points there.
+
+Each viewer is started with `hc run --bg --no-parent --outlive-parent --rm --no-notify --name ak-<lane> --cwd ~` and runs a read-only attach of the worker. For a run on tmux that is `env -u TMUX tmux -L <private socket> attach -r -t '=<session>'`. For a run on hc it is `hc attach --observe <session>` with `HC_SESSION` pinned to the kernel's core and your terminal's hc routing variables dropped. The viewer carries these labels:
+
+- `herdr.space=agent-kernel` and `herdr.tab=<lane>-<short title>`, so Herdr shows every worker as a tab in one space, the way firstmate labels its workers.
+- `ak.home=<hash of AK_HOME>` and `ak.view=<lane>`, which mark it as this kernel's viewer, and `ak.run=<session>`, the run it shows.
+
+It reconciles like the tmux board, off the tick in its own goroutine. On a change, and once a minute anyway, it lists the terminals labelled `ak.home=<hash>` in space `agent-kernel` and reads each one's labels with `hc get`, since `hc ls` prints none. It removes the viewers whose run ended or was replaced by a relaunch, then adds the missing ones. Removing first frees the name `ak-<lane>` for the relaunched run's viewer. A new supervisor does the same on its first tick, so it reconciles what the last one left. Each hc call has a 5 second limit. A failure is logged with its reason (`ak board` shows the target and the latest status) and retried a minute later, and a removal owed after switching off is retried with the same backoff as the tmux board's.
+
+It is careful in your core the same way:
+
+- It never kills or touches a terminal without its own labels. A terminal is a viewer only if `hc get` shows it live with `ak.home` set to this kernel home and an `ak.view` label, and the labels are read again right before the kill. Your own terminals, and viewers of kernels with other `AK_HOME`s, stay. A terminal of yours named `ak-<lane>` keeps that name, and `ak board` says it is in the way.
+- It never starts your hc core. hc starts a core on first contact, so the board first checks the core's socket answers. If it doesn't, the board waits and fills in within a minute of the core starting.
+- A viewer ends with its attach, as when the worker's session goes, and `--rm` removes it then.
+
+`AK_BOARD_HC_SOCKET` points the Herdr board at another core's socket. The tests use a fake `hc` (`internal/hcfake`) so they never touch yours.
 
 ## Code map
 
@@ -111,7 +130,7 @@ This crosses into your tmux server, which the private server avoided, so the boa
 | `internal/adapter/agy` | the same for agy, plus reading busy and idle off its screen |
 | `internal/adapter/copilot` | the same for Copilot CLI, whose hooks load as a plugin from the run dir |
 | `internal/adapter/term` | session plumbing the adapters share: the env FIFO, exit, trust checks |
-| `internal/session` | tmux and hc backends, each private to `AK_HOME`, and the board on your tmux server |
+| `internal/session` | tmux and hc backends, each private to `AK_HOME`, and the board on your tmux server or your hc core |
 | `internal/worker` | worker protocol, as a CLI and an MCP server |
 | `internal/devlane` | worktrees, the task brief, check detection and running, delivery, landed check, `gh` |
 | `internal/memory` | notes kept between tasks: scopes, tiers, budgets, aging and the brief's Memory section |

@@ -95,6 +95,17 @@ func (h Hc) check() error {
 var strippedHC = []string{"HC_SESSION", "HC_SOCKET", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"}
 
 func (h Hc) environ() []string {
+	env := hcEnviron(h.Env)
+	env = append(env, "HC_SESSION="+h.Session)
+	if h.Socket != "" {
+		env = append(env, "HC_SOCKET="+h.Socket)
+	}
+	return env
+}
+
+// hcEnviron is this process's environment without hc's routing variables,
+// plus extra.
+func hcEnviron(extra []string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
@@ -106,20 +117,20 @@ func (h Hc) environ() []string {
 			env = append(env, kv)
 		}
 	}
-	env = append(env, h.Env...)
-	env = append(env, "HC_SESSION="+h.Session)
-	if h.Socket != "" {
-		env = append(env, "HC_SOCKET="+h.Socket)
-	}
-	return env
+	return append(env, extra...)
 }
 
 func (h Hc) run(args ...string) ([]byte, error) {
 	if err := h.check(); err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(h.bin(), args...)
-	cmd.Env = h.environ()
+	return runHc(exec.Command(h.bin(), args...), h.environ(), args[0])
+}
+
+// runHc runs an hc command with env and returns its output, or its refusal
+// as an *hcError.
+func runHc(cmd *exec.Cmd, env []string, sub string) ([]byte, error) {
+	cmd.Env = env
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
@@ -128,7 +139,7 @@ func (h Hc) run(args ...string) ([]byte, error) {
 	}
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) {
-		return nil, fmt.Errorf("hc %s: %w", args[0], err)
+		return nil, fmt.Errorf("hc %s: %w", sub, err)
 	}
 	// Refusals come back as {"error":{"kind":...,"message":...}}.
 	var body struct {
@@ -138,7 +149,7 @@ func (h Hc) run(args ...string) ([]byte, error) {
 	if json.Unmarshal(bytes.TrimSpace(out.Bytes()), &body) == nil && body.Error.Kind != "" {
 		return nil, &hcError{ee.ExitCode(), body.Error.Kind, body.Error.Message}
 	}
-	return nil, &hcError{ee.ExitCode(), args[0], msg}
+	return nil, &hcError{ee.ExitCode(), sub, msg}
 }
 
 // getenv reads a variable as hc will see it.
@@ -157,28 +168,35 @@ func (h Hc) SocketPath() string {
 	if h.Socket != "" {
 		return h.Socket
 	}
-	if rt := h.getenv("XDG_RUNTIME_DIR"); rt != "" {
-		return filepath.Join(rt, "herdr-core", h.Session+".sock")
+	return hcSocketPath(h.Session, h.getenv)
+}
+
+func hcSocketPath(session string, getenv func(string) string) string {
+	if rt := getenv("XDG_RUNTIME_DIR"); rt != "" {
+		return filepath.Join(rt, "herdr-core", session+".sock")
 	}
-	state := h.getenv("XDG_STATE_HOME")
+	state := getenv("XDG_STATE_HOME")
 	if state == "" {
 		home, _ := os.UserHomeDir()
 		state = filepath.Join(home, ".local", "state")
 	}
-	return filepath.Join(state, "herdr-core", h.Session, h.Session+".sock")
+	return filepath.Join(state, "herdr-core", session, session+".sock")
 }
 
-// up reports whether the core answers on its socket. hc starts a core on
-// first contact, so reads and kills check this first and only Start may
-// bring a core up.
-func (h Hc) up() bool {
-	c, err := net.DialTimeout("unix", h.SocketPath(), time.Second)
+// dialable reports whether a unix socket answers.
+func dialable(path string) bool {
+	c, err := net.DialTimeout("unix", path, time.Second)
 	if err != nil {
 		return false
 	}
 	c.Close()
 	return true
 }
+
+// up reports whether the core answers on its socket. hc starts a core on
+// first contact, so reads and kills check this first and only Start may
+// bring a core up.
+func (h Hc) up() bool { return dialable(h.SocketPath()) }
 
 // terms lists this kernel's terminals, optionally for one session name and
 // including finished ones.
@@ -364,16 +382,31 @@ func (h Hc) Kill(name string) error {
 }
 
 func (h Hc) Attach(name string) string {
-	env := []string{"env", "-u", "HC_TERMINAL_ID", "-u", "HC_TERMINAL_SOCKET", "-u", "HC_SCOPE"}
+	argv := h.attachArgv(name, false)
+	for i, a := range argv {
+		argv[i] = shq(a)
+	}
+	return strings.Join(argv, " ")
+}
+
+// ObserveArgv is the argv of a watch-only attach to a session: it never
+// types into the terminal or resizes it. The routing variables of the hc
+// terminal it runs in are dropped, so it reaches the kernel's core.
+func (h Hc) ObserveArgv(name string) []string { return h.attachArgv(name, true) }
+
+func (h Hc) attachArgv(name string, observe bool) []string {
+	argv := []string{"env", "-u", "HC_TERMINAL_ID", "-u", "HC_TERMINAL_SOCKET", "-u", "HC_SCOPE"}
 	if h.Socket == "" {
-		env = append(env, "-u", "HC_SOCKET")
+		argv = append(argv, "-u", "HC_SOCKET")
 	} else {
-		env = append(env, "HC_SOCKET="+shq(h.Socket))
+		argv = append(argv, "HC_SOCKET="+h.Socket)
 	}
-	for _, kv := range h.Env {
-		env = append(env, shq(kv))
+	argv = append(argv, h.Env...)
+	argv = append(argv, "HC_SESSION="+h.Session, h.bin(), "attach")
+	if observe {
+		argv = append(argv, "--observe")
 	}
-	return strings.Join(append(env, "HC_SESSION="+shq(h.Session), shq(h.bin()), "attach", shq(name)), " ")
+	return append(argv, name)
 }
 
 // shq quotes s for a POSIX shell when it needs it.

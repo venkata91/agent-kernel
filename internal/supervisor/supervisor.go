@@ -80,6 +80,9 @@ type Config struct {
 	// Board, if set, is where ak board mirrors live tmux runs: a session on
 	// the user's own tmux server. Only a tmux supervisor keeps it.
 	Board *session.Board
+	// Herdr, if set, is where ak board -target herdr mirrors live runs, on
+	// tmux or hc: viewer terminals on the user's own hc core.
+	Herdr *session.Herdr
 
 	// CheckAccount checks a submit event's repo account, for a client
 	// from before the check; it defaults to CheckAccount with the gh
@@ -207,7 +210,7 @@ type Supervisor struct {
 	forgeHoldFor int64
 	forgeLogins  map[string]string // the login gh posts replies as, by host and repo account
 
-	board *boardSync // nil when this supervisor keeps no board
+	boards []*boardSync // one per board target this supervisor keeps
 }
 
 func (sv *Supervisor) runCtx() context.Context {
@@ -414,8 +417,8 @@ func (sv *Supervisor) Close() {
 	}
 	// The board's windows stay: the sessions they show outlive this
 	// process, and the next supervisor reconciles them.
-	if sv.board != nil {
-		sv.board.close()
+	for _, bs := range sv.boards {
+		bs.close()
 	}
 	sv.S.Close()
 	sv.lock.Release()

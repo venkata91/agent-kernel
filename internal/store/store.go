@@ -80,19 +80,32 @@ const HarnessesMeta = "harnesses"
 // never set. The captain writes it; the supervisor reads it each tick.
 const BoardMeta = "board"
 
+// BoardTargetMeta is where the board shows workers while on: "tmux", the
+// user's tmux server, or "herdr", the user's own hc core. Absent is tmux.
+const BoardTargetMeta = "board_target"
+
 // BoardStatusMeta is "<epoch>:<text>", what the leader of that epoch last
-// found keeping the board; see LeaderBoard.
-const BoardStatusMeta = "board_status"
+// found keeping the tmux board; see LeaderBoard. BoardHerdrStatusMeta is the
+// same for the Herdr board.
+const (
+	BoardStatusMeta      = "board_status"
+	BoardHerdrStatusMeta = "board_status_herdr"
+)
 
 // BoardCleanupMeta is set while removing the board's windows is owed after
 // the board was switched off: the captain sets it with the setting, and a
 // supervisor clears it once the removal succeeds. A new supervisor takes up
-// a removal still owed.
-const BoardCleanupMeta = "board_cleanup"
+// a removal still owed. Switching the target away from tmux owes it too.
+// BoardHerdrCleanupMeta is the same for the Herdr board's viewers.
+const (
+	BoardCleanupMeta      = "board_cleanup"
+	BoardHerdrCleanupMeta = "board_cleanup_herdr"
+)
 
-// LeaderBoard reads what the current leader last said about the board.
-// known is false when there is no leader or it said nothing.
-func LeaderBoard(q Q) (status string, known bool, err error) {
+// LeaderBoard reads what the current leader last said about the board under
+// key, BoardStatusMeta or BoardHerdrStatusMeta. known is false when there is
+// no leader or it said nothing.
+func LeaderBoard(q Q, key string) (status string, known bool, err error) {
 	l, err := CurrentLeader(q)
 	if errors.Is(err, ErrNotFound) {
 		return "", false, nil
@@ -100,7 +113,7 @@ func LeaderBoard(q Q) (status string, known bool, err error) {
 	if err != nil {
 		return "", false, err
 	}
-	v, ok, err := MetaValue(q, BoardStatusMeta)
+	v, ok, err := MetaValue(q, key)
 	if err != nil || !ok {
 		return "", false, err
 	}

@@ -46,6 +46,9 @@ type BoardWindow struct {
 	Lane    string
 	Session string
 	Name    string
+	// Backend is the session backend the run is on, tmux or hc. The tmux
+	// board shows tmux runs only.
+	Backend string
 }
 
 var (

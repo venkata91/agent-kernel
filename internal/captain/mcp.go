@@ -130,7 +130,8 @@ type ModeArg struct {
 }
 
 type BoardArg struct {
-	Board string `json:"board,omitempty" jsonschema:"on or off; empty reports the current setting"`
+	Board  string `json:"board,omitempty" jsonschema:"on or off; empty reports the current setting"`
+	Target string `json:"target,omitempty" jsonschema:"with on: tmux (the user's tmux server) or herdr (the user's own hc core, shown in the Herdr app); empty keeps AK_BOARD_TARGET, else the last target, else tmux"`
 }
 
 type SkillsArg struct {
@@ -306,9 +307,9 @@ func NewServer(c *Service, version string) *mcp.Server {
 			return text(c.SetMode(in.Mode, in.Instructions))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "set_board", Annotations: change,
-		Description: "Turn the board on or off, or report it. The board is a tmux session named ak on the user's own tmux server with one read-only window per live worker (tmux backend only), so the user can glance at every worker at once; it survives supervisor restarts. Off by default. Without board it reports the setting and what the supervisor last found."},
+		Description: "Turn the board on or off, or report it. The board shows one read-only view per live worker so the user can glance at every worker at once. Target tmux is a tmux session named ak on the user's own tmux server (tmux backend only). Target herdr is a viewer terminal per worker in the Herdr space agent-kernel on the user's own hc core, which the Herdr app shows (tmux and hc backends). It survives supervisor restarts. Off by default. Without board it reports the setting, the target and what the supervisor last found."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in BoardArg) (*mcp.CallToolResult, any, error) {
-			return text(c.SetBoard(in.Board))
+			return text(c.SetBoard(in.Board, in.Target))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "pin_skills", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false)},
 		Description: "Pin a version of the skills pack workers load, or report the pin. Off by default: with no pin, workers launch with no pack. Pinning clones the tag into the kernel's home once and refuses a tag without plugins/factory-worker/skills. Each lane keeps the version it first launched with, so a new pin or an unpin changes only lanes that launch after it. With unpin it clears the pin, and new lanes go back to no pack. Only when the user asks to pin, change or unpin the skills version."},

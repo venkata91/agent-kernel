@@ -19,6 +19,7 @@ bin/ak catchup                     # what happened since your last catch-up
 bin/ak mode away -note "if it asks which license, say MIT"
 bin/ak mode present                # back, with the catch-up for the time away
 bin/ak board on                    # a read-only window per live worker in tmux session ak
+bin/ak board on -target herdr      # or a read-only terminal per live worker in Herdr, space agent-kernel
 bin/ak checks -repo ~/src/app      # the checks this repo's lanes run, and whether they're reviewed
 bin/ak checks -repo ~/src/app -set 'make ci' -review on
 bin/ak lane-checks <lane> -off     # no checks for this one lane
@@ -57,7 +58,7 @@ The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` 
 
 `ak attention` lists what needs you now. `ak attention -wait` blocks until something new does, or until `-timeout` (default 10m). Each answer ends with a cursor. Pass it as `-since` next time to hear only about newer items. `-json` prints the cursor and the items.
 
-`ak catchup -since 3h` looks back from a time you name, `-keep-mark` leaves your mark where it was, and `-json` prints the brief as JSON, with `worker_words` set on items whose text may hold a worker's or reviewer's own words, as in `ak attention -json`. `ak mode` with no mode prints the current one. `ak board` with no setting prints whether the [board](internals.md#the-board) is on and what the supervisor last found keeping it.
+`ak catchup -since 3h` looks back from a time you name, `-keep-mark` leaves your mark where it was, and `-json` prints the brief as JSON, with `worker_words` set on items whose text may hold a worker's or reviewer's own words, as in `ak attention -json`. `ak mode` with no mode prints the current one. `ak board` with no setting prints whether the [board](internals.md#the-board) is on, its target, and what the supervisor last found keeping it. `-target tmux` or `-target herdr` goes with `on`. Without one, `on` takes `AK_BOARD_TARGET`, else the target last set, else tmux.
 
 ## cleanup
 

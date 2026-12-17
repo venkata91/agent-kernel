@@ -97,13 +97,20 @@ func waitWindows(t *testing.T, sock, want string) {
 	}
 }
 
-// waitStatus ticks until the leader's board status contains want.
+// waitStatus ticks until the leader's tmux board status contains want.
 func (e *env) waitStatus(want string) string {
+	e.t.Helper()
+	return e.waitStatusOf(store.BoardStatusMeta, want)
+}
+
+// waitStatusOf ticks until the leader's board status under key contains
+// want.
+func (e *env) waitStatusOf(key, want string) string {
 	e.t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		e.tick()
-		s, _, err := store.LeaderBoard(e.sv.S.DB)
+		s, _, err := store.LeaderBoard(e.sv.S.DB, key)
 		if err != nil {
 			e.t.Fatal(err)
 		}
@@ -231,7 +238,7 @@ func TestBoardOffAndHcMakeNoCalls(t *testing.T) {
 				t.Fatalf("tmux calls: %q", b)
 			}
 			if c.backend == "hc" {
-				if s, ok, _ := store.LeaderBoard(e.sv.S.DB); !ok || !strings.Contains(s, "workers run on hc here") {
+				if s, ok, _ := store.LeaderBoard(e.sv.S.DB, store.BoardStatusMeta); !ok || !strings.Contains(s, "workers run on hc here") {
 					t.Fatalf("status %q", s)
 				}
 			}
@@ -248,7 +255,7 @@ func TestBoardCloseStopsAStalledCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	bs := startBoard(session.Board{Socket: "unused", Private: "unused"}, t.Logf)
+	bs := startBoard(targetTmux, session.Board{Socket: "unused", Private: "unused"}, t.Logf)
 	bs.request([]session.BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1"}}, false)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -301,11 +308,11 @@ func TestBoardOffRetriesRemoval(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		e.tick()
-		if s, _, _ := store.LeaderBoard(e.sv.S.DB); s == "off" && !owed() {
+		if s, _, _ := store.LeaderBoard(e.sv.S.DB, store.BoardStatusMeta); s == "off" && !owed() {
 			break
 		}
 		if time.Now().After(deadline) {
-			s, _, _ := store.LeaderBoard(e.sv.S.DB)
+			s, _, _ := store.LeaderBoard(e.sv.S.DB, store.BoardStatusMeta)
 			t.Fatalf("status %q, owed %v", s, owed())
 		}
 		time.Sleep(20 * time.Millisecond)

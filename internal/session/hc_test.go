@@ -1,8 +1,6 @@
 package session
 
 import (
-	"bufio"
-	"encoding/json"
 	"net"
 	"os"
 	"os/exec"
@@ -11,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/venkata91/agent-kernel/internal/hcfake"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
@@ -46,52 +45,29 @@ func fakeHc(t *testing.T) (Hc, string) {
 		}
 	}()
 	h := Hc{Bin: self, Session: "ak-test", Socket: sock, Owner: "ak-test", Env: []string{"AK_FAKE_HC_DIR=" + dir}}
-	t.Cleanup(func() {
-		for _, ft := range fakeTerms(t, dir) {
-			if ft.State == "live" {
-				proc.Signal(ft.PID, proc.StartTime(ft.PID), 9)
-			}
-		}
-	})
+	t.Cleanup(func() { hcfake.KillLive(dir) })
 	return h, dir
 }
 
 func fakeCalls(t *testing.T, dir string) []fakeCall {
 	t.Helper()
-	f, err := os.Open(filepath.Join(dir, "calls.jsonl"))
-	if os.IsNotExist(err) {
-		return nil
-	}
+	calls, err := hcfake.Calls(dir)
 	if err != nil {
 		t.Fatal(err)
-	}
-	defer f.Close()
-	var calls []fakeCall
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		var c fakeCall
-		if err := json.Unmarshal(sc.Bytes(), &c); err != nil {
-			t.Fatal(err)
-		}
-		calls = append(calls, c)
 	}
 	return calls
 }
 
 func fakeTerms(t *testing.T, dir string) []*fakeTerm {
 	t.Helper()
-	var st fakeState
-	if b, err := os.ReadFile(filepath.Join(dir, "state.json")); err == nil {
-		json.Unmarshal(b, &st)
-	}
-	return st.Terms
+	return hcfake.Terms(dir)
 }
 
 // seedForeign adds terminals the kernel did not start: the user's own, and
 // one from another kernel home.
 func seedForeign(t *testing.T, dir string) []*fakeTerm {
 	t.Helper()
-	var st fakeState
+	var terms []*fakeTerm
 	for i, labels := range []map[string]string{{}, {"ak.home": "ak-other", "ak.session": "ak-l1-1"}} {
 		c := exec.Command("sleep", "60")
 		if err := c.Start(); err != nil {
@@ -99,12 +75,13 @@ func seedForeign(t *testing.T, dir string) []*fakeTerm {
 		}
 		t.Cleanup(func() { c.Process.Kill(); c.Wait() })
 		name := []string{"captain", "other-l1-1"}[i]
-		st.Terms = append(st.Terms, &fakeTerm{Address: "t9" + name, Name: name, State: "live", PID: c.Process.Pid,
+		terms = append(terms, &fakeTerm{Address: "t9" + name, Name: name, State: "live", PID: c.Process.Pid,
 			Labels: labels})
 	}
-	b, _ := json.Marshal(st)
-	os.WriteFile(filepath.Join(dir, "state.json"), b, 0o600)
-	return st.Terms
+	if err := hcfake.SetTerms(dir, terms); err != nil {
+		t.Fatal(err)
+	}
+	return terms
 }
 
 func TestHcFake(t *testing.T) {
