@@ -58,7 +58,7 @@ func LoginFailure(event string, payload []byte) (string, bool) {
 	return lead + ": the StopFailure hook said " + strconv.Quote(clip(detail, 200)), true
 }
 
-// accountErrors are the other StopFailure errors Claude Code 2.1.332 and 2.1.349 stop on
+// accountErrors are the other StopFailure errors Claude Code 2.1.332, 2.1.349 and 2.1.351 stop on
 // as auth, billing or verification failures, so a nudge would meet them
 // again. It marks
 // cloud_credential_error transient and tells the user to resend, so that one
@@ -225,7 +225,7 @@ func (a *Adapter) LoginScreen(screen string) (string, bool) {
 // StallScreen recognizes the error Claude Code 2.1 shows when a Bedrock, Vertex
 // or Foundry worker's credentials don't load: "API Error: Could not load AWS
 // credentials · <why>. Check or refresh your AWS credentials and try again."
-// The line starts with a message bullet, ∷ in 2.1.349 and ● in 2.1.335, from
+// The line starts with a message bullet, ∷ in 2.1.349 and 2.1.351, ● in 2.1.335, from
 // a set of such glyphs Claude Code picks among. Claude Code marks that
 // error transient, so the worker is nudged, not failed. A worker can print or
 // read that line, so it counts only after a StopFailure hook with
@@ -250,7 +250,7 @@ func (a *Adapter) StallScreen(screen, stopError string) (string, bool) {
 
 var cloudProviders = []string{"AWS", "Google Cloud", "Azure"}
 
-// cloudCredentialError is the StopFailure error Claude Code 2.1.332 and 2.1.349 give with
+// cloudCredentialError is the StopFailure error Claude Code 2.1.332, 2.1.349 and 2.1.351 give with
 // "Could not load <provider> credentials".
 const cloudCredentialError = "cloud_credential_error"
 
