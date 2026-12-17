@@ -158,6 +158,9 @@ func ClearMeta(q Q, key string) error {
 // TABLE IF NOT EXISTS leaves an older database without them, so Open adds
 // any that are missing.
 var added = []struct{ table, column, def string }{
+	{"lanes", "model", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "review_harness", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "review_model", "TEXT NOT NULL DEFAULT ''"},
 	{"lanes", "delivery", "TEXT NOT NULL DEFAULT 'pr'"},
 	{"lanes", "report", "TEXT NOT NULL DEFAULT ''"},
 	{"leader", "kinds_epoch", "INTEGER NOT NULL DEFAULT 0"},

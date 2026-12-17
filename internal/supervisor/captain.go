@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/memory"
@@ -194,6 +195,15 @@ func Submit(s *store.Store, now int64, gh string, c Command) (string, int64, err
 			"such as an environment variable")
 	}
 	if err := ApplyRegistry(s.DB, &c); err != nil {
+		return "", 0, err
+	}
+	harness := ""
+	if names, known, err := store.LeaderHarnesses(s.DB); err != nil {
+		return "", 0, err
+	} else if known && len(names) > 0 {
+		harness = names[0]
+	}
+	if err := resolveCommand(s.DB, &c, harness); err != nil {
 		return "", 0, err
 	}
 	var err error
@@ -714,9 +724,14 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	} else if err != nil {
 		return outcome{}, reject("%v", err)
 	}
-	if _, ok := sv.adapterNamed(c.Harness); !ok {
+	if err := resolveCommand(sv.S.DB, &c, sv.cfg.Adapter.Name()); err != nil {
+		return outcome{}, reject("%v", err)
+	}
+	if a, ok := sv.adapterNamed(c.Harness); !ok {
 		return outcome{}, reject("harness %s is not configured on this supervisor (have %s)", c.Harness,
 			strings.Join(sv.HarnessNames(), ", "))
+	} else if why := a.Caps().Refuses(adapter.LaunchSpec{Model: c.Model}); why != "" {
+		return outcome{}, reject("%s", why)
 	}
 	root, err := devlane.RepoRoot(c.Repo)
 	if err != nil {
@@ -748,7 +763,7 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 		Branch: "ak/" + ev.LaneID, Worktree: filepath.Join(sv.cfg.Home, "worktrees", ev.LaneID),
 		WorktreeState: "none", Delivery: delivery, CreatedAt: sv.now(), Checks: c.Checks, NoChecks: c.NoChecks,
 		Review: c.Review, OriginURL: fetchURL, PushURL: pushURL, HandoffURL: handoff, Harness: c.Harness, PR: c.PR,
-		Follow: c.Follow}
+		Follow: c.Follow, Model: c.Model, ReviewHarness: c.ReviewHarness, ReviewModel: c.ReviewModel}
 	detail := fmt.Sprintf("%s lane, %s onto %s, delivery %s", kind, root, base, delivery)
 	if c.PR > 0 {
 		detail += fmt.Sprintf(", PR #%d", c.PR)

@@ -706,6 +706,9 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		return false, err
 	}
 	spec.Prompt, spec.Model, spec.NoTools, spec.Tools = plan.Brief, plan.Model, plan.NoTools, plan.Tools
+	if l.JudgeOf == "" {
+		spec.Model = l.Model
+	}
 	if plan.Workdir != "" {
 		spec.Worktree = plan.Workdir
 	}

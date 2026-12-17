@@ -17,6 +17,7 @@ func TestLaunchDefaults(t *testing.T) {
 	if c.Harness != "copilot" || c.Model != "mai-experimental-internal" {
 		t.Fatalf("global defaults: %+v", c)
 	}
+
 	c = Command{}
 	resolveLaunch(&c, devlane.RepoConfig{Harness: "claude-code", Model: "repo"}, "")
 	if c.Harness != "claude-code" || c.Model != "repo" {
@@ -33,5 +34,32 @@ func TestLaunchDefaults(t *testing.T) {
 	resolveLaunch(&c, devlane.RepoConfig{}, "")
 	if c.Harness != "claude-code" || c.Model != "" {
 		t.Fatalf("kernel defaults: %+v", c)
+	}
+}
+
+func TestLaneModelSurvivesRuns(t *testing.T) {
+	caps := hooked
+	caps.PickModel = true
+	e := newEnv(t, caps, nil)
+	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "task", Repo: e.repo, Model: "mai-experimental-internal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	if got := e.ad.Launches()[0].Spec.Model; got != "mai-experimental-internal" {
+		t.Fatalf("first model %q", got)
+	}
+	e.send(CmdPause, id, Command{})
+	e.send(CmdResume, id, Command{})
+	if got := e.ad.Launches()[1].Spec.Model; got != "mai-experimental-internal" {
+		t.Fatalf("relaunch model %q", got)
+	}
+	e.send(CmdCancel, id, Command{})
+	e.send(CmdRetry, id, Command{})
+	if got := e.ad.Launches()[2].Spec.Model; got != "mai-experimental-internal" {
+		t.Fatalf("retry model %q", got)
+	}
+	if err := ValidateHarnessModel("agy", "model"); err == nil {
+		t.Fatal("agy accepted a model")
 	}
 }

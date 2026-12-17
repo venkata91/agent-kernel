@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/store"
 )
 
 // DefaultHarness is the configured global default, before a repo override.
@@ -18,6 +19,23 @@ func defaultModel(harness string) string {
 func resolveLaunch(c *Command, rc devlane.RepoConfig, harness string) {
 	c.Harness = firstOf(c.Harness, firstOf(rc.Harness, firstOf(harness, DefaultHarness())))
 	c.Model = firstOf(c.Model, firstOf(rc.Model, defaultModel(c.Harness)))
+}
+
+func resolveCommand(q store.Q, c *Command, harness string) error {
+	root, err := devlane.RepoRoot(c.Repo)
+	if err != nil {
+		root = c.Repo // the submit path reports an invalid checkout
+	}
+	rc, err := devlane.LoadRepoConfig(q, root)
+	if err != nil {
+		return err
+	}
+	resolveLaunch(c, rc, harness)
+	if err := ValidateHarnessModel(c.Harness, c.Model); err != nil {
+		return err
+	}
+	rh, rm := resolveReview(c.ReviewHarness, c.ReviewModel, rc, c.Harness)
+	return ValidateHarnessModel(rh, rm)
 }
 
 func resolveReview(harness, model string, rc devlane.RepoConfig, workerHarness string) (string, string) {
