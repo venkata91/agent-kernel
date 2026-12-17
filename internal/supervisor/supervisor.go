@@ -204,11 +204,12 @@ type Supervisor struct {
 	prRenameLogs sync.Map // [3]string{lane id, recorded URL, returned URL}, shared by PR readers
 
 	// The forge poller's state, touched only by the tick (and Close after it).
-	forgeJobs    map[string]*forgeJob // PR reads running, by lane id
-	forgeSkip    map[string]int64     // lanes whose repo has the poller off, until when
-	forgeHold    int64                // no reads before this, after a rate limit
-	forgeHoldFor int64
-	forgeLogins  map[string]string // the login gh posts replies as, by host and repo account
+	forgeJobs        map[string]*forgeJob // PR reads running, by lane id
+	notificationJobs map[string]*notificationJob
+	forgeSkip        map[string]int64 // lanes whose repo has the poller off, until when
+	forgeHold        int64            // no reads before this, after a rate limit
+	forgeHoldFor     int64
+	forgeLogins      map[string]string // the login gh posts replies as, by host and repo account
 
 	board *boardSync // nil when this supervisor keeps no board
 }

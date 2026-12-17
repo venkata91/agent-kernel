@@ -40,6 +40,7 @@ const (
 )
 
 type forgeJob struct {
+	dirty  string
 	prURL  string
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -88,6 +89,9 @@ func (sv *Supervisor) pollForge() error {
 	if !ok {
 		return nil
 	}
+	if err := sv.pollNotifications(); err != nil {
+		return err
+	}
 	for _, id := range slices.Sorted(maps.Keys(sv.forgeJobs)) {
 		job := sv.forgeJobs[id]
 		if !job.ended() {
@@ -119,6 +123,13 @@ func (sv *Supervisor) pollForge() error {
 			continue
 		}
 		if followed(l) {
+			due, err := sv.notificationDue(l, now)
+			if err != nil {
+				return err
+			}
+			if !due {
+				continue
+			}
 			if err := sv.startFollow(w, l); err != nil {
 				return err
 			}
@@ -149,6 +160,7 @@ func (sv *Supervisor) startForge(w devlane.PRWatcher, l *store.Lane) {
 func (sv *Supervisor) startForgeJob(w devlane.PRWatcher, l *store.Lane, fj *followJob) {
 	ctx, cancel := context.WithTimeout(sv.runCtx(), forgeTimeout)
 	job := &forgeJob{prURL: l.PRURL, cancel: cancel, done: make(chan struct{}), follow: fj}
+	job.dirty, _, _ = store.MetaValue(sv.S.DB, "pr_dirty:"+l.ID)
 	sv.forgeJobs[l.ID] = job
 	dir := l.Repo
 	snapshot := *l
@@ -183,6 +195,10 @@ func (sv *Supervisor) startForgeJob(w devlane.PRWatcher, l *store.Lane, fj *foll
 
 // stopForge stops the PR reads and waits for them to end.
 func (sv *Supervisor) stopForge() {
+	for _, j := range sv.notificationJobs {
+		j.cancel()
+		<-j.done
+	}
 	for _, job := range sv.forgeJobs {
 		job.cancel()
 		<-job.done
@@ -242,6 +258,9 @@ func (sv *Supervisor) forgeRead(laneID string, job *forgeJob) error {
 			return store.SaveForgePR(tx, f)
 		}
 		st := job.st
+		if _, err := tx.Exec(`DELETE FROM meta WHERE key = ? AND value = ?`, "pr_dirty:"+l.ID, job.dirty); err != nil {
+			return err
+		}
 		// Unknown changes nothing: a mergeable GitHub is still working out
 		// keeps the last answer for the same head and base.
 		if prev := DecodePRStatus(f.Status); st.Mergeable == nil && prev != nil && prev.Head == st.Head &&
@@ -986,10 +1005,14 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 func (sv *Supervisor) prEnded(l *store.Lane, state, note string) (app.Step, app.Change) {
 	if state == "MERGED" {
 		return app.Step{Kind: app.Landed, Detail: l.PRURL + " merged"}, func(tx *sql.Tx) error {
+			base, err := basePRNotice(tx, l)
+			if err != nil {
+				return err
+			}
 			l.FollowRound, l.FollowBrief, l.VerifyStep = "", "", ""
 			l.FollowEnd = "merged"
-			l.OutcomeReason = l.PRURL + " merged" + note + "; the kernel cleans up the worktree"
-			_, _, err := store.InsertEvent(tx, sv.now(), store.NewEvent{Source: "kernel", Type: "kernel.cleanup",
+			l.OutcomeReason = l.PRURL + " merged" + note + "; the kernel cleans up the worktree" + base
+			_, _, err = store.InsertEvent(tx, sv.now(), store.NewEvent{Source: "kernel", Type: "kernel.cleanup",
 				LaneID: l.ID, DedupKey: "cleanup:" + l.ID + ":" + l.PRURL})
 			return err
 		}
@@ -1121,7 +1144,11 @@ func (sv *Supervisor) mergedCleanup(ev *store.Event, l *store.Lane) (app.Step, a
 		return app.Step{}, nil, err
 	}
 	return app.Step{Kind: app.Close, Result: result, Detail: l.PRURL + " merged; " + result}, func(tx *sql.Tx) error {
-		l.WorktreeState, l.OutcomeReason = "removed", l.PRURL+" merged; cleaned up"
+		base, err := basePRNotice(tx, l)
+		if err != nil {
+			return err
+		}
+		l.WorktreeState, l.OutcomeReason = "removed", l.PRURL+" merged; cleaned up"+base
 		return nil
 	}, nil
 }
