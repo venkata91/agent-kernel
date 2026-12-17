@@ -257,7 +257,7 @@ func TestLaunchWithTmux(t *testing.T) {
 	pass, _ := PassPatterns("MY_PROXY_PORT,CLAUDE*,GIT_*,TMUX*,HC_*")
 	a := &Adapter{Backend: tm, Bin: bin, Pass: pass}
 
-	if v, err := a.Version(); err != nil || v != "2.1.332" || !a.Verified(v) || a.Verified("2.2.0") {
+	if v, err := a.Version(); err != nil || v != "2.1.332" || !a.Verified(v) || !a.Verified("2.1.349") || a.Verified("2.1.351") || a.Verified("2.2.0") {
 		t.Fatalf("version %q %v", v, err)
 	}
 	runDir := filepath.Join(t.TempDir(), "run")

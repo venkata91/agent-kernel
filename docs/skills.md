@@ -86,7 +86,7 @@ On each launch the adapter writes the worker home's `settings.json` with `skipDa
 
 ### What the spike found
 
-We ran Claude Code 2.1.348 by hand with a fresh `CLAUDE_CONFIG_DIR` in a checkout with a project skill, and read the skills from the `init` event of `-p --output-format stream-json --verbose`.
+We ran Claude Code 2.1.348 by hand with a fresh `CLAUDE_CONFIG_DIR` in a checkout with a project skill, and read the skills from the `init` event of `-p --output-format stream-json --verbose`. A rerun on 2.1.349 with a one-skill pack gave the same result, except that the only built-in skill left was `doctor`.
 
 - `--plugin-dir <pack>/plugins/factory-worker` on its own loads the pack, but next to it a fresh config dir still shows Claude Code's bundled skills and the project's skill.
 - `--setting-sources user` drops the project's skills and settings. It doesn't drop the project's `CLAUDE.md`, which still loaded.

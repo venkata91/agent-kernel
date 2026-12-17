@@ -20,7 +20,7 @@ import (
 
 // VerifiedVersions are the Claude Code versions this adapter was run against
 // (flags, hook names, trust store layout). Others need AK_ALLOW_UNVERIFIED=1.
-var VerifiedVersions = []string{"2.1.332"}
+var VerifiedVersions = []string{"2.1.332", "2.1.349"}
 
 // The supervisor finds the optional interfaces by type assertion, and its
 // tests run on the stub, so only these catch a changed signature.

@@ -58,7 +58,7 @@ func LoginFailure(event string, payload []byte) (string, bool) {
 	return lead + ": the StopFailure hook said " + strconv.Quote(clip(detail, 200)), true
 }
 
-// accountErrors are the other StopFailure errors Claude Code 2.1.332 stops on
+// accountErrors are the other StopFailure errors Claude Code 2.1.332 and 2.1.349 stop on
 // as auth, billing or verification failures, so a nudge would meet them
 // again. It marks
 // cloud_credential_error transient and tells the user to resend, so that one
@@ -250,7 +250,7 @@ func (a *Adapter) StallScreen(screen, stopError string) (string, bool) {
 
 var cloudProviders = []string{"AWS", "Google Cloud", "Azure"}
 
-// cloudCredentialError is the StopFailure error Claude Code 2.1.332 gives with
+// cloudCredentialError is the StopFailure error Claude Code 2.1.332 and 2.1.349 give with
 // "Could not load <provider> credentials".
 const cloudCredentialError = "cloud_credential_error"
 

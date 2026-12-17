@@ -16,8 +16,8 @@ import (
 // skill, plugin, hook, MCP server or CLAUDE.md of the user's.
 func WorkerHome(akHome string) string { return filepath.Join(akHome, "worker-home", "claude") }
 
-// onboardKeys are the .claude.json keys an interactive Claude Code 2.1.348
-// needs to start without its first-run screens. customApiKeyResponses holds
+// onboardKeys are the .claude.json keys an interactive Claude Code 2.1.348 or
+// 2.1.349 needs to start without its first-run screens. customApiKeyResponses holds
 // the answer to "use this API key?" for an ANTHROPIC_API_KEY.
 var onboardKeys = []string{"lastOnboardingVersion", "customApiKeyResponses"}
 
