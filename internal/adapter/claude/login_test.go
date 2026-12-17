@@ -300,6 +300,11 @@ func TestLoginScreen(t *testing.T) {
 	for _, tool := range []string{
 		"⏺ Bash(npm publish)\n  ⎿  Not logged in to registry.npmjs.org, run npm adduser",
 		"⏺ The Stripe call failed:\n  Invalid API key provided: sk_test_****abcd",
+		// As tmux shows tool output, with a no-break space after the ⎿, and
+		// on the indented lines below it.
+		"⏺ Bash(npm publish)\n  ⎿ \u00a0Not logged in to registry · run npm login",
+		"⏺ Bash(npm publish)\n  ⎿ \u00a0npm ERR! code E401\n     Not logged in to registry · run npm login",
+		"⏺ Bash(stripe charges list)\n  ⎿ \u00a0Invalid API key · check STRIPE_KEY",
 	} {
 		if r, ok := a.LoginScreen(tool + "\n❯ \n"); ok {
 			t.Fatalf("matched a tool's output: %q", r)

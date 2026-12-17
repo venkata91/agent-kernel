@@ -76,15 +76,20 @@ func loginText(s string) bool {
 // no-break space after ⎿ and ❯, and box edges.
 const screenEdge = " \t\u00a0⎿❯>│"
 
+// rejectedKeyLine is the whole line Claude Code 2.1.335 to 2.1.351 shows under
+// ⎿ when the API rejects its key. It has no "/login" hint.
+const rejectedKeyLine = "Invalid API key · Fix external API key"
+
 // loginLine is loginText for a screen line, which may be the worker's own
-// words or a tool's output ("Not logged in to registry..."): the harness's
-// error ends in "run /login", or starts its line and has its " · " hint.
+// words or a tool's output ("Not logged in to registry · run npm login"),
+// drawn under ⎿ like the harness's own errors. So only the harness's forms
+// count: a line ending in its "run /login" hint, or rejectedKeyLine.
 func loginLine(line string) bool {
 	t := strings.Trim(line, screenEdge)
-	if strings.HasSuffix(t, "· Please run /login") || strings.HasSuffix(t, "· run /login") {
+	if strings.HasSuffix(t, "· Please run /login") || strings.HasSuffix(t, "· run /login") || t == rejectedKeyLine {
 		return true
 	}
-	return (strings.Contains(t, " · ") || strings.HasSuffix(t, "run /login")) &&
+	return strings.HasSuffix(t, "run /login") &&
 		slices.ContainsFunc(loginMarks, func(m string) bool { return strings.HasPrefix(t, m) })
 }
 
