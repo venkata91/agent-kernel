@@ -320,10 +320,10 @@ func TestChecksRestartAndCancel(t *testing.T) {
 func TestChecksBadRepoConfig(t *testing.T) {
 	e := newEnv(t, hooked, func(c *Config) { c.MaxAttempts = 1 })
 	e.repoChecks(devlane.RepoConfig{})
-	store.SetRepoConfig(e.sv.S.DB, e.repo, "{")
 	id := e.submit("task")
 	e.tick()
 	r := e.launches(1)
+	store.SetRepoConfig(e.sv.S.DB, e.repo, "{")
 	e.commit(r, "a.txt")
 	e.declare(r, worker.Declaration{Kind: worker.Complete})
 	e.tick()

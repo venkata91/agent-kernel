@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/app"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
@@ -127,6 +128,28 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 			l.Review = ""
 		}
 	}
+	reviewerChanged := c.ReviewHarness != "" || c.ReviewModel != ""
+	if c.ReviewHarness != "" {
+		l.ReviewHarness = c.ReviewHarness
+	}
+	if c.ReviewModel != "" {
+		l.ReviewModel = c.ReviewModel
+	}
+	if reviewerChanged {
+		rc, err := devlane.LoadRepoConfig(sv.S.DB, l.Repo)
+		if err != nil {
+			return outcome{}, err
+		}
+		h, m := resolveReview(l.ReviewHarness, l.ReviewModel, rc, firstOf(l.Harness, sv.cfg.Adapter.Name()))
+		a, ok := sv.adapterNamed(h)
+		if !ok {
+			return outcome{}, reject("review harness %s is not configured on this supervisor", h)
+		}
+		if why := a.Caps().Refuses(adapter.LaunchSpec{Model: m}); why != "" {
+			return outcome{}, reject("%s", why)
+		}
+		l.ReviewedHead = ""
+	}
 	p, err := sv.plan(l)
 	if err != nil {
 		return outcome{}, err
@@ -142,7 +165,7 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 			step = stepDelivery
 		}
 	}
-	restart := verifying && ((checks && step == StepChecks) || (!p.Review && (step == StepReview || step == StepJudge)) || step == stepDelivery)
+	restart := verifying && ((checks && step == StepChecks) || ((!p.Review || reviewerChanged) && (step == StepReview || step == StepJudge)) || step == stepDelivery)
 	var drop func(tx *sql.Tx) error
 	if restart {
 		sv.stopChecks(l.ID)

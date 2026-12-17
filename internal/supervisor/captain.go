@@ -110,13 +110,15 @@ func VerifyOptions(c *Command, set bool) error {
 		return errors.New("review repo only changes an existing lane's review; leave it out to use the repo's setting")
 	case c.Review != "" && c.Review != ReviewOn && c.Review != ReviewOff && c.Review != ReviewRepo:
 		return fmt.Errorf("review is on, off or repo, not %q", c.Review)
-	case set && n == 0 && c.Review == "":
+	case set && n == 0 && c.Review == "" && c.ReviewHarness == "" && c.ReviewModel == "":
 		return errors.New("nothing to change: give check commands, no checks, auto, or a review setting")
 	}
 	return nil
 }
 
-func hasVerify(c Command) bool { return len(c.Checks) > 0 || c.NoChecks || c.Review != "" }
+func hasVerify(c Command) bool {
+	return len(c.Checks) > 0 || c.NoChecks || c.Review != "" || c.ReviewHarness != "" || c.ReviewModel != ""
+}
 
 // oldLeader refuses c when the live supervisor is too old to honour it.
 func oldLeader(s *store.Store, c Command) error {

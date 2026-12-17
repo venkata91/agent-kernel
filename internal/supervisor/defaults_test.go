@@ -63,3 +63,41 @@ func TestLaneModelSurvivesRuns(t *testing.T) {
 		t.Fatal("agy accepted a model")
 	}
 }
+
+func TestReviewDefaults(t *testing.T) {
+	t.Setenv("AK_MODEL", "")
+	t.Setenv("AK_COPILOT_MODEL", "copilot-default")
+	t.Setenv("AK_REVIEW_HARNESS", "")
+	t.Setenv("AK_REVIEW_MODEL", "")
+	rc := devlane.RepoConfig{}
+	check := func(h, m, wantH, wantM string) {
+		t.Helper()
+		gotH, gotM := resolveReview(h, m, rc, "copilot")
+		if gotH != wantH || gotM != wantM {
+			t.Fatalf("review = %q %q, want %q %q", gotH, gotM, wantH, wantM)
+		}
+	}
+	check("", "", "copilot", "copilot-default")
+	t.Setenv("AK_REVIEW_HARNESS", "claude-code")
+	t.Setenv("AK_REVIEW_MODEL", "global-review")
+	check("", "", "claude-code", "global-review")
+	rc.ReviewHarness, rc.ReviewModel = "copilot", "repo-review"
+	check("", "", "copilot", "repo-review")
+	check("claude-code", "lane-review", "claude-code", "lane-review")
+}
+
+func TestReviewUsesLaneHarnessAndModel(t *testing.T) {
+	caps := hooked
+	caps.PickModel = true
+	e := newEnv(t, caps, nil)
+	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "task", Repo: e.repo,
+		Model: "worker-model", Review: ReviewOn, ReviewModel: "review-model", NoChecks: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	rv, rr := e.finish(id, e.launches(1), "a.txt")
+	if rv.Harness != e.ad.Name() || rv.Model != "review-model" || rr.Spec.Model != "review-model" {
+		t.Fatalf("review settings: %+v, spec model %q", rv, rr.Spec.Model)
+	}
+}
