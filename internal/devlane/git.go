@@ -295,28 +295,38 @@ func hasBranch(ctx context.Context, repo, branch string) (bool, error) {
 // CreateWorktree creates path on branch, starting a new branch from
 // origin/<base>, or reusing the branch if it already exists.
 func CreateWorktree(ctx context.Context, repo, path, branch, base string) error {
+	return createWorktree(ctx, repo, path, branch, base, nil)
+}
+
+func createWorktree(ctx context.Context, repo, path, branch, base string, step Step) error {
 	if err := fetching(ctx, repo, func() error {
-		_, err := gitCtx(ctx, repo, "fetch", "origin", base)
-		return err
+		// Timed inside the lock, so a wait for another lane's fetch isn't
+		// counted as this one's.
+		return step.Run("fetch origin "+base, func() error {
+			_, err := gitCtx(ctx, repo, "fetch", "origin", base)
+			return err
+		})
 	}); err != nil {
 		return err
 	}
 	if ok, err := hasBranch(ctx, repo, branch); err != nil {
 		return err
 	} else if ok {
-		return addWorktree(ctx, repo, branch, path, branch)
+		return addWorktree(ctx, repo, branch, step, path, branch)
 	}
-	return addWorktree(ctx, repo, "origin/"+base, "-b", branch, path, "origin/"+base)
+	return addWorktree(ctx, repo, "origin/"+base, step, "-b", branch, path, "origin/"+base)
 }
 
 // addWorktree runs git worktree add with args in repo, which checks out
 // commit. When ctx ends, git gets SIGTERM and removes the half-made worktree.
-func addWorktree(ctx context.Context, repo, commit string, args ...string) error {
-	if err := fetchLFS(ctx, repo, commit); err != nil {
+func addWorktree(ctx context.Context, repo, commit string, step Step, args ...string) error {
+	return step.Run("worktree add", func() error {
+		if err := fetchLFS(ctx, repo, commit); err != nil {
+			return err
+		}
+		_, err := runGit(ctx, repo, repo, [][2]string{noLFSDownloads}, nil, append([]string{"worktree", "add"}, args...)...)
 		return err
-	}
-	_, err := runGit(ctx, repo, repo, [][2]string{noLFSDownloads}, nil, append([]string{"worktree", "add"}, args...)...)
-	return err
+	})
 }
 
 // RepoRoot returns the top level of the checkout at path. Delivery pushes to
@@ -430,15 +440,19 @@ func remotes(l *store.Lane) (fetch, push string) {
 // branch (a launch that crashed after creating it). The branch starts at
 // commit start if given (a review lane's), else at origin/base.
 func EnsureWorktree(ctx context.Context, repo, path, branch, base, start string) error {
+	return ensureWorktree(ctx, repo, path, branch, base, start, nil)
+}
+
+func ensureWorktree(ctx context.Context, repo, path, branch, base, start string, step Step) error {
 	if _, err := os.Stat(path); err != nil && start != "" {
 		if ok, err := hasBranch(ctx, repo, branch); err != nil {
 			return err
 		} else if ok {
-			return addWorktree(ctx, repo, branch, path, branch)
+			return addWorktree(ctx, repo, branch, step, path, branch)
 		}
-		return addWorktree(ctx, repo, start, "-b", branch, path, start)
+		return addWorktree(ctx, repo, start, step, "-b", branch, path, start)
 	} else if err != nil {
-		return CreateWorktree(ctx, repo, path, branch, base)
+		return createWorktree(ctx, repo, path, branch, base, step)
 	}
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {

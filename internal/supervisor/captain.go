@@ -911,7 +911,7 @@ func removeChecked(l *store.Lane) error {
 		return reject("ignored paths in the worktree hold git repos (%s), whose work the kernel doesn't check; "+
 			"once the user has checked nothing in them is needed, discard the lane to remove it", repos)
 	}
-	if err := devlane.RemoveWorktree(l.Repo, l.Worktree, l.Branch, false); err != nil {
+	if err := devlane.ProviderFor(l).Release(context.Background(), devlane.LeaseOf(l), false); err != nil {
 		if devlane.Locked(devlane.LaneWorktree(l)) {
 			return reject("the worktree is locked; unlock it with git worktree unlock %s, then clean up again, "+
 				"or discard the lane to remove it anyway", l.Worktree)

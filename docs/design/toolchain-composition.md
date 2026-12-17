@@ -101,6 +101,21 @@ The code change is a small `WorktreeProvider` interface (`Acquire`, `Release`) w
 
 I think most of the speedup comes from reusing the checkout and its build output. Seeded dependencies get removed on return and copied again on the next acquire. The benchmark in phase 2 measures this and sizes the pool. It doesn't decide whether treehouse ships.
 
+### Phase 2 results
+
+Phase 2 is in. `WorktreeProvider` lives in `internal/devlane/provider.go`. `Acquire` takes the lane, repo, branch and base and returns a `Lease`. It must adopt what an earlier call for the same lane left, which covers a crash after the directory is made. `Release` takes the lease and runs only after the caller's cleanup guards, unless the lane is discarded. The `Lease` has `ID` and `Holder` fields for phase 3 to save on the lane row. The git provider leaves them empty and wraps today's `EnsureWorktree` and `RemoveWorktree` unchanged.
+
+Two fixes came with it. A lane whose worktree is still being made shows `preparing worktree for <time>` in `ak status`, `list_lanes` and `show_lane`, where it used to say it was waiting for a free worker slot. The supervisor log now has start and end lines, with durations, for the prep, the fetch and the `worktree add`.
+
+`go run ./scripts/worktree-bench -repo <checkout> -runs N` times the git provider. Each run acquires a worktree on a new branch in a temp dir and then releases it with force. By default it starts at `origin/<base>` as it is and skips the fetch, so it leaves the checkout's refs alone. `-fetch` adds the fetch a new lane does. Numbers from 2026-12-17, on a shared dev box with other lanes running:
+
+| Repo | Tracked files | `.git` | Acquire (median) | Release (median) |
+|---|---|---|---|---|
+| agent-kernel clone, 5 runs | 310 | 15 MB | 80 ms (100 ms with `-fetch`) | 30 ms |
+| infinity-microsoft/yolo, 3 runs, no fetch | 250,806 | 4.4 GB | 79 s (75 to 80 s) | 32 s (25 to 37 s) |
+
+On yolo all of the acquire time is the `worktree add` checkout, and it is bound by disk, not CPU (about 1 minute of user time and 1.5 minutes of system time over 5.5 minutes of wall time). A lane also pays the fetch of `origin/main` on top, and waits for other lanes' fetches in that repo. That is the cost a warm treehouse slot has to beat. Phase 3 runs the same script against the treehouse provider.
+
 ## 5. Review and delivery
 
 - The first match decides a lane's AI review: the lane's own setting, then the repo's setting. Next, if delivery is no-mistakes and its pipeline review is on, the kernel review is off. Otherwise review stays off, as today. `show_lane` says which review ran and why.
@@ -114,7 +129,7 @@ I think most of the speedup comes from reusing the checkout and its build output
 |---|---|---|---|
 | 0 | Skill registry in `~/AGENTS.md`, disable everything else, extend `oss-pr-review`, install `grill-me`, `to-tickets` and `stow`, set no-mistakes defaults | A captain session loads exactly the registry's skills | 1 |
 | 1 | Worker home and skill pack | A report lane loads only the pack, and login and resume survive a supervisor restart | 1 |
-| 2 | `WorktreeProvider` with `gitProvider`, no behavior change, plus the benchmark | Tests green, benchmark numbers recorded | 1.5 |
+| 2 | `WorktreeProvider` with `gitProvider`, no behavior change, plus the benchmark | Tests green, benchmark numbers recorded. Done, see [phase 2 results](#phase-2-results) | 1.5 |
 | 3 | `treehouseProvider` with preflight, adoption, intent rows and conditional return | Tests below pass, then 10 real lanes on a small repo and 5 on the monorepo with no lost work or leaked lease | 4 |
 | 4 | Review precedence | A no-mistakes lane gets exactly one AI review and `show_lane` names it | 1 |
 

@@ -312,6 +312,10 @@ func Open(cfg Config) (*Supervisor, error) {
 		sv.Close()
 		return nil, fmt.Errorf("reconcile: %w", err)
 	}
+	if err := sv.endStalePreps(); err != nil {
+		sv.Close()
+		return nil, fmt.Errorf("worktree preps: %w", err)
+	}
 	// Checks a supervisor that died left running; the lanes that still want
 	// them start them again.
 	left, _ := filepath.Glob(filepath.Join(cfg.Home, "runs", "*", "*", devlane.CheckPID))

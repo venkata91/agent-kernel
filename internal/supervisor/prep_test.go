@@ -2,13 +2,16 @@ package supervisor
 
 import (
 	"context"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
@@ -217,4 +220,108 @@ func TestPrepStalledProbe(t *testing.T) {
 	if l := e.want(timedOut, "failed"); !strings.Contains(l.OutcomeReason, "-prep-timeout") {
 		t.Fatalf("reason %q", l.OutcomeReason)
 	}
+}
+
+// syncBuffer is a log sink that prep jobs can write from their goroutines.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// A lane whose worktree outlasts PrepWait shows as preparing, not as waiting
+// for a slot, and the supervisor log times the fetch and the worktree add.
+func TestPrepStatusAndLog(t *testing.T) {
+	logs := &syncBuffer{}
+	e := newEnv(t, hooked, func(c *Config) { c.PrepWait, c.Log = 10*time.Millisecond, log.New(logs, "", 0) })
+	release := e.release()
+	e.sv.beforePrep = func(ctx context.Context, _ string) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	id := e.submit("task")
+	e.tickOnce()
+	e.launches(0)
+	view := func() LaneView {
+		t.Helper()
+		vs, err := Status(e.sv.S, e.clk.Now()+75, DefaultBusyStale)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range vs {
+			if v.ID == id {
+				return v
+			}
+		}
+		t.Fatalf("no lane %s", id)
+		return LaneView{}
+	}
+	if v := view(); v.PrepSince != e.clk.Now() || v.Activity != "preparing worktree for 1m" {
+		t.Fatalf("activity %q, prep since %d", v.Activity, v.PrepSince)
+	}
+	// A later tick that finds the prep still going audits it only once.
+	e.tickOnce()
+	if rows, err := store.SinceMove(e.sv.S.DB, id, ActionPrep); err != nil || len(rows) != 1 {
+		t.Fatalf("prep rows %+v: %v", rows, err)
+	}
+
+	e.unblock(release)
+	<-e.sv.preps[id].done
+	e.tickOnce()
+	e.want(id, "running")
+	e.launches(1)
+	if v := view(); v.PrepSince != 0 || strings.HasPrefix(v.Activity, "preparing") {
+		t.Fatalf("running lane activity %q, prep since %d", v.Activity, v.PrepSince)
+	}
+	got := logs.String()
+	for _, want := range []string{
+		"lane " + id + ": worktree prep (git) started",
+		"lane " + id + ": fetch origin main started",
+		"lane " + id + ": fetch origin main done in ",
+		"lane " + id + ": worktree add started",
+		"lane " + id + ": worktree add done in ",
+		"lane " + id + ": worktree prep (git) done in ",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("log lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+// A prep a dead supervisor left shows as preparing until the next one
+// starts, which clears it and prepares the lane again.
+func TestPrepStatusClearedOnRestart(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.PrepWait = 10 * time.Millisecond })
+	release := e.release()
+	e.sv.beforePrep = func(ctx context.Context, _ string) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	id := e.submit("task")
+	e.tickOnce()
+	if at, err := Preparing(e.sv.S.DB, id); err != nil || at == 0 {
+		t.Fatalf("preparing %d: %v", at, err)
+	}
+	e.cfg.PrepWait = time.Minute
+	e.reopen()
+	if at, err := Preparing(e.sv.S.DB, id); err != nil || at != 0 {
+		t.Fatalf("preparing after a restart %d: %v", at, err)
+	}
+	e.tick()
+	e.want(id, "running")
 }
