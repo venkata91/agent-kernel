@@ -58,7 +58,8 @@ type Declaration struct {
 	// Judgement (complete): a judge lane's verdict.
 	Judgement *Judgement `json:"judgement,omitempty"`
 	// SideFindings (complete): problems the worker saw outside its task.
-	SideFindings []string `json:"side_findings,omitempty"`
+	SideFindings   []string              `json:"side_findings,omitempty"`
+	ThreadOutcomes []store.ThreadOutcome `json:"thread_outcomes,omitempty"`
 }
 
 // ErrStale means the token does not belong to the lane's current, unended
@@ -171,6 +172,9 @@ func Declare(s *store.Store, now int64, token string, d Declaration) (int64, err
 	}
 	l, err := store.GetLane(s.DB, r.LaneID)
 	if err != nil {
+		return 0, err
+	}
+	if err := ValidateThreadOutcomes(l, d); err != nil {
 		return 0, err
 	}
 	review, judge := l.Pack == lane.KindReview, l.Pack == lane.KindJudge

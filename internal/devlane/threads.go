@@ -1,0 +1,178 @@
+package devlane
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+type ThreadComment struct {
+	ID        string `json:"id"`
+	Author    string `json:"author"`
+	Body      string `json:"body"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+	ReplyTag  string `json:"reply_tag,omitempty"`
+}
+
+type PRThread struct {
+	ID       string          `json:"id"`
+	Path     string          `json:"path"`
+	Line     int             `json:"line"`
+	Resolved bool            `json:"resolved"`
+	Comments []ThreadComment `json:"comments"`
+}
+
+func (t PRThread) Token() string {
+	if len(t.Comments) == 0 {
+		return t.ID
+	}
+	c := t.Comments[len(t.Comments)-1]
+	return t.ID + ":" + c.ID + ":" + c.UpdatedAt
+}
+
+type PRThreadForge interface {
+	ReviewThreads(context.Context, string, string) ([]PRThread, error)
+	ReplyThread(ctx context.Context, dir, prURL, threadID, body string) error
+	ResolveThread(ctx context.Context, dir, prURL, threadID string) error
+}
+
+func FindThreads(st *PRStatus, seen FollowSeen, login string, limit int) []PRThread {
+	var out []PRThread
+	for _, t := range st.Threads {
+		if t.Resolved || len(t.Comments) == 0 || slices.Contains(seen.Threads, t.Token()) {
+			continue
+		}
+		c := t.Comments[len(t.Comments)-1]
+		if c.Author == login && replyOf(c.Body) != "" {
+			continue
+		}
+		out = append(out, t)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+// Each page must be complete. A thread with over 100 replies refuses the
+// read rather than acknowledging a truncated conversation.
+func (g GH) ReviewThreads(ctx context.Context, dir, prURL string) ([]PRThread, error) {
+	host, repo, n, err := ParsePRURL(prURL)
+	if err != nil {
+		return nil, err
+	}
+	owner, name, _ := strings.Cut(repo, "/")
+	const query = `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){
+repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){
+pageInfo{hasNextPage endCursor}
+nodes{id path line isResolved comments(first:100){pageInfo{hasNextPage}
+nodes{id body updatedAt author{login}}}}}}}}`
+	out, err := g.run(ctx, dir, "api", "--hostname", host, "graphql", "--paginate",
+		"-f", "query="+query, "-f", "owner="+owner, "-f", "repo="+name, "-F", "number="+strconv.Itoa(n),
+		"--jq", `.data.repository.pullRequest.reviewThreads`)
+	if err != nil {
+		return nil, err
+	}
+	vals, err := jsonValues(out)
+	if err != nil {
+		return nil, err
+	}
+	if len(vals) == 0 {
+		return nil, fmt.Errorf("review thread read returned no pages")
+	}
+	var threads []PRThread
+	for _, v := range vals {
+		var page struct {
+			Nodes []struct {
+				ID         string
+				Path       string
+				Line       int
+				IsResolved bool
+				Comments   struct {
+					PageInfo struct{ HasNextPage bool }
+					Nodes    []struct {
+						ID        string
+						Body      string
+						UpdatedAt string
+						Author    struct{ Login string }
+					}
+				}
+			}
+		}
+		if string(v) == "null" {
+			return nil, fmt.Errorf("review thread read returned no PR")
+		}
+		if err := json.Unmarshal(v, &page); err != nil {
+			return nil, err
+		}
+		for _, x := range page.Nodes {
+			if x.Comments.PageInfo.HasNextPage {
+				return nil, fmt.Errorf("thread %s has more than 100 comments. Its read is incomplete", x.ID)
+			}
+			t := PRThread{ID: x.ID, Path: x.Path, Line: x.Line, Resolved: x.IsResolved}
+			for _, c := range x.Comments.Nodes {
+				t.Comments = append(t.Comments, ThreadComment{ID: c.ID, Author: c.Author.Login,
+					Body: clipText(c.Body, maxCommentText), UpdatedAt: c.UpdatedAt, ReplyTag: replyOf(c.Body)})
+			}
+			threads = append(threads, t)
+		}
+	}
+	return threads, nil
+}
+
+func (c ThreadComment) IsReply(body, login string) bool {
+	return login != "" && c.Author == login && replyOf(body) != "" &&
+		(c.ReplyTag == replyOf(body) || replyOf(c.Body) == replyOf(body))
+}
+
+func (g GH) threadMutation(ctx context.Context, dir, prURL, query string, args ...string) error {
+	host, _, _, err := ParsePRURL(prURL)
+	if err != nil {
+		return err
+	}
+	out, err := g.run(ctx, dir, append([]string{"api", "--hostname", host, "graphql", "-f", "query=" + query}, args...)...)
+	if err != nil {
+		return err
+	}
+	var result struct {
+		Data   json.RawMessage   `json:"data"`
+		Errors []json.RawMessage `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		return err
+	}
+	if len(result.Errors) > 0 || len(result.Data) == 0 || string(result.Data) == "null" {
+		return fmt.Errorf("GitHub did not confirm the review thread mutation: %s", out)
+	}
+	return nil
+}
+
+func (g GH) ReplyThread(ctx context.Context, dir, prURL, threadID, body string) error {
+	return g.threadMutation(ctx, dir, prURL,
+		`mutation($thread:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread,body:$body}){comment{id}}}`,
+		"-f", "thread="+threadID, "-f", "body="+body)
+}
+
+func (g GH) ResolveThread(ctx context.Context, dir, prURL, threadID string) error {
+	return g.threadMutation(ctx, dir, prURL,
+		`mutation($thread:ID!){resolveReviewThread(input:{threadId:$thread}){thread{id isResolved}}}`,
+		"-f", "thread="+threadID)
+}
+
+// VerifyPushed checks the exact remote branch before a reply or resolution.
+func VerifyPushed(ctx context.Context, l *store.Lane, head string) error {
+	fetch, _ := remotes(l)
+	got, err := remoteSHA(ctx, LaneWorktree(l), fetch, l.Branch)
+	if err != nil {
+		return err
+	}
+	if head == "" || got != head {
+		return fmt.Errorf("PR branch is at %s, not the verified pushed head %s. No reply posted", got, head)
+	}
+	return nil
+}

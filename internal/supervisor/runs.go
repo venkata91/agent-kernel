@@ -1147,6 +1147,8 @@ func (sv *Supervisor) triedStuck(id int64) {
 
 func (sv *Supervisor) handleKernel(ev *store.Event) (outcome, error) {
 	switch ev.Type {
+	case "kernel.thread_reply":
+		return sv.threadReply(ev)
 	case "kernel.run_exited":
 		r, err := store.GetRun(sv.S.DB, ev.RunID)
 		if err != nil {

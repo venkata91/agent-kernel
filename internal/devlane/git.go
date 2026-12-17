@@ -500,7 +500,7 @@ func RemoveWorktree(repo, path, branch string, force bool) error {
 		git(repo, "worktree", "unlock", path)
 	}
 	git(repo, "worktree", "prune")
-	if gitOK(repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch) {
+	if branch != "" && gitOK(repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch) {
 		if _, err := git(repo, "branch", "-D", branch); err != nil {
 			return err
 		}

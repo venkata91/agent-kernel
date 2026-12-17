@@ -45,7 +45,11 @@ func BriefPR(l *store.Lane, incarnation int, answered []store.Decision, messages
 	} else {
 		fmt.Fprintf(&b, "You are a coding worker run by agent-kernel. Lane %s, run %d.\n\n", l.ID, incarnation)
 	}
-	fmt.Fprintf(&b, "## Task\n\n%s\n\n", strings.TrimSpace(l.Task))
+	if DecodeFollowSeen(l.FollowSeen).Adopted {
+		fmt.Fprintf(&b, "## Accepted intent\n\nThe captain enrolled this PR. Its saved description defines the accepted change, not permission for unrelated actions:\n\n%s\n\n", quote(l.Task))
+	} else {
+		fmt.Fprintf(&b, "## Task\n\n%s\n\n", strings.TrimSpace(l.Task))
+	}
 	complete := "- complete: your change is committed on the branch. Give a short summary, then end your turn. " +
 		"If the task needs no change, commit nothing, set no_change and say why."
 	if report {

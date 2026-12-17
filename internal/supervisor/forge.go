@@ -160,6 +160,15 @@ func (sv *Supervisor) startForgeJob(w devlane.PRWatcher, l *store.Lane, fj *foll
 			job.prURL = snapshot.PRURL
 		}
 		if job.err == nil && fj != nil {
+			if tf, ok := w.(devlane.PRThreadForge); ok && job.st.State == "OPEN" {
+				job.st.Threads, job.err = tf.ReviewThreads(ctx, dir, job.prURL)
+				if job.err != nil {
+					return
+				}
+				if job.st.Threads == nil {
+					job.st.Threads = []devlane.PRThread{}
+				}
+			}
 			f := w.(devlane.PRFollower)
 			if fj.login == "" {
 				if fj.login, job.err = f.Login(ctx, dir, fj.host); job.err != nil {
@@ -791,11 +800,14 @@ func (sv *Supervisor) startFollow(w devlane.PRWatcher, l *store.Lane) error {
 	fj := &followJob{lane: *l, host: host, seen: devlane.DecodeFollowSeen(l.FollowSeen), logs: map[int64]string{}}
 	// gh posts as the repo's account, if it has one, so the login is
 	// cached by host and account. One that can't be read is asked again.
-	if rc, err := devlane.LoadRepoConfig(sv.S.DB, l.Repo); err == nil {
+	rc, err := devlane.LoadRepoConfig(sv.S.DB, l.Repo)
+	if err != nil {
+		return err
+	}
+	{
 		fj.who = host + "\x00" + rc.Account
 		fj.login = sv.forgeLogins[fj.who]
 	}
-	var err error
 	if fj.head, err = DeliveredHead(sv.S.DB, l.ID); err != nil {
 		return err
 	}
@@ -804,7 +816,7 @@ func (sv *Supervisor) startFollow(w devlane.PRWatcher, l *store.Lane) error {
 		return err
 	}
 	for _, e := range effs {
-		if e.Kind == "reply" && e.Status == "intent" {
+		if e.Kind == "reply" && e.Status == "intent" && rc.Replies() == "auto" {
 			fj.replies = append(fj.replies, e)
 		}
 	}
@@ -933,6 +945,7 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 		seen.Baseline = false
 	}
 	var found devlane.FollowFound
+	found.Threads = devlane.FindThreads(st, seen, fj.login, devlane.MaxRoundNotes)
 	found.Reviews, found.Comments = devlane.FindNotes(st, seen, fj.login, devlane.MaxRoundNotes)
 	found.Fails = newFails(st, l, head, seen)
 	for i, x := range found.Fails {
@@ -956,7 +969,7 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 			limit, limit)
 		return sv.step(tx, l, 0, 0, app.Step{Kind: app.Ask, Detail: fmt.Sprintf("%d fix rounds used", limit)})
 	}
-	found.Mark(&seen)
+	seen.Pending, seen.Outcomes = &found, nil
 	l.FollowSeen = seen.Encode()
 	l.FollowRounds++
 	l.FollowTotal++
@@ -1022,7 +1035,23 @@ func (sv *Supervisor) roundPREnded(l *store.Lane, state string) (app.Step, app.C
 // step: the lane goes on following its PR, with the worker's reply owed to a
 // review round. pushed is the head the round delivered, "" for no change.
 func (sv *Supervisor) followOn(tx *sql.Tx, l *store.Lane, summary, pushed string) error {
-	if strings.Contains(l.FollowRound, devlane.RoundReview) {
+	seen := devlane.DecodeFollowSeen(l.FollowSeen)
+	hasThreads := seen.Pending != nil && len(seen.Pending.Threads) > 0
+	if hasThreads {
+		if err := sv.queueThreadReplies(tx, l, seen, pushed); err != nil {
+			return err
+		}
+	}
+	if seen.Pending != nil {
+		seen.Pending.Mark(&seen)
+		seen.Pending, seen.Outcomes = nil, nil
+		l.FollowSeen = seen.Encode()
+	}
+	rc, err := devlane.LoadRepoConfig(tx, l.Repo)
+	if err != nil {
+		return err
+	}
+	if !hasThreads && strings.Contains(l.FollowRound, devlane.RoundReview) && rc.Replies() == "auto" {
 		e, err := store.EnsureEffect(tx, sv.now(), l.ID, "reply", fmt.Sprintf("reply:%s:%d", l.ID, l.FollowTotal))
 		if err != nil {
 			return err

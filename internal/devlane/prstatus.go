@@ -55,7 +55,8 @@ type PRStatus struct {
 	// Comments are the PR's conversation comments, oldest first. A read has
 	// them all, and every review's inline comments, so following misses
 	// none; Bounded is what's kept of a read.
-	Comments []PRNote `json:"comments,omitempty"`
+	Comments []PRNote   `json:"comments,omitempty"`
+	Threads  []PRThread `json:"threads,omitempty"`
 }
 
 // PRNote is a comment on the PR's conversation, outside any review.
@@ -124,8 +125,8 @@ type PRReview struct {
 
 	// For a round that hands over part of a review: cont when its body went
 	// in an earlier round, rest its inline comments left for a later one.
-	cont bool
-	rest int
+	Cont bool `json:"cont,omitempty"`
+	Rest int  `json:"rest,omitempty"`
 }
 
 type PRComment struct {

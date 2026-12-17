@@ -49,14 +49,16 @@ type RepoTask struct {
 }
 
 type RepoChecksArg struct {
-	Repo           string   `json:"repo" jsonschema:"path of a local git checkout"`
-	Checks         []string `json:"checks,omitempty" jsonschema:"shell commands every lane of this repo must pass before delivery, in order; replaces detection"`
-	Auto           bool     `json:"auto,omitempty" jsonschema:"drop the saved commands and the off switch, so checks are detected again"`
-	Off            bool     `json:"off,omitempty" jsonschema:"run no checks for this repo's lanes"`
-	TimeoutMinutes int      `json:"timeout_minutes,omitempty" jsonschema:"time limit for all the checks of one verification, in minutes (default 15)"`
-	Review         string   `json:"review,omitempty" jsonschema:"on to review every dev lane of this repo with a fresh worker before delivery; off (the default) to review only lanes that ask"`
-	Follow         string   `json:"follow,omitempty" jsonschema:"on (the default) to follow each PR the kernel opens for this repo until it merges or closes; off to stop at the open PR, except for lanes that ask"`
-	FollowRounds   int      `json:"follow_rounds,omitempty" jsonschema:"how many times the kernel sends the worker back to fix a followed PR before it stops and asks the user (default 5)"`
+	Repo            string   `json:"repo" jsonschema:"path of a local git checkout"`
+	Checks          []string `json:"checks,omitempty" jsonschema:"shell commands every lane of this repo must pass before delivery, in order; replaces detection"`
+	Auto            bool     `json:"auto,omitempty" jsonschema:"drop the saved commands and the off switch, so checks are detected again"`
+	Off             bool     `json:"off,omitempty" jsonschema:"run no checks for this repo's lanes"`
+	TimeoutMinutes  int      `json:"timeout_minutes,omitempty" jsonschema:"time limit for all the checks of one verification, in minutes (default 15)"`
+	Review          string   `json:"review,omitempty" jsonschema:"on to review every dev lane of this repo with a fresh worker before delivery; off (the default) to review only lanes that ask"`
+	Follow          string   `json:"follow,omitempty" jsonschema:"on (the default) to follow each PR the kernel opens for this repo until it merges or closes; off to stop at the open PR, except for lanes that ask"`
+	FollowRounds    int      `json:"follow_rounds,omitempty" jsonschema:"how many times the kernel sends the worker back to fix a followed PR before it stops and asks the user (default 5)"`
+	PRReplies       string   `json:"pr_replies,omitempty" jsonschema:"auto (default): post and resolve fix and no_change threads after a verified push. ask: queue replies for approve_pr_replies. off: never post"`
+	ReplyAgeSeconds *int64   `json:"reply_age_seconds,omitempty" jsonschema:"re-raise unresolved unanswered threads after this many seconds. 0 disables reminders (default)"`
 }
 
 type FollowArg struct {
@@ -211,6 +213,11 @@ func NewServer(c *Service, version string) *mcp.Server {
 		func(_ context.Context, _ *mcp.CallToolRequest, in AdoptArg) (*mcp.CallToolResult, any, error) {
 			return text(c.Adopt(in.Repo, in.PR))
 		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "approve_pr_replies", Annotations: change,
+		Description: "Approve the queued review-thread replies shown by show_lane or needs_attention for a repo using pr_replies=ask. Call only after the user approves those replies. Posts and resolves only after verifying the pushed head."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in LaneArg) (*mcp.CallToolResult, any, error) {
+			return text(c.Command(supervisor.CmdApproveReplies, in.Lane, supervisor.Command{}))
+		})
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "submit_task", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false)},
 		Description: "Start a background task (a lane) on a local git repo. A worker does it on its own branch and worktree. For a dev lane (the default), when it is done the kernel delivers the branch by the delivery option: by default it pushes the branch and opens a PR; it never merges. For kind=report the worker investigates or answers a question and finishes with its findings; nothing is committed, pushed or opened. Returns the lane id at once; use needs_attention later for questions and results. Starts the kernel's supervisor if none is running. Before the first submit on a repo in a conversation, call list_memory with the repo: a note there may set delivery or base. The worker's brief carries those notes, so leave them out of task."},
@@ -227,7 +234,8 @@ func NewServer(c *Service, version string) *mcp.Server {
 		Description: "Show, or change, the checks the kernel runs on a repo's dev lanes before delivery: saved commands, off, or detected (make, go, node, python), whether a fresh worker reviews each change, and whether the kernel follows the PRs it opens and for how many fix rounds. With no setting it only shows them, with what detection finds now. The setting is the user's, kept in the kernel's home, not in the repo; a lane's own setting (submit_task or set_lane_checks) wins over it."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in RepoChecksArg) (*mcp.CallToolResult, any, error) {
 			return text(RepoChecks(c.S, c.Home, c.now(), in.Repo, RepoChange{Checks: in.Checks, Auto: in.Auto, Off: in.Off,
-				TimeoutMinutes: in.TimeoutMinutes, Review: in.Review, Follow: in.Follow, FollowRounds: in.FollowRounds}))
+				TimeoutMinutes: in.TimeoutMinutes, Review: in.Review, Follow: in.Follow, FollowRounds: in.FollowRounds,
+				PRReplies: in.PRReplies, ReplyAgeSeconds: in.ReplyAgeSeconds}))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "add_repo", Annotations: change,
 		Description: "Register a repo so submit_task can name it: the user's own checkout by path, or a git URL by origin, which the kernel clones into its home and manages. delivery enforces one delivery for every dev lane of the repo (a submit asking for another is refused); base sets its lanes' default base branch; account names a gh login the kernel's pushes and PR calls for the repo run as. With the path of a repo already registered, it changes the name, delivery, base or account and keeps the repo's checks. Use when the user asks to add, register or clone a repo for agent-kernel."},

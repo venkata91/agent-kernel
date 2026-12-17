@@ -191,6 +191,8 @@ func main() {
 		err = scorecard(args)
 	case supervisor.CmdFollow:
 		err = follow(args)
+	case supervisor.CmdApproveReplies:
+		err = command(cmd, args)
 	case supervisor.CmdAnswer, supervisor.CmdPause, supervisor.CmdResume, supervisor.CmdCancel, supervisor.CmdRetry,
 		supervisor.CmdCleanup, supervisor.CmdDiscard, supervisor.CmdRedrive, supervisor.CmdSteer:
 		err = command(cmd, args)
@@ -638,6 +640,8 @@ func repoChecks(args []string) error {
 	review := fs.String("review", "", "on: a fresh worker reviews each lane's change after its checks pass; off: no review unless a lane asks")
 	follow := fs.String("follow", "", "on: follow each PR the kernel opens until it merges or closes; off: stop at the open PR unless a lane asks")
 	rounds := fs.Int("follow-rounds", 0, "how many fix rounds the kernel sends the worker on for one followed PR (default 5)")
+	replies := fs.String("pr-replies", "", "auto, ask or off: post and resolve review-thread replies (default auto)")
+	replyAge := fs.Int64("reply-age", -1, "seconds before re-raising an unanswered thread (0 disables)")
 	fs.Parse(args)
 	if fs.NArg() > 0 {
 		return errors.New("usage: ak checks [-repo DIR] [-set CMD]... [-auto] [-off] [-timeout MIN] [-review on|off] " +
@@ -648,8 +652,14 @@ func repoChecks(args []string) error {
 		return err
 	}
 	defer s.Close()
+	var age *int64
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "reply-age" {
+			age = replyAge
+		}
+	})
 	out, err := captain.RepoChecks(s, home(), now(), *repo, captain.RepoChange{Checks: set, Auto: *auto, Off: *off, TimeoutMinutes: *timeout,
-		Review: *review, Follow: *follow, FollowRounds: *rounds})
+		Review: *review, Follow: *follow, FollowRounds: *rounds, PRReplies: *replies, ReplyAgeSeconds: age})
 	if err != nil {
 		return err
 	}
@@ -1470,6 +1480,7 @@ func workerCmd(args []string) error {
 	what := fs.String("what", "", "ruling: the call you made")
 	why := fs.String("why", "", "ruling: why you chose it")
 	cost := fs.String("cost", "", "ruling: what it costs if the call is wrong")
+	threadOutcomes := fs.String("thread-outcomes", "", "complete or needs_decision: JSON array of thread outcomes")
 	fs.Parse(args[1:])
 	if kind == worker.Remember {
 		return remember(*note, *until, *corrects)
@@ -1487,6 +1498,11 @@ func workerCmd(args []string) error {
 		return nil
 	}
 	d := worker.Declaration{Kind: kind}
+	if *threadOutcomes != "" {
+		if err := json.Unmarshal([]byte(*threadOutcomes), &d.ThreadOutcomes); err != nil {
+			return fmt.Errorf("thread-outcomes: %w", err)
+		}
+	}
 	switch kind {
 	case "approve":
 		d = worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictApprove, Note: *summary}
