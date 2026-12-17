@@ -311,7 +311,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 			return text(c.SetBoard(in.Board))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "pin_skills", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false)},
-		Description: "Pin a version of the skills pack workers load, or report the pin. Off by default: with no pin, workers launch with no pack. Pinning clones the tag into the kernel's home once and refuses a tag without plugins/factory-worker/skills. Each lane keeps the version it first launched with, so a new pin or an unpin changes only lanes that launch after it. With unpin it clears the pin, and new lanes go back to no pack. Only when the user asks to pin, change or unpin the skills version."},
+		Description: "Pin a version of the skills pack workers load, or report the pin. Off by default: with no pin, workers launch with no pack. Pinning clones the tag into the kernel's home once and requires valid plugins/factory-worker/skills. Dev lanes load factory-worker. Report and review lanes load factory-reviewer when present, otherwise none. Judge lanes load no pack. Each lane keeps the version it first launched with, so a new pin or an unpin changes only lanes that launch after it. With unpin it clears the pin, and new lanes go back to no pack. Only when the user asks to pin, change or unpin the skills version."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in SkillsArg) (*mcp.CallToolResult, any, error) {
 			if in.Unpin {
 				if in.Tag != "" || in.Repo != "" {
@@ -322,7 +322,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 			return text(c.PinSkills(in.Tag, in.Repo))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "scorecard", Annotations: readOnly,
-		Description: "Score the dev lanes by the skills version they loaded (none for no pack): lanes, the share whose checks passed the first time, blocking review findings per PR, follow rounds per merged PR, questions per PR, and rulings made and undone. The per-PR ratios count only lanes that reached a PR. failures still lists a lane without one. A ratio is - when there was nothing to divide by. Use it when the user asks how a skills version is doing or to compare versions."},
+		Description: "Score the dev lanes by the skills version they loaded (none for no pack): lanes, the share whose checks passed the first time, blocking review findings per PR, follow rounds per merged PR, questions per PR, and rulings made and undone. The per-PR ratios count only lanes that reached a PR. failures still lists a lane without one. A ratio is - when there was nothing to divide by. Also list report and review lanes with their loaded skills versions, without changing dev metrics. Use it when the user asks how a skills version is doing or to compare versions."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in ScorecardArg) (*mcp.CallToolResult, any, error) {
 			return text(c.ScorecardText(in.Since, in.Failures))
 		})

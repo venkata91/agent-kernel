@@ -14,9 +14,10 @@ import (
 
 // Score is the scorecard as JSON readers see it.
 type Score struct {
-	Since    int64               `json:"since"` // 0 is all time
-	Rows     []store.ScoreRow    `json:"rows"`
-	Failures []store.LaneFailure `json:"failures,omitempty"`
+	Since      int64               `json:"since"` // 0 is all time
+	Rows       []store.ScoreRow    `json:"rows"`
+	Failures   []store.LaneFailure `json:"failures,omitempty"`
+	LaneSkills []store.LaneSkills  `json:"lane_skills,omitempty"`
 }
 
 // Scorecard scores the dev lanes created since (ParseSince's forms, ""
@@ -36,6 +37,9 @@ func (c *Service) Scorecard(since string, failures bool) (*Score, error) {
 		return nil, err
 	}
 	sc.Rows = append(sc.Rows, rows...)
+	if sc.LaneSkills, err = store.ScoreLaneSkills(c.S.DB, sc.Since); err != nil {
+		return nil, err
+	}
 	if failures {
 		if sc.Failures, err = store.ScoreFailures(c.S.DB, sc.Since); err != nil {
 			return nil, err
@@ -73,13 +77,16 @@ func (c *Service) ScorecardText(since string, failures bool) (string, error) {
 	if sc.Since != 0 {
 		when = "since " + time.Unix(sc.Since, 0).Format("2006-01-02 15:04")
 	}
+	var b strings.Builder
 	if len(sc.Rows) == 0 {
 		if sc.Since == 0 {
-			return "scorecard: no dev lanes yet.\n", nil
+			b.WriteString("scorecard: no dev lanes yet.\n")
+		} else {
+			fmt.Fprintf(&b, "scorecard: no dev lanes %s.\n", when)
 		}
-		return fmt.Sprintf("scorecard: no dev lanes %s.\n", when), nil
+		writeLaneSkills(&b, sc.LaneSkills)
+		return b.String(), nil
 	}
-	var b strings.Builder
 	fmt.Fprintf(&b, "scorecard: dev lanes %s, by the skills version they loaded\n", when)
 	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "skills\tlanes\tfirst pass\tblocking/PR\trounds/merge\tquestions/PR\trulings\tundone")
@@ -96,7 +103,21 @@ func (c *Service) ScorecardText(since string, failures bool) (string, error) {
 	if failures {
 		writeFailures(&b, sc.Failures)
 	}
+	writeLaneSkills(&b, sc.LaneSkills)
 	return b.String(), nil
+}
+
+func writeLaneSkills(b *strings.Builder, lanes []store.LaneSkills) {
+	if len(lanes) == 0 {
+		return
+	}
+	b.WriteString("\nreport and review lane skills:\n")
+	w := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "lane\tkind\tskills")
+	for _, l := range lanes {
+		fmt.Fprintf(w, "%s\t%s\t%s\n", l.LaneID, l.Kind, skillsLabel(l.Skills))
+	}
+	w.Flush()
 }
 
 func skillsLabel(v string) string {

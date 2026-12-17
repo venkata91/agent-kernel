@@ -27,13 +27,21 @@ func TestPinSkills(t *testing.T) {
 	}
 
 	// A lane shows the version it launched with, not the pin.
-	for id, v := range map[string]string{"l1": "", "l2": "good@" + sha} {
-		if err := store.InsertLane(s.DB, &store.Lane{ID: id, Title: "t", State: "running", Skills: v}); err != nil {
+	for _, l := range []store.Lane{
+		{ID: "l1"},
+		{ID: "l2", Pack: "dev", Skills: "good@" + sha},
+		{ID: "l3", Pack: "report", Skills: "good@" + sha},
+		{ID: "l4", Pack: "review", Skills: "good@" + sha},
+	} {
+		l.Title, l.State = "t", "running"
+		if err := store.InsertLane(s.DB, &l); err != nil {
 			t.Fatal(err)
 		}
 	}
 	c.ok("show_lane", map[string]any{"lane": "l1"}, "skills: none\n")
-	c.ok("show_lane", map[string]any{"lane": "l2"}, "skills: good@"+sha[:7]+"\n")
+	for _, id := range []string{"l2", "l3", "l4"} {
+		c.ok("show_lane", map[string]any{"lane": id}, "skills: good@"+sha[:7]+"\n")
+	}
 
 	c.ok("pin_skills", map[string]any{"unpin": true}, "skills: unpinned good@"+sha[:7],
 		"Lanes that launch from now on load no skills pack", "Lanes already launched keep the version they started with")

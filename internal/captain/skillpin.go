@@ -55,8 +55,9 @@ func (c *Service) PinSkills(tag, repo string) (string, error) {
 	}); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("skills: pinned %s from %s.\nLanes that launch from now on load its %s plugin. "+
-		"Lanes already launched keep the version they started with.\n", skills.Short(p.Version()), p.Repo, skills.Plugin), nil
+	return fmt.Sprintf("skills: pinned %s from %s.\nNew dev lanes load %s. Report and review lanes load %s when present. "+
+		"Judge lanes load no pack. Lanes already launched keep the version they started with.\n",
+		skills.Short(p.Version()), p.Repo, skills.Plugin, skills.ReviewerPlugin), nil
 }
 
 // UnpinSkills clears the pin, so lanes that launch from now on load no pack.
