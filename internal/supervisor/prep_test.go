@@ -5,6 +5,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
 // A worktree still being made doesn't hold up the tick. Its lane holds a
@@ -71,5 +73,69 @@ func TestLaunchPrepOffTick(t *testing.T) {
 		if _, err := os.Stat(l.Worktree); err != nil || l.WorktreeState != "present" {
 			t.Fatalf("lane %s worktree %q: %v", id, l.WorktreeState, err)
 		}
+	}
+}
+
+// A shutdown that stops a lane's git while the launch waits for it answers
+// nothing: the lane stays queued for the next supervisor.
+func TestPrepStoppedByShutdown(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.sv.ctx = ctx
+	e.sv.beforePrep = func(ctx context.Context, _ string) {
+		cancel()
+		<-ctx.Done()
+	}
+	id := e.submit("task")
+	e.tickOnce()
+	if l := e.want(id, "queued"); l.OutcomeReason != "" || l.WorktreeState == "present" {
+		t.Fatalf("lane %+v", l)
+	}
+	e.launches(0)
+	if e.sv.preps[id] != nil {
+		t.Fatal("the stopped prep was kept")
+	}
+}
+
+// Cancelling a reviewed lane stops its review lane's prep before removing
+// the review's worktree, so the prep can't make it again after.
+func TestReviewPrepStoppedWithParent(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	id := e.submitReviewed("x")
+	e.tick()
+	r := e.launches(1)
+	e.sv.cfg.PrepWait = 10 * time.Millisecond
+	release := e.release()
+	e.sv.beforePrep = func(ctx context.Context, lane string) {
+		if lane == id {
+			return
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	e.commit(r, "a.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "did a.txt"})
+	e.tick()
+	rv := e.lane(e.want(id, "verifying").ReviewLane)
+	if e.sv.preps[rv.ID] == nil {
+		t.Fatalf("review lane %+v has no prep", rv)
+	}
+	// What a cancel of the parent does, without the tick's later sweep of
+	// preps, which hides a prep that ends between the two.
+	if _, err := e.sv.dropCurrentReview(0, e.lane(id), "the lane it reviews: cancel by captain"); err != nil {
+		t.Fatal(err)
+	}
+	e.unblock(release)
+	if j := e.sv.preps[rv.ID]; j != nil {
+		<-j.done
+	}
+	if exists(rv.Worktree) {
+		t.Fatalf("review lane left a worktree at %s", rv.Worktree)
+	}
+	if out := git(t, e.repo, "branch", "--list", rv.Branch); out != "" {
+		t.Fatalf("review lane left branch %q", out)
 	}
 }

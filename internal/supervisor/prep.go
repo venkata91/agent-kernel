@@ -23,6 +23,9 @@ type prepJob struct {
 	done   chan struct{}
 	head   string // the PR head fetched, "" if none was
 	why    string // why the launch is refused, "" if the worktree is ready
+	// stopped is the job's context ending before it did, as a shutdown
+	// does. Its failure says nothing about the lane.
+	stopped bool
 }
 
 func (j *prepJob) ended() bool {
@@ -36,7 +39,8 @@ func (j *prepJob) ended() bool {
 
 // prepared returns l's ended prep job, and forgets it. Until one ends it
 // starts one if none runs, waits for it until the launch pass's PrepWait
-// runs out, and returns nil.
+// runs out, and returns nil. A job a shutdown stopped is forgotten and
+// returns nil too, so the lane stays queued.
 func (sv *Supervisor) prepared(l *store.Lane) *prepJob {
 	job := sv.preps[l.ID]
 	if job == nil {
@@ -54,6 +58,9 @@ func (sv *Supervisor) prepared(l *store.Lane) *prepJob {
 		return nil
 	}
 	delete(sv.preps, l.ID)
+	if job.stopped || sv.runCtx().Err() != nil {
+		return nil
+	}
 	return job
 }
 
@@ -66,6 +73,7 @@ func (sv *Supervisor) startPrep(l *store.Lane) *prepJob {
 	go func() {
 		defer close(job.done)
 		defer cancel()
+		defer func() { job.stopped = ctx.Err() != nil }()
 		if hook != nil {
 			hook(ctx, id)
 		}
