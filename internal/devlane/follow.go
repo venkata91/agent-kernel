@@ -59,6 +59,8 @@ type PRFollower interface {
 // FollowSeen is what the kernel already acted on in a followed PR, kept on
 // the lane as JSON so each comment, failure and conflict starts one round.
 type FollowSeen struct {
+	Adopted   bool   `json:"adopted,omitempty"`
+	BasePRURL string `json:"base_pr_url,omitempty"`
 	// Reviews are the reviews a round handed over, all their inline comments
 	// too unless Partial lists them; then Inline has the ones handed over.
 	Reviews  []int64 `json:"reviews,omitempty"`

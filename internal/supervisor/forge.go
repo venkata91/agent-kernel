@@ -285,7 +285,7 @@ func DeliveredHead(q store.Q, id string) (string, error) {
 		return "", err
 	}
 	for i := len(effs) - 1; i >= 0; i-- {
-		if e := effs[i]; e.Kind == "push" && e.Status == "done" {
+		if e := effs[i]; (e.Kind == "push" || e.Kind == "adopt") && e.Status == "done" {
 			return e.ExternalID, nil
 		}
 	}

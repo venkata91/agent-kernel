@@ -390,6 +390,8 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 	}
 	kind := strings.TrimPrefix(ev.Type, "captain.")
 	switch kind {
+	case CmdAdopt:
+		return sv.adopt(ev, c)
 	case CmdSubmit:
 		return sv.submit(ev, c)
 	case CmdRedrive:

@@ -44,6 +44,7 @@ const version = "0.1.0-dev"
 const usage = `usage: ak <command> [flags] [args]
 
 Captain:
+  adopt REPO PR             enroll an open PR on its own branch (no forks)
   supervise                 run the supervisor (holds the leader lock)
   submit -repo DIR [-base B] [-deliver pr|push|local|no-mistakes] [-check CMD]...
          [-no-checks] [-review|-no-review] [-follow on|off] TASK...
@@ -168,6 +169,8 @@ func main() {
 		err = supervise(args)
 	case "submit":
 		err = submit(args)
+	case "adopt":
+		err = adopt(args)
 	case "status":
 		err = status(args)
 	case "show":
@@ -523,6 +526,30 @@ func submit(args []string) error {
 	}
 	fmt.Println(id)
 	return waitEvent(s, ev, *wait)
+}
+
+func adopt(args []string) error {
+	if len(args) != 2 {
+		return errors.New("usage: ak adopt REPO PR")
+	}
+	n, err := strconv.Atoi(args[1])
+	if err != nil || n <= 0 {
+		return errors.New("adopt needs a positive PR number")
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	if err := supervisor.CheckAccount(s.DB, envOr("AK_GH", "gh"), supervisor.Command{Repo: args[0], PR: n}); err != nil {
+		return err
+	}
+	id, ev, err := supervisor.Adopt(s, now(), supervisor.Command{Repo: args[0], PR: n})
+	if err != nil {
+		return err
+	}
+	fmt.Println(id)
+	return waitEvent(s, ev, 60*time.Second)
 }
 
 // command sends a captain command and waits for the supervisor's verdict.
