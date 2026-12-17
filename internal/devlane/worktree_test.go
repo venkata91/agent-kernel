@@ -3,9 +3,11 @@ package devlane
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -252,5 +254,73 @@ func TestPointersAllowed(t *testing.T) {
 	must(t, w.Repo, "worktree", "add", "-q", "-b", "ak/l", filepath.Join(link, "wt-l"), "origin/main")
 	if _, err := Head(Worktree{w.Repo, filepath.Join(link, "wt-l")}); err != nil {
 		t.Fatalf("made through a symlink: %v", err)
+	}
+}
+
+// Lanes of one repo make their worktrees at once. Each fetches origin's base
+// into the shared checkout, and when origin's base has moved, parallel
+// fetches race on refs/remotes/origin/<base>. None may fail for that.
+func TestConcurrentWorktreesMovedOrigin(t *testing.T) {
+	f := newFixture(t)
+	const n = 20
+	for round := range 3 {
+		commit(t, f.seed, fmt.Sprintf("r%d.txt", round), "r")
+		must(t, f.seed, "push", "-q", "origin", "HEAD:main")
+		for i := range n / 2 {
+			must(t, f.seed, "push", "-q", "-f", "origin", fmt.Sprintf("HEAD:refs/pull/%d/head", i+1))
+		}
+		var wg sync.WaitGroup
+		errs := make(chan error, n)
+		for i := range n {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				name := fmt.Sprintf("c%d-%d", round, i)
+				branch := "ak/" + name
+				start := ""
+				if i%2 == 1 {
+					var err error
+					if start, err = FetchPR(context.Background(), f.repo, branch, i/2+1); err != nil {
+						errs <- fmt.Errorf("lane %s: PR: %w", name, err)
+						return
+					}
+				}
+				if err := EnsureWorktree(context.Background(), f.repo, filepath.Join(f.tmp, "wt-"+name), branch, "main", start); err != nil {
+					errs <- fmt.Errorf("lane %s: %w", name, err)
+				}
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Errorf("round %d: %v", round, err)
+		}
+	}
+}
+
+// A fetch stopped while it waits for the repo's lock returns at once and
+// leaves the lock to the others, which still run their own fetches.
+func TestFetchingStopped(t *testing.T) {
+	repo := t.TempDir()
+	held, release := make(chan struct{}), make(chan struct{})
+	go fetching(context.Background(), repo, func() error { close(held); <-release; return nil })
+	<-held
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan error)
+	go func() { stopped <- fetching(ctx, repo, func() error { t.Error("a stopped fetch ran"); return nil }) }()
+	ran := make(chan error)
+	go func() { ran <- fetching(context.Background(), repo, func() error { return nil }) }()
+	cancel()
+	if err := <-stopped; !errors.Is(err, context.Canceled) {
+		t.Fatalf("stopped: %v", err)
+	}
+	close(release)
+	select {
+	case err := <-ran:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the waiting fetch never ran")
 	}
 }

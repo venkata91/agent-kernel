@@ -269,7 +269,10 @@ func Precheck(ctx context.Context, l *store.Lane) (head string, reject Reject, e
 	if modeOf(l) != DeliverLocal {
 		fetchURL, _ := remotes(l)
 		ref := "refs/heads/" + l.BaseBranch
-		if _, err := w.gitCtx(ctx, "fetch", fetchURL, "+"+ref+":refs/remotes/origin/"+l.BaseBranch); err != nil {
+		if err := fetching(ctx, w.Repo, func() error {
+			_, err := w.gitCtx(ctx, "fetch", fetchURL, "+"+ref+":refs/remotes/origin/"+l.BaseBranch)
+			return err
+		}); err != nil {
 			return "", Reject{}, err
 		}
 	}

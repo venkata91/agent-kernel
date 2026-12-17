@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -256,10 +257,32 @@ func ValidBranch(name string) bool {
 	return exec.Command("git", "check-ref-format", "refs/heads/"+name).Run() == nil
 }
 
+// fetchLocks holds a lock per checkout, by repo path.
+var fetchLocks sync.Map
+
+// fetching runs fetch, a git fetch into repo's refs, as the only one of the
+// kernel's fetches there. Fetches that update the same remote-tracking ref at
+// once fail on its lock once origin has moved, and repo's worktrees share
+// its refs. A ctx that ends while waiting returns its error.
+func fetching(ctx context.Context, repo string, fetch func() error) error {
+	v, _ := fetchLocks.LoadOrStore(filepath.Clean(repo), make(chan struct{}, 1))
+	lock := v.(chan struct{})
+	select {
+	case lock <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-lock }()
+	return fetch()
+}
+
 // CreateWorktree creates path on branch, starting a new branch from
 // origin/<base>, or reusing the branch if it already exists.
 func CreateWorktree(ctx context.Context, repo, path, branch, base string) error {
-	if _, err := gitCtx(ctx, repo, "fetch", "origin", base); err != nil {
+	if err := fetching(ctx, repo, func() error {
+		_, err := gitCtx(ctx, repo, "fetch", "origin", base)
+		return err
+	}); err != nil {
 		return err
 	}
 	if gitOK(repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch) {
@@ -730,7 +753,10 @@ func CheckLanded(ctx context.Context, w Worktree, remote, base, branch, mode str
 		if ok {
 			return Landed{true, "HEAD's work is on " + base}, nil
 		}
-		if _, err := w.gitCtx(ctx, "fetch", remote, "+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
+		if err := fetching(ctx, w.Repo, func() error {
+			_, err := w.gitCtx(ctx, "fetch", remote, "+refs/heads/"+base+":refs/remotes/origin/"+base)
+			return err
+		}); err != nil {
 			return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
 		}
 		if ok, err := contains(w, "origin/"+base); err != nil {
@@ -743,7 +769,10 @@ func CheckLanded(ctx context.Context, w Worktree, remote, base, branch, mode str
 		}
 		return Landed{false, fmt.Sprintf("branch %s is not in %s yet; merge it into %s", branch, base, base)}, nil
 	}
-	if _, err := w.gitCtx(ctx, "fetch", "--prune", remote, "+refs/heads/*:refs/remotes/origin/*"); err != nil {
+	if err := fetching(ctx, w.Repo, func() error {
+		_, err := w.gitCtx(ctx, "fetch", "--prune", remote, "+refs/heads/*:refs/remotes/origin/*")
+		return err
+	}); err != nil {
 		return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
 	}
 	head, err := Head(w)

@@ -37,7 +37,12 @@ func FetchPR(ctx context.Context, repo, branch string, n int) (string, error) {
 	ref := "refs/heads/" + branch
 	if !gitOK(repo, "show-ref", "--verify", "--quiet", ref) {
 		// Into the branch, not FETCH_HEAD, which other fetches in repo share.
-		if _, err := gitCtx(ctx, repo, "fetch", "--no-tags", "origin", fmt.Sprintf("refs/pull/%d/head:%s", n, ref)); err != nil {
+		// Locked too: an origin fetch refspec may map refs/pull, which git then
+		// updates as well.
+		if err := fetching(ctx, repo, func() error {
+			_, err := gitCtx(ctx, repo, "fetch", "--no-tags", "origin", fmt.Sprintf("refs/pull/%d/head:%s", n, ref))
+			return err
+		}); err != nil {
 			return "", err
 		}
 	}
