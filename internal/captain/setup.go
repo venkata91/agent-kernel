@@ -32,7 +32,8 @@ type Setup struct {
 	// HarnessBin is empty.
 	HarnessBin, Launcher string
 	// AllowUnverified is AK_ALLOW_UNVERIFIED=1 here, which a supervisor
-	// started from this environment inherits.
+	// started from this environment inherits. A running supervisor's own
+	// recorded setting takes its place.
 	AllowUnverified bool
 	// Probe sends the harness one test prompt; nil skips the live check.
 	Probe func() adapter.Login
@@ -179,17 +180,24 @@ func (s *Setup) run(live, pr, pack bool) []Check {
 	}
 
 	harnessOK := false
+	allow, decided, supVer := s.unverifiedPolicy()
 	switch v, err := s.Harness.Version(); {
 	case err != nil:
 		add(s.Harness.Name(), Fail, err.Error(), "install it, or point AK_CLAUDE at it")
-	case !s.Harness.Verified(v) && s.AllowUnverified:
+	case !s.Harness.Verified(v) && allow:
 		harnessOK = true
-		add(s.Harness.Name(), Warn, v+" is outside the verified range; AK_ALLOW_UNVERIFIED=1 lets workers run it", "")
+		// Info: the user opted in, so a submit need not repeat it.
+		info(s.Harness.Name(), Warn, v+" is outside the verified range. "+decided+" allows unverified versions, so workers run it"+sawVersion(supVer, v), "")
 	case !s.Harness.Verified(v):
 		harnessOK = true
-		add(s.Harness.Name(), Fail, v+" is outside the verified range, so workers are refused at launch",
-			"install a verified version"+verifiedList(s.VerifiedVersions)+", or set AK_ALLOW_UNVERIFIED=1 where the supervisor starts "+
-				"(for the plugin, the shell that starts the front end) to run this one anyway")
+		fix := "install a verified version" + verifiedList(s.VerifiedVersions) + ", or set AK_ALLOW_UNVERIFIED=1 where the supervisor starts " +
+			"(for the plugin, the shell that starts the front end) to run this one anyway"
+		if Leader(s.Home) != nil {
+			fix += ". The running supervisor keeps the setting it started with, so it must be restarted from there. " +
+				"Ask the user before stopping it."
+		}
+		add(s.Harness.Name(), Fail, v+" is outside the verified range and "+decided+
+			" does not allow unverified versions, so workers are refused at launch"+sawVersion(supVer, v), fix)
 	default:
 		harnessOK = true
 		if s.HarnessBin != "" {
@@ -278,6 +286,34 @@ func WorkerLogin(home string, own func() adapter.Login) (adapter.Login, string) 
 		return own(), fmt.Sprintf("this environment; the running supervisor (pid %d) recorded no login check, so its workers may differ", o.PID)
 	}
 	return own(), "this environment"
+}
+
+// unverifiedPolicy says whether workers may run a harness version outside
+// the verified range, and whose setting decides: the running supervisor's
+// record when it wrote one, else this environment's AK_ALLOW_UNVERIFIED,
+// which a supervisor started from here would inherit.
+// version is the harness version that supervisor read when it started, ""
+// if none.
+func (s *Setup) unverifiedPolicy() (allow bool, decided, version string) {
+	o := Leader(s.Home)
+	if o == nil {
+		return s.AllowUnverified, "this environment's AK_ALLOW_UNVERIFIED", ""
+	}
+	if rec, err := supervisor.ReadVersion(s.Home); err == nil && rec.PID == o.PID && rec.PIDStart == o.PIDStart &&
+		rec.Harness == s.Harness.Name() {
+		return rec.AllowUnverified, fmt.Sprintf("the running supervisor (pid %d)", o.PID), rec.Version
+	}
+	return s.AllowUnverified, fmt.Sprintf("this environment's AK_ALLOW_UNVERIFIED (the running supervisor, pid %d, recorded no setting)", o.PID), ""
+}
+
+// sawVersion notes a version the running supervisor read at start that
+// differs from the one read here. Launches read it again, so the one here is
+// what they will see if both run the same binary.
+func sawVersion(sup, here string) string {
+	if sup == "" || sup == here {
+		return ""
+	}
+	return " (the running supervisor read " + sup + " when it started)"
 }
 
 // Healthy reports whether no check failed.

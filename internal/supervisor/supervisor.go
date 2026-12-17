@@ -312,6 +312,7 @@ func Open(cfg Config) (*Supervisor, error) {
 	for _, p := range left {
 		devlane.KillLeftoverChecks(p)
 	}
+	sv.recordVersion()
 	for _, a := range append([]adapter.Adapter{cfg.Adapter}, cfg.Harnesses...) {
 		if l, ok := sv.checkLogin(a); ok && l.State != adapter.LoginOK {
 			sv.logf("%s worker login %s: %s", a.Name(), l.State, l.Detail)

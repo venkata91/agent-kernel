@@ -37,7 +37,7 @@ copilot plugin marketplace add venkata91/agent-kernel
 copilot plugin install agent-kernel@agent-kernel
 ```
 
-Workers are verified only on Claude Code 2.1.332, 2.1.349 and 2.1.351. Claude Code updates itself, so yours is probably newer. If it is, add `export AK_ALLOW_UNVERIFIED=1` to the shell profile that starts your assistant. Without it, `check_setup` fails and a submit is refused with nothing queued. If a supervisor is already running, the submit only warns, and the worker fails at launch.
+Workers are verified only on Claude Code 2.1.332, 2.1.349 and 2.1.351. Claude Code updates itself, so yours is probably newer. If it is, add `export AK_ALLOW_UNVERIFIED=1` to the shell profile that starts your assistant. Without it, `check_setup` fails and a submit is refused with nothing queued. If a supervisor is already running, its own setting decides, the one it started with. `check_setup` and a submit read it from the supervisor and only warn when that supervisor would refuse the worker. To change it, restart the supervisor from a shell that has the setting.
 
 ## Start
 

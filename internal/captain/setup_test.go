@@ -97,7 +97,7 @@ func TestSetupChecks(t *testing.T) {
 		t.Fatalf("%s", FormatChecks(cs))
 	}
 	svc := &Service{Setup: s}
-	if _, warn := svc.checks(false, false, true); len(warn) != 1 || strings.HasSuffix(warn[0], "fix: ") {
+	if _, warn := svc.checks(false, false, true); len(warn) != 0 {
 		t.Fatalf("%q", warn)
 	}
 	s.AllowUnverified = false
@@ -437,5 +437,62 @@ func TestNoAutostartOnFailingSetup(t *testing.T) {
 	c.ok("list_lanes", nil, "not started")
 	if out, isErr := c.call("submit_task", map[string]any{"repo": home, "task": "x"}); !isErr || !strings.Contains(out, "not submitted") {
 		t.Fatalf("%v %s", isErr, out)
+	}
+}
+
+// With a supervisor running, its recorded allow-unverified setting decides
+// whether an unverified version warns, not this environment's. Without one,
+// this environment's decides, since a supervisor started from here would
+// inherit it.
+func TestUnverifiedPolicy(t *testing.T) {
+	h := &harness{ver: "9.9.9", login: loggedIn}
+	none := &Setup{Home: t.TempDir(), Bin: os.Args[0], Harness: h}
+	if c := status(none.Run(false), "claude-code"); c.Status != Fail || !strings.Contains(c.Detail, "this environment's AK_ALLOW_UNVERIFIED") {
+		t.Fatalf("no supervisor, not allowed here: %+v", c)
+	}
+	none.AllowUnverified = true
+	if c := status(none.Run(false), "claude-code"); c.Status != Warn || !strings.Contains(c.Detail, "this environment's") {
+		t.Fatalf("no supervisor, allowed here: %+v", c)
+	}
+
+	home, _, _ := kernel(t)
+	rec, err := supervisor.ReadVersion(home)
+	if err != nil || rec.AllowUnverified || rec.PID != os.Getpid() {
+		t.Fatalf("supervisor's record: %+v %v", rec, err)
+	}
+	write := func(allow bool, harness string) {
+		r := rec
+		r.AllowUnverified, r.Harness, r.Version = allow, harness, "9.9.8"
+		b, _ := json.Marshal(r)
+		os.WriteFile(supervisor.VersionPath(home), b, 0o600)
+	}
+	s := &Setup{Home: home, Bin: os.Args[0], Harness: h}
+	svc := &Service{Home: home, Setup: s}
+
+	write(true, "claude-code")
+	if refuse, warn := svc.checks(false, true, false); len(refuse) != 0 || len(warn) != 0 {
+		t.Fatalf("supervisor allows, front end doesn't: %q %q", refuse, warn)
+	}
+	if c := status(s.Run(false), "claude-code"); c.Status != Warn || !strings.Contains(c.Detail, "the running supervisor (pid") ||
+		!strings.Contains(c.Detail, "read 9.9.8 when it started") {
+		t.Fatalf("%+v", c)
+	}
+
+	write(false, "claude-code")
+	s.AllowUnverified = true
+	_, warn := svc.checks(false, true, false)
+	if len(warn) != 1 || !strings.Contains(warn[0], "the running supervisor (pid") || !strings.Contains(warn[0], "does not allow") ||
+		!strings.Contains(warn[0], "will likely fail") {
+		t.Fatalf("supervisor doesn't allow, front end does: %q", warn)
+	}
+	if c := status(s.Run(false), "claude-code"); !strings.Contains(c.Fix, "restarted") {
+		t.Fatalf("%+v", c)
+	}
+
+	// A record for another harness, or none, leaves this environment to decide.
+	write(true, "other")
+	s.AllowUnverified = false
+	if c := status(s.Run(false), "claude-code"); c.Status != Fail || !strings.Contains(c.Detail, "recorded no setting") {
+		t.Fatalf("another harness's record: %+v", c)
 	}
 }
