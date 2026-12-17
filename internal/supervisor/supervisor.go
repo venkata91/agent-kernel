@@ -42,7 +42,10 @@ type Config struct {
 	// PrepWait is how long one launch pass waits for worktrees being made
 	// before the tick moves on. A lane whose worktree isn't ready launches
 	// on a later tick.
-	PrepWait         time.Duration
+	PrepWait time.Duration
+	// PrepTimeout bounds one lane's worktree prep: its fetches and checkout.
+	// One that runs past it fails the lane, which a retry prepares again.
+	PrepTimeout      time.Duration
 	LaunchGrace      int64 // seconds a launch may go without any hook
 	IdleAfter        int64 // seconds idle before a nudge
 	JudgeIdleAfter   int64 // IdleAfter for a judge run's first nudge
@@ -87,6 +90,9 @@ type Config struct {
 // DefaultMaxLive is how many lanes run at once when nothing sets the cap.
 const DefaultMaxLive = 20
 
+// DefaultPrepTimeout leaves room to fetch and check out a big repo.
+const DefaultPrepTimeout = 10 * time.Minute
+
 func (c *Config) defaults() {
 	def := func(p *int64, v int64) {
 		if *p == 0 {
@@ -118,6 +124,9 @@ func (c *Config) defaults() {
 	}
 	if c.PrepWait == 0 {
 		c.PrepWait = time.Second
+	}
+	if c.PrepTimeout == 0 {
+		c.PrepTimeout = DefaultPrepTimeout
 	}
 	if c.DeliverTimeout == 0 {
 		c.DeliverTimeout = 5 * time.Minute

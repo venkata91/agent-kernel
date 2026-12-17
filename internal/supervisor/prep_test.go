@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,4 +139,21 @@ func TestReviewPrepStoppedWithParent(t *testing.T) {
 	if out := git(t, e.repo, "branch", "--list", rv.Branch); out != "" {
 		t.Fatalf("review lane left branch %q", out)
 	}
+}
+
+// A prep that hangs past PrepTimeout fails the lane with a reason that says
+// so, and a retry prepares it again.
+func TestPrepTimeout(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.PrepTimeout = 50 * time.Millisecond })
+	e.sv.beforePrep = func(ctx context.Context, _ string) { <-ctx.Done() }
+	id := e.submit("task")
+	e.tick()
+	if l := e.want(id, "failed"); !strings.Contains(l.OutcomeReason, "-prep-timeout") || HasWorktree(l) {
+		t.Fatalf("lane %+v", l)
+	}
+	e.launches(0)
+	e.sv.beforePrep, e.sv.cfg.PrepTimeout = nil, time.Minute
+	e.send(CmdRetry, id, Command{})
+	e.want(id, "running")
+	e.launches(1)
 }

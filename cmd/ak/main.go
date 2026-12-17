@@ -347,6 +347,7 @@ func supervise(args []string) error {
 		"shell command run at most once per new attention item, with the item as JSON on stdin")
 	notifyTimeout := fs.Duration("notify-timeout", 10*time.Second, "how long -notify-cmd may run")
 	deliverTimeout := fs.Duration("deliver-timeout", 5*time.Minute, "how long one delivery's git and gh calls may take, under the 10m event claim")
+	prepTimeout := fs.Duration("prep-timeout", supervisor.DefaultPrepTimeout, "how long making one lane's worktree (fetches and checkout) may take")
 	followEvery := fs.Duration("follow-every", 3*time.Minute, "how often the kernel reads each PR it follows")
 	fs.Parse(args)
 	explicit := false
@@ -409,7 +410,7 @@ func supervise(args []string) error {
 	sv, err := supervisor.Open(supervisor.Config{Home: h, AKBin: self, Backend: *backend, Adapter: ad,
 		Harnesses: harnesses, Forge: devlane.GH{Bin: *gh}, MaxLive: *maxLive, AllowUnverified: *allow,
 		NotifyCmd: *notifyCmd, NotifyTimeout: *notifyTimeout, DeliverTimeout: *deliverTimeout,
-		Board:       &session.Board{Socket: os.Getenv("AK_BOARD_SOCKET"), Private: homeTag(h)},
+		PrepTimeout: *prepTimeout, Board: &session.Board{Socket: os.Getenv("AK_BOARD_SOCKET"), Private: homeTag(h)},
 		FollowEvery: max(int64(followEvery.Seconds()), 1)})
 	var held *lock.HeldError
 	if errors.As(err, &held) && held.Owner != nil {

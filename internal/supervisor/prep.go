@@ -70,10 +70,19 @@ func (sv *Supervisor) startPrep(l *store.Lane) *prepJob {
 	sv.preps[l.ID] = job
 	id, repo, wt, branch, base, start, pr := l.ID, l.Repo, l.Worktree, l.Branch, l.BaseBranch, l.StartAt, l.PR
 	hook := sv.beforePrep
+	timeout := sv.cfg.PrepTimeout
 	go func() {
 		defer close(job.done)
 		defer cancel()
-		defer func() { job.stopped = ctx.Err() != nil }()
+		// A hung fetch would hold the repo's fetch lock for every lane.
+		gctx, gcancel := context.WithTimeout(ctx, timeout)
+		defer gcancel()
+		defer func() {
+			if job.stopped = ctx.Err() != nil; !job.stopped && job.why != "" && gctx.Err() != nil {
+				job.why = fmt.Sprintf("making the worktree took over %v (ak supervise -prep-timeout); retry the lane", timeout)
+			}
+		}()
+		ctx := gctx
 		if hook != nil {
 			hook(ctx, id)
 		}
