@@ -102,34 +102,62 @@ func (sv *Supervisor) startPrep(l *store.Lane) *prepJob {
 	return job
 }
 
-// sweepPreps stops the prep jobs of lanes that left the queue. Their results
-// are dropped.
+// prepStopWait bounds how long the tick waits for a cancelled prep's git to
+// exit. Every git call in a prep stops with its context, so only git stuck
+// where no signal reaches it, as on a hung disk, takes this long.
+var prepStopWait = 10 * time.Second
+
+// sweepPreps cancels the prep jobs of lanes that left the queue, and forgets
+// them once they end. Their results are dropped.
 func (sv *Supervisor) sweepPreps(queued []store.Lane) {
 	in := map[string]bool{}
 	for i := range queued {
 		in[queued[i].ID] = true
 	}
-	for id := range sv.preps {
+	for id, job := range sv.preps {
 		if !in[id] {
-			sv.stopPrep(id)
+			job.cancel()
+			if job.ended() {
+				delete(sv.preps, id)
+			}
 		}
 	}
 }
 
 // stopPrep stops lane id's prep job, if any, and waits for it to end, so
 // nothing writes the worktree after. git removes a worktree it was still
-// making.
-func (sv *Supervisor) stopPrep(id string) {
+// making. A job that doesn't end within prepStopWait is an error. It stays
+// cancelled, holding its slot, until the sweep finds it ended.
+func (sv *Supervisor) stopPrep(id string) error {
 	job := sv.preps[id]
-	delete(sv.preps, id)
-	if job != nil {
-		job.cancel()
-		<-job.done
+	if job == nil {
+		return nil
+	}
+	job.cancel()
+	t := time.NewTimer(prepStopWait)
+	defer t.Stop()
+	select {
+	case <-job.done:
+		delete(sv.preps, id)
+		return nil
+	case <-t.C:
+		return fmt.Errorf("git making lane %s's worktree didn't stop within %v", id, prepStopWait)
 	}
 }
 
+// stopPreps stops every prep job, waiting at most prepStopWait in all.
 func (sv *Supervisor) stopPreps() {
-	for id := range sv.preps {
-		sv.stopPrep(id)
+	for _, job := range sv.preps {
+		job.cancel()
+	}
+	t := time.NewTimer(prepStopWait)
+	defer t.Stop()
+	for id, job := range sv.preps {
+		select {
+		case <-job.done:
+		case <-t.C:
+			sv.logf("git making lane %s's worktree didn't stop within %v", id, prepStopWait)
+			return
+		}
 	}
 }

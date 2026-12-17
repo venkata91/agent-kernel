@@ -3,6 +3,8 @@ package supervisor
 import (
 	"context"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -156,4 +158,63 @@ func TestPrepTimeout(t *testing.T) {
 	e.send(CmdRetry, id, Command{})
 	e.want(id, "running")
 	e.launches(1)
+}
+
+// hangShowRef puts a git first on PATH that hangs on show-ref once the
+// returned file exists, as a git stuck on a slow disk or lock would.
+func hangShowRef(t *testing.T) (on string) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	on = filepath.Join(dir, "hang")
+	script := "#!/bin/sh\nfor a; do [ \"$a\" = show-ref ] && [ -e " + on + " ] && exec sleep 600; done\nexec " + real + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return on
+}
+
+// A git probe in the prep that never returns stops at PrepTimeout or a
+// cancel like a fetch does, so the tick never waits on it.
+func TestPrepStalledProbe(t *testing.T) {
+	on := hangShowRef(t)
+	e := newEnv(t, hooked, func(c *Config) { c.PrepWait, c.PrepTimeout = 10*time.Millisecond, time.Second })
+	tick := func() {
+		t.Helper()
+		errc := make(chan error, 1)
+		go func() { errc <- e.sv.Tick() }()
+		select {
+		case err := <-errc:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("the tick waited on a stalled git")
+		}
+	}
+	if err := os.WriteFile(on, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	timedOut, cancelled := e.submit("a"), e.submit("b")
+	tick()
+	if e.sv.preps[timedOut] == nil || e.sv.preps[cancelled] == nil {
+		t.Fatalf("preps %v", e.sv.preps)
+	}
+	if _, err := Send(e.sv.S, e.clk.Now(), CmdCancel, cancelled, Command{}); err != nil {
+		t.Fatal(err)
+	}
+	tick()
+	e.want(cancelled, "cancelled")
+	deadline := time.Now().Add(20 * time.Second)
+	for e.lane(timedOut).State == "queued" && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		tick()
+	}
+	if l := e.want(timedOut, "failed"); !strings.Contains(l.OutcomeReason, "-prep-timeout") {
+		t.Fatalf("reason %q", l.OutcomeReason)
+	}
 }

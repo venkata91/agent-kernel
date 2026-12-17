@@ -153,7 +153,10 @@ func (f *factory) Transition(q store.Q, l *store.Lane, _, _ lane.State) error {
 // A cancel notes what a delivery left behind.
 func (f *factory) Stop(_ context.Context, l *store.Lane, ev lane.Event, eventID int64) (app.Stopped, error) {
 	sv := f.sv
-	sv.stopPrep(l.ID)
+	if err := sv.stopPrep(l.ID); err != nil {
+		// Still cancelled: the lane stops, and the sweep forgets the job.
+		sv.logf("stop %s: %v", l.ID, err)
+	}
 	sv.stopChecks(l.ID)
 	sv.stopDeliveries(l.ID)
 	drop, err := sv.dropCurrentReview(eventID, l, "the lane it reviews: "+string(ev)+" by captain")
@@ -188,7 +191,9 @@ func (f *factory) Stop(_ context.Context, l *store.Lane, ev lane.Event, eventID 
 // Release removes the lane's worktree: once the guards show nothing would be
 // lost, or with force, the branch too.
 func (f *factory) Release(_ context.Context, l *store.Lane, force bool) (string, error) {
-	f.sv.stopPrep(l.ID)
+	if err := f.sv.stopPrep(l.ID); err != nil {
+		return "", reject("%v; try again", err)
+	}
 	if !force {
 		return f.sv.cleanWorktree(l)
 	}

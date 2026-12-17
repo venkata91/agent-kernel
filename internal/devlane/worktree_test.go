@@ -301,7 +301,7 @@ func TestConcurrentWorktreesMovedOrigin(t *testing.T) {
 // A fetch stopped while it waits for the repo's lock returns at once and
 // leaves the lock to the others, which still run their own fetches.
 func TestFetchingStopped(t *testing.T) {
-	repo := t.TempDir()
+	repo := newFixture(t).repo
 	held, release := make(chan struct{}), make(chan struct{})
 	go fetching(context.Background(), repo, func() error { close(held); <-release; return nil })
 	<-held
@@ -322,5 +322,21 @@ func TestFetchingStopped(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the waiting fetch never ran")
+	}
+}
+
+// Linked checkouts of one repo share its refs, so they share one fetch lock.
+func TestFetchingSharedByLinkedCheckouts(t *testing.T) {
+	f := newFixture(t)
+	linked := filepath.Join(f.tmp, "linked")
+	must(t, f.repo, "worktree", "add", "-q", "-b", "other", linked)
+	held, release := make(chan struct{}), make(chan struct{})
+	go fetching(context.Background(), f.repo, func() error { close(held); <-release; return nil })
+	<-held
+	defer close(release)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if err := fetching(ctx, linked, func() error { return nil }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a fetch in a linked checkout ran beside one in its repo: %v", err)
 	}
 }

@@ -194,7 +194,9 @@ func (sv *Supervisor) dropReview(eventID int64, c *store.Lane, why string) (func
 		return nil, nil
 	}
 	// A prep still making the worktree would make it again after the removal.
-	sv.stopPrep(c.ID)
+	if err := sv.stopPrep(c.ID); err != nil {
+		return nil, err
+	}
 	r, err := sv.exitCurrent(c)
 	if err != nil {
 		return nil, err
