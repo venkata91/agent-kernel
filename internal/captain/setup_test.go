@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/skills"
+	"github.com/venkata91/agent-kernel/internal/skills/skillstest"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
@@ -241,8 +243,7 @@ func TestSubmitRefusedWithoutLogin(t *testing.T) {
 	}
 }
 
-// With a pin, only a submit whose dev lane would load the pack needs the
-// pack's login: a report or a lane on another harness doesn't.
+// Without a reviewer plugin, reports do not need the pack's login.
 func TestSubmitSkillsLoginDevOnly(t *testing.T) {
 	home := t.TempDir()
 	s, err := store.Open(filepath.Join(home, "ak.db"))
@@ -267,6 +268,34 @@ func TestSubmitSkillsLoginDevOnly(t *testing.T) {
 	if out, isErr := c.call("submit_task", map[string]any{"repo": home, "task": "x", "delivery": "local",
 		"harness": "copilot"}); isErr && strings.Contains(out, "worker not logged in") {
 		t.Fatalf("another harness: %s", out)
+	}
+}
+
+func TestSubmitReportSkillsLogin(t *testing.T) {
+	for _, tag := range []string{"good", "reviewer"} {
+		t.Run(tag, func(t *testing.T) {
+			home := t.TempDir()
+			s, err := store.Open(filepath.Join(home, "ak.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { s.Close() })
+			url, _ := skillstest.ReviewerRepo(t)
+			if _, err := skills.PinTag(s.DB, home, url, tag); err != nil {
+				t.Fatal(err)
+			}
+			h := &skillsHarness{harness: harness{ver: "2.1.332", login: loggedIn}, skills: noLogin}
+			c := connect(t, &Service{S: s, Home: home, Setup: &Setup{Home: home, Harness: h, Pinned: func() bool { return true }},
+				Ensure: func() (int, error) { return 0, nil }})
+			out, isErr := c.call("submit_task", map[string]any{"repo": strings.TrimPrefix(url, "file://"), "task": "x", "kind": "report"})
+			if tag == "reviewer" {
+				if !isErr || !strings.Contains(out, "worker not logged in") || h.skillsCalls != 1 {
+					t.Fatalf("report: %v %s, skills checks %d", isErr, out, h.skillsCalls)
+				}
+			} else if isErr || h.skillsCalls != 0 {
+				t.Fatalf("legacy report: %v %s, skills checks %d", isErr, out, h.skillsCalls)
+			}
+		})
 	}
 }
 

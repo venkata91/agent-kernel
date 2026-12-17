@@ -28,6 +28,19 @@ func Repo(t testing.TB) (url, sha string) {
 	return "file://" + repo, git(t, repo, "rev-parse", "HEAD")
 }
 
+// ReviewerRepo adds a reviewer plugin to Repo, tagged reviewer.
+func ReviewerRepo(t testing.TB) (url, sha string) {
+	t.Helper()
+	url, _ = Repo(t)
+	repo := strings.TrimPrefix(url, "file://")
+	write(t, filepath.Join(repo, "plugins", "factory-reviewer", "skills", "review", "SKILL.md"),
+		"---\nname: review\ndescription: review the code\n---\nReview it.\n")
+	git(t, repo, "add", ".")
+	git(t, repo, "commit", "-qm", "reviewer pack")
+	git(t, repo, "tag", "reviewer")
+	return url, git(t, repo, "rev-parse", "HEAD")
+}
+
 func git(t testing.TB, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)

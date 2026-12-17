@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/adapter/claude"
+	"github.com/venkata91/agent-kernel/internal/adapter/copilot"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/skills"
 	"github.com/venkata91/agent-kernel/internal/skills/skillstest"
@@ -258,9 +261,8 @@ func TestSkillsCloneResultStale(t *testing.T) {
 	}
 }
 
-// Only dev lanes load the pack. A review or report lane launches as without
-// a pin, and never asks for the pack's login.
-func TestSkillsDevLanesOnly(t *testing.T) {
+// A worker-only pin leaves review and report lanes unchanged.
+func TestSkillsWorkerOnlyPin(t *testing.T) {
 	e := newEnv(t, skilled, nil)
 	url, sha := skillstest.Repo(t)
 	if _, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good"); err != nil {
@@ -284,6 +286,149 @@ func TestSkillsDevLanesOnly(t *testing.T) {
 	e.tick()
 	if r := e.launches(3); e.lane(rep).Skills != "" || r.Spec.Skills != "" {
 		t.Fatalf("report lane %s: %q, spec %q", e.lane(rep).State, e.lane(rep).Skills, r.Spec.Skills)
+	}
+}
+
+func TestReportSkillsAdapters(t *testing.T) {
+	for _, harness := range []string{"claude", "copilot"} {
+		for _, tag := range []string{"good", "reviewer"} {
+			t.Run(harness+"/"+tag, func(t *testing.T) {
+				e := newEnv(t, skilled, nil)
+				url, _ := skillstest.ReviewerRepo(t)
+				p, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, tag)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+				t.Setenv("COPILOT_HOME", t.TempDir())
+				var real adapter.Adapter
+				switch harness {
+				case "claude":
+					real = &claude.Adapter{Bin: "/bin/true"}
+				case "copilot":
+					real = &copilot.Adapter{Bin: "/bin/true"}
+				}
+				e.ad.OnPrepare = func(s adapter.LaunchSpec) {
+					if err := real.Prepare(s); err != nil {
+						t.Fatal(err)
+					}
+				}
+				head := git(t, e.repo, "rev-parse", "HEAD")
+				git(t, e.repo, "push", "-q", "origin", "HEAD:refs/pull/7/head")
+				id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "Review it", Repo: e.repo, Kind: lane.KindReport, PR: 7})
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.tick()
+				r := e.launches(1)
+				wantVersion, wantDir := "", ""
+				if tag == "reviewer" {
+					wantVersion = p.Version()
+					wantDir = filepath.Join(skills.Dir(e.cfg.Home, p), "plugins", "factory-reviewer")
+				}
+				if l := e.want(id, "running"); l.Skills != wantVersion || r.Spec.Skills != wantDir ||
+					git(t, l.Worktree, "rev-parse", "HEAD") != head || !strings.Contains(r.Spec.Prompt, "at the head of PR #7") {
+					t.Fatalf("lane %+v, skills %q", l, r.Spec.Skills)
+				}
+				script, err := os.ReadFile(filepath.Join(r.Spec.RunDir, "launch.sh"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				env, workerHome := "CLAUDE_CONFIG_DIR", claude.WorkerHome(e.cfg.Home)
+				if harness == "copilot" {
+					env, workerHome = "COPILOT_HOME", copilot.WorkerHome(e.cfg.Home)
+				}
+				isolated := tag == "reviewer"
+				if strings.Contains(string(script), "export "+env+"=") != isolated {
+					t.Fatalf("isolation:\n%s", script)
+				}
+				if isolated {
+					if !strings.Contains(string(script), wantDir) {
+						t.Fatalf("missing plugin:\n%s", script)
+					}
+					settings, err := os.ReadFile(filepath.Join(workerHome, "settings.json"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, key := range map[string][]string{
+						"claude":  {"disableBundledSkills"},
+						"copilot": {"disabledSkills", "ignoredSkillsLocations"},
+					}[harness] {
+						if !strings.Contains(string(settings), `"`+key+`"`) {
+							t.Fatalf("missing %s: %s", key, settings)
+						}
+					}
+					if harness == "claude" && !strings.Contains(string(script), "--setting-sources user") {
+						t.Fatalf("missing setting sources:\n%s", script)
+					}
+				}
+				// Replacing the pin cannot change either a loaded version or none.
+				if tag == "good" {
+					_, err = skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "reviewer")
+				} else {
+					_, _, err = skills.Unpin(e.sv.S.DB)
+					if err == nil {
+						err = os.RemoveAll(skills.Dir(e.cfg.Home, p))
+					}
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.declare(r, worker.Declaration{Kind: worker.Fail, Note: "retry"})
+				e.tick()
+				e.send(CmdRetry, id, Command{})
+				if r := e.launches(2); e.lane(id).Skills != wantVersion || r.Spec.Skills != wantDir {
+					t.Fatalf("retry version %q, dir %q", e.lane(id).Skills, r.Spec.Skills)
+				}
+			})
+		}
+	}
+}
+
+func TestReviewerSkillsLogin(t *testing.T) {
+	for _, kind := range []string{lane.KindReport, lane.KindReview} {
+		for _, missing := range []bool{false, true} {
+			name := kind + "/logged-in"
+			if missing {
+				name = kind + "/stored-only"
+			}
+			t.Run(name, func(t *testing.T) {
+				e := newEnv(t, skilled, nil)
+				url, _ := skillstest.ReviewerRepo(t)
+				p, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "reviewer")
+				if err != nil {
+					t.Fatal(err)
+				}
+				id, launches := "", 1
+				if kind == lane.KindReview {
+					id = e.submitReviewed("change")
+					e.tick()
+					r := e.launches(1)
+					e.commit(r, "change.txt")
+					e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "changed"})
+					launches = 2
+				} else {
+					id = e.submitReport("investigate")
+				}
+				if missing {
+					e.ad.SkillsLogin = &adapter.Login{State: adapter.LoginMissing, Detail: "stored-only login"}
+				}
+				e.tick()
+				if kind == lane.KindReview {
+					id = e.lane(id).ReviewLane
+				}
+				l := e.lane(id)
+				if missing {
+					e.launches(launches - 1)
+					if l.State != "failed" || l.Skills != "" || !strings.Contains(l.OutcomeReason, "worker not logged in: stored-only login") {
+						t.Fatalf("lane %+v", l)
+					}
+				} else if r := e.launches(launches); l.Skills != p.Version() ||
+					r.Spec.Skills != filepath.Join(skills.Dir(e.cfg.Home, p), "plugins", "factory-reviewer") {
+					t.Fatalf("lane skills %q, dir %q", l.Skills, r.Spec.Skills)
+				}
+			})
+		}
 	}
 }
 

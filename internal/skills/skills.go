@@ -22,6 +22,7 @@ import (
 
 	"github.com/venkata91/agent-kernel/internal/adapter/term"
 	"github.com/venkata91/agent-kernel/internal/gitenv"
+	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
@@ -33,6 +34,19 @@ const MetaKey = "skills_pin"
 
 // Plugin is the plugin in the pack that workers load.
 const Plugin = "factory-worker"
+
+const ReviewerPlugin = "factory-reviewer"
+
+// LanePlugin maps lane kinds to plugins. Judges load no pack.
+func LanePlugin(kind string) string {
+	switch kind {
+	case lane.KindDev:
+		return Plugin
+	case lane.KindReport, lane.KindReview:
+		return ReviewerPlugin
+	}
+	return ""
+}
 
 // Pin is a tag of the pack's repo and the commit it pointed at when pinned.
 type Pin struct {
@@ -67,6 +81,24 @@ func Dir(home string, p Pin) string {
 
 // PluginDir is the worker plugin inside a version's clone.
 func PluginDir(home string, p Pin) string { return filepath.Join(Dir(home, p), "plugins", Plugin) }
+
+// LaneDir selects a plugin from a checked clone. Older pins without the
+// reviewer plugin return no pack for report and review lanes.
+func LaneDir(home string, p Pin, kind string) (string, error) {
+	plugin := LanePlugin(kind)
+	if plugin == "" {
+		return "", nil
+	}
+	dir := filepath.Join(Dir(home, p), "plugins", plugin)
+	if plugin == ReviewerPlugin {
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			return "", nil
+		} else if err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
+}
 
 // Current reads the pin; ok is false when none is set.
 func Current(q store.Q) (p Pin, ok bool, err error) {
@@ -273,17 +305,27 @@ func check(ctx context.Context, dir string, p Pin) error {
 	return validate(dir, p.Tag)
 }
 
-// validate checks a clone has plugins/factory-worker/skills with at least one
-// skill, and that every skill's frontmatter parses with a name and a
-// description, as the harnesses need.
+// validate requires the worker plugin and checks the reviewer plugin when present.
 func validate(dir, tag string) error {
-	skills := filepath.Join(dir, "plugins", Plugin, "skills")
+	if err := validatePlugin(dir, tag, Plugin); err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(dir, "plugins", ReviewerPlugin)); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return validatePlugin(dir, tag, ReviewerPlugin)
+}
+
+func validatePlugin(dir, tag, plugin string) error {
+	skills := filepath.Join(dir, "plugins", plugin, "skills")
 	paths, err := filepath.Glob(filepath.Join(skills, "*", "SKILL.md"))
 	if err != nil {
 		return err
 	}
 	if len(paths) == 0 {
-		return fmt.Errorf("tag %s has no skills in plugins/%s/skills", tag, Plugin)
+		return fmt.Errorf("tag %s has no skills in plugins/%s/skills", tag, plugin)
 	}
 	for _, p := range paths {
 		b, err := os.ReadFile(p)

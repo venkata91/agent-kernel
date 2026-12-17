@@ -6,10 +6,28 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/skills"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
+
+// submitSkills checks only the setup's adapter here. The supervisor checks
+// every adapter at launch, including a reviewer pack that needs cloning again.
+func (c *Service) submitSkills(kind, harness string) (bool, error) {
+	if skills.LanePlugin(kind) == "" || harness != "" && (c.Setup == nil || harness != c.Setup.Harness.Name()) {
+		return false, nil
+	}
+	if kind == lane.KindDev {
+		return true, nil
+	}
+	p, pinned, err := skills.Current(c.S.DB)
+	if err != nil || !pinned {
+		return false, err
+	}
+	dir, err := skills.LaneDir(c.Home, p, kind)
+	return dir != "", err
+}
 
 // PinSkills pins tag of the skills pack in repo ("" is the default repo), so
 // lanes that launch from now on load that version. With no tag it reports the

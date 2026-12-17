@@ -72,6 +72,27 @@ func TestPinRefusesATagWithoutTheWorkerPack(t *testing.T) {
 	}
 }
 
+func TestValidateOptionalReviewer(t *testing.T) {
+	url, _ := skillstest.ReviewerRepo(t)
+	dir := strings.TrimPrefix(url, "file://")
+	if err := validate(dir, "reviewer"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "plugins", "factory-reviewer", "skills", "review", "SKILL.md")
+	if err := os.WriteFile(path, []byte("---\nname: review\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := validate(dir, "reviewer"); err == nil || !strings.Contains(err.Error(), "factory-reviewer") {
+		t.Fatalf("invalid reviewer accepted: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := validate(dir, "reviewer"); err == nil || !strings.Contains(err.Error(), "factory-reviewer") {
+		t.Fatalf("empty reviewer accepted: %v", err)
+	}
+}
+
 func TestEnsureReclonesAMissingVersion(t *testing.T) {
 	repo, _ := skillstest.Repo(t)
 	home, s := t.TempDir(), open(t)
