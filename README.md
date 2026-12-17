@@ -34,7 +34,7 @@ You don't run any `ak` commands. Open a chat and ask:
 
 > Using agent-kernel, start a task on ~/src/app to fix the flaky retry test.
 
-The repo needs an `origin` remote. A dev lane starts from `origin/<base>` (origin's default branch, or `main`), so push anything the worker should see. A PR review lane starts from the PR's head.
+The repo needs an `origin` remote. A dev lane starts from `origin/<base>` (origin's default branch, or `main`), so push anything the worker should see. A report lane on a PR ("review PR 12") starts at the PR's head.
 
 The first time, the plugin builds `ak`, which can take a minute or two. Until then your assistant has only a `check_setup` tool, and the setup skill fixes what's missing. It asks before it installs anything, clones a repo, stops a process or spends a model call on a live login check.
 
