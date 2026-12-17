@@ -1,6 +1,7 @@
 package devlane
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,15 +15,15 @@ func TestFetchPR(t *testing.T) {
 	must(t, f.seed, "checkout", "-qb", "feature")
 	head := commit(t, f.seed, "f.txt", "f")
 	must(t, f.seed, "push", "-q", "origin", "HEAD:refs/pull/3/head")
-	if _, err := FetchPR(f.repo, "ak/p", 4); err == nil {
+	if _, err := FetchPR(context.Background(), f.repo, "ak/p", 4); err == nil {
 		t.Fatal("fetched a PR origin doesn't have")
 	}
-	if got, err := FetchPR(f.repo, "ak/p", 3); err != nil || got != head {
+	if got, err := FetchPR(context.Background(), f.repo, "ak/p", 3); err != nil || got != head {
 		t.Fatalf("FetchPR: %q %v, want %s", got, err, head)
 	}
 	commit(t, f.seed, "g.txt", "g")
 	must(t, f.seed, "push", "-q", "-f", "origin", "HEAD:refs/pull/3/head")
-	if got, err := FetchPR(f.repo, "ak/p", 3); err != nil || got != head {
+	if got, err := FetchPR(context.Background(), f.repo, "ak/p", 3); err != nil || got != head {
 		t.Fatalf("FetchPR again: %q %v, want %s", got, err, head)
 	}
 }

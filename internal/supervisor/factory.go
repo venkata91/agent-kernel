@@ -52,20 +52,19 @@ func (f *factory) Acquire(_ context.Context, l *store.Lane) error {
 	if why := devlane.OriginMoved(l); why != "" {
 		return app.Refuse("%s, then retry the lane", why)
 	}
-	// The kernel fetches it, so the worker needs no forge access. Once
-	// fetched, the lane keeps that commit as its start.
-	if l.PR > 0 && l.StartAt == "" {
-		head, err := devlane.FetchPR(l.Repo, l.Branch, l.PR)
-		if err != nil {
-			return app.Refuse("PR #%d: %v", l.PR, err)
-		}
-		l.StartAt = head
+	job := sv.prepared(l)
+	if job == nil {
+		return errPreparing
+	}
+	// Once fetched, the lane keeps that commit as its start.
+	if job.head != "" && l.StartAt == "" {
+		l.StartAt = job.head
 		if err := store.SaveLane(sv.S.DB, l, sv.now()); err != nil {
 			return err
 		}
 	}
-	if err := devlane.EnsureWorktree(l.Repo, l.Worktree, l.Branch, l.BaseBranch, l.StartAt); err != nil {
-		return app.Refuse("worktree: %s", err.Error())
+	if job.why != "" {
+		return app.Refuse("%s", job.why)
 	}
 	// Saved now: a launch that dies before its run is recorded leaves the
 	// worktree, and cleanup must know it is there.
@@ -154,6 +153,10 @@ func (f *factory) Transition(q store.Q, l *store.Lane, _, _ lane.State) error {
 // A cancel notes what a delivery left behind.
 func (f *factory) Stop(_ context.Context, l *store.Lane, ev lane.Event, eventID int64) (app.Stopped, error) {
 	sv := f.sv
+	if err := sv.stopPrep(l.ID); err != nil {
+		// Still cancelled: the lane stops, and the sweep forgets the job.
+		sv.logf("stop %s: %v", l.ID, err)
+	}
 	sv.stopChecks(l.ID)
 	sv.stopDeliveries(l.ID)
 	drop, err := sv.dropCurrentReview(eventID, l, "the lane it reviews: "+string(ev)+" by captain")
@@ -188,6 +191,9 @@ func (f *factory) Stop(_ context.Context, l *store.Lane, ev lane.Event, eventID 
 // Release removes the lane's worktree: once the guards show nothing would be
 // lost, or with force, the branch too.
 func (f *factory) Release(_ context.Context, l *store.Lane, force bool) (string, error) {
+	if err := f.sv.stopPrep(l.ID); err != nil {
+		return "", reject("%v; try again", err)
+	}
 	if !force {
 		return f.sv.cleanWorktree(l)
 	}

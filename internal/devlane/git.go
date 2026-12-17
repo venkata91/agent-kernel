@@ -4,6 +4,7 @@ package devlane
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -256,22 +258,60 @@ func ValidBranch(name string) bool {
 	return exec.Command("git", "check-ref-format", "refs/heads/"+name).Run() == nil
 }
 
-// CreateWorktree creates path on branch, starting a new branch from
-// origin/<base>, or reusing the branch if it already exists.
-func CreateWorktree(repo, path, branch, base string) error {
-	if _, err := git(repo, "fetch", "origin", base); err != nil {
+// fetchLocks holds a lock per git common dir.
+var fetchLocks sync.Map
+
+// fetching runs fetch, a git fetch into repo's refs, as the only one of the
+// kernel's fetches there. Fetches that update the same remote-tracking ref at
+// once fail on its lock once origin has moved, and every checkout and
+// worktree of one common dir shares its refs. A ctx that ends while waiting
+// returns its error.
+func fetching(ctx context.Context, repo string, fetch func() error) error {
+	common, err := commonDir(ctx, repo)
+	if err != nil {
 		return err
 	}
-	if gitOK(repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch) {
-		return addWorktree(repo, branch, path, branch)
+	v, _ := fetchLocks.LoadOrStore(common, make(chan struct{}, 1))
+	lock := v.(chan struct{})
+	select {
+	case lock <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	return addWorktree(repo, "origin/"+base, "-b", branch, path, "origin/"+base)
+	defer func() { <-lock }()
+	return fetch()
+}
+
+// hasBranch reports whether repo has branch. A ctx that ends first is an
+// error, not a missing branch.
+func hasBranch(ctx context.Context, repo, branch string) (bool, error) {
+	_, err := gitCtx(ctx, repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	return err == nil, nil
+}
+
+// CreateWorktree creates path on branch, starting a new branch from
+// origin/<base>, or reusing the branch if it already exists.
+func CreateWorktree(ctx context.Context, repo, path, branch, base string) error {
+	if err := fetching(ctx, repo, func() error {
+		_, err := gitCtx(ctx, repo, "fetch", "origin", base)
+		return err
+	}); err != nil {
+		return err
+	}
+	if ok, err := hasBranch(ctx, repo, branch); err != nil {
+		return err
+	} else if ok {
+		return addWorktree(ctx, repo, branch, path, branch)
+	}
+	return addWorktree(ctx, repo, "origin/"+base, "-b", branch, path, "origin/"+base)
 }
 
 // addWorktree runs git worktree add with args in repo, which checks out
-// commit.
-func addWorktree(repo, commit string, args ...string) error {
-	ctx := context.Background()
+// commit. When ctx ends, git gets SIGTERM and removes the half-made worktree.
+func addWorktree(ctx context.Context, repo, commit string, args ...string) error {
 	if err := fetchLFS(ctx, repo, commit); err != nil {
 		return err
 	}
@@ -389,14 +429,16 @@ func remotes(l *store.Lane) (fetch, push string) {
 // EnsureWorktree creates the worktree, or accepts one already at path on
 // branch (a launch that crashed after creating it). The branch starts at
 // commit start if given (a review lane's), else at origin/base.
-func EnsureWorktree(repo, path, branch, base, start string) error {
+func EnsureWorktree(ctx context.Context, repo, path, branch, base, start string) error {
 	if _, err := os.Stat(path); err != nil && start != "" {
-		if gitOK(repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch) {
-			return addWorktree(repo, branch, path, branch)
+		if ok, err := hasBranch(ctx, repo, branch); err != nil {
+			return err
+		} else if ok {
+			return addWorktree(ctx, repo, branch, path, branch)
 		}
-		return addWorktree(repo, start, "-b", branch, path, start)
+		return addWorktree(ctx, repo, start, "-b", branch, path, start)
 	} else if err != nil {
-		return CreateWorktree(repo, path, branch, base)
+		return CreateWorktree(ctx, repo, path, branch, base)
 	}
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
@@ -406,14 +448,18 @@ func EnsureWorktree(repo, path, branch, base, start string) error {
 		return fmt.Errorf("%s exists and is not a worktree", path)
 	}
 	w := Worktree{repo, path}
-	top, err := w.git("rev-parse", "--show-toplevel")
-	if errors.Is(err, ErrPointers) {
-		return err
+	top, err := w.gitCtx(ctx, "rev-parse", "--show-toplevel")
+	if errors.Is(err, ErrPointers) || ctx.Err() != nil {
+		return cmp.Or(ctx.Err(), err)
 	}
 	if err != nil || top != real {
 		return fmt.Errorf("%s exists and is not a worktree", path)
 	}
-	if cur, err := w.git("symbolic-ref", "--short", "HEAD"); err != nil || cur != branch {
+	cur, err := w.gitCtx(ctx, "symbolic-ref", "--short", "HEAD")
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil || cur != branch {
 		return fmt.Errorf("worktree %s is on %q, want %s", path, cur, branch)
 	}
 	return nil
@@ -731,7 +777,10 @@ func CheckLanded(ctx context.Context, w Worktree, remote, base, branch, mode str
 		if ok {
 			return Landed{true, "HEAD's work is on " + base}, nil
 		}
-		if _, err := w.gitCtx(ctx, "fetch", remote, "+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
+		if err := fetching(ctx, w.Repo, func() error {
+			_, err := w.gitCtx(ctx, "fetch", remote, "+refs/heads/"+base+":refs/remotes/origin/"+base)
+			return err
+		}); err != nil {
 			return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
 		}
 		if ok, err := contains(w, "origin/"+base); err != nil {
@@ -744,7 +793,10 @@ func CheckLanded(ctx context.Context, w Worktree, remote, base, branch, mode str
 		}
 		return Landed{false, fmt.Sprintf("branch %s is not in %s yet; merge it into %s", branch, base, base)}, nil
 	}
-	if _, err := w.gitCtx(ctx, "fetch", "--prune", remote, "+refs/heads/*:refs/remotes/origin/*"); err != nil {
+	if err := fetching(ctx, w.Repo, func() error {
+		_, err := w.gitCtx(ctx, "fetch", "--prune", remote, "+refs/heads/*:refs/remotes/origin/*")
+		return err
+	}); err != nil {
 		return Landed{}, fmt.Errorf("%w: %v", ErrInconclusive, err)
 	}
 	head, err := Head(w)

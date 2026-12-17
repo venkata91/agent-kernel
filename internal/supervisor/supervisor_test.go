@@ -139,7 +139,9 @@ func newEnv(t *testing.T, caps adapter.Caps, tweak func(*Config)) *env {
 	git(t, e.repo, "remote", "set-head", "origin", "main")
 	e.fg = &forge{origin: e.origin, prs: map[string]*devlane.PR{}}
 	e.cfg = Config{Home: filepath.Join(tmp, "home"), AKBin: "/bin/false", Adapter: e.ad, Forge: e.fg, Clock: e.clk.Now,
-		Log: log.New(io.Discard, "", 0), Backend: "stub", ExitTimeout: 3 * time.Second}
+		Log: log.New(io.Discard, "", 0), Backend: "stub", ExitTimeout: 3 * time.Second,
+		// Long enough that a lane launches on the tick that makes its worktree.
+		PrepWait: time.Minute}
 	if tweak != nil {
 		tweak(&e.cfg)
 	}

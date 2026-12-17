@@ -38,7 +38,14 @@ type Config struct {
 	Log       *log.Logger
 	Backend   string // session backend name, recorded on each run
 
-	MaxLive          int   // lanes running at once
+	MaxLive int // lanes running at once
+	// PrepWait is how long one launch pass waits for worktrees being made
+	// before the tick moves on. A lane whose worktree isn't ready launches
+	// on a later tick.
+	PrepWait time.Duration
+	// PrepTimeout bounds one lane's worktree prep: its fetches and checkout.
+	// One that runs past it fails the lane, which a retry prepares again.
+	PrepTimeout      time.Duration
 	LaunchGrace      int64 // seconds a launch may go without any hook
 	IdleAfter        int64 // seconds idle before a nudge
 	JudgeIdleAfter   int64 // IdleAfter for a judge run's first nudge
@@ -80,6 +87,12 @@ type Config struct {
 	CheckAccount func(store.Q, Command) error
 }
 
+// DefaultMaxLive is how many lanes run at once when nothing sets the cap.
+const DefaultMaxLive = 20
+
+// DefaultPrepTimeout leaves room to fetch and check out a big repo.
+const DefaultPrepTimeout = 10 * time.Minute
+
 func (c *Config) defaults() {
 	def := func(p *int64, v int64) {
 		if *p == 0 {
@@ -100,7 +113,7 @@ func (c *Config) defaults() {
 	def(&c.RingEvery, 120)
 	def(&c.ForgeEvery, 300)
 	def(&c.FollowEvery, 180)
-	defInt(&c.MaxLive, 2)
+	defInt(&c.MaxLive, DefaultMaxLive)
 	defInt(&c.MaxNudges, 2)
 	defInt(&c.MaxRings, 3)
 	defInt(&c.MaxRelaunches, 2)
@@ -108,6 +121,12 @@ func (c *Config) defaults() {
 	defInt(&c.MaxAttempts, 5)
 	if c.ExitTimeout == 0 {
 		c.ExitTimeout = 10 * time.Second
+	}
+	if c.PrepWait == 0 {
+		c.PrepWait = time.Second
+	}
+	if c.PrepTimeout == 0 {
+		c.PrepTimeout = DefaultPrepTimeout
 	}
 	if c.DeliverTimeout == 0 {
 		c.DeliverTimeout = 5 * time.Minute
@@ -168,6 +187,15 @@ type Supervisor struct {
 	// skillsStopping holds cancelled clones until they end, so Close can wait
 	// for them. Their results are dropped.
 	skillsStopping []*skillsJob
+
+	// preps are worktrees being made for queued lanes, by lane id; touched
+	// only by the tick (and Close after it). prepUntil is when the current
+	// launch pass stops waiting for them.
+	preps     map[string]*prepJob
+	prepUntil time.Time
+	// beforePrep, if set, runs in a prep job before it touches git; tests
+	// stall it there.
+	beforePrep func(ctx context.Context, laneID string)
 
 	brokers      map[string]*worker.Broker // by run token
 	brokerFailed map[string]bool           // runs whose broker failed to start, logged once
@@ -254,7 +282,7 @@ func Open(cfg Config) (*Supervisor, error) {
 	}
 	sv := &Supervisor{cfg: cfg, S: s, lock: lk, epoch: epoch, owner: claimOwner(o.PID, epoch, o.PIDStart),
 		checks: map[string]*checkJob{}, deliveries: map[int64]*deliverJob{}, forgeJobs: map[string]*forgeJob{},
-		skillsJobs: map[skills.Pin]*skillsJob{}, forgeSkip: map[string]int64{}, forgeLogins: map[string]string{}}
+		skillsJobs: map[skills.Pin]*skillsJob{}, preps: map[string]*prepJob{}, forgeSkip: map[string]int64{}, forgeLogins: map[string]string{}}
 	sv.logf("leader epoch %d (pid %d)", epoch, o.PID)
 	// A database from before attention was recorded has open items that are
 	// not news; record them unannounced rather than notify each at once. This
@@ -371,6 +399,7 @@ func (sv *Supervisor) releaseClaims() error {
 func (sv *Supervisor) Close() {
 	sv.closeBrokers()
 	sv.stopSkills()
+	sv.stopPreps()
 	for _, a := range sv.apps() {
 		a.Close()
 	}

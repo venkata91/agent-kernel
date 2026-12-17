@@ -75,7 +75,7 @@ func TestDriversRunNothing(t *testing.T) {
 	}
 	ran("CheckLanded")
 	review := filepath.Join(f.tmp, "review")
-	if err := EnsureWorktree(f.repo, review, "ak/d-review", "main", head); err != nil {
+	if err := EnsureWorktree(context.Background(), f.repo, review, "ak/d-review", "main", head); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(review, "y.p")); string(b) != "processed\n" {
@@ -105,7 +105,7 @@ func TestLFSFilterStays(t *testing.T) {
 		t.Fatalf("committed %q, not a pointer", blob)
 	}
 	review := filepath.Join(f.tmp, "review")
-	if err := EnsureWorktree(f.repo, review, "ak/l-review", "main", must(t, wt, "rev-parse", "HEAD")); err != nil {
+	if err := EnsureWorktree(context.Background(), f.repo, review, "ak/l-review", "main", must(t, wt, "rev-parse", "HEAD")); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(review, "a.bin")); string(b) != "large\n" {

@@ -1,6 +1,7 @@
 package devlane
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -113,7 +114,7 @@ func TestPlantedSubmoduleRunsNothing(t *testing.T) {
 	}
 
 	// A new worktree checks out origin's main, which has the committed hooks.
-	if err := CreateWorktree(f.repo, filepath.Join(f.tmp, "wt-q"), "ak/q", "main"); err != nil {
+	if err := CreateWorktree(context.Background(), f.repo, filepath.Join(f.tmp, "wt-q"), "ak/q", "main"); err != nil {
 		t.Error(err)
 	}
 

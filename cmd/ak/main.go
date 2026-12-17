@@ -140,7 +140,8 @@ picks and may update the claude it runs), AK_AGY (agy, for lanes submitted with
 -harness agy; with the default, a supervisor that finds no agy on PATH runs
 without it), AK_COPILOT (copilot, for -harness copilot, skipped the same way),
 AK_GH, AK_ALLOW_UNVERIFIED=1,
-AK_MAX_LIVE (-max-live's default, also for a supervisor the MCP server starts),
+AK_MAX_LIVE (-max-live's default, else 20, also for a supervisor the MCP
+server starts),
 AK_SESSION_BACKEND (tmux or hc), AK_BOARD_SOCKET (the tmux -L socket the board
 uses; default: your tmux server), AK_HC, AK_HC_SESSION, AK_HC_SOCKET,
 AK_HC_ENV (NAME=VALUE,... added to hc calls only, e.g. a lab core's XDG dirs),
@@ -242,11 +243,11 @@ func envOr(k, def string) string {
 func envMaxLive() (int, error) {
 	v := os.Getenv("AK_MAX_LIVE")
 	if v == "" {
-		return 2, nil
+		return supervisor.DefaultMaxLive, nil
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 1 {
-		return 2, fmt.Errorf("AK_MAX_LIVE: want a positive whole number, got %q", v)
+		return supervisor.DefaultMaxLive, fmt.Errorf("AK_MAX_LIVE: want a positive whole number, got %q", v)
 	}
 	return n, nil
 }
@@ -332,7 +333,7 @@ func supervise(args []string) error {
 	fs := flag.NewFlagSet("supervise", flag.ExitOnError)
 	interval := fs.Duration("interval", 2*time.Second, "tick interval")
 	defLive, envErr := envMaxLive()
-	maxLive := fs.Int("max-live", defLive, "lanes running at once (default $AK_MAX_LIVE, else 2)")
+	maxLive := fs.Int("max-live", defLive, fmt.Sprintf("lanes running at once (default $AK_MAX_LIVE, else %d)", supervisor.DefaultMaxLive))
 	allow := fs.Bool("allow-unverified", os.Getenv("AK_ALLOW_UNVERIFIED") == "1", "launch harness versions outside the verified range")
 	claudeBin := fs.String("claude", envOr("AK_CLAUDE", "claude"), "claude binary")
 	agyBin := fs.String("agy", envOr("AK_AGY", "agy"), "agy binary, for lanes submitted with -harness agy; the default is skipped if not on PATH")
@@ -346,6 +347,7 @@ func supervise(args []string) error {
 		"shell command run at most once per new attention item, with the item as JSON on stdin")
 	notifyTimeout := fs.Duration("notify-timeout", 10*time.Second, "how long -notify-cmd may run")
 	deliverTimeout := fs.Duration("deliver-timeout", 5*time.Minute, "how long one delivery's git and gh calls may take, under the 10m event claim")
+	prepTimeout := fs.Duration("prep-timeout", supervisor.DefaultPrepTimeout, "how long making one lane's worktree (fetches and checkout) may take")
 	followEvery := fs.Duration("follow-every", 3*time.Minute, "how often the kernel reads each PR it follows")
 	fs.Parse(args)
 	explicit := false
@@ -408,7 +410,7 @@ func supervise(args []string) error {
 	sv, err := supervisor.Open(supervisor.Config{Home: h, AKBin: self, Backend: *backend, Adapter: ad,
 		Harnesses: harnesses, Forge: devlane.GH{Bin: *gh}, MaxLive: *maxLive, AllowUnverified: *allow,
 		NotifyCmd: *notifyCmd, NotifyTimeout: *notifyTimeout, DeliverTimeout: *deliverTimeout,
-		Board:       &session.Board{Socket: os.Getenv("AK_BOARD_SOCKET"), Private: homeTag(h)},
+		PrepTimeout: *prepTimeout, Board: &session.Board{Socket: os.Getenv("AK_BOARD_SOCKET"), Private: homeTag(h)},
 		FollowEvery: max(int64(followEvery.Seconds()), 1)})
 	var held *lock.HeldError
 	if errors.As(err, &held) && held.Owner != nil {

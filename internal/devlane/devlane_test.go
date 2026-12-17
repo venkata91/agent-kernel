@@ -78,7 +78,7 @@ func newFixture(t *testing.T) *fixture {
 func (f *fixture) worktree(t *testing.T, name string) string {
 	t.Helper()
 	wt := filepath.Join(f.tmp, "wt-"+name)
-	if err := CreateWorktree(f.repo, wt, "ak/"+name, "main"); err != nil {
+	if err := CreateWorktree(context.Background(), f.repo, wt, "ak/"+name, "main"); err != nil {
 		t.Fatal(err)
 	}
 	return wt
@@ -199,7 +199,7 @@ func TestWorktreeLifecycle(t *testing.T) {
 	if err := RemoveWorktree(f.repo, wtb, "", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := CreateWorktree(f.repo, wtb, "ak/b", "main"); err != nil {
+	if err := CreateWorktree(context.Background(), f.repo, wtb, "ak/b", "main"); err != nil {
 		t.Fatal(err)
 	}
 	if must(t, wtb, "rev-parse", "HEAD") != sha {
@@ -207,15 +207,15 @@ func TestWorktreeLifecycle(t *testing.T) {
 	}
 
 	// EnsureWorktree accepts the existing worktree, and refuses a stranger.
-	if err := EnsureWorktree(f.repo, wtb, "ak/b", "main", ""); err != nil {
+	if err := EnsureWorktree(context.Background(), f.repo, wtb, "ak/b", "main", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := EnsureWorktree(f.repo, wtb, "ak/other", "main", ""); err == nil {
+	if err := EnsureWorktree(context.Background(), f.repo, wtb, "ak/other", "main", ""); err == nil {
 		t.Fatal("accepted a worktree on the wrong branch")
 	}
 	// A review lane's worktree starts at the commit it reviews.
 	wtr := filepath.Join(f.tmp, "r")
-	if err := EnsureWorktree(f.repo, wtr, "ak/r", "main", sha); err != nil {
+	if err := EnsureWorktree(context.Background(), f.repo, wtr, "ak/r", "main", sha); err != nil {
 		t.Fatal(err)
 	}
 	if must(t, wtr, "rev-parse", "HEAD") != sha || must(t, wtr, "symbolic-ref", "--short", "HEAD") != "ak/r" {
@@ -226,7 +226,7 @@ func TestWorktreeLifecycle(t *testing.T) {
 	}
 	plain := filepath.Join(f.tmp, "plain")
 	os.Mkdir(plain, 0o755)
-	if err := EnsureWorktree(f.repo, plain, "ak/c", "main", ""); err == nil {
+	if err := EnsureWorktree(context.Background(), f.repo, plain, "ak/c", "main", ""); err == nil {
 		t.Fatal("accepted a plain directory")
 	}
 
@@ -335,7 +335,7 @@ func TestCheckLandedRelativeOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 	wt := filepath.Join(f.tmp, "wts", "r")
-	if err := CreateWorktree(f.repo, wt, "ak/r", "main"); err != nil {
+	if err := CreateWorktree(context.Background(), f.repo, wt, "ak/r", "main"); err != nil {
 		t.Fatal(err)
 	}
 	head := commit(t, wt, "r.txt", "r")

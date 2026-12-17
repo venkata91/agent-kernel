@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/app"
@@ -355,7 +356,10 @@ func (sv *Supervisor) launchQueued() error {
 		return err
 	}
 	sv.sweepSkills(lanes)
-	live := len(runs)
+	sv.sweepPreps(lanes)
+	// A lane whose worktree is being made holds a slot.
+	live := len(runs) + len(sv.preps)
+	sv.prepUntil = time.Now().Add(sv.cfg.PrepWait)
 	// A judge has a deadline, and a review holds up a lane that is otherwise
 	// finished, so they go first.
 	first := func(l *store.Lane) int { return sv.appOf(l).Profile(l).Priority }
@@ -365,17 +369,19 @@ func (sv *Supervisor) launchQueued() error {
 	}
 	pf := &preflight{sv: sv}
 	for i := range lanes {
-		if live >= sv.cfg.MaxLive || sv.runCtx().Err() != nil {
+		if sv.runCtx().Err() != nil {
 			break
 		}
-		if lanes[i].NotBefore > sv.now() {
+		job := sv.preps[lanes[i].ID]
+		held := job != nil
+		if held && !job.ended() || !held && live >= sv.cfg.MaxLive || lanes[i].NotBefore > sv.now() {
 			continue
 		}
 		ok, err := sv.launch(&lanes[i], pf)
 		if err != nil {
 			return fmt.Errorf("launch %s: %w", lanes[i].ID, err)
 		}
-		if ok {
+		if ok && !held {
 			live++
 		}
 	}
@@ -582,8 +588,8 @@ func (sv *Supervisor) recheckWaits(lanes []store.Lane) error {
 
 // launch starts a new run for a queued lane. Checks that cannot pass on a
 // retry (harness version, worktree, Prepare) refuse the launch and fail the
-// lane with the reason. It returns whether the run now holds a slot: a live
-// one, or a stuck one (see stuckLaunch).
+// lane with the reason. It returns whether the lane now holds a slot: a live
+// run, a stuck one (see stuckLaunch), or a worktree still being made.
 func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	refuse := func(reason string) (bool, error) {
 		sv.logf("lane %s: launch refused: %s", l.ID, reason)
@@ -631,7 +637,9 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	}
 	ap := sv.appOf(l)
 	var refused *rejectErr
-	if err := ap.Acquire(sv.runCtx(), l); errors.As(err, &refused) {
+	if err := ap.Acquire(sv.runCtx(), l); errors.Is(err, errPreparing) {
+		return true, nil
+	} else if errors.As(err, &refused) {
 		return refuse(refused.Msg)
 	} else if err != nil {
 		return false, err
