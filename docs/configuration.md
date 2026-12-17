@@ -11,7 +11,7 @@ State lives in `AK_HOME` (default `~/.agent-kernel`). With the plugin, the super
 | `AK_MODEL` | default model ID for new worker and review lanes, unless a per-harness variable is set |
 | `AK_COPILOT_MODEL`, `AK_CLAUDE_MODEL` | default model IDs for Copilot CLI and Claude Code, over `AK_MODEL` |
 | `AK_REVIEW_HARNESS`, `AK_REVIEW_MODEL` | global review overrides. Without them a review uses the reviewed lane's harness and that harness's model default, not the worker's explicit model |
-| `AK_AGY` | the `agy` binary, for lanes submitted with harness `agy`. With the default, a supervisor that finds no `agy` on `PATH` runs without it |
+| `AK_AGY` | the `agy` binary. It can be absent only when `agy` is not the default and no custom binary was configured |
 | `AK_COPILOT` | the `copilot` binary, for workers, reviews and judges on Copilot CLI. It can be absent only when Copilot is not the default and no custom binary was configured |
 | `AK_GH` | the `gh` binary |
 | `AK_PASS_ENV` | extra variable names to pass to workers, comma separated, names ending in `*` match a prefix |
