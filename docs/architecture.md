@@ -129,10 +129,34 @@ flowchart LR
 | AK_HOME files | built | Kernel-managed repo clones under `repos/`, run dirs with logs and screen captures, `supervise.log` and the lane worktrees. devlane, the supervisor and the captain service all write here. |
 | Markdown memory, LanceDB index | planned | Notes are rows in SQLite. There's no vector index. |
 | Event source packs | partly built | Events come only from your commands, workers, hooks, timers and the kernel itself (the `source` column in `schema.sql`). The one source that reads the outside world is the forge poller, off unless a repo turns it on: it reads a delivered lane's PR for CI, conflicts and reviews, and raises attention items (`internal/supervisor/forge.go`, [checks and review](checks-and-review.md#reading-the-pr-after-delivery)). It only reads. |
-| Triaged feed | planned | The feed apps in the README's status table aren't built. |
+| Triaged feed | planned | The feed apps in [apps](#apps) aren't built. |
 
 Three things work differently from the RFC:
 
 - Leases. There are no run leases or heartbeats. A worker whose process dies (a pid check on each tick), or that sends no hook within the launch grace, is relaunched at most twice. One that goes idle without reporting is nudged twice, then parked as stale. See `internal/supervisor/runs.go` and [internals](internals.md#liveness).
 - Scraping. Status comes from worker MCP calls and hooks. The kernel still captures the terminal pane at launch grace, at each idle check and on exit, for the run's logs and to spot a logged-out Claude Code. A nudge types a reminder into the session asking the worker to report.
 - Single writer. The supervisor is the only writer of lane state, but the captain service writes memory notes, presence and catch-up marks itself.
+
+## Apps
+
+agent-kernel is a kernel with apps on top. The kernel runs workers and tracks them. An app decides what the work is and what happens to the result. The development app is compiled into the kernel today (`internal/devlane`, called from the supervisor), and there's no separate app interface yet ([kernel and app split](design/kernel-app-split.md)).
+
+| App | Status |
+|---|---|
+| Software development: a task goes from worktree to tests, lint, optional review and an opened PR | Built. The kernel follows the PR until it merges, sending reviews, red CI and conflicts back to the worker. |
+| Curated daily feed: interesting Slack discussions, design docs, PRs and ideas | Planned, not built |
+| Personal daily feed: journal articles, engineering blogs, X, LinkedIn, Reddit and Hacker News threads | Planned, not built |
+
+## Compared with other tools
+
+| Compared with | agent-kernel adds |
+|---|---|
+| firstmate | A supervisor that's a Go program, not a model session. firstmate's watcher costs nothing while it waits, but each wake is a model turn ([cost](cost.md)). agent-kernel decides those events in code. It's one static binary and one SQLite database, driven from the Claude Code or Copilot CLI chat you already use. |
+| plain Claude Code | Claude Code's background sessions (`claude agents`) also keep running after you close the terminal, and its supervisor can restart one that exits unexpectedly. But they stop unless a new supervisor connects within about a minute. agent-kernel's workers keep running for as long as no supervisor is up, and the next supervisor adopts them ([liveness](internals.md#liveness)). It also adds a lane per task with its state in SQLite, nudges for idle workers, parking of stale ones, and tests and lint that the kernel runs itself before it pushes and opens the PR ([checks](checks-and-review.md)). |
+| Copilot CLI | Copilot CLI's subagents run inside the session that started them and report back to it. Its local sessions stop when you quit it. Its `/delegate` hands a task to GitHub's cloud agent, which opens a PR. agent-kernel's lanes and supervisor keep going after you quit. The work stays on your machine, with your tools, and the repo's checks run before the PR. |
+
+Where it's weaker:
+
+- Rules first. A case the rules don't cover goes to you, where firstmate's model would decide. The exception is a repo that turns on the [judge lane](design/judge-lane.md) ([#187](https://github.com/venkata91/agent-kernel/issues/187)), whose model decides some of them behind the kernel's rules.
+- Claude-first. Workers are Claude Code unless a lane asks for `agy` or Copilot CLI, and the `agy` adapter has only run against a fake. Review lanes always run on Claude Code. A judge runs on Claude Code or Copilot CLI, not `agy`.
+- No credential boundary yet (see [safety](../README.md#safety)).
