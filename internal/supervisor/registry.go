@@ -68,7 +68,6 @@ func ApplyRegistry(q store.Q, c *Command) error {
 		return err
 	}
 	c.Harness = firstOf(c.Harness, rc.Harness)
-	c.Model = firstOf(c.Model, rc.Model)
 	if r.Delivery == "" {
 		return nil
 	}

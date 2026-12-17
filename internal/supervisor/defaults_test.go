@@ -126,14 +126,16 @@ func TestReviewUsesLaneHarnessAndModel(t *testing.T) {
 }
 
 func TestSubmitRejectsAgyModel(t *testing.T) {
+	t.Setenv("AK_MODEL", "global-model")
+	t.Setenv("AK_REVIEW_MODEL", "global-review-model")
 	e := newEnv(t, hooked, nil)
 	for _, c := range []Command{
 		{Harness: "agy", Model: "mai-experimental-internal"},
 		{ReviewHarness: "agy", ReviewModel: "review-model"},
 	} {
 		c.Repo, c.Task = e.repo, "task"
-		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil {
-			t.Fatalf("accepted %+v", c)
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "can't pick a model") {
+			t.Fatalf("expected explicit agy model refusal for %+v, got %v", c, err)
 		}
 	}
 	events, err := store.ListEvents(e.sv.S.DB, "", "", 10)
@@ -227,5 +229,74 @@ func TestSetReviewerModelRestartsReview(t *testing.T) {
 	if l.ReviewLane == old.ID || l.ReviewModel != "new-reviewer" ||
 		r.Spec.LaneID != l.ReviewLane || r.Spec.Model != "new-reviewer" {
 		t.Fatalf("review setting was not applied: lane %+v, spec %+v", l, r.Spec)
+	}
+}
+
+func TestAgyIgnoresModelDefaults(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		model       string
+		reviewModel string
+		repo        devlane.RepoConfig
+		cmd         Command
+		workerModel string
+	}{
+		{name: "worker global review off", model: "gpt-x", reviewModel: "global-review",
+			cmd: Command{Harness: "agy", Review: ReviewOff}},
+		{name: "worker repo", repo: devlane.RepoConfig{Harness: "stub", Model: "repo-worker", ReviewModel: "repo-review"},
+			cmd: Command{Harness: "agy", Review: ReviewOn}},
+		{name: "review global", model: "global-worker", reviewModel: "global-review",
+			cmd: Command{ReviewHarness: "agy", Review: ReviewOn}, workerModel: "global-worker"},
+		{name: "review repo", repo: devlane.RepoConfig{Model: "repo-worker", ReviewHarness: "agy", ReviewModel: "repo-review"},
+			cmd: Command{Review: ReviewOn}, workerModel: "repo-worker"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("AK_MODEL", tt.model)
+			t.Setenv("AK_REVIEW_MODEL", tt.reviewModel)
+			t.Setenv("AK_REVIEW_HARNESS", "")
+			e, agy := newScreenEnv(t, func(c *Config) {
+				c.Harnesses[0].(*screenStub).name = "agy"
+			})
+			e.ad.Capability.PickModel = true
+			agy.Capability = hooked
+			e.repoChecks(tt.repo)
+			c := tt.cmd
+			c.Task, c.Repo, c.NoChecks = "task", e.repo, true
+			id, _, err := Submit(e.sv.S, e.clk.Now(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.tick()
+			workerRuns := e.ad.Launches()
+			if c.Harness == "agy" {
+				workerRuns = agy.Launches()
+			}
+			if len(workerRuns) != 1 {
+				t.Fatalf("worker launches %+v", workerRuns)
+			}
+			r := workerRuns[0]
+			if r.Spec.Model != tt.workerModel || e.lane(id).Model != tt.workerModel {
+				t.Fatalf("worker model: lane %q, spec %q, want %q", e.lane(id).Model, r.Spec.Model, tt.workerModel)
+			}
+			if c.Review == ReviewOff {
+				return
+			}
+			e.commit(r, "change.txt")
+			e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "done"})
+			e.tick()
+			e.tick()
+			reviews := agy.Launches()
+			want := 1
+			if c.Harness == "agy" {
+				want++
+			}
+			if len(reviews) != want {
+				t.Fatalf("agy launches %+v", reviews)
+			}
+			rv := e.lane(e.lane(id).ReviewLane)
+			if rv.Harness != "agy" || rv.Model != "" || reviews[want-1].Spec.Model != "" {
+				t.Fatalf("agy review inherited a model: lane %+v, spec model %q", rv, reviews[want-1].Spec.Model)
+			}
+		})
 	}
 }

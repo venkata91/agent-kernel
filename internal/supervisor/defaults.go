@@ -31,13 +31,18 @@ func LeaderHarness(q store.Q) (string, error) {
 }
 
 func defaultModel(harness string) string {
+	if harness == "agy" {
+		return ""
+	}
 	key := map[string]string{"copilot": "AK_COPILOT_MODEL", "claude-code": "AK_CLAUDE_MODEL"}[harness]
 	return firstOf(os.Getenv(key), os.Getenv("AK_MODEL"))
 }
 
 func resolveLaunch(c *Command, rc devlane.RepoConfig, harness string) {
 	c.Harness = firstOf(c.Harness, firstOf(rc.Harness, firstOf(harness, DefaultHarness())))
-	c.Model = firstOf(c.Model, firstOf(rc.Model, defaultModel(c.Harness)))
+	if c.Model == "" && c.Harness != "agy" {
+		c.Model = firstOf(rc.Model, defaultModel(c.Harness))
+	}
 }
 
 func resolveCommand(q store.Q, c *Command, harness string) error {
@@ -60,7 +65,9 @@ func resolveCommand(q store.Q, c *Command, harness string) error {
 
 func resolveReview(harness, model string, rc devlane.RepoConfig, workerHarness string) (string, string) {
 	harness = firstOf(harness, firstOf(rc.ReviewHarness, firstOf(os.Getenv("AK_REVIEW_HARNESS"), workerHarness)))
-	model = firstOf(model, firstOf(rc.ReviewModel, firstOf(os.Getenv("AK_REVIEW_MODEL"), defaultModel(harness))))
+	if model == "" && harness != "agy" {
+		model = firstOf(rc.ReviewModel, firstOf(os.Getenv("AK_REVIEW_MODEL"), defaultModel(harness)))
+	}
 	return harness, model
 }
 
