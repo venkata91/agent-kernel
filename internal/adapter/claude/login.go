@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
@@ -71,11 +72,15 @@ func loginText(s string) bool {
 	return slices.ContainsFunc(loginMarks, func(m string) bool { return strings.Contains(s, m) })
 }
 
+// screenEdge is what Claude Code draws around a line's text: indents, the
+// no-break space after ⎿ and ❯, and box edges.
+const screenEdge = " \t\u00a0⎿❯>│"
+
 // loginLine is loginText for a screen line, which may be the worker's own
 // words or a tool's output ("Not logged in to registry..."): the harness's
 // error ends in "run /login", or starts its line and has its " · " hint.
 func loginLine(line string) bool {
-	t := strings.Trim(line, " \t⎿❯>│")
+	t := strings.Trim(line, screenEdge)
 	if strings.HasSuffix(t, "· Please run /login") || strings.HasSuffix(t, "· run /login") {
 		return true
 	}
@@ -220,15 +225,20 @@ func (a *Adapter) LoginScreen(screen string) (string, bool) {
 // StallScreen recognizes the error Claude Code 2.1 shows when a Bedrock, Vertex
 // or Foundry worker's credentials don't load: "API Error: Could not load AWS
 // credentials · <why>. Check or refresh your AWS credentials and try again."
-// Claude Code marks that error transient, so the worker is nudged, not failed.
-// A worker can print or read that line, so it counts only after a StopFailure
-// hook with cloud_credential_error.
+// The line starts with a message bullet, ∷ in 2.1.349 and ● in 2.1.335, from
+// a set of such glyphs Claude Code picks among. Claude Code marks that
+// error transient, so the worker is nudged, not failed. A worker can print or
+// read that line, so it counts only after a StopFailure hook with
+// cloud_credential_error.
 func (a *Adapter) StallScreen(screen, stopError string) (string, bool) {
 	if stopError != cloudCredentialError {
 		return "", false
 	}
 	for _, line := range strings.Split(screen, "\n") {
-		t := strings.Trim(line, " \t⎿❯>│")
+		t := strings.Trim(line, screenEdge)
+		if r, n := utf8.DecodeRuneInString(t); unicode.IsSymbol(r) {
+			t = strings.TrimLeft(t[n:], screenEdge)
+		}
 		for _, p := range cloudProviders {
 			if strings.HasPrefix(t, "API Error: Could not load "+p+" credentials · ") {
 				return adapter.CredentialsNotLoaded + ": the screen says " + strconv.Quote("Could not load "+p+" credentials"), true
