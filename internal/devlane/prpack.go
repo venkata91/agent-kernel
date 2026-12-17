@@ -33,11 +33,11 @@ const (
 
 // FetchPR puts PR n's head (GitHub's refs/pull/N/head on origin) on branch,
 // unless branch exists already, and returns the commit branch is on.
-func FetchPR(repo, branch string, n int) (string, error) {
+func FetchPR(ctx context.Context, repo, branch string, n int) (string, error) {
 	ref := "refs/heads/" + branch
 	if !gitOK(repo, "show-ref", "--verify", "--quiet", ref) {
 		// Into the branch, not FETCH_HEAD, which other fetches in repo share.
-		if _, err := git(repo, "fetch", "--no-tags", "origin", fmt.Sprintf("refs/pull/%d/head:%s", n, ref)); err != nil {
+		if _, err := gitCtx(ctx, repo, "fetch", "--no-tags", "origin", fmt.Sprintf("refs/pull/%d/head:%s", n, ref)); err != nil {
 			return "", err
 		}
 	}

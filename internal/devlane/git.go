@@ -258,20 +258,19 @@ func ValidBranch(name string) bool {
 
 // CreateWorktree creates path on branch, starting a new branch from
 // origin/<base>, or reusing the branch if it already exists.
-func CreateWorktree(repo, path, branch, base string) error {
-	if _, err := git(repo, "fetch", "origin", base); err != nil {
+func CreateWorktree(ctx context.Context, repo, path, branch, base string) error {
+	if _, err := gitCtx(ctx, repo, "fetch", "origin", base); err != nil {
 		return err
 	}
 	if gitOK(repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch) {
-		return addWorktree(repo, branch, path, branch)
+		return addWorktree(ctx, repo, branch, path, branch)
 	}
-	return addWorktree(repo, "origin/"+base, "-b", branch, path, "origin/"+base)
+	return addWorktree(ctx, repo, "origin/"+base, "-b", branch, path, "origin/"+base)
 }
 
 // addWorktree runs git worktree add with args in repo, which checks out
-// commit.
-func addWorktree(repo, commit string, args ...string) error {
-	ctx := context.Background()
+// commit. When ctx ends, git gets SIGTERM and removes the half-made worktree.
+func addWorktree(ctx context.Context, repo, commit string, args ...string) error {
 	if err := fetchLFS(ctx, repo, commit); err != nil {
 		return err
 	}
@@ -389,14 +388,14 @@ func remotes(l *store.Lane) (fetch, push string) {
 // EnsureWorktree creates the worktree, or accepts one already at path on
 // branch (a launch that crashed after creating it). The branch starts at
 // commit start if given (a review lane's), else at origin/base.
-func EnsureWorktree(repo, path, branch, base, start string) error {
+func EnsureWorktree(ctx context.Context, repo, path, branch, base, start string) error {
 	if _, err := os.Stat(path); err != nil && start != "" {
 		if gitOK(repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch) {
-			return addWorktree(repo, branch, path, branch)
+			return addWorktree(ctx, repo, branch, path, branch)
 		}
-		return addWorktree(repo, start, "-b", branch, path, start)
+		return addWorktree(ctx, repo, start, "-b", branch, path, start)
 	} else if err != nil {
-		return CreateWorktree(repo, path, branch, base)
+		return CreateWorktree(ctx, repo, path, branch, base)
 	}
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {

@@ -32,14 +32,14 @@ The first submit starts a supervisor in the background, and so does any other to
 
 Pass `-no-autostart` to `ak mcp-captain` if you'd rather run `ak supervise` yourself.
 
-`ak supervise` takes flags matching the environment variables (`-claude`, `-gh`, `-pass-env`, `-session-backend`, `-notify-cmd`, `-allow-unverified`), plus `-interval` (default 2s) and `-max-live` (default `AK_MAX_LIVE`, else 2).
+`ak supervise` takes flags matching the environment variables (`-claude`, `-gh`, `-pass-env`, `-session-backend`, `-notify-cmd`, `-allow-unverified`), plus `-interval` (default 2s) and `-max-live` (default `AK_MAX_LIVE`, else 20).
 
 ## Running it daily
 
 Set these in the shell profile that starts your assistant, since the supervisor it starts takes that environment:
 
 - `export AK_ALLOW_UNVERIFIED=1` if your Claude Code isn't the verified version `check_setup` names. It updates itself, so it usually isn't, and without this every lane is refused.
-- `export AK_MAX_LIVE=4` (or whatever suits you) to run more than 2 lanes at once. A review lane counts against it.
+- `export AK_MAX_LIVE=4` (or whatever suits you) to change how many lanes run at once. The default is 20. A review lane counts against it.
 - Leave `MCP_TOOL_TIMEOUT` unset, or keep it above 1740000 (29 minutes, in milliseconds), since `wait_attention` can block that long. Claude Code's default is far higher.
 
 The supervisor pushes and opens PRs with the one `gh` and git login it was started with. If you work under two GitHub accounts, give each its own `AK_HOME` and start each assistant with that account's `GH_CONFIG_DIR`. That only picks the git identity for HTTPS remotes that push through gh's credential helper; an SSH remote pushes with whatever key SSH picks.

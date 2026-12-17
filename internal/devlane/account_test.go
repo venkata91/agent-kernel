@@ -310,7 +310,7 @@ func TestAccountLinkedCheckout(t *testing.T) {
 	s := openStore(t)
 	gh, ghDir := accountKit(t, s, reg, f.origin)
 	wt := filepath.Join(f.tmp, "wt-linked")
-	if err := CreateWorktree(reg, wt, "ak/linked", "main"); err != nil {
+	if err := CreateWorktree(context.Background(), reg, wt, "ak/linked", "main"); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.InsertLane(s.DB, &store.Lane{ID: "l", Title: "t", State: "running", Repo: reg,

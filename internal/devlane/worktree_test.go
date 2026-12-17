@@ -1,6 +1,7 @@
 package devlane
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -216,7 +217,7 @@ func TestPointersChecked(t *testing.T) {
 			}
 		})
 	}
-	if err := EnsureWorktree(f.repo, filepath.Join(f.tmp, "wt-t.git-names-another-repo"), "ak/t.git-names-another-repo", "main", ""); !errors.Is(err, ErrPointers) {
+	if err := EnsureWorktree(context.Background(), f.repo, filepath.Join(f.tmp, "wt-t.git-names-another-repo"), "ak/t.git-names-another-repo", "main", ""); !errors.Is(err, ErrPointers) {
 		t.Fatalf("EnsureWorktree: %v", err)
 	}
 }

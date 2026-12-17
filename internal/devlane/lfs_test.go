@@ -1,6 +1,7 @@
 package devlane
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
@@ -93,7 +94,7 @@ func TestLFSFromCheckout(t *testing.T) {
 
 	dropObjects(t, f)
 	review := filepath.Join(f.tmp, "review")
-	if err := EnsureWorktree(f.repo, review, "ak/l-review", "main", head); err != nil {
+	if err := EnsureWorktree(context.Background(), f.repo, review, "ak/l-review", "main", head); err != nil {
 		t.Fatal(err)
 	}
 	wantFile(t, filepath.Join(review, "a.bin"), "large\n")
@@ -169,13 +170,13 @@ func TestLFSSSHOrigin(t *testing.T) {
 	t.Setenv("GIT_SSH_COMMAND", ssh)
 
 	review := filepath.Join(f.tmp, "review")
-	if err := EnsureWorktree(f.repo, review, "ak/s-review", "main", head); err != nil {
+	if err := EnsureWorktree(context.Background(), f.repo, review, "ak/s-review", "main", head); err != nil {
 		t.Fatal(err)
 	}
 	wantFile(t, filepath.Join(review, "a.bin"), "large\n")
 
 	dropObjects(t, f)
-	if err := EnsureWorktree(f.repo, filepath.Join(f.tmp, "review2"), "ak/s-review2", "main", head); err == nil {
+	if err := EnsureWorktree(context.Background(), f.repo, filepath.Join(f.tmp, "review2"), "ak/s-review2", "main", head); err == nil {
 		t.Fatal("checked out a.bin with its object on no reachable server")
 	}
 	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "git@example.invalid git-lfs-") {
