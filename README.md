@@ -6,7 +6,18 @@
 
 agent-kernel runs coding agents in the background and keeps track of them for you. It's for a developer who works in Claude Code or Copilot CLI and wants several tasks going at once without babysitting terminals. You ask for a task in that chat, and a worker does it in its own git worktree. The kernel runs the repo's checks, opens a PR and follows it until you merge. It never merges for you.
 
-It's one static Go binary, `ak`, with all state in one SQLite database. It's inspired by [firstmate](https://github.com/kunchenguid/firstmate). The difference is the supervisor. agent-kernel's is a Go program that makes no model calls by default. firstmate's is a model session, and on one fleet over 18 days it took 4,284 model turns and $575, about 15% of the fleet's spend ([cost](docs/cost.md)).
+It's one static Go binary, `ak`, with all state in one SQLite database. It's inspired by [firstmate](https://github.com/kunchenguid/firstmate).
+
+## Why agent-kernel
+
+- **The supervisor is code, not a model.** A worker exiting, going idle, finishing or hitting red CI is handled by rules in Go, with no model call by default. firstmate's model supervisor took 4,284 turns and $575 over 18 days on one fleet, about 15% of its spend ([cost](docs/cost.md)).
+- **State survives restarts.** Lanes, events and side effects live in SQLite, so they outlive a crash or a reboot. Kill the supervisor, and the next one adopts the workers still running. A retried delivery never opens a second PR for the same commit.
+- **The repo's own gates.** The kernel runs the repo's tests and lint itself before it delivers the branch or PR, and can add a review by a fresh worker.
+- **It follows the PR, and never merges.** Review comments, red CI and conflicts go back to the worker. You make the merge.
+- **You stay in your chat.** You drive it from Claude Code or Copilot CLI in plain words. A worker's question reaches you there, and only what needs you interrupts you.
+- **Many workers, more than one harness.** 20 lanes run at once by default, on Claude Code or Copilot CLI.
+- **It's yours.** One binary on your machine, with your tools and logins. There's no hosted service.
+- **A base for more apps.** Lanes, workers, events, attention, memory and notifications are generic. The software factory is the first app. The goal is that the next ones, like the daily feeds, use the same parts instead of writing their own supervisor.
 
 ## A kernel with apps on top
 
@@ -52,7 +63,7 @@ The first submit starts a supervisor in the background. It logs to `~/.agent-ker
 
 ## Status
 
-It's a v0 prototype. [Known gaps](docs/known-gaps.md) lists what's missing, like prebuilt binaries. [Architecture](docs/architecture.md#compared-with-other-tools) compares agent-kernel with firstmate, Claude Code and Copilot CLI.
+It's a v0 prototype. [Known gaps](docs/known-gaps.md) lists what's missing, like prebuilt binaries. [Architecture](docs/architecture.md#compared-with-other-tools) compares agent-kernel with firstmate, Infinitary, super-board, Claude Code, Copilot CLI and the cloud agents.
 
 ## Safety
 
