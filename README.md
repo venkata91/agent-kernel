@@ -10,7 +10,7 @@ It's one static Go binary, `ak`, with all state in one SQLite database. It's ins
 
 ## A kernel with apps on top
 
-The kernel is a set of primitives: lanes, workers, events, attention, memory and notifications. An app decides what the work is and what happens to the result. The software factory, which takes a task to a merged PR, is the only app so far. It's still compiled into the kernel ([split design](docs/design/kernel-app-split.md)), and its worker skills live in [venkata91/software-factory-skills](https://github.com/venkata91/software-factory-skills) ([skills](docs/skills.md)).
+The kernel is a set of primitives: lanes, workers, events, attention, memory and notifications. An app decides what the work is and what happens to the result. The software factory, which takes a task to a PR and follows it to merge, is the only app so far. It's still compiled into the kernel ([split design](docs/design/kernel-app-split.md)), and its worker skills come from [venkata91/software-factory-skills](https://github.com/venkata91/software-factory-skills) ([skills](docs/skills.md)).
 
 ## Install
 
@@ -26,7 +26,7 @@ copilot plugin marketplace add venkata91/agent-kernel
 copilot plugin install agent-kernel@agent-kernel
 ```
 
-Workers are verified only on Claude Code 2.1.332, and yours is probably newer. Add `export AK_ALLOW_UNVERIFIED=1` to the shell profile that starts your assistant, or every lane is refused.
+Workers are verified only on Claude Code 2.1.332. Claude Code updates itself, so yours is probably newer. If it is, add `export AK_ALLOW_UNVERIFIED=1` to the shell profile that starts your assistant. Without it, `check_setup` fails and a submit is refused with nothing queued. If a supervisor is already running, the submit only warns, and the worker fails at launch.
 
 ## Start
 
@@ -46,7 +46,7 @@ The first submit starts a supervisor in the background. It logs to `~/.agent-ker
 2. **Lane.** The kernel makes a worktree for it on branch `ak/<lane>`.
 3. **Worker.** A Claude Code worker runs in tmux, or Copilot CLI or `agy` if the lane asks for one. The supervisor relaunches a worker that dies and nudges one that goes idle. A worker's question shows up in your chat, and you answer in plain words.
 4. **Checks.** When the worker says it's done, the kernel runs the repo's tests and lint itself ([checks and review](docs/checks-and-review.md)).
-5. **Review.** If you turn it on, a fresh worker reviews the change. It sees only the task and the diff.
+5. **Review.** If you turn it on, a fresh worker reviews the change. Its prompt holds only the task and the change. It isn't sandboxed, though. It runs as you in a full worktree and could find the first worker's session on disk.
 6. **Deliver.** The kernel pushes the branch and opens a PR. A lane can also end in a pushed or local branch. A report lane ("find out why X", "review PR 12") ends with findings and no commit.
 7. **Follow the PR.** Review comments, red CI and conflicts go back to the same worker, up to 5 rounds, and you hear only when it needs you. Once you merge, the kernel removes the worktree and branch and tells you ([following a PR](docs/internals.md#following-a-pr)).
 
@@ -56,7 +56,7 @@ It's a v0 prototype. [Known gaps](docs/known-gaps.md) lists what's missing, like
 
 ## Safety
 
-There isn't a credential boundary yet. Workers run as your OS user with all your credentials: git and SSH keys, the `gh` login, registry tokens and Claude Code's own login. They launch with `--dangerously-skip-permissions`. Nothing in v0 stops a worker from reading those, pushing somewhere else or writing to `ak.db`. The one rule the kernel enforces on itself is that it never merges. [Sandbox](docs/sandbox.md) has the plan.
+There isn't a credential boundary yet. Workers run as your OS user with all your credentials: git and SSH keys, the `gh` login, registry tokens and Claude Code's own login. Claude Code and `agy` workers launch with `--dangerously-skip-permissions`, and Copilot CLI workers with `--yolo`. Nothing in v0 stops a worker from reading those, pushing somewhere else or writing to `ak.db`. The one rule the kernel enforces on itself is that it never merges. [Sandbox](docs/sandbox.md) has the plan.
 
 The captain's chat runs as you too. [Captain mode](docs/design/captain-mode.md) (`claude --agent agent-kernel:captain`) takes away its Edit, Write and Bash and its integrations' write tools. Don't put the captain's process in an OS box, or turn on Copilot CLI's sandbox in a captain. The supervisor it starts would be boxed with it and couldn't push or open PRs.
 
