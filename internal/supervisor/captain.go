@@ -750,20 +750,25 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 		WorktreeState: "none", Delivery: delivery, CreatedAt: sv.now(), Checks: c.Checks, NoChecks: c.NoChecks,
 		Review: c.Review, OriginURL: fetchURL, PushURL: pushURL, HandoffURL: handoff, Harness: c.Harness, PR: c.PR,
 		Follow: c.Follow}
+	warning := ""
 	if kind == lane.KindDev && delivery == devlane.DeliverPR {
 		ctx, cancel := context.WithTimeout(sv.runCtx(), forgeTimeout)
 		pr, err := sv.cfg.Forge.FindPR(ctx, root, base)
 		cancel()
 		if err != nil {
-			return outcome{}, fmt.Errorf("reading the base branch's PR before submitting: %w", err)
-		}
-		if pr != nil && pr.State == "OPEN" {
+			warning = ". Base PR lookup failed, so its follow status is unknown: " + clipLine(err.Error(), 400)
+			sv.logf("lane %s: %s", l.ID, warning)
+		} else if pr != nil && pr.State == "OPEN" {
 			seen := devlane.DecodeFollowSeen(l.FollowSeen)
 			seen.BasePRURL = pr.URL
 			l.FollowSeen = seen.Encode()
 		}
 	}
-	detail := fmt.Sprintf("%s lane, %s onto %s, delivery %s", kind, root, base, delivery)
+	return sv.recordSubmit(ev, c, l, warning)
+}
+
+func (sv *Supervisor) recordSubmit(ev *store.Event, c Command, l *store.Lane, warning string) (outcome, error) {
+	detail := fmt.Sprintf("%s lane, %s onto %s, delivery %s", l.Pack, l.Repo, l.BaseBranch, l.Delivery)
 	if c.PR > 0 {
 		detail += fmt.Sprintf(", PR #%d", c.PR)
 	}
@@ -780,14 +785,17 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	if err != nil {
 		return outcome{}, err
 	}
-	return outcome{"queued lane " + l.ID + notice, func(tx *sql.Tx) error {
+	if url := devlane.DecodeFollowSeen(l.FollowSeen).BasePRURL; notice == "" && url != "" {
+		notice = ". Base PR " + url + " is already followed"
+	}
+	return outcome{"queued lane " + l.ID + notice + warning, func(tx *sql.Tx) error {
 		if err := store.InsertLane(tx, l); err != nil {
 			return err
 		}
 		if err := store.BindLaneMemory(tx, l); err != nil {
 			return err
 		}
-		return sv.move(tx, l, lane.Submit, lane.Captain, ev.ID, 0, detail)
+		return sv.move(tx, l, lane.Submit, lane.Captain, ev.ID, 0, detail+warning)
 	}}, nil
 }
 

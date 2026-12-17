@@ -45,6 +45,7 @@ const usage = `usage: ak <command> [flags] [args]
 
 Captain:
   adopt REPO PR             enroll an open PR on its own branch (no forks)
+  approve-replies LANE      approve queued thread replies for pr_replies=ask
   supervise                 run the supervisor (holds the leader lock)
   submit -repo DIR [-base B] [-deliver pr|push|local|no-mistakes] [-check CMD]...
          [-no-checks] [-review|-no-review] [-follow on|off] TASK...
@@ -191,8 +192,8 @@ func main() {
 		err = scorecard(args)
 	case supervisor.CmdFollow:
 		err = follow(args)
-	case supervisor.CmdApproveReplies:
-		err = command(cmd, args)
+	case "approve-replies":
+		err = command(supervisor.CmdApproveReplies, args)
 	case supervisor.CmdAnswer, supervisor.CmdPause, supervisor.CmdResume, supervisor.CmdCancel, supervisor.CmdRetry,
 		supervisor.CmdCleanup, supervisor.CmdDiscard, supervisor.CmdRedrive, supervisor.CmdSteer:
 		err = command(cmd, args)
@@ -824,6 +825,11 @@ func show(args []string) error {
 			fmt.Printf("%-9s %s\n", kv[0], kv[1])
 		}
 	}
+	replies, err := supervisor.PendingReplies(s.DB, l)
+	if err != nil {
+		return err
+	}
+	fmt.Print(replies)
 	dead, err := store.ListEvents(s.DB, "dead", l.ID, 5)
 	if err != nil {
 		return err

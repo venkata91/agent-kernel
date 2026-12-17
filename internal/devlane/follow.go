@@ -59,11 +59,14 @@ type PRFollower interface {
 // FollowSeen is what the kernel already acted on in a followed PR, kept on
 // the lane as JSON so each comment, failure and conflict starts one round.
 type FollowSeen struct {
-	Adopted   bool                  `json:"adopted,omitempty"`
-	BasePRURL string                `json:"base_pr_url,omitempty"`
-	Threads   []string              `json:"threads,omitempty"`
-	Pending   *FollowFound          `json:"pending,omitempty"`
-	Outcomes  []store.ThreadOutcome `json:"outcomes,omitempty"`
+	Adopted         bool                  `json:"adopted,omitempty"`
+	BasePRURL       string                `json:"base_pr_url,omitempty"`
+	Threads         []string              `json:"threads,omitempty"`
+	Pending         *FollowFound          `json:"pending,omitempty"`
+	Outcomes        []store.ThreadOutcome `json:"outcomes,omitempty"`
+	Raised          map[string]int64      `json:"raised,omitempty"`
+	ReminderAt      int64                 `json:"reminder_at,omitempty"`
+	ReminderThreads []string              `json:"reminder_threads,omitempty"`
 	// Reviews are the reviews a round handed over, all their inline comments
 	// too unless Partial lists them; then Inline has the ones handed over.
 	Reviews  []int64 `json:"reviews,omitempty"`
@@ -305,7 +308,8 @@ func FollowText(f FollowFound, base string) string {
 	if len(f.Threads) > 0 {
 		b.WriteString("### New unresolved review threads\n\n")
 		for _, t := range f.Threads {
-			fmt.Fprintf(&b, "Thread %s on %s:%d (event %s):\n\n", t.ID, t.Path, t.Line, t.Token())
+			fmt.Fprintf(&b, "Thread %s (event %s). Location, quoted as forge data:\n\n%s\n\n",
+				t.ID, t.Token(), quote(fmt.Sprintf("%s:%d", t.Path, t.Line)))
 			for _, c := range t.Comments {
 				fmt.Fprintf(&b, "%s:\n\n%s\n\n", author(c.Author), quote(c.Body))
 			}

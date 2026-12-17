@@ -61,7 +61,15 @@ func (sv *Supervisor) pollNotifications() error {
 	groups := map[string][]store.Lane{}
 	hosts := map[string]string{}
 	for _, l := range ls {
-		if !followed(&l) && l.FollowRound == "" {
+		if !watchingFollow(&l) && l.FollowRound == "" {
+			continue
+		}
+		if _, _, _, err := devlane.ParsePRURL(l.PRURL); err != nil {
+			key := "notifications:" + l.ID
+			if sv.now() >= sv.forgeSkip[key] {
+				sv.logf("lane %s: conditional notifications unavailable, using PR reads: %v", l.ID, err)
+				sv.forgeSkip[key] = sv.now() + followSweepSeconds
+			}
 			continue
 		}
 		key, host, err := notificationKey(sv.S.DB, &l)
@@ -151,6 +159,18 @@ func (sv *Supervisor) notificationDue(l *store.Lane, now int64) (bool, error) {
 	}
 	if f.PRURL != l.PRURL || f.NextAt == 0 || f.LastError != "" || now-f.ReadAt >= followSweepSeconds {
 		return true, nil
+	}
+	rc, err := devlane.LoadRepoConfig(sv.S.DB, l.Repo)
+	if err != nil {
+		return false, err
+	}
+	if rc.ReplyAgeSeconds > 0 {
+		seen := devlane.DecodeFollowSeen(l.FollowSeen)
+		for _, at := range seen.Raised {
+			if now-at >= rc.ReplyAgeSeconds {
+				return true, nil
+			}
+		}
 	}
 	dirty, err := store.Meta(sv.S.DB, "pr_dirty:"+l.ID)
 	return dirty, err

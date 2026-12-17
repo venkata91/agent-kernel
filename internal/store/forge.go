@@ -74,7 +74,8 @@ func OpenForgePRs(q Q) (map[string]*ForgePR, error) {
 func ForgeDue(q Q, now int64) ([]Lane, error) {
 	rows, err := q.Query(`SELECT `+prefixed("l.", laneCols)+` FROM lanes l LEFT JOIN forge_prs f ON f.lane_id = l.id
 		WHERE l.pr_url != '' AND (l.state IN ('done', 'closed', 'failed', 'following')
-			OR (l.state = 'parked' AND l.parked_reason = 'follow'))
+			OR (l.state = 'parked' AND (l.parked_reason = 'follow'
+				OR (l.parked_reason = 'decision' AND l.follow_round != '' AND l.follow != 'off'))))
 		AND (f.lane_id IS NULL OR f.pr_url != l.pr_url OR (f.finished = 0 AND f.next_at <= ?))
 		ORDER BY COALESCE(f.next_at, 0), l.created_at, l.id`, now)
 	if err != nil {

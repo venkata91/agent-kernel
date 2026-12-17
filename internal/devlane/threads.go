@@ -2,6 +2,7 @@ package devlane
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -28,11 +29,11 @@ type PRThread struct {
 }
 
 func (t PRThread) Token() string {
-	if len(t.Comments) == 0 {
-		return t.ID
+	var b strings.Builder
+	for _, c := range t.Comments {
+		fmt.Fprintf(&b, "%s:%s\n", c.ID, c.UpdatedAt)
 	}
-	c := t.Comments[len(t.Comments)-1]
-	return t.ID + ":" + c.ID + ":" + c.UpdatedAt
+	return fmt.Sprintf("%s:%x", t.ID, sha256.Sum256([]byte(b.String())))
 }
 
 type PRThreadForge interface {
@@ -41,14 +42,17 @@ type PRThreadForge interface {
 	ResolveThread(ctx context.Context, dir, prURL, threadID string) error
 }
 
-func FindThreads(st *PRStatus, seen FollowSeen, login string, limit int) []PRThread {
+func FindThreads(st *PRStatus, seen FollowSeen, login string, limit int, now, age int64) []PRThread {
 	var out []PRThread
 	for _, t := range st.Threads {
-		if t.Resolved || len(t.Comments) == 0 || slices.Contains(seen.Threads, t.Token()) {
+		if t.Resolved || len(t.Comments) == 0 {
 			continue
 		}
 		c := t.Comments[len(t.Comments)-1]
-		if c.Author == login && replyOf(c.Body) != "" {
+		if c.Ours(login) {
+			continue
+		}
+		if slices.Contains(seen.Threads, t.Token()) && (age <= 0 || seen.Raised[t.Token()] == 0 || now-seen.Raised[t.Token()] < age) {
 			continue
 		}
 		out = append(out, t)
@@ -130,7 +134,11 @@ func (c ThreadComment) IsReply(body, login string) bool {
 		(c.ReplyTag == replyOf(body) || replyOf(c.Body) == replyOf(body))
 }
 
-func (g GH) threadMutation(ctx context.Context, dir, prURL, query string, args ...string) error {
+func (c ThreadComment) Ours(login string) bool {
+	return login != "" && c.Author == login && (c.ReplyTag != "" || replyOf(c.Body) != "")
+}
+
+func (g GH) threadMutation(ctx context.Context, dir, prURL, action, query string, args ...string) error {
 	host, _, _, err := ParsePRURL(prURL)
 	if err != nil {
 		return err
@@ -140,26 +148,37 @@ func (g GH) threadMutation(ctx context.Context, dir, prURL, query string, args .
 		return err
 	}
 	var result struct {
-		Data   json.RawMessage   `json:"data"`
+		Data map[string]struct {
+			Comment struct{ ID string }
+			Thread  struct {
+				ID         string
+				IsResolved bool
+			}
+		} `json:"data"`
 		Errors []json.RawMessage `json:"errors"`
 	}
 	if err := json.Unmarshal([]byte(out), &result); err != nil {
 		return err
 	}
-	if len(result.Errors) > 0 || len(result.Data) == 0 || string(result.Data) == "null" {
+	node := result.Data[action]
+	confirmed := node.Comment.ID != ""
+	if action == "resolveReviewThread" {
+		confirmed = node.Thread.ID != "" && node.Thread.IsResolved
+	}
+	if len(result.Errors) > 0 || !confirmed {
 		return fmt.Errorf("GitHub did not confirm the review thread mutation: %s", out)
 	}
 	return nil
 }
 
 func (g GH) ReplyThread(ctx context.Context, dir, prURL, threadID, body string) error {
-	return g.threadMutation(ctx, dir, prURL,
+	return g.threadMutation(ctx, dir, prURL, "addPullRequestReviewThreadReply",
 		`mutation($thread:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread,body:$body}){comment{id}}}`,
 		"-f", "thread="+threadID, "-f", "body="+body)
 }
 
 func (g GH) ResolveThread(ctx context.Context, dir, prURL, threadID string) error {
-	return g.threadMutation(ctx, dir, prURL,
+	return g.threadMutation(ctx, dir, prURL, "resolveReviewThread",
 		`mutation($thread:ID!){resolveReviewThread(input:{threadId:$thread}){thread{id isResolved}}}`,
 		"-f", "thread="+threadID)
 }

@@ -107,7 +107,7 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 	if kind == worker.Complete && len(d.MemoryUsed) > 0 {
 		key = sv.repoKey(l)
 	}
-	judge := kind == worker.NeedsDecision && sv.judging(l) && len(d.ThreadOutcomes) == 0
+	judge := kind == worker.NeedsDecision && sv.judging(l) && l.FollowRound == ""
 	// Every other declaration ends the run. Stop the session first; the
 	// worktree stays.
 	if err := sv.adapterOf(r).Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
@@ -131,6 +131,12 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 		switch kind {
 		case worker.NeedsDecision:
 			detail = d.Question
+			for _, o := range d.ThreadOutcomes {
+				if o.Action == "decision" {
+					d.Question += fmt.Sprintf("\n\nThread %s: %s\nOptions: %s\nRecommendation: %s",
+						o.Thread, o.Question, strings.Join(o.Options, " | "), o.Recommendation)
+				}
+			}
 			q := &store.Decision{LaneID: l.ID, RunID: r.ID, Question: d.Question, Options: d.Options,
 				Recommendation: d.Recommendation, CreatedAt: sv.now()}
 			if err := store.InsertDecision(tx, q); err != nil {

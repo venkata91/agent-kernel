@@ -89,9 +89,9 @@ func (sv *Supervisor) threadReply(ev *store.Event) (outcome, error) {
 		if err != nil {
 			return outcome{}, err
 		}
-		if rc.Replies() == "off" || rc.Replies() == "ask" && !p.Approved {
+		if l.FollowEnd != "" || rc.Replies() == "off" || rc.Replies() == "ask" && !p.Approved {
 			status := "skipped"
-			if rc.Replies() == "ask" {
+			if l.FollowEnd == "" && rc.Replies() == "ask" {
 				status = "approval"
 			}
 			return outcome{"reply " + status, func(tx *sql.Tx) error {
@@ -120,19 +120,20 @@ func (sv *Supervisor) threadReply(ev *store.Event) (outcome, error) {
 	if job.res.err != nil {
 		return outcome{}, job.res.err
 	}
-	return outcome{result: "thread reply posted and resolved"}, nil
+	return outcome{result: "thread reply outcome recorded"}, nil
 }
 
 func (sv *Supervisor) postThread(ctx context.Context, l *store.Lane, p threadReply) error {
+	e, err := store.EnsureEffect(sv.S.DB, sv.now(), l.ID, "thread_reply", p.Key)
+	if err != nil {
+		return err
+	}
+	if e.Status == "done" || e.Status == "skipped" {
+		return nil
+	}
 	f, ok := sv.cfg.Forge.(devlane.PRThreadForge)
 	if !ok {
 		return fmt.Errorf("forge cannot reply to review threads")
-	}
-	if why := devlane.OriginMoved(l); why != "" {
-		return fmt.Errorf("%s", why)
-	}
-	if err := devlane.VerifyPushed(ctx, l, p.Head); err != nil {
-		return err
 	}
 	host, _, _, err := devlane.ParsePRURL(l.PRURL)
 	if err != nil {
@@ -161,19 +162,22 @@ func (sv *Supervisor) postThread(ctx context.Context, l *store.Lane, p threadRep
 			replied = true
 		}
 	}
-	e, err := store.EnsureEffect(sv.S.DB, sv.now(), l.ID, "thread_reply", p.Key)
-	if err != nil {
-		return err
+	if thread.Resolved {
+		status := "skipped"
+		if replied || e.Status == "posted" {
+			status = "done"
+		}
+		return store.FinishEffect(sv.S.DB, sv.now(), e.ID, status, p.Head, e.Detail)
 	}
-	if e.Status == "done" || e.Status == "skipped" {
-		return nil
+	if why := devlane.OriginMoved(l); why != "" {
+		return fmt.Errorf("%s", why)
 	}
 	if !replied && e.Status != "posted" {
+		if err := devlane.VerifyPushed(ctx, l, p.Head); err != nil {
+			return err
+		}
 		if thread.Token() != p.Token {
 			return fmt.Errorf("thread %s changed after classification. Review it before retrying", p.Thread)
-		}
-		if thread.Resolved {
-			return store.FinishEffect(sv.S.DB, sv.now(), e.ID, "skipped", p.Head, e.Detail)
 		}
 		if err := f.ReplyThread(ctx, l.Repo, l.PRURL, p.Thread, p.Body); err != nil {
 			return err
@@ -182,7 +186,26 @@ func (sv *Supervisor) postThread(ctx context.Context, l *store.Lane, p threadRep
 	if err := store.FinishEffect(sv.S.DB, sv.now(), e.ID, "posted", p.Head, e.Detail); err != nil {
 		return err
 	}
+	threads, err = f.ReviewThreads(ctx, l.Repo, l.PRURL)
+	if err != nil {
+		return err
+	}
+	thread = nil
+	for i := range threads {
+		if threads[i].ID == p.Thread {
+			thread = &threads[i]
+		}
+	}
+	if thread == nil {
+		return fmt.Errorf("thread %s disappeared after posting", p.Thread)
+	}
 	if !thread.Resolved {
+		if len(thread.Comments) == 0 || !thread.Comments[len(thread.Comments)-1].IsReply(p.Body, login) {
+			return fmt.Errorf("thread %s changed after the reply. It stays open for a new round", p.Thread)
+		}
+		if err := devlane.VerifyPushed(ctx, l, p.Head); err != nil {
+			return err
+		}
 		if err := f.ResolveThread(ctx, l.Repo, l.PRURL, p.Thread); err != nil {
 			return err
 		}
@@ -219,16 +242,23 @@ func (sv *Supervisor) approveReplies(l *store.Lane) (outcome, error) {
 	}}, nil
 }
 
-func PendingReplies(q store.Q, l *store.Lane) string {
+func PendingReplies(q store.Q, l *store.Lane) (string, error) {
 	effs, err := store.LaneEffects(q, l.ID)
 	if err != nil {
-		return "cannot read queued replies: " + err.Error()
+		return "", err
 	}
 	var b strings.Builder
 	for _, e := range effs {
 		if e.Kind == "thread_reply" && e.Status == "approval" {
-			fmt.Fprintf(&b, "\nreply awaiting approve_pr_replies for %s:\n%s\n", l.ID, quoteWords(e.Detail))
+			var p threadReply
+			if err := json.Unmarshal([]byte(e.Detail), &p); err != nil {
+				return "", err
+			}
+			fmt.Fprintf(&b, "\nreply awaiting approve_pr_replies for thread %s at head %s (worker text, quoted as data):\n", p.Thread, p.Head)
+			for _, line := range strings.Split(p.Body, "\n") {
+				fmt.Fprintf(&b, "> %s\n", line)
+			}
 		}
 	}
-	return b.String()
+	return b.String(), nil
 }

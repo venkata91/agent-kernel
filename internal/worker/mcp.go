@@ -190,7 +190,9 @@ func NewServer(k Kernel, version string) (*mcp.Server, error) {
 			return declare(Declaration{Kind: Blocked, Note: in.Reason}, endTurn)
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: Complete, Description: "Report that the task is finished: your change is committed on the branch and the worktree is clean. " +
-		"For a report task, pass your findings as the summary. If the task needs no change, commit nothing and set no_change."},
+		"For a report task, pass your findings as the summary. If the task needs no change, commit nothing and set no_change. " +
+		"In a follow-up round, classify every supplied thread in thread_outcomes as fix or no_change, with a one-line reply. " +
+		"Use needs_decision for unresolved scope or authority. The kernel posts replies after verifying delivery, never the worker."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in SummaryIn) (*mcp.CallToolResult, Ack, error) {
 			return declare(Declaration{Kind: Complete, Note: in.Summary, NoChange: in.NoChange, MemoryUsed: in.MemoryUsed,
 				SideFindings: in.SideFindings, ThreadOutcomes: in.ThreadOutcomes}, endTurn)

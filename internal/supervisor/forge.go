@@ -122,7 +122,7 @@ func (sv *Supervisor) pollForge() error {
 		if sv.forgeJobs[l.ID] != nil {
 			continue
 		}
-		if followed(l) {
+		if watchingFollow(l) {
 			due, err := sv.notificationDue(l, now)
 			if err != nil {
 				return err
@@ -286,7 +286,7 @@ func (sv *Supervisor) forgeRead(laneID string, job *forgeJob) error {
 				sv.logf("lane %s: %s", l.ID, n)
 			}
 		}
-		if followed(l) || job.follow != nil {
+		if watchingFollow(l) || job.follow != nil {
 			return sv.followRead(tx, l, st, job.follow)
 		}
 		if f.Finished {
@@ -788,6 +788,11 @@ func followed(l *store.Lane) bool {
 		l.State == string(lane.Parked) && l.ParkedReason == lane.ReasonFollow)
 }
 
+func watchingFollow(l *store.Lane) bool {
+	return followed(l) || l.PRURL != "" && l.FollowRound != "" && l.Follow != devlane.FollowOff &&
+		l.State == string(lane.Parked) && l.ParkedReason == lane.ReasonDecision
+}
+
 // follows reports whether the kernel follows l's PR once it delivers it: a
 // dev lane delivered to a PR, on a forge that can, and not turned off for
 // the lane or, unless the lane turns it on, its repo.
@@ -919,7 +924,7 @@ func newFails(st *devlane.PRStatus, l *store.Lane, head string, seen devlane.Fol
 // saves the read, so a crash either keeps both or neither and a restart's
 // read acts once. fj is nil when the forge can't follow.
 func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus, fj *followJob) error {
-	if !followed(l) {
+	if !watchingFollow(l) {
 		// A round started while the read ran; the round's end reads the PR
 		// again.
 		return nil
@@ -932,9 +937,13 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 		return sv.step(tx, l, 0, 0, step)
 	}
 	if l.State != string(lane.Following) || fj == nil {
+		if fj != nil {
+			return sv.remindHeldThreads(tx, l, st, fj.login)
+		}
 		return nil // parked: only a merge or close moves it
 	}
 	seen := devlane.DecodeFollowSeen(l.FollowSeen)
+	pruneThreadRaises(st, &seen, fj.login)
 	save := func() error {
 		l.FollowSeen = seen.Encode()
 		return store.SaveLane(tx, l, sv.now())
@@ -956,6 +965,10 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 		return sv.step(tx, l, 0, 0, app.Step{Kind: app.Ask, Detail: "PR head moved to " + short(st.Head)})
 	}
 	seen.Moved = ""
+	rc, err := devlane.LoadRepoConfig(tx, l.Repo)
+	if err != nil {
+		return err
+	}
 	if seen.Baseline {
 		// Started late: what the PR said before isn't news.
 		var old devlane.FollowFound
@@ -964,7 +977,7 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 		seen.Baseline = false
 	}
 	var found devlane.FollowFound
-	found.Threads = devlane.FindThreads(st, seen, fj.login, devlane.MaxRoundNotes)
+	found.Threads = devlane.FindThreads(st, seen, fj.login, devlane.MaxRoundNotes, sv.now(), rc.ReplyAgeSeconds)
 	found.Reviews, found.Comments = devlane.FindNotes(st, seen, fj.login, devlane.MaxRoundNotes)
 	found.Fails = newFails(st, l, head, seen)
 	for i, x := range found.Fails {
@@ -976,10 +989,6 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 	if found.Empty() {
 		return save()
 	}
-	rc, err := devlane.LoadRepoConfig(tx, l.Repo)
-	if err != nil {
-		return err
-	}
 	if limit := rc.MaxFollowRounds(); l.FollowRounds >= limit {
 		// Left unseen, so resuming the lane acts on them.
 		l.FollowSeen = seen.Encode()
@@ -989,6 +998,12 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 		return sv.step(tx, l, 0, 0, app.Step{Kind: app.Ask, Detail: fmt.Sprintf("%d fix rounds used", limit)})
 	}
 	seen.Pending, seen.Outcomes = &found, nil
+	if seen.Raised == nil {
+		seen.Raised = map[string]int64{}
+	}
+	for _, t := range found.Threads {
+		seen.Raised[t.Token()] = sv.now()
+	}
 	l.FollowSeen = seen.Encode()
 	l.FollowRounds++
 	l.FollowTotal++
@@ -1005,6 +1020,9 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 func (sv *Supervisor) prEnded(l *store.Lane, state, note string) (app.Step, app.Change) {
 	if state == "MERGED" {
 		return app.Step{Kind: app.Landed, Detail: l.PRURL + " merged"}, func(tx *sql.Tx) error {
+			if err := store.CloseDecisions(tx, sv.now(), l.ID, ""); err != nil {
+				return err
+			}
 			base, err := basePRNotice(tx, l)
 			if err != nil {
 				return err
@@ -1017,11 +1035,11 @@ func (sv *Supervisor) prEnded(l *store.Lane, state, note string) (app.Step, app.
 			return err
 		}
 	}
-	return app.Step{Kind: app.Withdrawn, Detail: l.PRURL + " closed without merging"}, func(*sql.Tx) error {
+	return app.Step{Kind: app.Withdrawn, Detail: l.PRURL + " closed without merging"}, func(tx *sql.Tx) error {
 		l.FollowRound, l.FollowBrief, l.VerifyStep = "", "", ""
 		l.FollowEnd = "closed"
 		l.OutcomeReason = l.PRURL + " was closed without merging" + note + "; the worktree is kept"
-		return nil
+		return store.CloseDecisions(tx, sv.now(), l.ID, "")
 	}
 }
 
@@ -1066,8 +1084,15 @@ func (sv *Supervisor) followOn(tx *sql.Tx, l *store.Lane, summary, pushed string
 		}
 	}
 	if seen.Pending != nil {
+		for _, t := range seen.Pending.Threads {
+			if seen.Raised == nil {
+				seen.Raised = map[string]int64{}
+			}
+			seen.Raised[t.Token()] = sv.now()
+		}
 		seen.Pending.Mark(&seen)
 		seen.Pending, seen.Outcomes = nil, nil
+		seen.ReminderAt, seen.ReminderThreads = 0, nil
 		l.FollowSeen = seen.Encode()
 	}
 	rc, err := devlane.LoadRepoConfig(tx, l.Repo)
@@ -1133,7 +1158,11 @@ func (sv *Supervisor) mergedCleanup(ev *store.Event, l *store.Lane) (app.Step, a
 	if errors.As(err, &refused) {
 		why := cleanupRefused + ": " + refused.Msg
 		return app.Step{Kind: app.Wait, Result: why}, func(tx *sql.Tx) error {
-			l.OutcomeReason = l.PRURL + " merged; " + why
+			base, err := basePRNotice(tx, l)
+			if err != nil {
+				return err
+			}
+			l.OutcomeReason = l.PRURL + " merged; " + why + base
 			if err := store.SaveLane(tx, l, sv.now()); err != nil {
 				return err
 			}

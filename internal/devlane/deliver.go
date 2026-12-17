@@ -208,10 +208,13 @@ func pushOnce(ctx context.Context, s *store.Store, now int64, l *store.Lane, kin
 		Do: func(ctx context.Context) (app.Result, error) {
 			lease := ""
 			if got != "" && !w.gitOK("merge-base", "--is-ancestor", got, head) {
-				// HEAD rewrote what is there (an amend or a rebase). Replace it
-				// only if it is one of the kernel's own pushes to the lane's own
-				// branch.
-				if l.Branch != "ak/"+l.ID {
+				// Replace a rewritten head only on the lane's own branch,
+				// with a lease on a recorded push or enrolled head.
+				adopted, err := adoptedBranch(s, l)
+				if err != nil {
+					return app.Result{}, err
+				}
+				if l.Branch != "ak/"+l.ID && !adopted {
 					return app.Result{}, fmt.Errorf("%s has %s at %s, which HEAD does not contain; the kernel replaces a "+
 						"rewritten branch only on the lane's own ak/%s", remote, l.Branch, got, l.ID)
 				}
@@ -254,7 +257,20 @@ func kernelPushed(s *store.Store, laneID, kind, sha string) (bool, error) {
 	}
 	key := pushKey(kind, laneID, sha)
 	for _, e := range effs {
-		if e.IdemKey == key {
+		if e.IdemKey == key || kind == "push" && e.Kind == "adopt" && e.Status == "done" && e.ExternalID == sha {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func adoptedBranch(s *store.Store, l *store.Lane) (bool, error) {
+	effs, err := store.LaneEffects(s.DB, l.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range effs {
+		if e.Kind == "adopt" && e.Status == "done" && e.Detail == l.PRURL && l.PRURL != "" {
 			return true, nil
 		}
 	}

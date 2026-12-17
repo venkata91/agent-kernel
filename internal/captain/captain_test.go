@@ -605,6 +605,19 @@ func TestMessageState(t *testing.T) {
 	}
 }
 
+func TestThreadReminderGuidanceUsesTheActualHold(t *testing.T) {
+	c := &Service{}
+	for _, reason := range []string{"decision", "follow"} {
+		it := supervisor.AttentionItem{Kind: "pr_reminder",
+			Lane:  &supervisor.LaneView{Lane: store.Lane{State: "parked", ParkedReason: reason}},
+			Judge: &supervisor.JudgeItem{}}
+		got := c.next(it)
+		if strings.Contains(got, "answer_question") != (reason == "decision") {
+			t.Fatalf("%s hold has wrong guidance: %s", reason, got)
+		}
+	}
+}
+
 func TestGuidanceUnreadOnDoneLane(t *testing.T) {
 	v := supervisor.LaneView{Lane: store.Lane{State: "done", Pack: "report", Report: "r", WorktreeState: "present"}}
 	v.Unread = []store.Message{{Via: "prompt", DeliveredAt: 1}}

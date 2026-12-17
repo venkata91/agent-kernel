@@ -291,8 +291,31 @@ type deliverResult struct {
 	delivery devlane.Delivery
 	// prEnd is MERGED or CLOSED for a lane with a PR, whose PR ended while
 	// it ran: nothing was pushed.
-	prEnd string
-	err   error
+	prEnd   string
+	err     error
+	command *outcome
+}
+
+func (sv *Supervisor) commandIO(ev *store.Event, run func(context.Context) (outcome, error)) (outcome, error) {
+	job := sv.deliveries[ev.ID]
+	if job == nil {
+		ctx, cancel := context.WithTimeout(sv.runCtx(), forgeTimeout)
+		job = &deliverJob{lane: ev.LaneID, cancel: cancel, done: make(chan struct{})}
+		job.phase.Store(jobPushing)
+		sv.deliveries[ev.ID] = job
+		go func() {
+			defer close(job.done)
+			defer cancel()
+			result, err := run(ctx)
+			job.res.command, job.res.err = &result, err
+		}()
+		return outcome{}, errDelivering
+	}
+	if !job.ended() {
+		return outcome{}, errDelivering
+	}
+	delete(sv.deliveries, ev.ID)
+	return *job.res.command, job.res.err
 }
 
 // startDelivery runs event evID's delivery of l in the background, under one

@@ -32,6 +32,12 @@ func Adopt(s *store.Store, now int64, c Command) (string, int64, error) {
 }
 
 func (sv *Supervisor) adopt(ev *store.Event, c Command) (outcome, error) {
+	return sv.commandIO(ev, func(ctx context.Context) (outcome, error) {
+		return sv.prepareAdoption(ctx, ev, c)
+	})
+}
+
+func (sv *Supervisor) prepareAdoption(ctx context.Context, ev *store.Event, c Command) (outcome, error) {
 	f, ok := sv.cfg.Forge.(devlane.PRAdopter)
 	if !ok {
 		return outcome{}, reject("this forge cannot adopt a PR")
@@ -52,8 +58,6 @@ func (sv *Supervisor) adopt(ev *store.Event, c Command) (outcome, error) {
 	if err != nil {
 		return outcome{}, reject("%v", err)
 	}
-	ctx, cancel := context.WithTimeout(sv.runCtx(), forgeTimeout)
-	defer cancel()
 	pr, err := f.ReadPR(ctx, root, c.PR)
 	if err != nil {
 		return outcome{}, err

@@ -26,7 +26,7 @@ agent-kernel runs each task as a lane: its own git worktree and branch, a Claude
 - After submitting, call wait_attention and relay what it returns; call it again while lanes are busy. needs_attention lists what is open now. Don't poll in a loop.
 - Show worker questions to the user and pass their reply to answer_question. Don't answer for the user unless they told you to.
 - steer_lane passes new instructions to a lane. Relay a report's findings (show_lane has them), then cleanup_lane.
-- The kernel follows a PR it opened until it merges (then it cleans up) or closes, sending the worker back for reviews, CI and conflicts. For other lanes, cleanup_lane after the user says the work merged; it checks only that the branch is on origin. discard_lane only when the user asks to throw work away.
+- adopt_pr enrolls an existing open, same-repo PR on its own branch, with its description as accepted intent. PRs the kernel opens are enrolled by default. It follows reviews, CI and conflicts until merge or close. Repairs stay within intent, scope choices wait for the user. Replies are posted and resolved only after a verified push. For other lanes, cleanup_lane after merge. discard_lane only when asked to throw work away.
 - check_setup when the user asks about setup or submit_task is refused. catch_up for "what did I miss".
 - set_mode away: questions stay parked; answer one only when the user's own away instructions answer that exact question. When a result says mode away and the user is writing, call set_mode present first.
 
@@ -231,7 +231,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 				Follow: in.Follow}))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "repo_checks", Annotations: change,
-		Description: "Show, or change, the checks the kernel runs on a repo's dev lanes before delivery: saved commands, off, or detected (make, go, node, python), whether a fresh worker reviews each change, and whether the kernel follows the PRs it opens and for how many fix rounds. With no setting it only shows them, with what detection finds now. The setting is the user's, kept in the kernel's home, not in the repo; a lane's own setting (submit_task or set_lane_checks) wins over it."},
+		Description: "Show or change a repo's checks, review and PR follow-up settings. pr_replies is auto (post and resolve fix and no_change threads after verifying the pushed head), ask (queue for approve_pr_replies), or off (never post). reply_age_seconds re-raises unanswered threads, with 0 disabling reminders. Checks may be saved commands, off, or detected. With no setting this only shows the current policy. Settings live in the kernel's home, not the repo. A lane's own check settings take precedence."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in RepoChecksArg) (*mcp.CallToolResult, any, error) {
 			return text(RepoChecks(c.S, c.Home, c.now(), in.Repo, RepoChange{Checks: in.Checks, Auto: in.Auto, Off: in.Off,
 				TimeoutMinutes: in.TimeoutMinutes, Review: in.Review, Follow: in.Follow, FollowRounds: in.FollowRounds,
