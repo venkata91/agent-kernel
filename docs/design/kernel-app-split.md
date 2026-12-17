@@ -4,6 +4,8 @@
 **Author:** vsowrirajan
 **Version:** 0.2 (2026-12-15). Added the transaction, effect and lifecycle contracts after review, and reordered the phases.
 
+What comes after the split, so that many apps can be built on the kernel quickly, is in [agent-kernel as an app platform](app-platform.md).
+
 ## 1. Problem
 
 The README says agent-kernel is "a kernel with applications on top", but there's only one application and it's compiled into the kernel: "There's no separate application interface yet." Everything we've been adding lately (treehouse worktrees, the worker skill pack, PR following, review precedence) is software-factory policy, and it all lands in the kernel too.
