@@ -10,14 +10,14 @@ It's one static Go binary, `ak`, with all state in one SQLite database. It's ins
 
 ## Why agent-kernel
 
-- **The supervisor is code, not a model.** A worker exiting, going idle, finishing or hitting red CI is handled by rules in Go, with no model call. firstmate's model supervisor took 4,284 turns and $575 over 18 days on one fleet, about 15% of its spend ([cost](docs/cost.md)).
-- **State survives restarts.** Lanes, events and side effects live in SQLite. Kill the supervisor or reboot, and the next one adopts the running workers. A retried delivery never opens a second PR for the same commit.
-- **The repo's own gates.** The kernel runs the repo's tests and lint itself before anything leaves the machine, and can add a review by a fresh worker.
+- **The supervisor is code, not a model.** A worker exiting, going idle, finishing or hitting red CI is handled by rules in Go, with no model call by default. firstmate's model supervisor took 4,284 turns and $575 over 18 days on one fleet, about 15% of its spend ([cost](docs/cost.md)).
+- **State survives restarts.** Lanes, events and side effects live in SQLite, so they outlive a crash or a reboot. Kill the supervisor, and the next one adopts the workers still running. A retried delivery never opens a second PR for the same commit.
+- **The repo's own gates.** The kernel runs the repo's tests and lint itself before it delivers the branch or PR, and can add a review by a fresh worker.
 - **It follows the PR, and never merges.** Review comments, red CI and conflicts go back to the worker. You make the merge.
 - **You stay in your chat.** You drive it from Claude Code or Copilot CLI in plain words. A worker's question reaches you there, and only what needs you interrupts you.
-- **Many workers, more than one harness.** Up to 20 lanes run at once, on Claude Code or Copilot CLI.
+- **Many workers, more than one harness.** 20 lanes run at once by default, on Claude Code or Copilot CLI.
 - **It's yours.** One binary on your machine, with your tools and logins. There's no hosted service.
-- **A base for more apps.** Lanes, workers, events, attention, memory and notifications are generic. The software factory is the first app. Feeds, swarms and custom harnesses can use the same parts instead of writing their own supervisor.
+- **A base for more apps.** Lanes, workers, events, attention, memory and notifications are generic. The software factory is the first app. The goal is that the next ones, like the daily feeds, use the same parts instead of writing their own supervisor.
 
 ## A kernel with apps on top
 
