@@ -10,7 +10,7 @@ It's one static Go binary, `ak`, with all state in one SQLite database. It's ins
 
 ## A kernel with apps on top
 
-The kernel is a set of primitives: lanes, workers, events, attention, memory and notifications. An app decides what the work is and what happens to the result. The software factory, which takes a task to a PR and follows it to merge, is the only app so far. It's still compiled into the kernel ([split design](docs/design/kernel-app-split.md)), and its worker skills come from [venkata91/software-factory-skills](https://github.com/venkata91/software-factory-skills) ([skills](docs/skills.md)).
+The kernel is a set of primitives: lanes, workers, events, attention, memory and notifications. An app decides what the work is and what happens to the result. The software factory, which takes a task to a PR and follows it to merge, is the only app so far. It's still compiled into the kernel ([split design](docs/design/kernel-app-split.md)), and once you pin a skills pack, its dev workers load it from [venkata91/software-factory-skills](https://github.com/venkata91/software-factory-skills) ([skills](docs/skills.md)). Until then, workers run on your own Claude Code or Copilot CLI setup.
 
 ## Install
 
