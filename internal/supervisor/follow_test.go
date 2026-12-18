@@ -773,7 +773,7 @@ func TestFollowOptOut(t *testing.T) {
 
 	// Per lane: off wins over the repo's on.
 	e.repoChecks(devlane.RepoConfig{})
-	id2, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Follow: devlane.FollowOff})
+	id2, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Follow: devlane.FollowOff})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -785,7 +785,7 @@ func TestFollowOptOut(t *testing.T) {
 	e.want(id2, "done")
 
 	// Only a PR lane can ask.
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Delivery: devlane.DeliverPush,
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Delivery: devlane.DeliverPush,
 		Follow: devlane.FollowOn}); err == nil {
 		t.Fatal("a push lane asked to follow")
 	}
@@ -809,7 +809,7 @@ func TestFollowRefusedByOldSupervisor(t *testing.T) {
 	if _, err := e.sv.S.DB.Exec(`UPDATE leader SET follow_epoch = 0`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Follow: devlane.FollowOn}); err == nil ||
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Follow: devlane.FollowOn}); err == nil ||
 		!strings.Contains(err.Error(), "can't follow a PR") {
 		t.Fatalf("submit: %v", err)
 	}

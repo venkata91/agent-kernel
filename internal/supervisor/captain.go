@@ -177,8 +177,9 @@ func OldVerifyLeader(home string) string {
 
 var laneIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
-// Submit queues a new lane. It returns the lane id and the event id.
-func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
+// Submit queues a new lane, using gh for repo identity checks.
+// It returns the lane id and the event id.
+func Submit(s *store.Store, now int64, gh string, c Command) (string, int64, error) {
 	c.Task = strings.TrimSpace(c.Task)
 	if c.Task == "" {
 		return "", 0, errors.New("empty task")
@@ -221,7 +222,7 @@ func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 		return "", 0, err
 	}
 	c.Repo = repo
-	if err := refreshRepoAliases(s, repo); err != nil {
+	if err := refreshRepoAliases(s, gh, repo); err != nil {
 		return "", 0, err
 	}
 	if c.Delivery == devlane.DeliverNoMistakes {

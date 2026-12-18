@@ -1,6 +1,7 @@
 package captain
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,44 @@ import (
 	"github.com/venkata91/agent-kernel/internal/memory"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
+
+func TestSubmitUsesSetupGHForAliases(t *testing.T) {
+	_, s, home, _, repo := repoKit(t)
+	dir := t.TempDir()
+	t.Setenv("FAKE_GH_DIR", dir)
+	for path, content := range map[string]string{
+		"accounts/alice": "alice-token", "ids/o/r": "99",
+	} {
+		p := filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin, _ := filepath.Abs("../../demo/fake-gh")
+	c := connect(t, &Service{S: s, Home: home, Setup: &Setup{Home: home, GH: bin}})
+	git(t, repo, "remote", "set-url", "origin", "https://github.com/o/r.git")
+	c.ok("add_repo", map[string]any{"path": repo, "account": "alice"})
+	const a, b = "github.com/o/r", "github.com/o/renamed"
+	if err := s.Tx(func(tx *sql.Tx) error { return memory.Rekey(tx, a, b, "42") }); err != nil {
+		t.Fatal(err)
+	}
+	plainGH := t.TempDir()
+	if err := os.Symlink("/bin/false", filepath.Join(plainGH, "gh")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", plainGH+string(os.PathListSeparator)+os.Getenv("PATH"))
+	c.ok("submit_task", map[string]any{"repo": repo, "task": "new task", "delivery": "local"})
+	if key, err := store.MemoryRepo(s.DB, a); err != nil || key != a {
+		t.Fatalf("submit did not expire the reused name: %q, %v", key, err)
+	}
+	calls, _ := os.ReadFile(filepath.Join(dir, "tokens.log"))
+	if !strings.Contains(string(calls), "alice-token api --hostname github.com --jq .id repos/o/r") {
+		t.Fatalf("submit did not use the configured account and binary: %s", calls)
+	}
+}
 
 func TestAddRepoRename(t *testing.T) {
 	for _, tt := range []struct {

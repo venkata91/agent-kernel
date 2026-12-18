@@ -164,7 +164,7 @@ func CheckAccount(q store.Q, gh string, c Command) error {
 	return nil
 }
 
-func refreshRepoAliases(s *store.Store, repo string) error {
+func refreshRepoAliases(s *store.Store, gh, repo string) error {
 	origin, _, err := devlane.Remotes(repo)
 	if err != nil {
 		return nil // the submit handler reports an unreadable checkout
@@ -179,7 +179,7 @@ func refreshRepoAliases(s *store.Store, repo string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	id, err := (devlane.GH{Bin: devlane.AccountsGH()}).AliasRepositoryID(ctx, s.DB, repo, account, origin)
+	id, err := (devlane.GH{Bin: gh}).AliasRepositoryID(ctx, s.DB, repo, account, origin)
 	if errors.Is(err, devlane.ErrRepositoryGone) {
 		return nil
 	}

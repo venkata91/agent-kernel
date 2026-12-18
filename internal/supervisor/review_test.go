@@ -16,7 +16,7 @@ import (
 
 func (e *env) submitReviewed(task string) string {
 	e.t.Helper()
-	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: task, Repo: e.repo, NoChecks: true, Review: ReviewOn})
+	id, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: task, Repo: e.repo, NoChecks: true, Review: ReviewOn})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestReviewSettings(t *testing.T) {
 	e.tick()
 	e.want(id, "done")
 
-	off, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Review: ReviewOff})
+	off, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Review: ReviewOff})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestReviewSettings(t *testing.T) {
 
 	for _, c := range []Command{{Review: ReviewRepo}, {Review: "maybe"}, {Kind: "report", Review: ReviewOn}} {
 		c.Task, c.Repo = "x", e.repo
-		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil {
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), "", c); err == nil {
 			t.Errorf("submit %+v accepted", c)
 		}
 	}

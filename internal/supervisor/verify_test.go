@@ -364,7 +364,7 @@ func TestVerifyOptions(t *testing.T) {
 func TestLaneChecks(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	e.repoChecks(devlane.RepoConfig{Checks: []string{"false"}})
-	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Checks: []string{"sleep 30"}})
+	id, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Checks: []string{"sleep 30"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +411,7 @@ func TestLaneChecks(t *testing.T) {
 	}
 
 	// skip, then auto back to the repo's
-	id2, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, NoChecks: true})
+	id2, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, NoChecks: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +430,7 @@ func TestLaneChecks(t *testing.T) {
 	if res := e.send(CmdSetChecks, rep, Command{NoChecks: true}); !strings.Contains(res, "is a report") {
 		t.Fatalf("report: %q", res)
 	}
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Kind: "report",
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Kind: "report",
 		Checks: []string{"x"}}); err == nil || !strings.Contains(err.Error(), "runs no checks") {
 		t.Fatalf("report with checks: %v", err)
 	}
@@ -446,7 +446,7 @@ func TestChecksRefusedByOldSupervisor(t *testing.T) {
 	if _, err := e.sv.S.DB.Exec(`UPDATE leader SET verify_epoch = 0`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, NoChecks: true}); err == nil ||
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, NoChecks: true}); err == nil ||
 		!strings.Contains(err.Error(), "ignores check and review settings") {
 		t.Fatalf("submit: %v", err)
 	}
@@ -454,7 +454,7 @@ func TestChecksRefusedByOldSupervisor(t *testing.T) {
 		!strings.Contains(err.Error(), "not sent") {
 		t.Fatalf("send: %v", err)
 	}
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Delivery: devlane.DeliverNoMistakes}); err == nil ||
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Delivery: devlane.DeliverNoMistakes}); err == nil ||
 		!strings.Contains(err.Error(), "no no-mistakes delivery") {
 		t.Fatalf("submit no-mistakes: %v", err)
 	}

@@ -41,10 +41,8 @@ func TestSubmitReusedRepoName(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			devlane.UseAccounts(e.sv.S.DB, gh.Bin)
-			t.Cleanup(func() { devlane.UseAccounts(nil, "") })
 			git(t, e.repo, "remote", "set-url", "origin", "https://github.com/old/r.git")
-			_, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "new task", Repo: e.repo, Delivery: "local"})
+			_, _, err := Submit(e.sv.S, e.clk.Now(), gh.Bin, Command{Task: "new task", Repo: e.repo, Delivery: "local"})
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("submit: %v", err)
 			}

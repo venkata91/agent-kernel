@@ -186,7 +186,7 @@ func (c *Service) Submit(cmd supervisor.Command) (string, error) {
 		return "", err
 	}
 	note := c.supervisorNote() + warn
-	id, ev, err := supervisor.Submit(c.S, c.now(), cmd)
+	id, ev, err := supervisor.Submit(c.S, c.now(), gh, cmd)
 	if err != nil {
 		return "", err
 	}

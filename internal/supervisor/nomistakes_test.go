@@ -22,18 +22,18 @@ func TestNoMistakesDelivery(t *testing.T) {
 
 	c := Command{Task: "x", Repo: e.repo, Delivery: devlane.DeliverNoMistakes, NoChecks: true}
 	t.Setenv("PATH", "/usr/bin:/bin")
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "not on PATH") {
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", c); err == nil || !strings.Contains(err.Error(), "not on PATH") {
 		t.Fatalf("no command: %v", err)
 	}
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "no-mistakes init") {
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", c); err == nil || !strings.Contains(err.Error(), "no-mistakes init") {
 		t.Fatalf("no gate: %v", err)
 	}
 	gate := filepath.Join(e.tmp, "gate.git")
 	git(t, e.tmp, "init", "-q", "--bare", "-b", "main", gate)
 	git(t, e.repo, "remote", "add", devlane.NoMistakesRemote, gate)
 
-	id, _, err := Submit(e.sv.S, e.clk.Now(), c)
+	id, _, err := Submit(e.sv.S, e.clk.Now(), "", c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,8 +78,9 @@ func TestNoMistakesAfterChecks(t *testing.T) {
 	gate := filepath.Join(e.tmp, "gate.git")
 	git(t, e.tmp, "init", "-q", "--bare", "-b", "main", gate)
 	git(t, e.repo, "remote", "add", devlane.NoMistakesRemote, gate)
-	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Delivery: devlane.DeliverNoMistakes,
+	id, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Delivery: devlane.DeliverNoMistakes,
 		Checks: []string{"test -f ok.txt"}})
+
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +119,7 @@ func TestNoMistakesGatePinned(t *testing.T) {
 	git(t, e.tmp, "init", "-q", "--bare", "-b", "main", gate)
 	git(t, e.tmp, "init", "-q", "--bare", "-b", "main", other)
 	git(t, e.repo, "remote", "add", devlane.NoMistakesRemote, gate)
-	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Delivery: devlane.DeliverNoMistakes, NoChecks: true})
+	id, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Delivery: devlane.DeliverNoMistakes, NoChecks: true})
 	if err != nil {
 		t.Fatal(err)
 	}
