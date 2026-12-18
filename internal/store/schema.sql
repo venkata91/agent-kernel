@@ -294,7 +294,18 @@ CREATE TABLE IF NOT EXISTS seen (
 -- Memory: notes that later workers and the captain's assistant load, kept here
 -- and never written into a repo. scope is user (every repo) or repo, with repo
 -- the repo's key. status is active, unreviewed (a worker's note the user has
--- not confirmed) or archived. Rows are archived, never deleted.
+-- not confirmed) or archived. Only rename deduplication deletes rows; aliases
+-- preserve their ids. Other removals archive them.
+CREATE TABLE IF NOT EXISTS memory_repo_aliases (
+  old_key TEXT PRIMARY KEY,
+  repo    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memory_note_aliases (
+  old_id INTEGER PRIMARY KEY,
+  note_id INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS memory (
   id             INTEGER PRIMARY KEY,
   scope          TEXT    NOT NULL,

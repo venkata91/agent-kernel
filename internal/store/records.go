@@ -180,6 +180,12 @@ func InsertLane(q Q, l *Lane) error {
 	return err
 }
 
+// SetLaneOrigin records a forge-verified change to the remotes pinned at submit.
+func SetLaneOrigin(q Q, id, fetch, push string, now int64) error {
+	_, err := q.Exec(`UPDATE lanes SET origin_url = ?, push_url = ?, updated_at = ? WHERE id = ?`, fetch, push, now, id)
+	return err
+}
+
 // SaveLane writes every mutable lane column.
 func SaveLane(q Q, l *Lane, now int64) error {
 	l.UpdatedAt = now

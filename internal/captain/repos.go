@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/memory"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
@@ -50,12 +51,12 @@ func (c *Service) AddRepo(ctx context.Context, in RepoAdd) (string, error) {
 		}
 	}
 	if in.Path != "" {
-		return c.addCheckout(in)
+		return c.addCheckout(ctx, in)
 	}
 	return c.addClone(ctx, in)
 }
 
-func (c *Service) addCheckout(in RepoAdd) (string, error) {
+func (c *Service) addCheckout(ctx context.Context, in RepoAdd) (string, error) {
 	path, err := filepath.Abs(in.Path)
 	if err != nil {
 		return "", err
@@ -68,10 +69,32 @@ func (c *Service) addCheckout(in RepoAdd) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	previous, err := store.RepoAt(c.S.DB, root)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	renamed, changed := false, previous != nil && previous.Origin != "" && previous.Origin != origin
+	if changed {
+		gh := devlane.GH{}
+		if c.Setup != nil {
+			gh.Bin = c.Setup.GH
+		}
+		check, cancel := context.WithTimeout(ctx, 30*time.Second)
+		var checkErr error
+		renamed, checkErr = gh.SameRepository(check, root, accountSetting(firstOf(in.Account, previous.Account)), previous.Origin, origin)
+		cancel()
+		if checkErr != nil {
+			return "", fmt.Errorf("cannot verify the changed origin; registration and repo notes were left unchanged: %w; "+
+				"fix GitHub access and run ak repo add -path %s -account ACCOUNT again", checkErr, root)
+		}
+	}
 	var name, verb string
 	err = c.S.Tx(func(tx *sql.Tx) error {
 		r, err := store.RepoAt(tx, root)
 		if err == nil {
+			if previous == nil || r.Origin != previous.Origin || r.Account != previous.Account {
+				return errors.New("the registered repo changed while checking its origin; run add_repo again")
+			}
 			// Already registered, perhaps by repo_checks or from repos.json.
 			name, verb = firstOf(in.Name, r.Name), "updated"
 			delivery, base := r.Delivery, firstOf(in.Base, r.Base)
@@ -83,6 +106,11 @@ func (c *Service) addCheckout(in RepoAdd) (string, error) {
 			}
 			if err := store.SetRepoOrigin(tx, name, origin); err != nil {
 				return err
+			}
+			if renamed {
+				if err := memory.Rekey(tx, memory.OriginKey(r.Origin, root), memory.OriginKey(origin, root)); err != nil {
+					return err
+				}
 			}
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return err
@@ -104,7 +132,11 @@ func (c *Service) addCheckout(in RepoAdd) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return c.repoAdded(name, verb)
+	out, err := c.repoAdded(name, verb)
+	if err == nil && changed && !renamed {
+		out += "\norigin changed; repo notes were not moved because GitHub did not verify both URLs as the same repository."
+	}
+	return out, err
 }
 
 // setAccount saves an add_repo account in the settings of the repo at path,

@@ -855,7 +855,7 @@ func (sv *Supervisor) cleanWorktree(l *store.Lane) (string, error) {
 			return "", err
 		}
 	} else if l.WorktreeState == "present" {
-		if why := devlane.OriginMoved(l); why != "" {
+		if why := sv.originMoved(l); why != "" {
 			return "", reject("%s, then clean it up again; or discard the lane to remove it anyway", why)
 		}
 		ctx, cancel := context.WithTimeout(sv.runCtx(), sv.cfg.DeliverTimeout)

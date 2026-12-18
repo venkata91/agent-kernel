@@ -44,6 +44,15 @@ Set these in the shell profile that starts your assistant, since the supervisor 
 
 The supervisor pushes and opens PRs with the one `gh` and git login it was started with. If you work under two GitHub accounts, give each its own `AK_HOME` and start each assistant with that account's `GH_CONFIG_DIR`. That only picks the git identity for HTTPS remotes that push through gh's credential helper; an SSH remote pushes with whatever key SSH picks.
 
+**Renamed your repo or account?** Update the checkout's origin and re-register it with the current GitHub login:
+
+```sh
+git -C DIR remote set-url origin https://github.com/OWNER/REPO.git
+ak repo add -path DIR -account NEW
+```
+
+Log in with `gh auth login` first if gh does not yet know `NEW`. If you set a separate push URL, update it too with `git -C DIR remote set-url --push origin URL`. The kernel checks the old and new names against GitHub's repository id, then moves all repo notes to the new key, merging duplicates. Older lanes keep seeing those notes and accept the renamed origin after their own forge check. A failed lookup leaves registration and notes unchanged so you can fix access and retry. A delivery already marked dead still needs redriving.
+
 After a plugin upgrade, restart the supervisor as described above. The running one keeps the old build until you do. This matters most for the upgrade that brought the worker socket ([#196](https://github.com/venkata91/agent-kernel/pull/196)): workers reach the kernel through a socket the supervisor serves, and an older supervisor serves none, so until the restart their reports fail after 30 seconds and their hooks are dropped.
 
 ak never merges, so that's still yours. A `pr` lane follows its PR by default and sends review comments, red CI and conflicts back to its worker ([following a PR](internals.md#following-a-pr)). For a lane it doesn't follow, a repo can have it watch the PR and tell you about red CI, conflicts, reviews and a PR that's ready to merge ([reading the PR](checks-and-review.md#reading-the-pr-after-delivery)).

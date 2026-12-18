@@ -311,7 +311,7 @@ func Propose(s *store.Store, now int64, token string, n Learning) (int64, error)
 		return 0, err
 	}
 	// Without a key the supervisor refuses the note anyway.
-	if key, err := memory.LaneKey(l); err == nil {
+	if key, err := memory.LaneKey(s.DB, l); err == nil {
 		if err := memory.Dropped(s.DB, key, text); err != nil {
 			return 0, err
 		}
