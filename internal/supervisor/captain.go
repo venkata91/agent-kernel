@@ -532,6 +532,9 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		return outcome{}, reject("lane %s is the kernel's judge for lane %s and closes when it is over, "+
 			"at its deadline at the latest", l.ID, l.JudgeOf)
 	}
+	if l.ReviewCycle.Pending && (kind == CmdResume || kind == CmdSteer) {
+		return outcome{}, reject("answer the review limit question: ship anyway, give it N more rounds, or fail")
+	}
 	switch kind {
 	case CmdSteer:
 		return sv.steer(ev, l, c.Text)
@@ -551,9 +554,6 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		if why, err := sv.judgeAnsweredFirst(l); err != nil || why != "" {
 			if err != nil {
 				return outcome{}, err
-			}
-			if kind == CmdResume && l.ReviewCycle.Pending {
-				return outcome{}, reject("answer the review limit question: ship anyway, give it N more rounds, or fail")
 			}
 			return outcome{}, reject("%s", why)
 		}
@@ -632,6 +632,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 				}
 			}
 			if kind == CmdCancel {
+				l.ReviewCycle.Pending, l.ReviewCycle.QuestionHead = false, ""
 				return store.CloseDecisions(tx, sv.now(), l.ID, "")
 			}
 			return nil
@@ -673,6 +674,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 			}
 			l.WorktreeState = "removed"
 			l.FollowRound, l.FollowBrief = "", ""
+			l.ReviewCycle.Pending, l.ReviewCycle.QuestionHead = false, ""
 			return store.CloseDecisions(tx, sv.now(), l.ID, "")
 		})}, nil
 	}

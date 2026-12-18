@@ -129,9 +129,10 @@ func (sv *Supervisor) answerReviewLimit(ev *store.Event, l *store.Lane, answer s
 			return outcome{}, reject("answer with ship anyway, give it N more rounds (N from 1 to 1000), or fail")
 		}
 	}
+	head := l.ReviewCycle.QuestionHead
 	return outcome{"review limit answered: " + answer, func(tx *sql.Tx) error {
 		bounce := false
-		l.ReviewCycle.Pending = false
+		l.ReviewCycle.Pending, l.ReviewCycle.QuestionHead = false, ""
 		l.OutcomeReason = ""
 		if action == lane.ReviewAbort {
 			l.OutcomeReason = "captain failed the lane at the review limit"
@@ -144,13 +145,13 @@ func (sv *Supervisor) answerReviewLimit(ev *store.Event, l *store.Lane, answer s
 				l.Feedback = reviewFeedback(openReviewFindings(l.ReviewCycle))
 			}
 		} else {
-			l.ReviewCycle.OverrideHead = l.ReviewCycle.QuestionHead
+			l.ReviewCycle.OverrideHead = head
 			l.ReviewedHead = l.ReviewCycle.OverrideHead
 		}
 		if err := store.CloseDecisions(tx, sv.now(), l.ID, answer); err != nil {
 			return err
 		}
-		if err := sv.move(tx, l, action, lane.Captain, ev.ID, l.CurrentRunID, answer+" at "+l.ReviewCycle.QuestionHead); err != nil {
+		if err := sv.move(tx, l, action, lane.Captain, ev.ID, l.CurrentRunID, answer+" at "+head); err != nil {
 			return err
 		}
 		if action == lane.ReviewAbort {

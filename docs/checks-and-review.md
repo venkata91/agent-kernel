@@ -47,6 +47,8 @@ Each round uses the next entry, continuing the rotation after a worker fix and a
 
 `review_rounds` is a total round budget per delivery, including reviews before and after worker fixes. Precedence is lane, repo, `AK_REVIEW_ROUNDS`, then 4. Explicit caps range from 1 to 1000. At the cap, if the head is not clean, the lane parks with a captain question listing its open blocking findings. Reply through `answer_question` with `ship anyway`, `give it N more rounds` (N from 1 to 1000), or `fail`. Shipping anyway applies only to the reviewed SHA and does not skip checks or other delivery guards. Extra rounds extend the current budget; delivery resets the budget, not the history or rotation position. The judge cannot answer this kernel question.
 
+While the cap question is open, resume and steer are refused. Cancel and discard still work and withdraw the question.
+
 Every kernel push uses this gate, including steers and PR-comment fix rounds on an open PR. Each reviewer sees the full diff against base and git commands for the commits and delta since the previous reviewed head. A follow round with no new commits skips review. `show_lane` lists every round's model, harness, effort, SHA, verdict and blocking count, with findings quoted as data. Round lanes remain `<lane>-r<n>`.
 
 Reviewer completions are parsed strictly, including enums, finding severities, unknown fields and contradictory verdicts. A malformed verdict or unfinished rotation review counts as a failed round and gets one fresh-session retry, on the same model, subject to the budget. A second failed attempt fails the lane unless the round cap has already sent it to the captain.
