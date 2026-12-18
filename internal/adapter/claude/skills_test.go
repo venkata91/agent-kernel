@@ -56,7 +56,7 @@ func TestSkillsLaunch(t *testing.T) {
 	os.MkdirAll(home, 0o700)
 	// What the worker's Claude Code wrote there stays.
 	os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"numStartups": 3}`), 0o600)
-	spec := adapter.LaunchSpec{LaneID: "l1", Incarnation: 1, Token: "tok", Worktree: wt, RunDir: runDir,
+	spec := adapter.LaunchSpec{LaneID: "l1", Incarnation: 1, Token: fmt.Sprintf("tok'%d-%s", os.Getpid(), t.Name()), Worktree: wt, RunDir: runDir,
 		SessionName: "ak-l1-1", Prompt: "Do it.", HarnessSessionID: "sid-1", AKBin: "/x/ak", AKHome: akHome,
 		Skills: "/pack/plugins/factory-worker"}
 	if err := a.Prepare(spec); err != nil {
