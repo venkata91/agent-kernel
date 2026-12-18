@@ -56,6 +56,11 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 	if ch.FollowRounds < 0 || ch.FollowRounds > devlane.MaxFollowRounds {
 		return "", fmt.Errorf("follow_rounds must be from 1 to %d", devlane.MaxFollowRounds)
 	}
+	if len(ch.ReviewModels) > 0 || ch.ReviewRounds > 0 {
+		if err := supervisor.ReviewRotationReady(s); err != nil {
+			return "", err
+		}
+	}
 	changed := set || ch.TimeoutMinutes > 0 || ch.Review != "" || ch.Follow != "" || ch.FollowRounds > 0 ||
 		ch.ReviewHarness != nil || ch.ReviewModel != nil || ch.ReviewReasoningEffort != nil ||
 		len(ch.ReviewModels) > 0 || ch.ReviewRounds > 0

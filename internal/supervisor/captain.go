@@ -153,7 +153,20 @@ func oldLeader(s *store.Store, c Command) error {
 				"overrides, ask the user before restarting it with this ak, then try again", l.PID)
 		}
 	}
-	if len(c.ReviewModels) > 0 || c.ReviewRounds > 0 {
+	rotation := len(c.ReviewModels) > 0 || c.ReviewRounds > 0
+	if c.Kind == lane.KindDev && c.Repo != "" {
+		root, err := devlane.RepoRoot(c.Repo)
+		if err != nil {
+			return err
+		}
+		rc, err := devlane.LoadRepoConfig(s.DB, root)
+		if err != nil {
+			return err
+		}
+		rotation = rotation || len(rc.ReviewModels) > 0 || rc.ReviewRounds > 0 ||
+			os.Getenv("AK_REVIEW_MODELS") != "" || os.Getenv("AK_REVIEW_ROUNDS") != ""
+	}
+	if rotation {
 		v, _, err := store.MetaValue(s.DB, store.RotationMeta)
 		if err != nil {
 			return err
@@ -253,6 +266,11 @@ func OldVerifyLeader(home string) string {
 }
 
 var laneIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// ReviewRotationReady refuses settings a live older supervisor would ignore.
+func ReviewRotationReady(s *store.Store) error {
+	return oldLeader(s, Command{Kind: lane.KindDev, Delivery: devlane.DeliverPR, ReviewRounds: 1})
+}
 
 // Submit queues a new lane, using gh for repo identity checks.
 // It returns the lane id and the event id.
