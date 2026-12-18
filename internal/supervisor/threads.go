@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
@@ -89,9 +90,10 @@ func (sv *Supervisor) threadReply(ev *store.Event) (outcome, error) {
 		if err != nil {
 			return outcome{}, err
 		}
-		if l.FollowEnd != "" || rc.Replies() == "off" || rc.Replies() == "ask" && !p.Approved {
+		ended := l.State == string(lane.Closed) || l.FollowEnd != ""
+		if ended || rc.Replies() == "off" || rc.Replies() == "ask" && !p.Approved {
 			status := "skipped"
-			if l.FollowEnd == "" && rc.Replies() == "ask" {
+			if !ended && rc.Replies() == "ask" {
 				status = "approval"
 			}
 			return outcome{"reply " + status, func(tx *sql.Tx) error {
