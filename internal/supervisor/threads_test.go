@@ -107,6 +107,29 @@ func (e *env) replySelection(id string) Command {
 	return cmd
 }
 
+func TestSteerDropsStalePendingThreads(t *testing.T) {
+	e, f, l, _ := newThreadEnv(t)
+	e.send(CmdFollow, l.ID, Command{Follow: devlane.FollowOff})
+	r := e.launches(2)
+	e.hook(r, adapter.HookBusy)
+	e.declare(r, worker.Declaration{Kind: worker.Complete, NoChange: true, Note: "Already guarded",
+		ThreadOutcomes: []store.ThreadOutcome{{Thread: "thread-1", Action: "no_change", Reply: "Already guarded."}}})
+	e.tick()
+	e.want(l.ID, "done")
+	e.send(CmdFollow, l.ID, Command{Follow: devlane.FollowOn})
+	e.forgeTick()
+	e.want(l.ID, "following")
+	e.send(CmdSteer, l.ID, Command{Text: "Check the current guard."})
+	r = e.launches(3)
+	e.hook(r, adapter.HookBusy)
+	e.declare(r, worker.Declaration{Kind: worker.Complete, NoChange: true, Note: "The guard is correct."})
+	e.tick()
+	e.want(l.ID, "following")
+	if len(f.posts()) != 0 {
+		t.Fatal("steer answered a baselined thread it did not show")
+	}
+}
+
 func TestThreadBaselineUpgradeAndLateFollow(t *testing.T) {
 	for _, mode := range []string{"upgrade", "late_follow"} {
 		t.Run(mode, func(t *testing.T) {

@@ -594,6 +594,9 @@ func (sv *Supervisor) steer(ev *store.Event, l *store.Lane, text string) (outcom
 				l.FollowRounds = 0
 			}
 			l.FollowRound, l.FollowBrief = devlane.RoundSteer, ""
+			seen := devlane.DecodeFollowSeen(l.FollowSeen)
+			seen.Pending, seen.Outcomes, seen.RoundHead = nil, nil, ""
+			l.FollowSeen = seen.Encode()
 			l.FollowTotal++
 			l.VerifyAttempts, l.Relaunches, l.NotBefore, l.Feedback, l.OutcomeReason = 0, 0, 0, "", ""
 			return sv.move(tx, l, lane.FollowUp, lane.Captain, ev.ID, 0, "steer")
