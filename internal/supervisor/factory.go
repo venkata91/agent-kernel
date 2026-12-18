@@ -197,13 +197,20 @@ func (f *factory) Release(_ context.Context, l *store.Lane, force bool) (string,
 	if !force {
 		return f.sv.cleanWorktree(l)
 	}
-	if err := devlane.RemoveWorktree(l.Repo, l.Worktree, l.Branch, true); errors.Is(err, devlane.ErrWontRemove) {
+	branch := l.Branch
+	if devlane.DecodeFollowSeen(l.FollowSeen).Adopted {
+		branch = ""
+	}
+	if err := devlane.RemoveWorktree(l.Repo, l.Worktree, branch, true); errors.Is(err, devlane.ErrWontRemove) {
 		// The detail can name a file the worker made.
 		detail := strings.TrimPrefix(err.Error(), devlane.ErrWontRemove.Error()+": ")
 		return "", reject("%v (%s); remove %s by hand, then discard again",
 			devlane.ErrWontRemove, strconv.Quote(detail), l.Worktree)
 	} else if err != nil {
 		return "", err
+	}
+	if branch == "" {
+		return "worktree discarded; adopted branch kept; lane closed", nil
 	}
 	return "worktree and branch discarded; lane closed", nil
 }

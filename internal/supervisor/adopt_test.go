@@ -47,6 +47,11 @@ func TestAdoptPR(t *testing.T) {
 	if got, err := DeliveredHead(e.sv.S.DB, id); err != nil || got != head {
 		t.Fatalf("head %q: %v", got, err)
 	}
+	e.send(CmdDiscard, id, Command{})
+	e.want(id, "closed")
+	if got := git(t, e.repo, "rev-parse", "refs/heads/hand-opened"); got != head {
+		t.Fatal("discard deleted or changed the user's adopted branch")
+	}
 	f.pr.CrossRepo = true
 	_, ev, err := Adopt(e.sv.S, e.clk.Now(), Command{Repo: e.repo, PR: 82})
 	if err != nil {
