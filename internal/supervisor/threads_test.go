@@ -82,6 +82,88 @@ func newThreadEnv(t *testing.T) (*env, *threadForge, *store.Lane, string) {
 	return e, f, l, head
 }
 
+func TestThreadBaselineUpgradeAndLateFollow(t *testing.T) {
+	for _, mode := range []string{"upgrade", "late_follow"} {
+		t.Run(mode, func(t *testing.T) {
+			e, ff := newFollowEnv(t)
+			l, _, _ := e.following(ff)
+			l.FollowSeen = `{"reviews":[42]}`
+			if mode == "late_follow" {
+				l.FollowSeen = `{"threads_baselined":true}`
+			}
+			if err := store.SaveLane(e.sv.S.DB, l, e.clk.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "late_follow" {
+				e.send(CmdFollow, l.ID, Command{Follow: devlane.FollowOff})
+			}
+			f := &threadForge{followForge: ff, threads: []devlane.PRThread{{
+				ID: "old-thread", Comments: []devlane.ThreadComment{{ID: "old-comment", Author: "reviewer", Body: "Old feedback"}},
+			}}}
+			e.sv.cfg.Forge, e.cfg.Forge = f, f
+			if mode == "late_follow" {
+				e.send(CmdFollow, l.ID, Command{Follow: devlane.FollowOn})
+			}
+			e.clk.Add(e.sv.cfg.FollowEvery)
+			e.forgeTick()
+			e.want(l.ID, "following")
+			e.launches(1)
+			if len(f.posts()) != 0 || len(f.resolved) != 0 {
+				t.Fatal("baseline wrote to the forge")
+			}
+			e.reopen()
+			e.clk.Add(e.sv.cfg.FollowEvery)
+			e.forgeTick()
+			e.launches(1)
+			f.mu.Lock()
+			f.threads[0].Comments = append(f.threads[0].Comments, devlane.ThreadComment{
+				ID: "new-comment", Author: "reviewer", Body: "New correction after enrollment"})
+			f.mu.Unlock()
+			e.clk.Add(e.sv.cfg.FollowEvery)
+			e.forgeTick()
+			if r := e.launches(2); !strings.Contains(r.Spec.Prompt, "New correction after enrollment") {
+				t.Fatal("baseline hid a subsequent thread update")
+			}
+		})
+	}
+}
+
+func TestThreadFixRequiresNewRoundCommit(t *testing.T) {
+	for _, delivered := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unchanged", true: "push_recorded_before_retry"}[delivered], func(t *testing.T) {
+			e, f, l, head := newThreadEnv(t)
+			r := e.launches(2)
+			e.hook(r, adapter.HookBusy)
+			if delivered {
+				e.commit(r, "fixed.txt")
+				candidate := git(t, l.Worktree, "rev-parse", "HEAD")
+				f.set(l.PRURL, green(l, candidate))
+				if _, err := devlane.DeliverHead(t.Context(), e.sv.S, e.clk.Now(), l, f, "Fix", candidate); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.reopen()
+			e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "Fixed it",
+				ThreadOutcomes: []store.ThreadOutcome{{Thread: "thread-1", Action: "fix", Reply: "Fixed the guard."}}})
+			e.tick()
+			if delivered {
+				e.want(l.ID, "following")
+				if len(f.posts()) != 1 || len(f.resolved) != 1 {
+					t.Fatal("delivery retry forgot the original round head")
+				}
+			} else {
+				e.want(l.ID, "running")
+				if len(f.posts()) != 0 || len(f.resolved) != 0 {
+					t.Fatal("unchanged fix wrote to the forge")
+				}
+				if git(t, e.origin, "rev-parse", l.Branch) != head {
+					t.Fatal("unchanged fix pushed")
+				}
+			}
+		})
+	}
+}
+
 func TestThreadFixPushThenReply(t *testing.T) {
 	e, f, l, _ := newThreadEnv(t)
 	r := e.launches(2)

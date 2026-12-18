@@ -336,6 +336,14 @@ func (sv *Supervisor) deliver(ctx context.Context, job *deliverJob, l *store.Lan
 	if r.head, r.reject, r.err = devlane.Precheck(ctx, l); r.err != nil || r.reject.Feedback != "" {
 		return r
 	}
+	seen := devlane.DecodeFollowSeen(l.FollowSeen)
+	for _, o := range seen.Outcomes {
+		if o.Action == "fix" && (seen.RoundHead == "" || seen.RoundHead == r.head) {
+			r.reject = devlane.Reject{Feedback: "A thread fix needs a new commit beyond this round's starting head. Commit the fix, or classify it as no_change with a reason.",
+				Reason: "thread fix has no new commit"}
+			return r
+		}
+	}
 	if r.plan, r.err = sv.plan(l); r.err != nil {
 		return r
 	}

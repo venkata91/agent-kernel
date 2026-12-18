@@ -981,9 +981,16 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 	if seen.Baseline {
 		// Started late: what the PR said before isn't news.
 		var old devlane.FollowFound
+		old.Threads = devlane.FindThreads(st, seen, fj.login, 0, sv.now(), 0)
 		old.Reviews, old.Comments = devlane.FindNotes(st, seen, fj.login, 0)
 		old.Mark(&seen)
 		seen.Baseline = false
+	}
+	if !seen.ThreadsBaselined && st.Threads != nil {
+		if !seen.Adopted {
+			(devlane.FollowFound{Threads: devlane.FindThreads(st, seen, fj.login, 0, sv.now(), 0)}).Mark(&seen)
+		}
+		seen.ThreadsBaselined = true
 	}
 	var found devlane.FollowFound
 	found.Threads = devlane.FindThreads(st, seen, fj.login, devlane.MaxRoundNotes, sv.now(), rc.ReplyAgeSeconds)
@@ -1006,7 +1013,7 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 			limit, limit)
 		return sv.step(tx, l, 0, 0, app.Step{Kind: app.Ask, Detail: fmt.Sprintf("%d fix rounds used", limit)})
 	}
-	seen.Pending, seen.Outcomes = &found, nil
+	seen.Pending, seen.Outcomes, seen.RoundHead = &found, nil, head
 	if seen.Raised == nil {
 		seen.Raised = map[string]int64{}
 	}
@@ -1086,6 +1093,10 @@ func (sv *Supervisor) roundPREnded(l *store.Lane, state string) (app.Step, app.C
 // review round. pushed is the head the round delivered, "" for no change.
 func (sv *Supervisor) followOn(tx *sql.Tx, l *store.Lane, summary, pushed string) error {
 	seen := devlane.DecodeFollowSeen(l.FollowSeen)
+	if l.FollowRound == "" {
+		seen.ThreadsBaselined = true
+		l.FollowSeen = seen.Encode()
+	}
 	hasThreads := seen.Pending != nil && len(seen.Pending.Threads) > 0
 	if hasThreads {
 		if err := sv.queueThreadReplies(tx, l, seen, pushed); err != nil {
@@ -1100,7 +1111,7 @@ func (sv *Supervisor) followOn(tx *sql.Tx, l *store.Lane, summary, pushed string
 			seen.Raised[t.Token()] = sv.now()
 		}
 		seen.Pending.Mark(&seen)
-		seen.Pending, seen.Outcomes = nil, nil
+		seen.Pending, seen.Outcomes, seen.RoundHead = nil, nil, ""
 		seen.ReminderAt, seen.ReminderThreads = 0, nil
 		l.FollowSeen = seen.Encode()
 	}

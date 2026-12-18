@@ -59,14 +59,16 @@ type PRFollower interface {
 // FollowSeen is what the kernel already acted on in a followed PR, kept on
 // the lane as JSON so each comment, failure and conflict starts one round.
 type FollowSeen struct {
-	Adopted         bool                  `json:"adopted,omitempty"`
-	BasePRURL       string                `json:"base_pr_url,omitempty"`
-	Threads         []string              `json:"threads,omitempty"`
-	Pending         *FollowFound          `json:"pending,omitempty"`
-	Outcomes        []store.ThreadOutcome `json:"outcomes,omitempty"`
-	Raised          map[string]int64      `json:"raised,omitempty"`
-	ReminderAt      int64                 `json:"reminder_at,omitempty"`
-	ReminderThreads []string              `json:"reminder_threads,omitempty"`
+	ThreadsBaselined bool                  `json:"threads_baselined,omitempty"`
+	RoundHead        string                `json:"round_head,omitempty"`
+	Adopted          bool                  `json:"adopted,omitempty"`
+	BasePRURL        string                `json:"base_pr_url,omitempty"`
+	Threads          []string              `json:"threads,omitempty"`
+	Pending          *FollowFound          `json:"pending,omitempty"`
+	Outcomes         []store.ThreadOutcome `json:"outcomes,omitempty"`
+	Raised           map[string]int64      `json:"raised,omitempty"`
+	ReminderAt       int64                 `json:"reminder_at,omitempty"`
+	ReminderThreads  []string              `json:"reminder_threads,omitempty"`
 	// Reviews are the reviews a round handed over, all their inline comments
 	// too unless Partial lists them; then Inline has the ones handed over.
 	Reviews  []int64 `json:"reviews,omitempty"`
@@ -77,7 +79,7 @@ type FollowSeen struct {
 	Fails []string `json:"fails,omitempty"`
 	// Conflicts are the heads a conflict round ran for.
 	Conflicts []string `json:"conflicts,omitempty"`
-	// Baseline: the next read marks the PR's reviews and comments seen
+	// Baseline: the next read marks the PR's threads, reviews and comments seen
 	// without acting, for a lane the captain starts following late.
 	Baseline bool `json:"baseline,omitempty"`
 	// Moved is a PR head that isn't the kernel's delivery, seen on the last

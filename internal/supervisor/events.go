@@ -116,6 +116,12 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 	return outcome{"run ended: " + kind, func(tx *sql.Tx) error {
 		if len(d.ThreadOutcomes) > 0 {
 			seen := devlane.DecodeFollowSeen(l.FollowSeen)
+			if seen.RoundHead == "" {
+				var err error
+				if seen.RoundHead, err = DeliveredHead(tx, l.ID); err != nil {
+					return err
+				}
+			}
 			seen.Outcomes = d.ThreadOutcomes
 			l.FollowSeen = seen.Encode()
 		}
