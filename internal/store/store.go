@@ -82,6 +82,9 @@ const ModelsMeta = "lane_models"
 // EffortMeta is the epoch of a supervisor that honors reasoning effort.
 const EffortMeta = "lane_reasoning_effort"
 
+// LaunchDefaultsMeta records the active leader's environment defaults by epoch.
+const LaunchDefaultsMeta = "launch_defaults"
+
 // BoardMeta is the user's board setting, "on" or "off"; absent is off and
 // never set. The captain writes it; the supervisor reads it each tick.
 const BoardMeta = "board"

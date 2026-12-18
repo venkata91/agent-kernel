@@ -128,16 +128,22 @@ func oldLeader(s *store.Store, c Command) error {
 	if err != nil || !proc.Alive(l.PID, l.PIDStart) {
 		return nil
 	}
-	reviewEffort := c.ReviewReasoningEffort
 	if c.Repo != "" {
+		d, err := submissionDefaults(s.DB)
+		if err != nil {
+			return err
+		}
 		rc, err := devlane.LoadRepoConfig(s.DB, c.Repo)
 		if err != nil {
 			return err
 		}
-		rh, _ := resolveReview(c.ReviewHarness, c.ReviewModel, rc, c.Harness)
-		reviewEffort = resolveReviewEffort(reviewEffort, rc, rh)
+		d.resolveLaunch(&c, rc)
+		c.ReviewHarness = firstOf(c.ReviewHarness, firstOf(rc.ReviewHarness, d.Env["AK_REVIEW_HARNESS"]))
+		rh, rm := d.resolveReview(c.ReviewHarness, c.ReviewModel, rc, c.Harness)
+		c.ReviewModel = rm
+		c.ReviewReasoningEffort = d.resolveReviewEffort(c.ReviewReasoningEffort, rc, rh)
 	}
-	if c.ReasoningEffort != "" || reviewEffort != "" {
+	if c.ReasoningEffort != "" || c.ReviewReasoningEffort != "" {
 		v, _, err := store.MetaValue(s.DB, store.EffortMeta)
 		if err != nil {
 			return err
@@ -230,11 +236,12 @@ func Submit(s *store.Store, now int64, gh string, c Command) (string, int64, err
 	if err := ApplyRegistry(s.DB, &c); err != nil {
 		return "", 0, err
 	}
-	harness, err := LeaderHarness(s.DB)
+	defaults, err := submissionDefaults(s.DB)
 	if err != nil {
 		return "", 0, err
 	}
-	if err := resolveCommand(s.DB, &c, harness); err != nil {
+	resolved := c
+	if err := defaults.resolveCommand(s.DB, &resolved); err != nil {
 		return "", 0, err
 	}
 	if c.Kind, c.Delivery, err = KindDelivery(c.Kind, c.Delivery); err != nil {
@@ -260,8 +267,8 @@ func Submit(s *store.Store, now int64, gh string, c Command) (string, int64, err
 			return "", 0, fmt.Errorf("not submitted: %w", err)
 		}
 	}
-	if c.ReviewHarness != "" {
-		if err := leaderHarness(s, c.ReviewHarness); err != nil {
+	if resolved.ReviewHarness != "" {
+		if err := leaderHarness(s, resolved.ReviewHarness); err != nil {
 			return "", 0, fmt.Errorf("review not configured: %w", err)
 		}
 	}
@@ -760,7 +767,8 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	} else if err != nil {
 		return outcome{}, reject("%v", err)
 	}
-	if err := resolveCommand(sv.S.DB, &c, sv.cfg.Adapter.Name()); err != nil {
+	reviewHarness, reviewModel, reviewEffort := c.ReviewHarness, c.ReviewModel, c.ReviewReasoningEffort
+	if err := sv.defaults.resolveCommand(sv.S.DB, &c); err != nil {
 		return outcome{}, reject("%v", err)
 	}
 	if a, ok := sv.adapterNamed(c.Harness); !ok {
@@ -769,6 +777,13 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	} else if why := a.Caps().Refuses(adapter.LaunchSpec{Model: c.Model, ReasoningEffort: c.ReasoningEffort}); why != "" {
 		return outcome{}, reject("%s", why)
 	}
+	if a, ok := sv.adapterNamed(c.ReviewHarness); !ok {
+		return outcome{}, reject("review harness %s is not configured on this supervisor", c.ReviewHarness)
+	} else if why := a.Caps().Refuses(adapter.LaunchSpec{Model: c.ReviewModel,
+		ReasoningEffort: c.ReviewReasoningEffort}); why != "" {
+		return outcome{}, reject("review: %s", why)
+	}
+	c.ReviewHarness, c.ReviewModel, c.ReviewReasoningEffort = reviewHarness, reviewModel, reviewEffort
 	root, err := devlane.RepoRoot(c.Repo)
 	if err != nil {
 		return outcome{}, reject("%v", err)

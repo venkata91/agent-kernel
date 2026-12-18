@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,51 @@ import (
 
 // DefaultHarness is the configured global default, before a repo override.
 func DefaultHarness() string { return firstOf(os.Getenv("AK_HARNESS"), "claude-code") }
+
+type launchDefaults struct {
+	Epoch   int64             `json:"epoch"`
+	Harness string            `json:"harness"`
+	Env     map[string]string `json:"env"`
+}
+
+func environmentDefaults(harness string) launchDefaults {
+	d := launchDefaults{Harness: firstOf(harness, DefaultHarness()), Env: make(map[string]string)}
+	for _, k := range []string{
+		"AK_MODEL", "AK_COPILOT_MODEL", "AK_CLAUDE_MODEL",
+		"AK_REASONING_EFFORT", "AK_COPILOT_REASONING_EFFORT", "AK_CLAUDE_REASONING_EFFORT",
+		"AK_REVIEW_HARNESS", "AK_REVIEW_MODEL", "AK_REVIEW_REASONING_EFFORT",
+	} {
+		d.Env[k] = os.Getenv(k)
+	}
+	return d
+}
+
+// submissionDefaults never imports a front end's environment into a live
+// supervisor. Older leaders may not publish defaults, so leave those unset.
+func submissionDefaults(q store.Q) (launchDefaults, error) {
+	l, err := store.CurrentLeader(q)
+	if errors.Is(err, store.ErrNotFound) || err == nil && !proc.Alive(l.PID, l.PIDStart) {
+		return environmentDefaults(""), nil
+	}
+	if err != nil {
+		return launchDefaults{}, err
+	}
+	value, found, err := store.MetaValue(q, store.LaunchDefaultsMeta)
+	if err != nil {
+		return launchDefaults{}, err
+	}
+	if found {
+		var d launchDefaults
+		if err := json.Unmarshal([]byte(value), &d); err != nil {
+			return launchDefaults{}, fmt.Errorf("supervisor launch defaults: %w", err)
+		}
+		if d.Epoch == l.Epoch {
+			return d, nil
+		}
+	}
+	harness, err := LeaderHarness(q)
+	return launchDefaults{Harness: harness}, err
+}
 
 // LeaderHarness is the running supervisor's default, or "" without one.
 func LeaderHarness(q store.Q) (string, error) {
@@ -30,33 +76,33 @@ func LeaderHarness(q store.Q) (string, error) {
 	return names[0], nil
 }
 
-func defaultModel(harness string) string {
+func (d launchDefaults) defaultModel(harness string) string {
 	if harness == "agy" {
 		return ""
 	}
 	key := map[string]string{"copilot": "AK_COPILOT_MODEL", "claude-code": "AK_CLAUDE_MODEL"}[harness]
-	return firstOf(os.Getenv(key), os.Getenv("AK_MODEL"))
+	return firstOf(d.Env[key], d.Env["AK_MODEL"])
 }
 
-func defaultEffort(harness string) string {
+func (d launchDefaults) defaultEffort(harness string) string {
 	if harness == "agy" {
 		return ""
 	}
 	key := map[string]string{"copilot": "AK_COPILOT_REASONING_EFFORT", "claude-code": "AK_CLAUDE_REASONING_EFFORT"}[harness]
-	return firstOf(os.Getenv(key), os.Getenv("AK_REASONING_EFFORT"))
+	return firstOf(d.Env[key], d.Env["AK_REASONING_EFFORT"])
 }
 
-func resolveLaunch(c *Command, rc devlane.RepoConfig, harness string) {
-	c.Harness = firstOf(c.Harness, firstOf(rc.Harness, firstOf(harness, DefaultHarness())))
+func (d launchDefaults) resolveLaunch(c *Command, rc devlane.RepoConfig) {
+	c.Harness = firstOf(c.Harness, firstOf(rc.Harness, d.Harness))
 	if c.Model == "" && c.Harness != "agy" {
-		c.Model = firstOf(rc.Model, defaultModel(c.Harness))
+		c.Model = firstOf(rc.Model, d.defaultModel(c.Harness))
 	}
 	if c.ReasoningEffort == "" && c.Harness != "agy" {
-		c.ReasoningEffort = firstOf(rc.ReasoningEffort, defaultEffort(c.Harness))
+		c.ReasoningEffort = firstOf(rc.ReasoningEffort, d.defaultEffort(c.Harness))
 	}
 }
 
-func resolveCommand(q store.Q, c *Command, harness string) error {
+func (d launchDefaults) resolveCommand(q store.Q, c *Command) error {
 	c.Harness = strings.TrimSpace(c.Harness)
 	root, err := devlane.RepoRoot(c.Repo)
 	if err != nil {
@@ -66,31 +112,32 @@ func resolveCommand(q store.Q, c *Command, harness string) error {
 	if err != nil {
 		return err
 	}
-	resolveLaunch(c, rc, harness)
+	d.resolveLaunch(c, rc)
 	if err := ValidateHarnessModel(c.Harness, c.Model); err != nil {
 		return err
 	}
 	if err := ValidateHarnessEffort(c.Harness, c.ReasoningEffort); err != nil {
 		return err
 	}
-	rh, rm := resolveReview(c.ReviewHarness, c.ReviewModel, rc, c.Harness)
-	if err := ValidateHarnessModel(rh, rm); err != nil {
+	c.ReviewHarness, c.ReviewModel = d.resolveReview(c.ReviewHarness, c.ReviewModel, rc, c.Harness)
+	c.ReviewReasoningEffort = d.resolveReviewEffort(c.ReviewReasoningEffort, rc, c.ReviewHarness)
+	if err := ValidateHarnessModel(c.ReviewHarness, c.ReviewModel); err != nil {
 		return err
 	}
-	return ValidateHarnessEffort(rh, resolveReviewEffort(c.ReviewReasoningEffort, rc, rh))
+	return ValidateHarnessEffort(c.ReviewHarness, c.ReviewReasoningEffort)
 }
 
-func resolveReviewEffort(effort string, rc devlane.RepoConfig, harness string) string {
+func (d launchDefaults) resolveReviewEffort(effort string, rc devlane.RepoConfig, harness string) string {
 	if effort != "" || harness == "agy" {
 		return effort
 	}
-	return firstOf(rc.ReviewReasoningEffort, firstOf(os.Getenv("AK_REVIEW_REASONING_EFFORT"), defaultEffort(harness)))
+	return firstOf(rc.ReviewReasoningEffort, firstOf(d.Env["AK_REVIEW_REASONING_EFFORT"], d.defaultEffort(harness)))
 }
 
-func resolveReview(harness, model string, rc devlane.RepoConfig, workerHarness string) (string, string) {
-	harness = firstOf(harness, firstOf(rc.ReviewHarness, firstOf(os.Getenv("AK_REVIEW_HARNESS"), workerHarness)))
+func (d launchDefaults) resolveReview(harness, model string, rc devlane.RepoConfig, workerHarness string) (string, string) {
+	harness = firstOf(harness, firstOf(rc.ReviewHarness, firstOf(d.Env["AK_REVIEW_HARNESS"], workerHarness)))
 	if model == "" && harness != "agy" {
-		model = firstOf(rc.ReviewModel, firstOf(os.Getenv("AK_REVIEW_MODEL"), defaultModel(harness)))
+		model = firstOf(rc.ReviewModel, firstOf(d.Env["AK_REVIEW_MODEL"], d.defaultModel(harness)))
 	}
 	return harness, model
 }

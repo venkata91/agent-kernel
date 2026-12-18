@@ -143,13 +143,13 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 		if err != nil {
 			return outcome{}, err
 		}
-		h, m := resolveReview(l.ReviewHarness, l.ReviewModel, rc, firstOf(l.Harness, sv.cfg.Adapter.Name()))
+		h, m := sv.defaults.resolveReview(l.ReviewHarness, l.ReviewModel, rc, firstOf(l.Harness, sv.cfg.Adapter.Name()))
 		a, ok := sv.adapterNamed(h)
 		if !ok {
 			return outcome{}, reject("review harness %s is not configured on this supervisor", h)
 		}
 		if why := a.Caps().Refuses(adapter.LaunchSpec{Model: m,
-			ReasoningEffort: resolveReviewEffort(l.ReviewReasoningEffort, rc, h)}); why != "" {
+			ReasoningEffort: sv.defaults.resolveReviewEffort(l.ReviewReasoningEffort, rc, h)}); why != "" {
 			return outcome{}, reject("%s", why)
 		}
 		l.ReviewedHead = ""

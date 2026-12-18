@@ -79,7 +79,7 @@ func TestReasoningEffortCLI(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"repo-default", []string{"submit", "-repo", repo, "-wait", "0", "task"}, "high"},
+		{"repo-default", []string{"submit", "-repo", repo, "-wait", "0", "task"}, ""},
 		{"lane-override", []string{"submit", "-repo", repo, "-wait", "0", "-effort", "low", "-review-effort", "xhigh", "task"}, "low"},
 	} {
 		out, stderr, code := ak(t, env, "", tt.args...)
