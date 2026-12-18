@@ -223,6 +223,35 @@ func TestFollowSummaryReplyModes(t *testing.T) {
 	}
 }
 
+func TestFollowSummaryReplyDoesNotPostAfterPREnds(t *testing.T) {
+	for _, state := range []string{"MERGED", "CLOSED"} {
+		t.Run(state, func(t *testing.T) {
+			e, ff := newFollowEnv(t)
+			l, head, _ := e.following(ff)
+			e.repoChecks(devlane.RepoConfig{PRReplies: "ask"})
+			st := green(l, head)
+			st.Comments = []devlane.PRNote{{ID: 5, Author: "reviewer", Body: "Is this guarded?"}}
+			ff.set(l.PRURL, st)
+			e.clk.Add(e.sv.cfg.FollowEvery)
+			e.forgeTick()
+			e.round(ff, l, e.launches(2), "", "The guard exists.")
+			selection := e.replySelection(l.ID)
+			ff.mu.Lock()
+			ff.st[l.PRURL].State = state
+			ff.mu.Unlock()
+			e.send(CmdApproveReplies, l.ID, selection)
+			e.forgeTick()
+			if len(ff.posts()) != 0 {
+				t.Fatal("summary was posted after the PR ended")
+			}
+			var status string
+			if err := e.sv.S.DB.QueryRow(`SELECT status FROM effects WHERE lane_id = ? AND kind = 'reply'`, l.ID).Scan(&status); err != nil || status != "skipped" {
+				t.Fatalf("ended summary still pending: %s: %v", status, err)
+			}
+		})
+	}
+}
+
 func TestFollowSummaryReplyAutoToAsk(t *testing.T) {
 	e, ff := newFollowEnv(t)
 	l, head, _ := e.following(ff)

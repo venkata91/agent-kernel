@@ -867,6 +867,9 @@ func (fj *followJob) run(ctx context.Context, f devlane.PRFollower, dir, prURL s
 			continue
 		}
 		if !devlane.Replied(st, fj.lane.ID, round, fj.login) {
+			if st.State != "OPEN" {
+				continue
+			}
 			if err := f.PostComment(ctx, dir, prURL, e.Detail); err != nil {
 				fj.notes = append(fj.notes, "posting the worker's reply failed, to retry on the next read: "+err.Error())
 				continue
@@ -1036,7 +1039,7 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 func (sv *Supervisor) prEnded(l *store.Lane, state, note string) (app.Step, app.Change) {
 	if state == "MERGED" {
 		return app.Step{Kind: app.Landed, Detail: l.PRURL + " merged"}, func(tx *sql.Tx) error {
-			if err := store.CloseDecisions(tx, sv.now(), l.ID, ""); err != nil {
+			if err := sv.retirePRReplies(tx, l); err != nil {
 				return err
 			}
 			base, err := basePRNotice(tx, l)
@@ -1055,7 +1058,7 @@ func (sv *Supervisor) prEnded(l *store.Lane, state, note string) (app.Step, app.
 		l.FollowRound, l.FollowBrief, l.VerifyStep = "", "", ""
 		l.FollowEnd = "closed"
 		l.OutcomeReason = l.PRURL + " was closed without merging" + note + "; the worktree is kept"
-		return store.CloseDecisions(tx, sv.now(), l.ID, "")
+		return sv.retirePRReplies(tx, l)
 	}
 }
 

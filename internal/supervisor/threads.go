@@ -229,6 +229,29 @@ func (sv *Supervisor) supersedeThread(l *store.Lane, e *store.Effect, p threadRe
 
 const CmdApproveReplies = "approve_replies"
 
+func (sv *Supervisor) retirePRReplies(tx *sql.Tx, l *store.Lane) error {
+	seen := devlane.DecodeFollowSeen(l.FollowSeen)
+	seen.ReminderAt, seen.ReminderThreads, seen.Raised = 0, nil, nil
+	seen.Pending, seen.Outcomes, seen.RoundHead = nil, nil, ""
+	l.FollowSeen = seen.Encode()
+	effects, err := store.LaneEffects(tx, l.ID)
+	if err != nil {
+		return err
+	}
+	for _, e := range effects {
+		if e.Kind != "reply" && e.Kind != "thread_reply" {
+			continue
+		}
+		switch e.Status {
+		case "approval", "approved", "intent", "posted":
+			if err := store.FinishEffect(tx, sv.now(), e.ID, "skipped", e.ExternalID, e.Detail); err != nil {
+				return err
+			}
+		}
+	}
+	return store.CloseDecisions(tx, sv.now(), l.ID, "")
+}
+
 func (sv *Supervisor) approveReplies(l *store.Lane, ids []int64) (outcome, error) {
 	if len(ids) == 0 {
 		return outcome{}, reject("name the reply_ids shown by show_lane or needs_attention")
