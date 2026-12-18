@@ -9,5 +9,5 @@ import (
 
 func TestMain(m *testing.M) {
 	testenv.ScrubGit()
-	os.Exit(m.Run())
+	os.Exit(testenv.WithTmux(m))
 }

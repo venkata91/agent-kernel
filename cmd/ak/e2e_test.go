@@ -20,6 +20,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/skills/skillstest"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
+	"github.com/venkata91/agent-kernel/internal/testenv"
 )
 
 func TestEndToEndTmux(t *testing.T) {
@@ -34,7 +35,7 @@ func endToEndTmux(t *testing.T, env []string) {
 			return ""
 		}
 		return string(out)
-	}, func(home string) { exec.Command("tmux", "-L", homeTag(home), "kill-server").Run() })
+	}, nil)
 }
 
 // TestSupervisionSendsNoPrompt runs the end-to-end lane through a claude that
@@ -85,7 +86,7 @@ func TestEndToEndLauncher(t *testing.T) {
 			return ""
 		}
 		return string(out)
-	}, func(home string) { exec.Command("tmux", "-L", homeTag(home), "kill-server").Run() })
+	}, nil)
 	// The answered lane came back with --resume through the launcher too.
 	b, _ := os.ReadFile(calls)
 	if !regexp.MustCompile(`(?s)--session-id .*--resume `).Match(b) {
@@ -184,10 +185,12 @@ func endToEnd(t *testing.T, extraEnv []string, banner, sessions func(home string
 		sv.Wait()
 	}
 	t.Cleanup(func() {
-		if sv.ProcessState == nil {
+		if sv != nil && sv.Process != nil && sv.ProcessState == nil {
 			stopSV()
 		}
-		cleanup(home)
+		if cleanup != nil {
+			cleanup(home)
+		}
 		if t.Failed() {
 			t.Logf("supervisor log:\n%s", svLog.String())
 		}
@@ -482,7 +485,6 @@ func (d *demo) supervise(t *testing.T) {
 	t.Cleanup(func() {
 		sv.Process.Signal(syscall.SIGTERM)
 		sv.Wait()
-		exec.Command("tmux", "-L", homeTag(d.home), "kill-server").Run()
 		if t.Failed() {
 			t.Logf("supervisor log:\n%s", svLog.String())
 		}
@@ -533,6 +535,7 @@ func newDemo(t *testing.T, extraEnv ...string) *demo {
 	tmp := t.TempDir()
 	d := &demo{tmp: tmp, bin: filepath.Join(tmp, "ak"), home: filepath.Join(tmp, "home"),
 		repo: filepath.Join(tmp, "repo"), origin: filepath.Join(tmp, "origin.git")}
+	testenv.CleanupTmux(t, homeTag(d.home))
 	buildAK(t, d.bin)
 	fakes, _ := filepath.Abs("../../demo")
 	d.env = append(noLoginEnv(os.Environ()), "AK_HOME="+d.home, "AK_CLAUDE="+fakes+"/fake-claude", "AK_GH="+fakes+"/fake-gh",
@@ -608,7 +611,6 @@ func TestLoginFailureTmux(t *testing.T) {
 			t.Cleanup(func() {
 				sv.Process.Signal(syscall.SIGTERM)
 				sv.Wait()
-				exec.Command("tmux", "-L", homeTag(d.home), "kill-server").Run()
 				if t.Failed() {
 					t.Logf("supervisor log:\n%s", svLog.String())
 				}

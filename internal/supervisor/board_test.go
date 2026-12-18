@@ -14,6 +14,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/session"
 	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/testenv"
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
@@ -25,7 +26,7 @@ func boardUser(t *testing.T) string {
 		t.Skip("tmux not installed")
 	}
 	sock := fmt.Sprintf("ak-test-board-%d-%s", os.Getpid(), strings.ReplaceAll(t.Name(), "/", "-"))
-	t.Cleanup(func() { exec.Command("tmux", "-L", sock, "kill-server").Run() })
+	testenv.CleanupTmux(t, sock)
 	if out, err := exec.Command("tmux", "-L", sock, "-f", os.DevNull, "new-session", "-d", "-s", "mine", "-n", "mine",
 		"sleep 600").CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
@@ -182,7 +183,7 @@ func TestBoardFailuresAreNonFatal(t *testing.T) {
 		t.Skip("tmux not installed")
 	}
 	sock := fmt.Sprintf("ak-test-board-none-%d", os.Getpid())
-	t.Cleanup(func() { exec.Command("tmux", "-L", sock, "kill-server").Run() })
+	testenv.CleanupTmux(t, sock)
 	e := boardEnv(t, "tmux", sock)
 	e.setBoard("on")
 	id := e.submit("Add hello.txt")

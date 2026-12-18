@@ -12,6 +12,7 @@ import (
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/session"
+	"github.com/venkata91/agent-kernel/internal/testenv"
 )
 
 func readJSON(t *testing.T, path string) map[string]any {
@@ -45,7 +46,7 @@ func TestSkillsLaunch(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "claude")
 	os.WriteFile(bin, []byte(fakeClaude), 0o755)
 	tm := session.Tmux{Socket: fmt.Sprintf("ak-claude-skills-%d", os.Getpid())}
-	t.Cleanup(func() { exec.Command("tmux", "-L", tm.Socket, "kill-server").Run() })
+	testenv.CleanupTmux(t, tm.Socket)
 	a := &Adapter{Backend: tm, Bin: bin}
 	if !a.Caps().LoadSkills {
 		t.Fatal("no LoadSkills")

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/venkata91/agent-kernel/internal/testenv"
 )
 
 // boardServer starts a scratch tmux server standing in for the user's, with
@@ -20,8 +22,8 @@ func boardServer(t *testing.T, name string) string {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux not installed")
 	}
-	sock := fmt.Sprintf("ak-test-%s-%d", name, os.Getpid())
-	t.Cleanup(func() { exec.Command("tmux", "-L", sock, "kill-server").Run() })
+	sock := fmt.Sprintf("ak-test-%s-%d-%s", name, os.Getpid(), strings.ReplaceAll(t.Name(), "/", "-"))
+	testenv.CleanupTmux(t, sock)
 	if out, err := exec.Command("tmux", "-L", sock, "-f", os.DevNull, "new-session", "-d", "-s", "mine", "-n", "mine",
 		"sleep 600").CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
@@ -57,14 +59,17 @@ func boardWindows(t *testing.T, sock string) string {
 
 // The windows run a real read-only attach to sessions on a private server.
 func TestBoardSync(t *testing.T) {
-	user := boardServer(t, "user")
+	// Stop the board (and any pending attaches) before the private server.
 	priv := boardServer(t, "priv")
+	user := boardServer(t, "user")
 	for _, s := range []string{"ak-l1-1", "ak-l1-2", "ak-l2-1"} {
 		if out, err := exec.Command("tmux", "-L", priv, "new-session", "-d", "-s", s, "sleep 600").CombinedOutput(); err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}
 	}
-	b := Board{Socket: user, Private: priv}
+	b := Board{Socket: user, Private: priv, Cmd: func(s string) string {
+		return fmt.Sprintf("env -u TMUX tmux -f /dev/null -L %s attach -r -t '=%s'", priv, s)
+	}}
 	n, err := b.Sync(ctx, []BoardWindow{{Lane: "l1", Session: "ak-l1-1", Name: "l1-fix"}, {Lane: "l2", Session: "ak-l2-1", Name: "l2-add"}})
 	if err != nil || n != 2 {
 		t.Fatalf("sync: %d %v", n, err)
@@ -105,6 +110,29 @@ func TestBoardSync(t *testing.T) {
 	}
 	if got := boardWindows(t, user); got != "ak/l2-add/l2/ak-l2-1 mine/mine//" {
 		t.Fatalf("windows %s", got)
+	}
+}
+
+func TestBoardServersCleanup(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	t.Run("sync", TestBoardSync)
+	// Subtest cleanups have finished, but the socket files remain until TestMain
+	// removes the package's private socket directory.
+	pattern := filepath.Join(os.Getenv("TMUX_TMPDIR"), "tmux-*",
+		fmt.Sprintf("ak-test-*-%d-%s-*", os.Getpid(), t.Name()))
+	sockets, err := filepath.Glob(pattern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sockets) != 2 {
+		t.Fatalf("want the board and private sockets, got %v", sockets)
+	}
+	for _, socket := range sockets {
+		if out, err := exec.Command("tmux", "-f", os.DevNull, "-N", "-L", filepath.Base(socket), "ls").CombinedOutput(); err == nil {
+			t.Errorf("tmux server survived board tests: %s: %s", socket, out)
+		}
 	}
 }
 
@@ -293,7 +321,7 @@ func TestBoardAddStartsNoServer(t *testing.T) {
 	if _, last, err := b.panes(ctx); err != nil || last != -1 {
 		t.Fatalf("windows: %d %v", last, err)
 	}
-	exec.Command("tmux", "-L", sock, "kill-server").Run()
+	testenv.CleanupTmux(t, sock)()
 	if _, err := b.add(ctx, BoardWindow{Lane: "l1", Session: "ak-l1-1", Name: "l1"}, -1); !errors.Is(err, ErrNoServer) {
 		t.Fatalf("add: %v", err)
 	}
