@@ -372,6 +372,21 @@ func NewServer(c *Service, version string) *mcp.Server {
 		func(_ context.Context, _ *mcp.CallToolRequest, in MemoryReviseArg) (*mcp.CallToolResult, any, error) {
 			return text(c.ReviseMemory(in.IDs, in.Text, in.Tier, in.Until))
 		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "add_todo", Annotations: change,
+		Description: "Save open captain work at the user's word, without starting a lane. Optional repo scopes it to a checkout or known repo key. blocker is a lane id, PR URL or free text. Never store secrets or personal data. List todos first to avoid duplicates."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in TodoAddArg) (*mcp.CallToolResult, any, error) {
+			return text(c.AddTodo(in.Repo, in.Text, in.Blocker))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "list_todos", Annotations: readOnly,
+		Description: "List open captain todos, oldest first; all includes completed ones. Ready means no blocker, a closed blocker lane, or a blocker PR URL the stored forge read says merged. Free text and unknown blockers remain waiting. Reads never poll the forge or start work."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in TodoListArg) (*mcp.CallToolResult, any, error) {
+			return text(c.ListTodos(in.Repo, in.All))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "done_todo", Annotations: change,
+		Description: "Mark a captain todo done at the user's word. Keeps the todo and its original completion time on retries."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in TodoDoneArg) (*mcp.CallToolResult, any, error) {
+			return text(c.DoneTodo(in.ID))
+		})
 	return srv
 }
 

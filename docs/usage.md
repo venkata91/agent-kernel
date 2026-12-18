@@ -29,5 +29,14 @@ Say it in plain words. The plugin's skills map it to a tool.
 - **Checks before delivery.** The kernel runs the repo's tests and lint before it pushes, using commands it finds (a Makefile, `go.mod`, `package.json`, ruff or pytest config) or ones you've saved ("always run `make ci` in this repo"). "Skip checks for this one" turns them off. "Also review it" adds a review by a fresh worker that sees only the task and the change.
 - **Repos.** "Add ~/src/app to agent-kernel as app" registers your checkout, and "clone git@github.com:o/web.git for agent-kernel" has the kernel keep its own clone. After that, "fix X in app" is enough. A repo can insist on one delivery ("app only ever ships locally"), and the kernel refuses a submit that asks for another. See [repos](repos.md).
 - **Memory.** Notes carry over between tasks. "Remember that the tests need Docker" saves a note for that repo, and "write prose like ~/write-like-me.md" can be one for every repo. Workers save what they learn about a repo, and the assistant asks you whether to keep each one.
+- **Stowing a session.** "Stow", "save what we learned", "before I reset" or "remember this session" sweeps the conversation into kernel memory and captain todos. The assistant lists existing notes first, proposes saves, updates and things to forget in groups, then waits for your yes. It saves only stated user preferences and verified repo knowledge, resolves worker notes you've already decided on, and skips duplicates, secrets and personal data. The receipt names what went where and anything still uncaptured. It never writes `.stow-notes.md` files.
+- **Captain todos.** "Do X after PR Y merges" saves open work without launching a lane. A todo has text, an optional repo and blocker, and created and done times. `add_todo`, `list_todos` and `done_todo` manage them from chat. Open todos appear in catch-up, including across resets and compaction. No blocker means ready. A lane-id blocker is ready when that lane closes, and a PR-URL blocker is ready when an existing stored forge read says merged. A closed-but-unmerged or unknown PR, an unknown lane and free text stay waiting. Todos do not start work or add forge polling, and marking one done preserves it.
+
+The CLI equivalents are `ak todo add [-repo DIR|KEY] [-blocker LANE|PR_URL|TEXT] TEXT...`,
+`ak todo ls [-repo DIR|KEY] [-all]` and `ak todo done ID`. Put flags before text.
+Use the full PR URL or exact lane id for an automatically recognized blocker.
+`-all` includes completed todos. Repo keys come from existing memory or todos,
+or pass a local checkout to resolve its origin. Fresh sessions can resume with
+`catch_up`, `list_memory` (user notes and each relevant repo) and `list_todos`.
 
 More detail: [catch-up, away mode and notifications](attention.md), [checks and review](checks-and-review.md), [memory](memory.md). Every tool is also an `ak` command, see [the ak CLI](cli.md).

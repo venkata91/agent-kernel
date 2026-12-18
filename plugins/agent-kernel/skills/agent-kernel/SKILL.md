@@ -45,6 +45,8 @@ If the only agent-kernel tool is `check_setup`, the plugin is still getting its 
 | "throw it away", "delete that work" | confirm, then `discard_lane` |
 | "is agent-kernel set up?", or a refused submit | `check_setup` |
 | "remember that ...", "forget that", "what do you know about this repo?" | the memory tools, as the agent-kernel-memory skill says |
+| "stow", "save what we learned", "before I reset", "remember this session" | the agent-kernel-stow skill: inspect memory and todos, show a grouped proposal, save only after yes |
+| "do X after PR Y merges", "keep this for later", "what's left to do?", "that todo is done" | `add_todo` (optional `repo` and `blocker`), `list_todos`, `done_todo`; list first to avoid duplicates, never start work just because a todo is ready |
 
 ## Workflow
 

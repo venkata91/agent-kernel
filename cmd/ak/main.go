@@ -118,6 +118,8 @@ Captain:
   memory list|add|confirm|forget|revise [flags] [args]
                             notes kept between tasks, which every worker's
                             brief carries; ak memory -h says more
+  todo add|ls|done [flags] [args]
+                            captain work kept between sessions; ak todo -h
   events [-status S] [-lane L] [-n N]
   mcp-captain [-no-autostart] [-session-backend B]
                             captain MCP server on stdio, for Claude Code or
@@ -159,7 +161,7 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	flush := func() {}
 	switch cmd {
-	case "status", "show", "attention", "events", "catchup", "mode", "board", "memory", "repo", "skills", "ruling", "scorecard":
+	case "status", "show", "attention", "events", "catchup", "mode", "board", "memory", "repo", "skills", "ruling", "scorecard", "todo":
 		flush = cleanStdout()
 	}
 	var err error
@@ -199,6 +201,8 @@ func main() {
 		err = laneChecks(args)
 	case "memory":
 		err = memoryCmd(args)
+	case "todo":
+		err = todoCmd(args)
 	case "repo":
 		err = repoCmd(args)
 	case "worker":

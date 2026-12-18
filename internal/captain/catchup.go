@@ -124,6 +124,8 @@ type Brief struct {
 	Answered     []BriefItem `json:"answered"`  // questions answered since
 	Judged       []BriefItem `json:"judged"`    // the kernel's judge's decisions since
 	SideFindings []BriefItem `json:"side_findings"`
+
+	Todos []store.Todo `json:"todos"`
 }
 
 // ForJSON rewords each item's Next, which in text output follows the quoted
@@ -141,13 +143,13 @@ func (b *Brief) ForJSON() {
 func newBrief(user string, now int64, mode string) *Brief {
 	return &Brief{User: user, Now: now, Mode: mode, Landed: []BriefItem{}, Stopped: []BriefItem{},
 		Questions: []BriefItem{}, Open: []BriefItem{}, Running: []BriefItem{}, Answered: []BriefItem{},
-		Judged: []BriefItem{}, SideFindings: []BriefItem{}}
+		Judged: []BriefItem{}, SideFindings: []BriefItem{}, Todos: []store.Todo{}}
 }
 
 // Empty reports whether nothing happened, needs the user or runs.
 func (b *Brief) Empty() bool {
 	return len(b.Landed)+len(b.Stopped)+len(b.Questions)+len(b.Open)+len(b.Running)+len(b.Answered)+
-		len(b.Judged)+len(b.SideFindings) == 0
+		len(b.Judged)+len(b.SideFindings)+len(b.Todos) == 0
 }
 
 // CatchUp builds the catch-up. since is empty for the default start (see
@@ -199,6 +201,9 @@ func (c *Service) CatchUp(since string, keep bool) (*Brief, error) {
 		}
 	}
 	if err := c.fill(b, after); err != nil {
+		return nil, err
+	}
+	if b.Todos, err = store.ListTodos(c.S.DB, "", false); err != nil {
 		return nil, err
 	}
 	floor := seen.At
@@ -638,8 +643,14 @@ func (c *Service) FormatBrief(b *Brief) string {
 	section("answered since then", b.Answered, at)
 	section("the kernel's judge since then", b.Judged, at)
 	section("problems workers noticed outside their tasks since then", b.SideFindings, at)
+	if len(b.Todos) > 0 {
+		w.WriteString("\nopen captain todos:\n")
+		w.WriteString(formatTodos(b.Todos))
+		fmt.Fprintf(&w, "next: discuss ready work with the user; %s marks work done at their word. Readiness never starts a lane.\n",
+			c.tool("done_todo"))
+	}
 
-	waiting := len(b.Open) > 0
+	waiting := len(b.Open) > 0 || len(b.Todos) > 0
 	for _, it := range append(b.Landed[:len(b.Landed):len(b.Landed)], b.Stopped...) {
 		waiting = waiting || it.Next != ""
 	}
