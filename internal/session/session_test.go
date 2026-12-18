@@ -10,14 +10,36 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/proc"
+	"github.com/venkata91/agent-kernel/internal/testenv"
 )
+
+func TestTmuxIgnoresUserConfig(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	if err := os.WriteFile(filepath.Join(home, ".tmux.conf"),
+		[]byte("set-option -g @ak-test-user-config loaded\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tm := Tmux{Socket: fmt.Sprintf("ak-test-config-%d", os.Getpid())}
+	testenv.CleanupTmux(t, tm.Socket)
+	if _, err := tm.Start(Spec{Name: "ak-config", Argv: []string{"sleep", "600"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := tm.run("show-options", "-gqv", "@ak-test-user-config"); err != nil || got != "" {
+		t.Fatalf("test server loaded user config: %q, %v", got, err)
+	}
+}
 
 func TestTmux(t *testing.T) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux not installed")
 	}
 	tm := Tmux{Socket: fmt.Sprintf("ak-test-%d", os.Getpid()), Settle: 50 * time.Millisecond}
-	t.Cleanup(func() { tm.run("kill-server") })
+	testenv.CleanupTmux(t, tm.Socket)
 
 	if l, err := tm.List(); err != nil || len(l) != 0 {
 		t.Fatalf("list before start: %v %v", l, err)

@@ -43,7 +43,7 @@ func TestMain(m *testing.M) {
 // cleanup never exits with the race status.
 func raceChildren(m *testing.M) int {
 	if !raceEnabled {
-		return privateTmux(m)
+		return testenv.WithTmux(m)
 	}
 	dir, err := os.MkdirTemp("", "akrace")
 	if err != nil {
@@ -52,7 +52,7 @@ func raceChildren(m *testing.M) int {
 	}
 	defer os.RemoveAll(dir)
 	os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" log_path='"+filepath.Join(dir, "race")+"'"))
-	code := privateTmux(m)
+	code := testenv.WithTmux(m)
 	reports, _ := filepath.Glob(filepath.Join(dir, "race*"))
 	for _, f := range reports {
 		b, _ := os.ReadFile(f)
@@ -60,18 +60,6 @@ func raceChildren(m *testing.M) int {
 		code = 1
 	}
 	return code
-}
-
-// privateTmux gives this package's tmux servers their own socket directory:
-// tmux leaves a server's socket file behind after kill-server.
-func privateTmux(m *testing.M) int {
-	dir, err := os.MkdirTemp("", "aktmux")
-	if err != nil {
-		return m.Run()
-	}
-	defer os.RemoveAll(dir)
-	os.Setenv("TMUX_TMPDIR", dir)
-	return m.Run()
 }
 
 // ak runs this test binary as the ak command.

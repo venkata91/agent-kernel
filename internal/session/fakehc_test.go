@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/proc"
+	"github.com/venkata91/agent-kernel/internal/testenv"
 )
 
 // The test binary doubles as a fake hc when AK_FAKE_HC_DIR is set. It keeps
@@ -21,19 +22,7 @@ func TestMain(m *testing.M) {
 	if dir := os.Getenv("AK_FAKE_HC_DIR"); dir != "" {
 		os.Exit(fakeHC(dir, os.Args[1:]))
 	}
-	os.Exit(privateTmux(m))
-}
-
-// privateTmux gives this package's tmux servers their own socket directory:
-// tmux leaves a server's socket file behind after kill-server.
-func privateTmux(m *testing.M) int {
-	dir, err := os.MkdirTemp("", "aktmux")
-	if err != nil {
-		return m.Run()
-	}
-	defer os.RemoveAll(dir)
-	os.Setenv("TMUX_TMPDIR", dir)
-	return m.Run()
+	os.Exit(testenv.WithTmux(m))
 }
 
 type fakeTerm struct {

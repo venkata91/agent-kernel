@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/captain"
+	"github.com/venkata91/agent-kernel/internal/proc"
 )
 
 // rpc is a raw JSON-RPC client for `ak mcp-captain` over stdio, as Claude Code
@@ -108,9 +109,13 @@ func TestCaptainMCPStdio(t *testing.T) {
 	d := newDemo(t)
 	t.Cleanup(func() {
 		if o := captain.Leader(d.home); o != nil {
-			syscall.Kill(o.PID, syscall.SIGTERM)
+			if err := proc.Signal(o.PID, o.PIDStart, syscall.SIGTERM); err != nil {
+				t.Error(err)
+			}
+			if !proc.WaitGone(o.PID, o.PIDStart, 5*time.Second) {
+				t.Errorf("supervisor pid %d survived cleanup", o.PID)
+			}
 		}
-		exec.Command("tmux", "-L", homeTag(d.home), "kill-server").Run()
 	})
 	r := startCaptain(t, d)
 

@@ -104,7 +104,6 @@ func newFleet(t *testing.T) *fleet {
 	f := &fleet{demo: d, t: t, s: s}
 	t.Cleanup(func() {
 		f.stop(syscall.SIGTERM)
-		exec.Command("tmux", "-L", homeTag(d.home), "kill-server").Run()
 		s.Close()
 		if t.Failed() {
 			t.Logf("supervisor logs:\n%s", tail(f.log.String(), 400))

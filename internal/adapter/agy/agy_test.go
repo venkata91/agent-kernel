@@ -41,15 +41,7 @@ func scratch(t *testing.T) (repo, wt string) {
 
 func TestMain(m *testing.M) {
 	testenv.ScrubGit()
-	// tmux leaves a server's socket file behind after kill-server.
-	dir, err := os.MkdirTemp("", "aktmux")
-	if err != nil {
-		os.Exit(m.Run())
-	}
-	os.Setenv("TMUX_TMPDIR", dir)
-	code := m.Run()
-	os.RemoveAll(dir)
-	os.Exit(code)
+	os.Exit(testenv.WithTmux(m))
 }
 
 func TestScreenState(t *testing.T) {
@@ -209,7 +201,7 @@ func newFake(t *testing.T) *fakeEnv {
 	bin := filepath.Join(t.TempDir(), "agy")
 	os.WriteFile(bin, []byte(fakeAgy), 0o755)
 	tm := session.Tmux{Socket: fmt.Sprintf("ak-agy-test-%d-%s", os.Getpid(), t.Name())}
-	t.Cleanup(func() { exec.Command("tmux", "-L", tm.Socket, "kill-server").Run() })
+	testenv.CleanupTmux(t, tm.Socket)
 	return &fakeEnv{a: &Adapter{Backend: tm, Bin: bin, TrustWait: 10 * time.Second}, tm: tm, bin: bin, home: home,
 		wt: wt, store: filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")}
 }

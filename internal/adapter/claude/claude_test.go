@@ -199,19 +199,7 @@ func TestHookKind(t *testing.T) {
 
 func TestMain(m *testing.M) {
 	testenv.ScrubGit()
-	os.Exit(privateTmux(m))
-}
-
-// privateTmux gives this package's tmux servers their own socket directory:
-// tmux leaves a server's socket file behind after kill-server.
-func privateTmux(m *testing.M) int {
-	dir, err := os.MkdirTemp("", "aktmux")
-	if err != nil {
-		return m.Run()
-	}
-	defer os.RemoveAll(dir)
-	os.Setenv("TMUX_TMPDIR", dir)
-	return m.Run()
+	os.Exit(testenv.WithTmux(m))
 }
 
 // fakeClaude records how it was started, then waits like an interactive TUI.
@@ -240,7 +228,7 @@ func TestLaunchWithTmux(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "claude")
 	os.WriteFile(bin, []byte(fakeClaude), 0o755)
 	tm := session.Tmux{Socket: fmt.Sprintf("ak-claude-test-%d", os.Getpid())}
-	t.Cleanup(func() { exec.Command("tmux", "-L", tm.Socket, "kill-server").Run() })
+	testenv.CleanupTmux(t, tm.Socket)
 	// A tmux server started earlier, from an environment with another login,
 	// must not hand that login to the worker.
 	keep := exec.Command("tmux", "-L", tm.Socket, "new-session", "-d", "-s", "keep", "sleep 600")
@@ -359,7 +347,7 @@ func TestExitEndsDetachedProcesses(t *testing.T) {
 			bin := filepath.Join(t.TempDir(), "claude")
 			os.WriteFile(bin, []byte(fmt.Sprintf(detachingClaude, wait)), 0o755)
 			tm := session.Tmux{Socket: fmt.Sprintf("ak-claude-detach-%d", os.Getpid())}
-			t.Cleanup(func() { exec.Command("tmux", "-L", tm.Socket, "kill-server").Run() })
+			testenv.CleanupTmux(t, tm.Socket)
 			a := &Adapter{Backend: tm, Bin: bin}
 			runDir := filepath.Join(t.TempDir(), "run")
 			spec := adapter.LaunchSpec{LaneID: "l1", Incarnation: 1, Token: fmt.Sprintf("tok-%d-%s", os.Getpid(), strings.ReplaceAll(name, " ", "-")),
@@ -684,7 +672,7 @@ func TestJudgeLaunchWithTmux(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "claude")
 	os.WriteFile(bin, []byte(fakeClaude), 0o755)
 	tm := session.Tmux{Socket: fmt.Sprintf("ak-claude-judge-%d", os.Getpid())}
-	t.Cleanup(func() { exec.Command("tmux", "-L", tm.Socket, "kill-server").Run() })
+	testenv.CleanupTmux(t, tm.Socket)
 	a := &Adapter{Backend: tm, Bin: bin}
 	spec := judgeSpec(t)
 	if why := a.Caps().Refuses(spec); why != "" {

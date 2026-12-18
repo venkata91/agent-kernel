@@ -20,15 +20,7 @@ import (
 
 func TestMain(m *testing.M) {
 	testenv.ScrubGit()
-	// tmux leaves a server's socket file behind after kill-server.
-	dir, err := os.MkdirTemp("", "aktmux")
-	if err != nil {
-		os.Exit(m.Run())
-	}
-	os.Setenv("TMUX_TMPDIR", dir)
-	code := m.Run()
-	os.RemoveAll(dir)
-	os.Exit(code)
+	os.Exit(testenv.WithTmux(m))
 }
 
 func TestParseVersion(t *testing.T) {
@@ -318,7 +310,7 @@ func newFake(t *testing.T) *fakeEnv {
 	os.WriteFile(akBin, []byte(fakeAK), 0o755)
 	wt, _ := filepath.EvalSymlinks(t.TempDir())
 	tm := session.Tmux{Socket: fmt.Sprintf("ak-copilot-test-%d-%s", os.Getpid(), t.Name())}
-	t.Cleanup(func() { exec.Command("tmux", "-L", tm.Socket, "kill-server").Run() })
+	testenv.CleanupTmux(t, tm.Socket)
 	return &fakeEnv{a: &Adapter{Backend: tm, Bin: bin}, tm: tm, akBin: akBin, wt: wt}
 }
 
