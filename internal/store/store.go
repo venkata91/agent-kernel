@@ -85,6 +85,9 @@ const EffortMeta = "lane_reasoning_effort"
 // LaunchDefaultsMeta records the active leader's environment defaults by epoch.
 const LaunchDefaultsMeta = "launch_defaults"
 
+// ReviewOverridesMeta is the epoch of a leader that can clear reviewer overrides.
+const ReviewOverridesMeta = "review_overrides"
+
 // BoardMeta is the user's board setting, "on" or "off"; absent is off and
 // never set. The captain writes it; the supervisor reads it each tick.
 const BoardMeta = "board"

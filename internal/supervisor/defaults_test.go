@@ -528,6 +528,73 @@ func TestSetReviewerEffortRestartsReview(t *testing.T) {
 	}
 }
 
+func TestClearReviewerOverrides(t *testing.T) {
+	for _, tt := range []struct {
+		name, change, harness, model, effort string
+	}{
+		{"harness", `{"review_harness_set":true}`, "", "lane-reviewer", "high"},
+		{"model", `{"review_model_set":true}`, "stub", "", "high"},
+		{"effort", `{"review_reasoning_effort_set":true}`, "stub", "lane-reviewer", ""},
+		{"all", `{"review_harness_set":true,"review_model_set":true,"review_reasoning_effort_set":true}`, "", "", ""},
+		{"omitted", `{"review":"on"}`, "stub", "lane-reviewer", "high"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			caps := hooked
+			caps.PickModel, caps.PickReasoningEffort = true, true
+			e := newEnv(t, caps, nil)
+			e.repoChecks(devlane.RepoConfig{ReviewHarness: "stub", ReviewModel: "repo-reviewer", ReviewReasoningEffort: "low"})
+			id, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "task", Repo: e.repo, NoChecks: true, Review: ReviewOn,
+				ReviewHarness: "stub", ReviewModel: "lane-reviewer", ReviewReasoningEffort: "high"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.tick()
+			old, _ := e.finish(id, e.launches(1), "change.txt")
+			var change Command
+			if err := json.Unmarshal([]byte(tt.change), &change); err != nil {
+				t.Fatal(err)
+			}
+			e.send(CmdSetChecks, id, change)
+			e.tick()
+			l := e.lane(id)
+			if l.ReviewHarness != tt.harness || l.ReviewModel != tt.model || l.ReviewReasoningEffort != tt.effort {
+				t.Fatalf("review overrides after %s: %+v", tt.change, l)
+			}
+			if tt.name == "omitted" {
+				if l.ReviewLane != old.ID || len(e.ad.Launches()) != 2 {
+					t.Fatal("omitted reviewer settings restarted the review")
+				}
+				return
+			}
+			e.want(old.ID, "closed")
+			r := e.launches(3)
+			if l.ReviewLane == old.ID || r.Spec.Model != firstOf(tt.model, "repo-reviewer") ||
+				r.Spec.ReasoningEffort != firstOf(tt.effort, "low") {
+				t.Fatalf("cleared overrides not replaced by repo defaults: %+v", r.Spec)
+			}
+		})
+	}
+}
+
+func TestOldSupervisorRefusesClearingReviewerOverrides(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	if err := store.ClearMeta(e.sv.S.DB, store.ReviewOverridesMeta); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []string{
+		`{"review_harness_set":true}`, `{"review_model_set":true}`, `{"review_reasoning_effort_set":true}`,
+	} {
+		var cmd Command
+		if err := json.Unmarshal([]byte(change), &cmd); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Send(e.sv.S, e.clk.Now(), CmdSetChecks, "l1", cmd); err == nil ||
+			!strings.Contains(err.Error(), "older ak") {
+			t.Errorf("older supervisor accepted clearing: %s, %v", change, err)
+		}
+	}
+}
+
 func TestAgyIgnoresModelDefaults(t *testing.T) {
 	for _, tt := range []struct {
 		name        string

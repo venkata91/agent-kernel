@@ -72,6 +72,10 @@ type Command struct {
 	ReviewModel           string `json:"review_model,omitempty"`
 	ReasoningEffort       string `json:"reasoning_effort,omitempty"`
 	ReviewReasoningEffort string `json:"review_reasoning_effort,omitempty"`
+	// Set flags distinguish clearing a set_checks override from omission.
+	ReviewHarnessSet         bool `json:"review_harness_set,omitempty"`
+	ReviewModelSet           bool `json:"review_model_set,omitempty"`
+	ReviewReasoningEffortSet bool `json:"review_reasoning_effort_set,omitempty"`
 	// PR is the number of a PR on the repo's origin for a report lane to
 	// review; see store.Lane.PR.
 	PR int `json:"pr,omitempty"`
@@ -112,14 +116,19 @@ func VerifyOptions(c *Command, set bool) error {
 		return errors.New("review repo only changes an existing lane's review; leave it out to use the repo's setting")
 	case c.Review != "" && c.Review != ReviewOn && c.Review != ReviewOff && c.Review != ReviewRepo:
 		return fmt.Errorf("review is on, off or repo, not %q", c.Review)
-	case set && n == 0 && c.Review == "" && c.ReviewHarness == "" && c.ReviewModel == "" && c.ReviewReasoningEffort == "":
+	case set && n == 0 && c.Review == "" && !hasReviewer(*c):
 		return errors.New("nothing to change: give check commands, no checks, auto, or a review setting")
 	}
 	return nil
 }
 
 func hasVerify(c Command) bool {
-	return len(c.Checks) > 0 || c.NoChecks || c.Review != "" || c.ReviewHarness != "" || c.ReviewModel != "" || c.ReviewReasoningEffort != ""
+	return len(c.Checks) > 0 || c.NoChecks || c.Review != "" || hasReviewer(c)
+}
+
+func hasReviewer(c Command) bool {
+	return c.ReviewHarness != "" || c.ReviewModel != "" || c.ReviewReasoningEffort != "" ||
+		c.ReviewHarnessSet || c.ReviewModelSet || c.ReviewReasoningEffortSet
 }
 
 // oldLeader refuses c when the live supervisor is too old to honour it.
@@ -127,6 +136,17 @@ func oldLeader(s *store.Store, c Command) error {
 	l, err := store.CurrentLeader(s.DB)
 	if err != nil || !proc.Alive(l.PID, l.PIDStart) {
 		return nil
+	}
+	if c.ReviewHarnessSet && c.ReviewHarness == "" || c.ReviewModelSet && c.ReviewModel == "" ||
+		c.ReviewReasoningEffortSet && c.ReviewReasoningEffort == "" {
+		v, _, err := store.MetaValue(s.DB, store.ReviewOverridesMeta)
+		if err != nil {
+			return err
+		}
+		if v != fmt.Sprint(l.Epoch) {
+			return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which can't clear reviewer "+
+				"overrides, ask the user before restarting it with this ak, then try again", l.PID)
+		}
 	}
 	if c.Repo != "" {
 		d, err := submissionDefaults(s.DB)
@@ -375,7 +395,9 @@ func Send(s *store.Store, now int64, kind, laneID string, c Command) (int64, err
 			return 0, err
 		}
 		if err := oldLeader(s, Command{Kind: lane.KindDev, Delivery: devlane.DeliverPR, NoChecks: true,
-			ReviewHarness: c.ReviewHarness, ReviewModel: c.ReviewModel, ReviewReasoningEffort: c.ReviewReasoningEffort}); err != nil {
+			ReviewHarness: c.ReviewHarness, ReviewModel: c.ReviewModel, ReviewReasoningEffort: c.ReviewReasoningEffort,
+			ReviewHarnessSet: c.ReviewHarnessSet, ReviewModelSet: c.ReviewModelSet,
+			ReviewReasoningEffortSet: c.ReviewReasoningEffortSet}); err != nil {
 			return 0, fmt.Errorf("not sent: %w", err)
 		}
 	case kind == CmdFollow && c.Follow != devlane.FollowOff:

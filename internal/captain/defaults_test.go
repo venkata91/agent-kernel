@@ -25,6 +25,28 @@ func TestRepoChecksValidatesSavedReviewHarness(t *testing.T) {
 	}
 }
 
+func TestLaneChecksMCPClearsReviewerOverrides(t *testing.T) {
+	c, s, _, _, repo := repoKit(t)
+	if err := store.InsertLane(s.DB, &store.Lane{ID: "lclear", Repo: repo, Pack: "dev", State: "queued"}); err != nil {
+		t.Fatal(err)
+	}
+	c.ok("set_lane_checks", map[string]any{"lane": "lclear", "review_harness": "", "review_model": "",
+		"review_reasoning_effort": ""}, "queued")
+	events, err := store.ListEvents(s.DB, "pending", "lclear", 1)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("clear events %+v %v", events, err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(events[0].Payload, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"review_harness_set", "review_model_set", "review_reasoning_effort_set"} {
+		if fields[k] != true {
+			t.Errorf("%s lost explicit empty value: %s", k, events[0].Payload)
+		}
+	}
+}
+
 func TestHarnessModelMCPFields(t *testing.T) {
 	c, s, _, _, repo := repoKit(t)
 	c.ok("add_repo", map[string]any{"path": repo, "harness": "copilot", "model": "mai-experimental-internal", "reasoning_effort": "high"},

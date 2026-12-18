@@ -128,14 +128,14 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 			l.Review = ""
 		}
 	}
-	reviewerChanged := c.ReviewHarness != "" || c.ReviewModel != "" || c.ReviewReasoningEffort != ""
-	if c.ReviewHarness != "" {
+	reviewerChanged := hasReviewer(c)
+	if c.ReviewHarnessSet || c.ReviewHarness != "" {
 		l.ReviewHarness = c.ReviewHarness
 	}
-	if c.ReviewModel != "" {
+	if c.ReviewModelSet || c.ReviewModel != "" {
 		l.ReviewModel = c.ReviewModel
 	}
-	if c.ReviewReasoningEffort != "" {
+	if c.ReviewReasoningEffortSet || c.ReviewReasoningEffort != "" {
 		l.ReviewReasoningEffort = c.ReviewReasoningEffort
 	}
 	if reviewerChanged {

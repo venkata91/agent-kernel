@@ -49,6 +49,41 @@ func TestSuperviseDefaultHarnessBinary(t *testing.T) {
 	}
 }
 
+func TestLaneChecksCLIClearsReviewerOverrides(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(supervisor.DBPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := store.InsertLane(s.DB, &store.Lane{ID: "lclear", Pack: "dev", State: "queued"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, clear := range []bool{true, false} {
+		args := []string{"lane-checks", "lclear", "-wait", "0"}
+		if clear {
+			args = append(args, "-review-harness", "", "-review-model", "", "-review-effort", "")
+		} else {
+			args = append(args, "-review", "on")
+		}
+		if out, stderr, code := ak(t, []string{"AK_HOME=" + home}, "", args...); code != 0 {
+			t.Fatalf("lane-checks: %d %s %s", code, out, stderr)
+		}
+		events, err := store.ListEvents(s.DB, "pending", "lclear", 1)
+		if err != nil || len(events) != 1 {
+			t.Fatalf("lane checks events %+v %v", events, err)
+		}
+		var cmd supervisor.Command
+		if err := json.Unmarshal(events[0].Payload, &cmd); err != nil {
+			t.Fatal(err)
+		}
+		if cmd.ReviewHarnessSet != clear || cmd.ReviewModelSet != clear || cmd.ReviewReasoningEffortSet != clear ||
+			cmd.ReviewHarness != "" || cmd.ReviewModel != "" || cmd.ReviewReasoningEffort != "" {
+			t.Fatalf("explicit empty or omission lost, clear %v: %+v", clear, cmd)
+		}
+	}
+}
+
 func TestReasoningEffortCLI(t *testing.T) {
 	home, repo := t.TempDir(), t.TempDir()
 	env := []string{"AK_HOME=" + home, "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}
@@ -56,6 +91,7 @@ func TestReasoningEffortCLI(t *testing.T) {
 		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git: %v %s", err, out)
 		}
+
 	}
 	for _, args := range [][]string{
 		{"repo", "add", "-path", repo, "-harness", "copilot", "-effort", "high"},

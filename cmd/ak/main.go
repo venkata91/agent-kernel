@@ -677,9 +677,9 @@ func laneChecks(args []string) error {
 	auto := fs.Bool("auto", false, "drop the lane's own setting: the repo's saved checks, else detected ones")
 	off := fs.Bool("off", false, "run no checks for this lane")
 	review := fs.String("review", "", "on or off: review this lane's change by a fresh worker, or not; repo: the repo's setting")
-	reviewHarness := fs.String("review-harness", "", "reviewer harness")
-	reviewModel := fs.String("review-model", "", "reviewer model ID")
-	reviewEffort := fs.String("review-effort", "", "reviewer reasoning effort")
+	reviewHarness := fs.String("review-harness", "", "reviewer harness (empty clears the override)")
+	reviewModel := fs.String("review-model", "", "reviewer model ID (empty clears the override)")
+	reviewEffort := fs.String("review-effort", "", "reviewer reasoning effort (empty clears the override)")
 	wait := fs.Duration("wait", 60*time.Second, "how long to wait for the result")
 	// The lane may come before or after the flags.
 	var laneID string
@@ -700,8 +700,19 @@ func laneChecks(args []string) error {
 	if _, err := store.GetLane(s.DB, laneID); err != nil {
 		return fmt.Errorf("lane %s: %w", laneID, err)
 	}
-	ev, err := supervisor.Send(s, now(), supervisor.CmdSetChecks, laneID, supervisor.Command{Checks: set, NoChecks: *off, Auto: *auto,
-		Review: *review, ReviewHarness: *reviewHarness, ReviewModel: *reviewModel, ReviewReasoningEffort: *reviewEffort})
+	c := supervisor.Command{Checks: set, NoChecks: *off, Auto: *auto, Review: *review,
+		ReviewHarness: *reviewHarness, ReviewModel: *reviewModel, ReviewReasoningEffort: *reviewEffort}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "review-harness":
+			c.ReviewHarnessSet = true
+		case "review-model":
+			c.ReviewModelSet = true
+		case "review-effort":
+			c.ReviewReasoningEffortSet = true
+		}
+	})
+	ev, err := supervisor.Send(s, now(), supervisor.CmdSetChecks, laneID, c)
 	if err != nil {
 		return err
 	}

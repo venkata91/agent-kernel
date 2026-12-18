@@ -89,9 +89,9 @@ type RepoNameArg struct {
 }
 
 type LaneChecksArg struct {
-	ReviewReasoningEffort string   `json:"review_reasoning_effort,omitempty" jsonschema:"reviewer reasoning effort for this lane, over repo and global defaults. Restarts an active review"`
-	ReviewHarness         string   `json:"review_harness,omitempty" jsonschema:"reviewer harness for this lane, over repo and global defaults"`
-	ReviewModel           string   `json:"review_model,omitempty" jsonschema:"reviewer model ID for this lane, passed unchanged. Use a different model from the worker for adversarial review"`
+	ReviewReasoningEffort *string  `json:"review_reasoning_effort,omitempty" jsonschema:"reviewer reasoning effort for this lane, over repo and global defaults. Restarts an active review. Empty clears the override, omission leaves it unchanged"`
+	ReviewHarness         *string  `json:"review_harness,omitempty" jsonschema:"reviewer harness for this lane, over repo and global defaults. Empty clears the override, omission leaves it unchanged"`
+	ReviewModel           *string  `json:"review_model,omitempty" jsonschema:"reviewer model ID for this lane, passed unchanged. Use a different model from the worker for adversarial review. Empty clears the override, omission leaves it unchanged"`
 	Lane                  string   `json:"lane" jsonschema:"lane id"`
 	Checks                []string `json:"checks,omitempty" jsonschema:"shell commands this lane must pass before delivery, in order"`
 	SkipChecks            bool     `json:"skip_checks,omitempty" jsonschema:"run no checks for this lane"`
@@ -216,7 +216,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 	destroy := &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(false)}
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "submit_task", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false)},
-		Description: "Start a background task (a lane) on a local git repo. A worker does it on its own branch and worktree. harness, model and reasoning_effort select its launch settings over repo and environment defaults. review_harness, review_model and review_reasoning_effort select an isolated reviewer independently. For a dev lane (the default), when it is done the kernel delivers the branch by the delivery option: by default it pushes the branch and opens a PR. It never merges. For kind=report the worker investigates or answers a question and finishes with its findings. Nothing is committed, pushed or opened. Returns the lane id at once. Use needs_attention later for questions and results. Starts the kernel's supervisor if none is running. Before the first submit on a repo in a conversation, call list_memory with the repo: a note there may set delivery or base. The worker's brief carries those notes, so leave them out of task."},
+		Description: "Start a background task (a lane) on a local git repo. A worker does it on its own branch and worktree. harness, model and reasoning_effort select its launch settings over repo and environment defaults. Environment defaults come from the supervisor, not a connected front end. review_harness, review_model and review_reasoning_effort select an isolated reviewer independently. For a dev lane (the default), when it is done the kernel delivers the branch by the delivery option: by default it pushes the branch and opens a PR. It never merges. For kind=report the worker investigates or answers a question and finishes with its findings. Nothing is committed, pushed or opened. Returns the lane id at once. Use needs_attention later for questions and results. Starts the kernel's supervisor if none is running. Before the first submit on a repo in a conversation, call list_memory with the repo: a note there may set delivery or base. The worker's brief carries those notes, so leave them out of task."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in RepoTask) (*mcp.CallToolResult, any, error) {
 			pr, err := supervisor.ParsePR(in.PR, supervisor.RepoDir(c.S.DB, in.Repo))
 			if err != nil {
@@ -251,11 +251,19 @@ func NewServer(c *Service, version string) *mcp.Server {
 			return text(c.RemoveRepo(in.Name))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "set_lane_checks", Annotations: change,
-		Description: "Change the checks one dev lane runs before delivery: its own commands, skip_checks, or auto (the repo's), and its review (on, off, or repo). review_harness, review_model and review_reasoning_effort override repo and global defaults for the isolated reviewer. Choose a different model from the worker for adversarial review. Give at most one checks setting. Works until the lane is done. Checks running now restart with new settings. A review stops when turned off, or restarts when its harness, model or reasoning effort changes. A delivery starts over unless it has begun pushing, in which case it finishes."},
+		Description: "Change the checks one dev lane runs before delivery: its own commands, skip_checks, or auto (the repo's), and its review (on, off, or repo). review_harness, review_model and review_reasoning_effort override repo and global defaults for the isolated reviewer. Give an empty value to clear one of these overrides, or omit it to leave it unchanged. Choose a different model from the worker for adversarial review. Give at most one checks setting. Works until the lane is done. Checks running now restart with new settings. A review stops when turned off, or restarts when its harness, model or reasoning effort changes. A delivery starts over unless it has begun pushing, in which case it finishes."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in LaneChecksArg) (*mcp.CallToolResult, any, error) {
-			return text(c.Command(supervisor.CmdSetChecks, in.Lane, supervisor.Command{Checks: in.Checks,
-				NoChecks: in.SkipChecks, Auto: in.Auto, Review: in.Review,
-				ReviewHarness: in.ReviewHarness, ReviewModel: in.ReviewModel, ReviewReasoningEffort: in.ReviewReasoningEffort}))
+			cmd := supervisor.Command{Checks: in.Checks, NoChecks: in.SkipChecks, Auto: in.Auto, Review: in.Review}
+			if in.ReviewHarness != nil {
+				cmd.ReviewHarness, cmd.ReviewHarnessSet = *in.ReviewHarness, true
+			}
+			if in.ReviewModel != nil {
+				cmd.ReviewModel, cmd.ReviewModelSet = *in.ReviewModel, true
+			}
+			if in.ReviewReasoningEffort != nil {
+				cmd.ReviewReasoningEffort, cmd.ReviewReasoningEffortSet = *in.ReviewReasoningEffort, true
+			}
+			return text(c.Command(supervisor.CmdSetChecks, in.Lane, cmd))
 		})
 	// The tools that start a supervisor if none runs can launch queued
 	// workers, so they are not read-only.
