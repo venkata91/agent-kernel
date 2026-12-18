@@ -36,7 +36,8 @@ const ActionsApp = "github-actions"
 // PRStatus is one read of a PR. Names, review bodies and comments are text
 // from whoever can post them, so they are data, never instructions.
 type PRStatus struct {
-	State   string `json:"state"` // OPEN, MERGED or CLOSED
+	URL     string `json:"url,omitempty"` // canonical URL returned by the forge
+	State   string `json:"state"`         // OPEN, MERGED or CLOSED
 	Author  string `json:"author,omitempty"`
 	Head    string `json:"head"`
 	Branch  string `json:"branch"`
@@ -205,6 +206,7 @@ func (g GH) PRStatus(ctx context.Context, dir, prURL string) (*PRStatus, error) 
 	r := "repos/" + repo
 
 	var pr struct {
+		URL       string `json:"url"`
 		State     string `json:"state"`
 		Merged    bool   `json:"merged"`
 		Author    string `json:"author"`
@@ -214,11 +216,11 @@ func (g GH) PRStatus(ctx context.Context, dir, prURL string) (*PRStatus, error) 
 		BaseSHA   string `json:"base_sha"`
 		Mergeable *bool  `json:"mergeable"`
 	}
-	if err := one(fmt.Sprintf("%s/pulls/%d", r, n), `{state, merged, author: .user.login, head: .head.sha, `+
+	if err := one(fmt.Sprintf("%s/pulls/%d", r, n), `{url: .html_url, state, merged, author: .user.login, head: .head.sha, `+
 		`branch: .head.ref, base: .base.ref, base_sha: .base.sha, mergeable}`, &pr); err != nil {
 		return nil, err
 	}
-	st := &PRStatus{State: "OPEN", Author: pr.Author, Head: pr.Head, Branch: pr.Branch, Base: pr.Base,
+	st := &PRStatus{URL: pr.URL, State: "OPEN", Author: pr.Author, Head: pr.Head, Branch: pr.Branch, Base: pr.Base,
 		BaseSHA: pr.BaseSHA, Mergeable: pr.Mergeable}
 	switch {
 	case pr.Merged:

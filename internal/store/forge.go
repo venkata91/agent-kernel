@@ -36,11 +36,16 @@ func GetForgePR(q Q, laneID string) (*ForgePR, error) {
 }
 
 func SaveForgePR(q Q, f *ForgePR) error {
-	_, err := q.Exec(`INSERT INTO forge_prs (`+forgeCols+`) VALUES (?,?,?,?,?,?,?,?,?)
+	_, err := q.Exec(`INSERT INTO forge_prs (`+forgeCols+`)
+		VALUES (?,COALESCE((SELECT pr_url FROM pr_url_aliases WHERE old_url = ?), ?),?,?,?,?,?,?,?)
 		ON CONFLICT (lane_id) DO UPDATE SET pr_url = excluded.pr_url, status = excluded.status,
 		read_at = excluded.read_at, polled_at = excluded.polled_at, next_at = excluded.next_at,
 		failures = excluded.failures, last_error = excluded.last_error, finished = excluded.finished`,
-		f.LaneID, f.PRURL, f.Status, f.ReadAt, f.PolledAt, f.NextAt, f.Failures, f.LastError, f.Finished)
+		f.LaneID, f.PRURL, f.PRURL, f.Status, f.ReadAt, f.PolledAt, f.NextAt, f.Failures, f.LastError, f.Finished)
+	if err != nil {
+		return err
+	}
+	f.PRURL, err = CanonicalPRURL(q, f.PRURL)
 	return err
 }
 

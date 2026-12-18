@@ -170,13 +170,22 @@ func InsertLane(q Q, l *Lane) error {
 	if l.Delivery == "" {
 		l.Delivery = "pr"
 	}
-	_, err := q.Exec(`INSERT INTO lanes (`+laneCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := q.Exec(`INSERT INTO lanes (`+laneCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
+		COALESCE((SELECT pr_url FROM pr_url_aliases WHERE old_url = ?), ?),
+		?,?,?,?,?,?,?,?,?,?,
+		?,?,?,?,?,?,?,?,?,?,
+		?,?,?,?,?,?,?,?,?,?,
+		?,?,?,?,?,?,?,?)`,
 		l.ID, l.Pack, l.Title, l.Task, l.Repo, l.BaseBranch, l.Branch, l.Worktree, l.WorktreeState, l.State,
-		l.ParkedReason, l.CurrentRunID, l.Relaunches, l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL,
+		l.ParkedReason, l.CurrentRunID, l.Relaunches, l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL, l.PRURL,
 		l.OutcomeReason, l.CreatedAt, l.UpdatedAt, l.Delivery, l.Report, checksJSON(l.Checks), l.NoChecks, l.Review,
 		l.Summary, l.VerifyStep, l.VerifyRound, l.CheckedHead, l.ReviewedHead, l.ReviewLane, l.ReviewOf, l.StartAt, l.Verdict,
 		l.VerifyHead, l.OriginURL, l.PushURL, l.HandoffURL, l.Harness, l.Severities, findingsJSON(l.Findings), l.JudgeOf,
 		l.Judge, l.ProceedVerdict, l.PR, l.Follow, l.FollowRounds, l.FollowRound, l.FollowSeen, l.FollowBrief, l.FollowEnd, l.FollowTotal, l.Skills, l.SkillsRepo, l.FirstCheck)
+	if err != nil {
+		return err
+	}
+	l.PRURL, err = CanonicalPRURL(q, l.PRURL)
 	return err
 }
 
@@ -190,17 +199,22 @@ func SetLaneOrigin(q Q, id, fetch, push string, now int64) error {
 func SaveLane(q Q, l *Lane, now int64) error {
 	l.UpdatedAt = now
 	_, err := q.Exec(`UPDATE lanes SET worktree = ?, worktree_state = ?, state = ?, parked_reason = ?, current_run_id = ?,
-		relaunches = ?, verify_attempts = ?, not_before = ?, feedback = ?, pr_url = ?, outcome_reason = ?, report = ?,
+		relaunches = ?, verify_attempts = ?, not_before = ?, feedback = ?,
+		pr_url = COALESCE((SELECT pr_url FROM pr_url_aliases WHERE old_url = ?), ?), outcome_reason = ?, report = ?,
 		checks = ?, no_checks = ?, review = ?, summary = ?, verify_step = ?, verify_round = ?, checked_head = ?,
 		reviewed_head = ?, review_lane = ?, verdict = ?, verify_head = ?, findings = ?, proceed_verdict = ?, start_at = ?,
 		follow = ?, follow_rounds = ?, follow_round = ?, follow_seen = ?, follow_brief = ?, follow_end = ?, follow_total = ?,
 		skills = ?, skills_repo = ?, first_check = ?, updated_at = ? WHERE id = ?`,
 		l.Worktree, l.WorktreeState, l.State, l.ParkedReason, l.CurrentRunID, l.Relaunches,
-		l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL, l.OutcomeReason, l.Report,
+		l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL, l.PRURL, l.OutcomeReason, l.Report,
 		checksJSON(l.Checks), l.NoChecks, l.Review, l.Summary, l.VerifyStep, l.VerifyRound, l.CheckedHead,
 		l.ReviewedHead, l.ReviewLane, l.Verdict, l.VerifyHead, findingsJSON(l.Findings), l.ProceedVerdict, l.StartAt,
 		l.Follow, l.FollowRounds, l.FollowRound, l.FollowSeen, l.FollowBrief, l.FollowEnd, l.FollowTotal,
 		l.Skills, l.SkillsRepo, l.FirstCheck, l.UpdatedAt, l.ID)
+	if err != nil {
+		return err
+	}
+	l.PRURL, err = CanonicalPRURL(q, l.PRURL)
 	return err
 }
 
@@ -397,8 +411,9 @@ func EnsureEffect(q Q, now int64, laneID, kind, idemKey string) (*Effect, error)
 }
 
 func FinishEffect(q Q, now, id int64, status, externalID, detail string) error {
-	_, err := q.Exec(`UPDATE effects SET status = ?, external_id = ?, detail = ?, updated_at = ? WHERE id = ?`,
-		status, externalID, detail, now, id)
+	_, err := q.Exec(`UPDATE effects SET status = ?,
+		external_id = COALESCE((SELECT pr_url FROM pr_url_aliases WHERE old_url = ?), ?), detail = ?, updated_at = ? WHERE id = ?`,
+		status, externalID, externalID, detail, now, id)
 	return err
 }
 

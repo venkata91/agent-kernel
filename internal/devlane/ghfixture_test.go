@@ -185,7 +185,8 @@ func TestPRStatusRecordedOwnRepo(t *testing.T) {
 	}
 	head := "7d2e0b10e5c7f7d0fdc22aa8a8ee3e2922aa4ee3"
 	yes := true
-	want := &PRStatus{State: "OPEN", Author: "venkata91", Head: head, Branch: "fm/ak-captain-mode", Base: "main",
+	want := &PRStatus{URL: "https://github.com/venkata91/agent-kernel/pull/211",
+		State: "OPEN", Author: "venkata91", Head: head, Branch: "fm/ak-captain-mode", Base: "main",
 		BaseSHA: "abff2826f69b7e75d55e823431321208ab69a86e", Mergeable: &yes,
 		Runs: []CIRun{{ID: 47574582459, Attempt: 1, Name: "CI", Event: "pull_request", Branch: "fm/ak-captain-mode",
 			Result: CIPending, PRs: []RunPR{{Number: 211, Base: "main"}}}},

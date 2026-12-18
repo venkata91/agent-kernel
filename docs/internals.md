@@ -39,6 +39,8 @@ An event is acked in the same transaction as the state change it causes. A faili
 
 Learning a verified rename also moves the repo's confirmed, unreviewed and archived notes to the new origin key in the same transaction as the lane update. Re-registering a checkout with `ak repo add -path DIR -account NEW` makes the same forge check and moves notes with the registry update. Notes at both keys merge by normalized text, keeping the complete row with the newest creation, reinforcement or archive timestamp, then highest id on a tie. Durable aliases resolve old repo keys and deduplicated note ids, including those in older lanes and briefs. A GitHub lookup failure leaves registration unchanged for a retry. Other origin changes never move notes.
 
+An existing PR can return a renamed URL too. Delivery, PR polling and cleanup accept that URL only when its PR number is unchanged and the configured account verifies both GitHub repo ids. The lane URL, forge poll record, PR/reply effects, URL aliases and rename history change together. Aliases keep in-flight polls and older run snapshots from losing a read or restoring the old URL, so following, attention and merge-ready verdicts stay attached to the same PR across a restart. A different repo, different PR number or failed identity lookup is refused.
+
 `internal/lane/lane.go` has the full transition table, including which actor may fire each event, and rejects anything not in it. A report lane ends straight in `done` with the worker's findings stored in the database. A worker that finds a dev task already done calls `complete` with `no_change`, and the kernel confirms the branch really has no changes or commits before it accepts that.
 
 ## The worker protocol

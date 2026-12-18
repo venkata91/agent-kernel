@@ -207,6 +207,11 @@ CREATE TABLE IF NOT EXISTS side_findings (
   UNIQUE (run_id, idx)
 );
 
+CREATE TABLE IF NOT EXISTS pr_url_aliases (
+  old_url TEXT PRIMARY KEY,
+  pr_url  TEXT NOT NULL
+);
+
 -- The forge poller's latest read of each delivered lane's PR, when the lane's
 -- repo turns the poller on. status is the last good read as JSON; a failed
 -- read keeps it and counts a failure.

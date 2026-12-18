@@ -151,10 +151,14 @@ func (sv *Supervisor) startForgeJob(w devlane.PRWatcher, l *store.Lane, fj *foll
 	job := &forgeJob{prURL: l.PRURL, cancel: cancel, done: make(chan struct{}), follow: fj}
 	sv.forgeJobs[l.ID] = job
 	dir := l.Repo
+	snapshot := *l
 	go func() {
 		defer close(job.done)
 		defer cancel()
-		job.st, job.err = w.PRStatus(ctx, dir, job.prURL)
+		job.st, job.err = sv.readPR(ctx, &snapshot, w)
+		if job.err == nil {
+			job.prURL = snapshot.PRURL
+		}
 		if job.err == nil && fj != nil {
 			f := w.(devlane.PRFollower)
 			if fj.login == "" {
@@ -193,7 +197,11 @@ func (sv *Supervisor) forgeRead(laneID string, job *forgeJob) error {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}
-		if err != nil || l.PRURL != job.prURL {
+		jobURL, urlErr := store.CanonicalPRURL(tx, job.prURL)
+		if urlErr != nil {
+			return urlErr
+		}
+		if err != nil || l.PRURL != jobURL {
 			return err // a new PR is due a read of its own
 		}
 		f, err := store.GetForgePR(tx, l.ID)
@@ -989,7 +997,7 @@ func (sv *Supervisor) followedPRState(ctx context.Context, l *store.Lane) (strin
 	if !ok || l.PRURL == "" {
 		return "", nil // devlane.DeliverHead still opens no new PR
 	}
-	st, err := w.PRStatus(ctx, l.Repo, l.PRURL)
+	st, err := sv.readPR(ctx, l, w)
 	if err != nil {
 		return "", fmt.Errorf("reading %s before pushing to it: %w", l.PRURL, err)
 	}
