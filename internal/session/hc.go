@@ -390,9 +390,18 @@ func (h Hc) Attach(name string) string {
 }
 
 // ObserveArgv is the argv of a watch-only attach to a session: it never
-// types into the terminal or resizes it. The routing variables of the hc
-// terminal it runs in are dropped, so it reaches the kernel's core.
-func (h Hc) ObserveArgv(name string) []string { return h.attachArgv(name, true) }
+// types into the terminal or resizes it. With history above 0, hc first
+// writes that many lines of the session's past output (main screen only),
+// which land in the scrollback of the terminal the attach runs in. The
+// routing variables of the hc terminal it runs in are dropped, so it
+// reaches the kernel's core.
+func (h Hc) ObserveArgv(name string, history int) []string {
+	argv := h.attachArgv(name, true)
+	if history > 0 {
+		argv = append(argv[:len(argv)-1], "--history", strconv.Itoa(history), name)
+	}
+	return argv
+}
 
 func (h Hc) attachArgv(name string, observe bool) []string {
 	argv := []string{"env", "-u", "HC_TERMINAL_ID", "-u", "HC_TERMINAL_SOCKET", "-u", "HC_SCOPE"}

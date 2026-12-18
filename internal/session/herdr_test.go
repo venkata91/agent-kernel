@@ -71,7 +71,7 @@ func TestHerdrBoard(t *testing.T) {
 			}
 		case "ak-l2":
 			if ft.Labels["ak.view"] != "l2" || argv != "env -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE "+
-				"-u HC_SOCKET HC_SESSION=ak-k /opt/hc attach --observe ak-l2-1" {
+				"-u HC_SOCKET HC_SESSION=ak-k /opt/hc attach --observe --history 10000 ak-l2-1" {
 				t.Fatalf("%v %s", ft.Labels, argv)
 			}
 		}
@@ -182,5 +182,30 @@ func TestHerdrDefaultSocket(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", "/s")
 	if p := (Herdr{}).SocketPath(); p != "/s/herdr-core/default/default.sock" {
 		t.Fatal(p)
+	}
+}
+
+// A viewer of a run on hc watches with --observe and starts with History
+// lines of scrollback, the default unless set, none below 0. A viewer of a
+// run on tmux gets none.
+func TestHerdrViewerHistory(t *testing.T) {
+	hcRun := BoardWindow{Lane: "l1", Session: "ak-l1-1", Name: "l1", Backend: "hc"}
+	for _, c := range []struct {
+		history int
+		want    string
+	}{{0, "--observe --history 10000 ak-l1-1"}, {500, "--observe --history 500 ak-l1-1"}, {-1, "--observe ak-l1-1"}} {
+		b := Herdr{Home: "ak-home", Kernel: Hc{Session: "ak-k"}, History: c.history}
+		argv, err := b.argv(hcRun)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a := strings.Join(argv, " "); !strings.HasSuffix(a, " hc attach "+c.want) {
+			t.Fatalf("history %d: %s", c.history, a)
+		}
+	}
+	b := Herdr{Home: "ak-home", Private: "ak-priv", History: 500}
+	argv, err := b.argv(BoardWindow{Lane: "l1", Session: "ak-l1-1", Name: "l1", Backend: "tmux"})
+	if err != nil || slices.Contains(argv, "--history") {
+		t.Fatalf("%v %v", argv, err)
 	}
 }

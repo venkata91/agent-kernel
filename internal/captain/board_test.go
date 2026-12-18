@@ -47,7 +47,8 @@ func TestSetBoardTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.SetMeta(s.DB, store.BoardHerdrStatusMeta, fmt.Sprintf("%d:on, 2 live workers in Herdr space agent-kernel", l.Epoch))
-	c.ok("set_board", map[string]any{"board": "on", "target": "herdr"}, "board: on, target herdr", "Herdr space agent-kernel")
+	c.ok("set_board", map[string]any{"board": "on", "target": "herdr"}, "board: on, target herdr", "Herdr space agent-kernel",
+		"last 10000 lines (AK_BOARD_HISTORY)", "AK_SESSION_BACKEND=hc")
 	c.ok("set_board", nil, "target herdr", "supervisor: on, 2 live workers in Herdr space")
 	// Moving to tmux owes removing the viewers.
 	c.ok("set_board", map[string]any{"board": "on", "target": "tmux"}, "board: on, target tmux")

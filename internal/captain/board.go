@@ -85,12 +85,17 @@ func (c *Service) SetBoard(v, target string) (string, error) {
 	} else if target == "herdr" {
 		fmt.Fprintf(&b, "board: on, target herdr. Each live worker, review lanes too, shows as a read-only viewer "+
 			"terminal in the Herdr space %s on the user's own hc core (hc session %s), named ak-<lane>. Taking "+
-			"over a worker still goes through the attach command show_lane gives. set_board off removes the viewers.\n",
-			session.HerdrSpace, session.HerdrDefault)
+			"over a worker still goes through the attach command show_lane gives. set_board off removes the viewers. "+
+			"A viewer of a worker on hc scrolls back: it starts with the worker's last %d lines (AK_BOARD_HISTORY). A "+
+			"viewer of a worker on tmux can't scroll, since a read-only tmux client has no copy mode, so for "+
+			"scrollable viewers run the supervisor with AK_SESSION_BACKEND=hc.\n",
+			session.HerdrSpace, session.HerdrDefault, session.DefaultHistory)
 	} else {
 		fmt.Fprintf(&b, "board: on, target tmux. Each live worker shows as a read-only window in tmux session %s on "+
 			"the user's own tmux server: tmux attach -t %[1]s, or tmux switch-client -t %[1]s from inside tmux. Taking "+
-			"over a worker still goes through the attach command show_lane gives. set_board off removes the windows.\n",
+			"over a worker still goes through the attach command show_lane gives. set_board off removes the windows. "+
+			"The windows can't scroll back, since a read-only tmux client has no copy mode. For scrollable viewers, "+
+			"use the Herdr board (set_board on, target herdr) with AK_SESSION_BACKEND=hc.\n",
 			session.BoardSession)
 	}
 	running := Leader(c.Home) != nil

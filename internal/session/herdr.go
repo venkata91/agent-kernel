@@ -39,9 +39,17 @@ type Herdr struct {
 	// Kernel is the kernel's own core, for runs on hc. A zero Session means
 	// runs on hc get no viewer.
 	Kernel Hc
+	// History is how many lines of a run on hc a viewer writes into its
+	// scrollback when it starts: 0 is DefaultHistory, below 0 none. A run
+	// on tmux gets none, since a read-only tmux client can't scroll.
+	History int
 	// Timeout bounds each hc call (default 5s).
 	Timeout time.Duration
 }
+
+// DefaultHistory is the scrollback lines a viewer of a run on hc starts
+// with, unless Herdr.History says otherwise.
+const DefaultHistory = 10000
 
 // ErrNoCore means the user's hc core isn't running. The board doesn't
 // start one.
@@ -155,13 +163,18 @@ func (h Herdr) argv(w BoardWindow) ([]string, error) {
 			return nil, errors.New("no private tmux server to show")
 		}
 		// -r is read-only and ignore-size. TMUX is unset so tmux allows the
-		// nested client when Herdr itself runs inside tmux.
+		// nested client when Herdr itself runs inside tmux. A read-only
+		// client can't enter copy mode, so this viewer can't scroll back.
 		return []string{"env", "-u", "TMUX", "tmux", "-L", h.Private, "attach", "-r", "-t", "=" + w.Session}, nil
 	case "hc":
 		if h.Kernel.Session == "" {
 			return nil, errors.New("no kernel hc core to show")
 		}
-		return h.Kernel.ObserveArgv(w.Session), nil
+		history := h.History
+		if history == 0 {
+			history = DefaultHistory
+		}
+		return h.Kernel.ObserveArgv(w.Session, history), nil
 	}
 	return nil, fmt.Errorf("can't show a %q session", w.Backend)
 }

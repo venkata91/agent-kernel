@@ -148,7 +148,8 @@ server starts),
 AK_SESSION_BACKEND (tmux or hc), AK_BOARD_SOCKET (the tmux -L socket the board
 uses; default: your tmux server), AK_BOARD_TARGET (tmux or herdr, the target ak
 board on takes without -target), AK_BOARD_HC_SOCKET (the hc core the herdr board
-uses; default: hc session default), AK_HC, AK_HC_SESSION, AK_HC_SOCKET,
+uses; default: hc session default), AK_BOARD_HISTORY (scrollback lines a herdr
+board viewer of an hc run starts with; default 10000, 0 for none), AK_HC, AK_HC_SESSION, AK_HC_SOCKET,
 AK_HC_ENV (NAME=VALUE,... added to hc calls only, e.g. a lab core's XDG dirs),
 AK_PASS_ENV (extra variables workers get from the supervisor, e.g. "MAIGENT_*"),
 AK_NOTIFY_CMD (a shell command the supervisor runs at most once per new attention
@@ -326,11 +327,33 @@ func backends(h string) map[string]session.Backend {
 // runs on its private tmux server or hc core.
 func herdrBoard(h string, bs map[string]session.Backend) *session.Herdr {
 	tag := homeTag(h)
-	b := &session.Herdr{Bin: envOr("AK_HC", "hc"), Socket: os.Getenv("AK_BOARD_HC_SOCKET"), Home: tag, Private: tag}
+	b := &session.Herdr{Bin: envOr("AK_HC", "hc"), Socket: os.Getenv("AK_BOARD_HC_SOCKET"), Home: tag, Private: tag,
+		History: boardHistory()}
 	if hc, ok := bs["hc"].(session.Hc); ok {
 		b.Kernel = hc
 	}
 	return b
+}
+
+// boardHistory reads AK_BOARD_HISTORY, the scrollback lines a Herdr board
+// viewer of a run on hc starts with, as session.Herdr.History takes it:
+// unset is the default, 0 none. A value that isn't a whole number is
+// reported and the default kept.
+func boardHistory() int {
+	v := strings.TrimSpace(os.Getenv("AK_BOARD_HISTORY"))
+	if v == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		fmt.Fprintf(os.Stderr, "ak: AK_BOARD_HISTORY=%q is not a whole number of lines; using %d\n", v,
+			session.DefaultHistory)
+		return 0
+	}
+	if n == 0 {
+		return -1
+	}
+	return n
 }
 
 // attach returns the command that attaches to r's session on the backend r

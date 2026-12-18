@@ -155,7 +155,7 @@ func TestHerdrBoardHcRuns(t *testing.T) {
 	e.tick()
 	e.waitViewers(dir, fmt.Sprintf("ak-%s/%s-fix-it/ak-%s-1", id, id, id))
 	want := "env -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE -u HC_SOCKET HC_SESSION=ak-k /opt/hc attach " +
-		"--observe ak-" + id + "-1"
+		"--observe --history 10000 ak-" + id + "-1"
 	if ts := hcfake.Terms(dir); len(ts) != 1 || strings.Join(ts[0].Argv, " ") != want {
 		t.Fatalf("viewers %+v", ts)
 	}
