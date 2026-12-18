@@ -61,6 +61,7 @@ func TestAddRepoRename(t *testing.T) {
 		{"deleted old name", "42", "gh: Not Found (HTTP 404)", "old", false, false},
 		{"gone old name", "42", "gh: Gone (HTTP 410)", "old", false, false},
 		{"inaccessible new name", "42", "gh: Not Found (HTTP 404)", "new", false, true},
+		{"both names inaccessible", "42", "gh: Not Found (HTTP 404)", "both", false, true},
 		{"gone new name", "42", "gh: Gone (HTTP 410)", "new", false, true},
 		{"unauthorized", "42", "gh: Unauthorized (HTTP 401)", "new", false, true},
 		{"forbidden", "42", "gh: Forbidden (HTTP 403)", "new", false, true},
@@ -87,6 +88,9 @@ func TestAddRepoRename(t *testing.T) {
 				}
 			}
 			errorPath := filepath.Join(dir, "id-errors", tt.failAt, "r")
+			if tt.failAt == "both" {
+				errorPath = filepath.Join(dir, "api-error")
+			}
 			if tt.apiError != "" {
 				if err := os.MkdirAll(filepath.Dir(errorPath), 0o700); err != nil {
 					t.Fatal(err)
@@ -111,12 +115,12 @@ func TestAddRepoRename(t *testing.T) {
 				t.Fatalf("registration error = %v: %s", isErr, out)
 			}
 			registered, err := store.RepoAt(s.DB, repo)
-			wantOrigin := current
+			wantOrigin, wantAccount := current, "new-account"
 			if tt.wantErr {
-				wantOrigin = old
+				wantOrigin, wantAccount = old, "old-account"
 			}
-			if err != nil || registered.Origin != wantOrigin {
-				t.Fatalf("registration = %+v, %v; want origin %s", registered, err, wantOrigin)
+			if err != nil || registered.Origin != wantOrigin || registered.Account != wantAccount {
+				t.Fatalf("registration = %+v, %v; want origin %s and account %s", registered, err, wantOrigin, wantAccount)
 			}
 			got, err := store.GetMemory(s.DB, m.Note.ID)
 			want := memory.OriginKey(old, "")
