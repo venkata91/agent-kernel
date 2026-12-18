@@ -239,7 +239,7 @@ func reviewRotation(l *store.Lane, rc devlane.RepoConfig, workerHarness string) 
 		if err := ValidateHarnessModel(model.Harness, model.Model); err != nil {
 			return nil, 0, false, err
 		}
-		if err := validateEffort(model.Harness, model.Effort); err != nil {
+		if err := ValidateHarnessEffort(model.Harness, model.Effort); err != nil {
 			return nil, 0, false, err
 		}
 	}
@@ -250,8 +250,8 @@ func validateEffort(harness, effort string) error {
 	if effort == "" {
 		return nil
 	}
-	if harness != "" && harness != "copilot" && harness != "claude-code" {
-		return fmt.Errorf("harness %s cannot pick reasoning effort", harness)
+	if err := ValidateHarnessEffort(harness, effort); err != nil {
+		return err
 	}
 	switch effort {
 	case "none", "minimal":

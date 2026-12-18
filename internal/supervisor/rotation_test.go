@@ -54,13 +54,14 @@ func TestRotationReviewsTwoModels(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	caps := e.ad.Caps()
 	caps.PickModel = true
+	caps.PickReasoningEffort = true
 	e.ad.Capability = caps
-	e.repoChecks(devlane.RepoConfig{NoChecks: true, Review: true,
-		ReviewModels: []store.ReviewModel{{Model: "a"}, {Model: "b"}}})
+	e.repoChecks(devlane.RepoConfig{NoChecks: true, Review: true, ReviewReasoningEffort: "medium",
+		ReviewModels: []store.ReviewModel{{Model: "a", Harness: "stub", Effort: "high"}, {Model: "b"}}})
 	id := e.submit("x")
 	e.tick()
 	rv, rr := e.finish(id, e.launches(1), "a.txt")
-	if rr.Spec.Model != "a" || !rv.Severities {
+	if rr.Spec.Model != "a" || rr.Spec.ReasoningEffort != "high" || !rv.Severities {
 		t.Fatalf("first reviewer %+v", rv)
 	}
 	e.declare(rr, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictApprove})
@@ -71,7 +72,7 @@ func TestRotationReviewsTwoModels(t *testing.T) {
 		t.Fatal("delivered after only one model")
 	}
 	r2 := e.launches(3)
-	if r2.Spec.Model != "b" || r2.Spec.LaneID != id+"-r2" {
+	if r2.Spec.Model != "b" || r2.Spec.LaneID != id+"-r2" || r2.Spec.ReasoningEffort != "medium" {
 		t.Fatalf("second reviewer %+v", r2.Spec)
 	}
 	e.declare(r2, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictApprove})
@@ -80,5 +81,8 @@ func TestRotationReviewsTwoModels(t *testing.T) {
 	l = e.want(id, "done")
 	if len(l.ReviewCycle.History) != 2 || l.ReviewedHead != rv.StartAt {
 		t.Fatalf("completed cycle %+v", l.ReviewCycle)
+	}
+	if l.ReviewCycle.History[0].Effort != "high" || l.ReviewCycle.History[1].Effort != "medium" {
+		t.Fatalf("reviewer efforts not recorded: %+v", l.ReviewCycle.History)
 	}
 }
