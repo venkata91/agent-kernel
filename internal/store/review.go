@@ -1,0 +1,32 @@
+package store
+
+// ReviewModel is one reviewer in the ordered rotation.
+type ReviewModel struct {
+	Model   string `json:"model" jsonschema:"reviewer model ID, passed unchanged"`
+	Harness string `json:"harness,omitempty" jsonschema:"optional reviewer harness; otherwise use the lane or repo reviewer harness"`
+	Effort  string `json:"effort,omitempty" jsonschema:"optional reasoning effort supported by the harness"`
+}
+
+// ReviewCycle keeps settings and progress together across restarts. Since is
+// the history offset at the last successful delivery, not at a worker bounce.
+type ReviewCycle struct {
+	Models       []ReviewModel `json:"models,omitempty"`
+	Rounds       int           `json:"rounds,omitempty"`
+	History      []ReviewRound `json:"history,omitempty"`
+	Since        int           `json:"since,omitempty"`
+	Extra        int           `json:"extra,omitempty"`
+	Pending      bool          `json:"pending,omitempty"`
+	OverrideHead string        `json:"override_head,omitempty"`
+	Retry        bool          `json:"retry,omitempty"`
+}
+
+type ReviewRound struct {
+	Lane     string    `json:"lane"`
+	Model    string    `json:"model"`
+	Harness  string    `json:"harness"`
+	Effort   string    `json:"effort,omitempty"`
+	Head     string    `json:"head"`
+	Verdict  string    `json:"verdict"`
+	Blocking int       `json:"blocking"`
+	Findings []Finding `json:"findings,omitempty"`
+}

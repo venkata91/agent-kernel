@@ -32,17 +32,19 @@ const MaxTimeoutMinutes = 24 * 60
 // repo registry, not in the repo, so a worker's commits never carry or change
 // them.
 type RepoConfig struct {
-	Harness               string       `json:"harness,omitempty"`
-	Model                 string       `json:"model,omitempty"`
-	ReviewHarness         string       `json:"review_harness,omitempty"`
-	ReviewModel           string       `json:"review_model,omitempty"`
-	ReasoningEffort       string       `json:"reasoning_effort,omitempty"`
-	ReviewReasoningEffort string       `json:"review_reasoning_effort,omitempty"`
-	Checks                []string     `json:"checks,omitempty"`    // nil: detect them
-	NoChecks              bool         `json:"no_checks,omitempty"` // run none
-	Review                bool         `json:"review,omitempty"`    // review every lane by default
-	TimeoutMinutes        int          `json:"timeout_minutes,omitempty"`
-	Judge                 *JudgeConfig `json:"judge,omitempty"`
+	Harness               string              `json:"harness,omitempty"`
+	Model                 string              `json:"model,omitempty"`
+	ReviewHarness         string              `json:"review_harness,omitempty"`
+	ReviewModel           string              `json:"review_model,omitempty"`
+	ReasoningEffort       string              `json:"reasoning_effort,omitempty"`
+	ReviewReasoningEffort string              `json:"review_reasoning_effort,omitempty"`
+	ReviewModels          []store.ReviewModel `json:"review_models,omitempty"`
+	ReviewRounds          int                 `json:"review_rounds,omitempty"`
+	Checks                []string            `json:"checks,omitempty"`    // nil: detect them
+	NoChecks              bool                `json:"no_checks,omitempty"` // run none
+	Review                bool                `json:"review,omitempty"`    // review every lane by default
+	TimeoutMinutes        int                 `json:"timeout_minutes,omitempty"`
+	Judge                 *JudgeConfig        `json:"judge,omitempty"`
 	// NoFollow stops the kernel following PR lanes' PRs by default (see
 	// Following); FollowRounds caps a PR's automatic fix rounds, 0 meaning
 	// DefaultFollowRounds.
@@ -57,7 +59,8 @@ type RepoConfig struct {
 func (c RepoConfig) IsZero() bool {
 	return c.Checks == nil && !c.NoChecks && !c.Review && c.TimeoutMinutes == 0 && c.Judge == nil && !c.NoFollow &&
 		c.FollowRounds == 0 && c.Account == "" && c.Harness == "" && c.Model == "" &&
-		c.ReviewHarness == "" && c.ReviewModel == "" && c.ReasoningEffort == "" && c.ReviewReasoningEffort == ""
+		c.ReviewHarness == "" && c.ReviewModel == "" && c.ReasoningEffort == "" && c.ReviewReasoningEffort == "" &&
+		len(c.ReviewModels) == 0 && c.ReviewRounds == 0
 }
 
 // MaxFollowRounds is the fix rounds the kernel starts on one PR before it
