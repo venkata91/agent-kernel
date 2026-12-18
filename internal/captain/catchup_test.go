@@ -112,6 +112,7 @@ func TestCatchUpRunningAndStopped(t *testing.T) {
 	c.ok("catch_up", nil)
 	hang := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "HANG"}))
 	c.until("list_lanes", nil, hang+"  running")
+	c.until("catch_up", map[string]any{"keep_mark": true}, "running for")
 	c.ok("catch_up", nil, "running now:\n  "+hang, "running for", "wait_attention tells you")
 	c.ok("cancel_lane", map[string]any{"lane": hang}, "cancelled")
 	c.ok("catch_up", nil, "stopped since then:\n  "+hang, "cancelled", "retry_lane")

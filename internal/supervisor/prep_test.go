@@ -36,7 +36,7 @@ func TestLaunchPrepOffTick(t *testing.T) {
 			t.Fatal("the tick waited for a worktree")
 		}
 	}
-	ids := []string{e.submit("a"), e.submit("b"), e.submit("c")}
+	ids := []string{e.submitQueued("a"), e.submitQueued("b"), e.submitQueued("c")}
 	tick()
 	e.launches(0)
 	// Two lanes take the slots, a and b, and c waits.
@@ -90,7 +90,7 @@ func TestPrepStoppedByShutdown(t *testing.T) {
 		cancel()
 		<-ctx.Done()
 	}
-	id := e.submit("task")
+	id := e.submitQueued("task")
 	e.tickOnce()
 	if l := e.want(id, "queued"); l.OutcomeReason != "" || l.WorktreeState == "present" {
 		t.Fatalf("lane %+v", l)
@@ -199,7 +199,7 @@ func TestPrepStalledProbe(t *testing.T) {
 	if err := os.WriteFile(on, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	timedOut, cancelled := e.submit("a"), e.submit("b")
+	timedOut, cancelled := e.submitQueued("a"), e.submitQueued("b")
 	tick()
 	if e.sv.preps[timedOut] == nil || e.sv.preps[cancelled] == nil {
 		t.Fatalf("preps %v", e.sv.preps)
