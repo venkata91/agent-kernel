@@ -73,23 +73,37 @@ func (c *Service) addCheckout(ctx context.Context, in RepoAdd) (string, error) {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return "", err
 	}
-	renamed, changed := false, previous != nil && previous.Origin != "" && previous.Origin != origin
+	changed := previous != nil && previous.Origin != "" && previous.Origin != origin
+	gh := devlane.GH{}
+	if c.Setup != nil {
+		gh.Bin = c.Setup.GH
+	}
+	account := in.Account
+	if account == "" && previous != nil {
+		account = previous.Account
+	}
+	check, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var renameID string
 	if changed {
-		gh := devlane.GH{}
-		if c.Setup != nil {
-			gh.Bin = c.Setup.GH
-		}
-		check, cancel := context.WithTimeout(ctx, 30*time.Second)
 		var checkErr error
-		renamed, checkErr = gh.SameRepository(check, root, accountSetting(firstOf(in.Account, previous.Account)), previous.Origin, origin)
-		cancel()
+		renameID, checkErr = gh.RepositoryRename(check, root, accountSetting(account), previous.Origin, origin)
 		if checkErr != nil {
 			return "", fmt.Errorf("cannot verify the changed origin; registration and repo notes were left unchanged: %w; "+
 				"fix GitHub access and run ak repo add -path %s -account ACCOUNT again", checkErr, root)
 		}
 	}
+	aliasID, err := gh.AliasRepositoryID(check, c.S.DB, root, accountSetting(account), origin)
+	if err != nil && !errors.Is(err, devlane.ErrRepositoryGone) {
+		return "", fmt.Errorf("cannot verify repo aliases; registration and repo notes were left unchanged: %w", err)
+	}
 	var name, verb string
 	err = c.S.Tx(func(tx *sql.Tx) error {
+		if aliasID != "" {
+			if err := store.ExpireRepoAliases(tx, memory.OriginKey(origin, root), aliasID); err != nil {
+				return err
+			}
+		}
 		r, err := store.RepoAt(tx, root)
 		if err == nil {
 			if previous == nil || r.Origin != previous.Origin || r.Account != previous.Account {
@@ -107,8 +121,8 @@ func (c *Service) addCheckout(ctx context.Context, in RepoAdd) (string, error) {
 			if err := store.SetRepoOrigin(tx, name, origin); err != nil {
 				return err
 			}
-			if renamed {
-				if err := memory.Rekey(tx, memory.OriginKey(r.Origin, root), memory.OriginKey(origin, root)); err != nil {
+			if renameID != "" {
+				if err := memory.Rekey(tx, memory.OriginKey(r.Origin, root), memory.OriginKey(origin, root), renameID); err != nil {
 					return err
 				}
 			}
@@ -133,7 +147,7 @@ func (c *Service) addCheckout(ctx context.Context, in RepoAdd) (string, error) {
 		return "", err
 	}
 	out, err := c.repoAdded(name, verb)
-	if err == nil && changed && !renamed {
+	if err == nil && changed && renameID == "" {
 		out += "\norigin changed; repo notes were not moved because GitHub did not verify both URLs as the same repository."
 	}
 	return out, err
@@ -227,8 +241,22 @@ func (c *Service) addClone(ctx context.Context, in RepoAdd) (string, error) {
 	if err == nil {
 		origin, _, err = devlane.Remotes(root)
 	}
+	var aliasID string
+	if err == nil {
+		check, cancel := context.WithTimeout(ctx, 30*time.Second)
+		aliasID, err = (devlane.GH{Bin: gh}).AliasRepositoryID(check, c.S.DB, root, accountSetting(in.Account), origin)
+		cancel()
+		if errors.Is(err, devlane.ErrRepositoryGone) {
+			err = nil
+		}
+	}
 	if err == nil {
 		err = c.S.Tx(func(tx *sql.Tx) error {
+			if aliasID != "" {
+				if err := store.ExpireRepoAliases(tx, memory.OriginKey(origin, root), aliasID); err != nil {
+					return err
+				}
+			}
 			if err := store.InsertRepo(tx, &store.Repo{Name: name, Path: root, Origin: origin, Managed: true,
 				Delivery: strings.TrimPrefix(in.Delivery, "any"), Base: in.Base, CreatedAt: c.now()}); err != nil {
 				return err

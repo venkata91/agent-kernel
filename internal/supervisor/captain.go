@@ -221,6 +221,9 @@ func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 		return "", 0, err
 	}
 	c.Repo = repo
+	if err := refreshRepoAliases(s, repo); err != nil {
+		return "", 0, err
+	}
 	if c.Delivery == devlane.DeliverNoMistakes {
 		if why := devlane.NoMistakesReady(repo); why != "" {
 			return "", 0, fmt.Errorf("not submitted: delivery no-mistakes: %s", why)
@@ -757,6 +760,9 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	}
 	return outcome{"queued lane " + l.ID, func(tx *sql.Tx) error {
 		if err := store.InsertLane(tx, l); err != nil {
+			return err
+		}
+		if err := store.BindLaneMemory(tx, l); err != nil {
 			return err
 		}
 		return sv.move(tx, l, lane.Submit, lane.Captain, ev.ID, 0, detail)

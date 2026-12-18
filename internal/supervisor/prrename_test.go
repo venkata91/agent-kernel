@@ -1,7 +1,9 @@
 package supervisor
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,12 +13,55 @@ import (
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
+func TestPollingKeepsUnverifiedRedirect(t *testing.T) {
+	for _, tt := range []struct {
+		name, old, current, newID string
+	}{
+		{"enterprise", "https://ghe.example/old/r/pull/7", "https://ghe.example/new/r/pull/7", "42"},
+		{"lookup error", "https://github.com/old/r/pull/7", "https://github.com/new/r/pull/7", "invalid"},
+		{"different id", "https://github.com/old/r/pull/7", "https://github.com/new/r/pull/7", "99"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e, ff := newFollowEnv(t)
+			l, head, _ := e.following(ff)
+			l.PRURL = tt.old
+			if err := store.SaveLane(e.sv.S.DB, l, e.clk.Now()); err != nil {
+				t.Fatal(err)
+			}
+			st := green(l, head)
+			st.URL = tt.current
+			ff.set(tt.old, st)
+			forge := renamedFollowForge{followForge: ff, gh: prRenameGH(t)}
+			if err := os.WriteFile(filepath.Join(os.Getenv("FAKE_GH_DIR"), "ids", "new", "r"), []byte(tt.newID), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var logs bytes.Buffer
+			e.sv.cfg.Forge, e.sv.cfg.Log = forge, log.New(&logs, "", 0)
+			e.forgeTick()
+			got := e.want(l.ID, "following")
+			f, err := store.GetForgePR(e.sv.S.DB, l.ID)
+			if err != nil || f.Failures != 0 || f.LastError != "" || got.PRURL != tt.old || f.PRURL != tt.old {
+				t.Fatalf("unverified redirect broke polling: lane=%+v poll=%+v err=%v", got, f, err)
+			}
+			if !strings.Contains(logs.String(), "keeping PR URL") {
+				t.Fatalf("unverified rename was not logged: %s", logs.String())
+			}
+			before := ff.count()
+			e.clk.Add(e.sv.cfg.FollowEvery)
+			e.forgeTick()
+			if ff.count() <= before {
+				t.Fatal("following stopped polling after an unverified redirect")
+			}
+		})
+	}
+}
+
 type renamedFollowForge struct {
 	*followForge
 	gh devlane.GH
 }
 
-func (f renamedFollowForge) SamePR(ctx context.Context, dir, old, current string) (bool, error) {
+func (f renamedFollowForge) SamePR(ctx context.Context, dir, old, current string) (string, error) {
 	return f.gh.SamePR(ctx, dir, old, current)
 }
 

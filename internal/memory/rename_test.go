@@ -25,7 +25,7 @@ func TestRekey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.Tx(func(tx *sql.Tx) error { return Rekey(tx, old, current) }); err != nil {
+	if err := s.Tx(func(tx *sql.Tx) error { return Rekey(tx, old, current, "42") }); err != nil {
 		t.Fatal(err)
 	}
 	ms, err := store.ListMemory(s.DB, store.MemoryFilter{Scope: Repo, Repo: current})
@@ -60,7 +60,7 @@ func TestRekey(t *testing.T) {
 	const next = "github.com/new/renamed"
 	rollback := errors.New("rollback")
 	if err := s.Tx(func(tx *sql.Tx) error {
-		if err := Rekey(tx, current, next); err != nil {
+		if err := Rekey(tx, current, next, "42"); err != nil {
 			return err
 		}
 		return rollback
@@ -70,7 +70,7 @@ func TestRekey(t *testing.T) {
 	if key, err := LaneKey(s.DB, l); err != nil || key != current {
 		t.Fatalf("rollback changed alias: %q, %v", key, err)
 	}
-	if err := s.Tx(func(tx *sql.Tx) error { return Rekey(tx, current, next) }); err != nil {
+	if err := s.Tx(func(tx *sql.Tx) error { return Rekey(tx, current, next, "42") }); err != nil {
 		t.Fatal(err)
 	}
 	if key, err := LaneKey(s.DB, l); err != nil || key != next {
@@ -89,31 +89,31 @@ func TestRekey(t *testing.T) {
 	}
 }
 
-func TestRekeyKeepsNewestMetadataAndIDs(t *testing.T) {
+func TestRekeyActiveOutranksNewerArchiveAndKeepsIDs(t *testing.T) {
 	s := open(t)
 	const old, current = "github.com/old/r", "github.com/new/r"
-	winner := add(t, s, 30, Note{Scope: Repo, Repo: current, Text: "Same fact"}).Note
-	loser := add(t, s, 10, Note{Scope: Repo, Repo: old, Text: "`SAME` FACT."}).Note
-	if _, err := Forget(s.DB, 40, []int64{winner.ID}, "no longer true"); err != nil {
+	archived := add(t, s, 30, Note{Scope: Repo, Repo: current, Text: "Same fact"}).Note
+	active := add(t, s, 10, Note{Scope: Repo, Repo: old, Text: "`SAME` FACT."}).Note
+	if _, err := Forget(s.DB, 40, []int64{archived.ID}, "no longer true"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Tx(func(tx *sql.Tx) error { return Rekey(tx, old, current) }); err != nil {
+	if err := s.Tx(func(tx *sql.Tx) error { return Rekey(tx, old, current, "42") }); err != nil {
 		t.Fatal(err)
 	}
-	got := get(t, s, loser.ID)
-	if got.ID != winner.ID || got.Status != Archived || got.ArchivedAt != 40 || got.ArchiveReason != "forgotten by the user: no longer true" {
-		t.Fatalf("newest archive metadata lost: %+v", got)
+	got := get(t, s, active.ID)
+	if got.ID != active.ID || got.Status != Active || get(t, s, archived.ID).ID != active.ID {
+		t.Fatalf("archived duplicate replaced active note: %+v", got)
 	}
 	fresh := add(t, s, 50, Note{Scope: Repo, Repo: current, Text: "A distinct new note"}).Note
-	if fresh.ID <= loser.ID || get(t, s, fresh.ID).Text != fresh.Text {
+	if fresh.ID <= max(active.ID, archived.ID) || get(t, s, fresh.ID).Text != fresh.Text {
 		t.Fatalf("deduped id was reused: %+v", fresh)
 	}
 	// A repository can be renamed back to a previously used name.
-	if err := s.Tx(func(tx *sql.Tx) error { return Rekey(tx, current, old) }); err != nil {
+	if err := s.Tx(func(tx *sql.Tx) error { return Rekey(tx, current, old, "42") }); err != nil {
 		t.Fatal(err)
 	}
 	key, err := LaneKey(s.DB, &store.Lane{OriginURL: "https://github.com/new/r"})
-	if err != nil || key != old || get(t, s, winner.ID).Repo != old {
+	if err != nil || key != old || get(t, s, archived.ID).Repo != old {
 		t.Fatalf("rename back = %q, %v", key, err)
 	}
 }
@@ -122,7 +122,7 @@ func TestRekeyAliasesCountOnce(t *testing.T) {
 	s := open(t)
 	a := add(t, s, 10, Note{Scope: Repo, Repo: "github.com/old/r", Text: "Same fact"}).Note
 	b := add(t, s, 20, Note{Scope: Repo, Repo: "github.com/new/r", Text: "SAME FACT."}).Note
-	if err := s.Tx(func(tx *sql.Tx) error { return Rekey(tx, a.Repo, b.Repo) }); err != nil {
+	if err := s.Tx(func(tx *sql.Tx) error { return Rekey(tx, a.Repo, b.Repo, "42") }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Reinforce(s.DB, 30, []int64{a.ID, b.ID}, b.Repo); err != nil {
@@ -145,27 +145,31 @@ func TestRekeyAliasesCountOnce(t *testing.T) {
 	}
 }
 
-func TestRekeyMergesExistingAliasGroups(t *testing.T) {
+func TestRekeySeparatesReusedAliasNames(t *testing.T) {
 	s := open(t)
-	a := add(t, s, 10, Note{Scope: Repo, Repo: "github.com/a/r", Text: "First clone's note"}).Note
-	c := add(t, s, 20, Note{Scope: Repo, Repo: "github.com/c/r", Text: "Second clone's note"}).Note
-	if err := s.Tx(func(tx *sql.Tx) error { return Rekey(tx, a.Repo, "github.com/b/r") }); err != nil {
+	a := add(t, s, 10, Note{Scope: Repo, Repo: "github.com/a/r", Text: "Shared text", Tier: Pinned}).Note
+	c := add(t, s, 20, Note{Scope: Repo, Repo: "github.com/c/r", Text: "Shared text"}).Note
+	if err := s.Tx(func(tx *sql.Tx) error { return Rekey(tx, a.Repo, "github.com/b/r", "42") }); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Tx(func(tx *sql.Tx) error { return Rekey(tx, c.Repo, "github.com/d/r") }); err != nil {
+	if err := s.Tx(func(tx *sql.Tx) error { return Rekey(tx, c.Repo, "github.com/d/r", "99") }); err != nil {
 		t.Fatal(err)
 	}
-	// A later rename back to a joins aliases learned by different clones.
-	if err := s.Tx(func(tx *sql.Tx) error { return Rekey(tx, "github.com/d/r", a.Repo) }); err != nil {
+	// Another repo takes the vacated name, without taking its former target's notes.
+	if err := s.Tx(func(tx *sql.Tx) error { return Rekey(tx, "github.com/d/r", a.Repo, "99") }); err != nil {
 		t.Fatal(err)
 	}
 	for _, owner := range []string{"a", "b", "c", "d"} {
 		key, err := LaneKey(s.DB, &store.Lane{OriginURL: "https://github.com/" + owner + "/r"})
-		if err != nil || key != a.Repo {
+		wantKey, wantID := a.Repo, c.ID
+		if owner == "b" {
+			wantKey, wantID = "github.com/b/r", a.ID
+		}
+		if err != nil || key != wantKey {
 			t.Fatalf("%s key = %q, %v", owner, key, err)
 		}
 		set, err := Load(s.DB, key)
-		if err != nil || len(set.Approved) != 2 {
+		if err != nil || len(set.Approved) != 1 || set.Approved[0].ID != wantID {
 			t.Fatalf("%s lost notes: %+v, %v", owner, set, err)
 		}
 	}

@@ -32,9 +32,12 @@ func TestOriginRename(t *testing.T) {
 			}
 			gh, log := fakeGH(t, answers)
 			l := &store.Lane{Repo: f.repo, OriginURL: tt.old, PushURL: tt.old}
-			fetch, push, ok := gh.OriginRename(t.Context(), l)
+			fetch, push, id, ok := gh.OriginRename(t.Context(), l)
 			if ok != tt.want || ok && (fetch != tt.current || push != tt.current) {
 				t.Fatalf("rename = %q, %q, %v", fetch, push, ok)
+			}
+			if ok && id != "42" {
+				t.Fatalf("verified wrong repository id: %q", id)
 			}
 			if l.OriginURL != tt.old || l.PushURL != tt.old {
 				t.Fatal("verification mutated lane before persistence")
@@ -73,7 +76,7 @@ func TestOriginRenamePreservesRemoteGuards(t *testing.T) {
 				l.HandoffURL = "/tmp/pinned.git"
 			}
 			gh, _ := fakeGH(t, map[string]string{"repos/old/r": "42", "repos/new/r": "42", "repos/other/r": "43"})
-			if _, _, ok := gh.OriginRename(t.Context(), l); ok {
+			if _, _, _, ok := gh.OriginRename(t.Context(), l); ok {
 				t.Fatal("rename bypassed a remote guard")
 			}
 			if why := OriginMoved(l); why == "" {

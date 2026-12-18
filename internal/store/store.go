@@ -55,6 +55,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("upgrade schema: %w", err)
 	}
+	if err := s.Tx(bindRepoAliases); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("bind repo aliases: %w", err)
+	}
 	if err := s.migrateRepoFile(filepath.Dir(path)); err != nil {
 		s.RepoFileErr = fmt.Errorf("repo settings not moved into the registry: %w", err)
 	}
@@ -209,6 +213,8 @@ var added = []struct{ table, column, def string }{
 	{"lanes", "skills_repo", "TEXT NOT NULL DEFAULT ''"},
 	{"leader", "skills_epoch", "INTEGER NOT NULL DEFAULT 0"},
 	{"lanes", "first_check", "TEXT NOT NULL DEFAULT ''"},
+	{"memory_repo_aliases", "github_id", "TEXT NOT NULL DEFAULT ''"},
+	{"pr_url_aliases", "github_id", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func (s *Store) addColumns() error {

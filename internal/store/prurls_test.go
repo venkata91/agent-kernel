@@ -17,7 +17,10 @@ func TestPRRenameStaleWriters(t *testing.T) {
 	if err := SaveForgePR(s.DB, f); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Tx(func(tx *sql.Tx) error { return RenamePRURL(tx, 100, old, current) }); err != nil {
+	if err := s.Tx(func(tx *sql.Tx) error { return RenamePRURL(tx, 100, old, current, "42") }); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExpireRepoAliases(s.DB, "github.com/old/r", "99"); err != nil {
 		t.Fatal(err)
 	}
 	// A delivery, poll or adopted run may still hold a pre-rename snapshot.
@@ -52,8 +55,8 @@ func TestPRRenameStaleWriters(t *testing.T) {
 	if err := InsertLane(s.DB, &Lane{ID: "adopted", State: "running", PRURL: old}); err != nil {
 		t.Fatal(err)
 	}
-	if adopted, err := GetLane(s.DB, "adopted"); err != nil || adopted.PRURL != current {
-		t.Fatalf("adopted PR kept old URL: %+v, %v", adopted, err)
+	if adopted, err := GetLane(s.DB, "adopted"); err != nil || adopted.PRURL != old {
+		t.Fatalf("new lane inherited another PR's alias: %+v, %v", adopted, err)
 	}
 }
 
@@ -65,7 +68,7 @@ func TestPRRenameRollbackAndChain(t *testing.T) {
 	}
 	rollback := errors.New("rollback")
 	if err := s.Tx(func(tx *sql.Tx) error {
-		if err := RenamePRURL(tx, 1, a, b); err != nil {
+		if err := RenamePRURL(tx, 1, a, b, "42"); err != nil {
 			return err
 		}
 		return rollback
@@ -79,7 +82,7 @@ func TestPRRenameRollbackAndChain(t *testing.T) {
 		t.Fatalf("rollback left alias: %q, %v", u, err)
 	}
 	for _, pair := range [][2]string{{a, b}, {b, c}, {c, a}} {
-		if err := s.Tx(func(tx *sql.Tx) error { return RenamePRURL(tx, 1, pair[0], pair[1]) }); err != nil {
+		if err := s.Tx(func(tx *sql.Tx) error { return RenamePRURL(tx, 1, pair[0], pair[1], "42") }); err != nil {
 			t.Fatal(err)
 		}
 	}

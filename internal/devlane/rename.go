@@ -2,8 +2,10 @@ package devlane
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -36,72 +38,123 @@ func githubSlug(origin string) string {
 	return slug
 }
 
-// SameRepository verifies both URLs with GitHub, using account rather than
-// gh's active login when set. A failed lookup is not evidence of a rename.
-func (g GH) SameRepository(ctx context.Context, dir, account, old, current string) (bool, error) {
-	if githubSlug(old) == "" || githubSlug(current) == "" {
-		return false, nil
-	}
-	var auth *accountAuth
+func (g GH) repositoryAuth(ctx context.Context, account string) (*accountAuth, error) {
 	if account != "" {
-		bin := g.Bin
-		if bin == "" {
-			bin = "gh"
-		}
-		token, err := AccountToken(ctx, bin, account, "github.com")
+		token, err := AccountToken(ctx, g.Bin, account, "github.com")
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		auth = &accountAuth{"github.com", token}
+		return &accountAuth{"github.com", token}, nil
 	}
-	id := func(origin string) (string, error) {
-		out, err := g.runAuth(ctx, dir, auth, "api", "--hostname", "github.com", "--jq", ".id", "repos/"+githubSlug(origin))
-		if err != nil {
-			return "", err
-		}
-		n, parseErr := strconv.ParseInt(out, 10, 64)
-		if parseErr != nil || n <= 0 {
-			return "", fmt.Errorf("GitHub returned no repository id for %s", origin)
-		}
-		return strconv.FormatInt(n, 10), nil
-	}
-	a, err := id(old)
+	return nil, nil
+}
+
+var ErrRepositoryGone = errors.New("GitHub repository not found")
+var repositoryGoneRE = regexp.MustCompile(`\(HTTP (404|410)\)`)
+
+func (g GH) repositoryID(ctx context.Context, dir, origin string, auth *accountAuth) (string, error) {
+	out, err := g.runAuth(ctx, dir, auth, "api", "--hostname", "github.com", "--jq", ".id", "repos/"+githubSlug(origin))
 	if err != nil {
-		return false, err
+		if ctx.Err() == nil && repositoryGoneRE.MatchString(err.Error()) {
+			return "", fmt.Errorf("%w: %v", ErrRepositoryGone, err)
+		}
+		return "", err
 	}
-	b, err := id(current)
-	return a == b, err
+	n, err := strconv.ParseInt(out, 10, 64)
+	if err != nil || n <= 0 {
+		return "", fmt.Errorf("GitHub returned no repository id for %s", origin)
+	}
+	return strconv.FormatInt(n, 10), nil
+}
+
+// RepositoryID verifies the identity behind a GitHub origin, with its configured account.
+func (g GH) RepositoryID(ctx context.Context, dir, account, origin string) (string, error) {
+	if githubSlug(origin) == "" {
+		return "", fmt.Errorf("origin %s is not a github.com repository URL", origin)
+	}
+	auth, err := g.repositoryAuth(ctx, account)
+	if err != nil {
+		return "", err
+	}
+	return g.repositoryID(ctx, dir, origin, auth)
+}
+
+// RepositoryRename returns the shared GitHub id, or no id when the repos
+// differ or either name no longer exists. Other lookup failures are errors.
+func (g GH) RepositoryRename(ctx context.Context, dir, account, old, current string) (string, error) {
+	if githubSlug(old) == "" || githubSlug(current) == "" {
+		return "", nil
+	}
+	auth, err := g.repositoryAuth(ctx, account)
+	if err != nil {
+		return "", err
+	}
+	a, err := g.repositoryID(ctx, dir, old, auth)
+	if errors.Is(err, ErrRepositoryGone) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	b, err := g.repositoryID(ctx, dir, current, auth)
+	if errors.Is(err, ErrRepositoryGone) || err == nil && a != b {
+		return "", nil
+	}
+	return b, err
+}
+
+// AliasRepositoryID checks only origins with aliases, so ordinary local
+// registration and submission need no forge call.
+func (g GH) AliasRepositoryID(ctx context.Context, q store.Q, dir, account, origin string) (string, error) {
+	slug := githubSlug(origin)
+	if slug == "" {
+		return "", nil
+	}
+	has, err := store.HasRepoAliases(q, "github.com/"+slug)
+	if err != nil || !has {
+		return "", err
+	}
+	return g.RepositoryID(ctx, dir, account, origin)
 }
 
 // OriginRename returns the current remotes only when every changed origin
 // URL names the same GitHub repository. The handoff remote stays strict.
 // The caller must persist the change before delivering to the new URLs.
-func (g GH) OriginRename(ctx context.Context, l *store.Lane) (fetch, push string, ok bool) {
+func (g GH) OriginRename(ctx context.Context, l *store.Lane) (fetch, push, githubID string, ok bool) {
 	if l.OriginURL == "" {
-		return "", "", false
+		return "", "", "", false
 	}
 	fetch, push, err := Remotes(l.Repo)
 	if err != nil || githubSlug(l.OriginURL) == "" || githubSlug(fetch) == "" ||
 		fetch == l.OriginURL && push == l.PushURL {
-		return "", "", false
+		return "", "", "", false
 	}
 	if l.HandoffURL != "" {
 		u, err := HandoffURL(l.Repo)
 		if err != nil || u != l.HandoffURL {
-			return "", "", false
+			return "", "", "", false
 		}
 	}
 	account, _, err := repoAccount(l.Repo)
 	if err != nil {
-		return "", "", false
+		return "", "", "", false
 	}
-	for _, pair := range [][2]string{{l.OriginURL, fetch}, {l.PushURL, push}} {
+	for i, pair := range [][2]string{{l.OriginURL, fetch}, {l.PushURL, push}} {
 		if pair[0] != pair[1] {
-			same, err := g.SameRepository(ctx, l.Repo, account, pair[0], pair[1])
-			if err != nil || !same {
-				return "", "", false
+			id, err := g.RepositoryRename(ctx, l.Repo, account, pair[0], pair[1])
+			if err != nil || id == "" {
+				return "", "", "", false
+			}
+			if i == 0 {
+				githubID = id
 			}
 		}
 	}
-	return fetch, push, true
+	if githubID == "" {
+		githubID, err = g.RepositoryID(ctx, l.Repo, account, fetch)
+		if err != nil {
+			return "", "", "", false
+		}
+	}
+	return fetch, push, githubID, true
 }

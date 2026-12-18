@@ -197,7 +197,7 @@ func (sv *Supervisor) forgeRead(laneID string, job *forgeJob) error {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}
-		jobURL, urlErr := store.CanonicalPRURL(tx, job.prURL)
+		jobURL, urlErr := store.CanonicalLanePRURL(tx, laneID, job.prURL)
 		if urlErr != nil {
 			return urlErr
 		}

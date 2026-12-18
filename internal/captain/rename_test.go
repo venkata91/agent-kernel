@@ -13,12 +13,17 @@ import (
 
 func TestAddRepoRename(t *testing.T) {
 	for _, tt := range []struct {
-		name, id string
-		wantMove bool
+		name, id, apiError string
+		wantMove, wantErr  bool
 	}{
-		{"same id", "42", true},
-		{"different id", "43", false},
-		{"lookup error", "", false},
+		{"same id", "42", "", true, false},
+		{"different id", "43", "", false, false},
+		{"lookup error", "", "network timeout", false, true},
+		{"deleted", "42", "gh: Not Found (HTTP 404)", false, false},
+		{"gone", "42", "gh: Gone (HTTP 410)", false, false},
+		{"unauthorized", "42", "gh: Unauthorized (HTTP 401)", false, true},
+		{"forbidden", "42", "gh: Forbidden (HTTP 403)", false, true},
+		{"server error", "42", "gh: Bad Gateway (HTTP 502)", false, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, s, home, _, repo := repoKit(t)
@@ -37,6 +42,11 @@ func TestAddRepoRename(t *testing.T) {
 				if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
 					t.Fatal(err)
 				}
+				if tt.apiError != "" {
+					if err := os.WriteFile(filepath.Join(dir, "api-error"), []byte(tt.apiError), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			bin, _ := filepath.Abs("../../demo/fake-gh")
 			c := connect(t, &Service{S: s, Home: home, Setup: &Setup{Home: home, GH: bin}})
@@ -50,12 +60,16 @@ func TestAddRepoRename(t *testing.T) {
 			}
 			git(t, repo, "remote", "set-url", "origin", current)
 			out, isErr := c.call("add_repo", map[string]any{"path": repo, "account": "new-account"})
-			if (tt.id == "") != isErr {
+			if tt.wantErr != isErr {
 				t.Fatalf("registration error = %v: %s", isErr, out)
 			}
 			registered, err := store.RepoAt(s.DB, repo)
-			if err != nil || tt.id == "" && registered.Origin != old {
-				t.Fatalf("failed lookup changed registration: %+v, %v", registered, err)
+			wantOrigin := current
+			if tt.wantErr {
+				wantOrigin = old
+			}
+			if err != nil || registered.Origin != wantOrigin {
+				t.Fatalf("registration = %+v, %v; want origin %s", registered, err, wantOrigin)
 			}
 			got, err := store.GetMemory(s.DB, m.Note.ID)
 			want := memory.OriginKey(old, "")

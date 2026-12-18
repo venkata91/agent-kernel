@@ -28,7 +28,9 @@ fi
 if [ "${1:-} ${2:-} ${4:-} ${5:-}" = "api --hostname --jq .id" ]; then
   [ ! -f "$dir/api-error" ] || { cat "$dir/api-error" >&2; exit 1; }
   case "${6:-}" in
-    repos/*/*) cat "$dir/ids/${6#repos/}"; exit 0 ;;
+    repos/*/*)
+      [ -f "$dir/ids/${6#repos/}" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+      cat "$dir/ids/${6#repos/}"; exit 0 ;;
     *) echo "fake-gh: unsupported repo: ${6:-}" >&2; exit 2 ;;
   esac
 fi

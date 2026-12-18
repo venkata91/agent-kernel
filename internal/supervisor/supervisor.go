@@ -191,8 +191,9 @@ type Supervisor struct {
 	// preps are worktrees being made for queued lanes, by lane id; touched
 	// only by the tick (and Close after it). prepUntil is when the current
 	// launch pass stops waiting for them.
-	preps     map[string]*prepJob
-	prepUntil time.Time
+	preps        map[string]*prepJob
+	prepUntil    time.Time
+	originChecks map[originCheckKey]originCheck
 	// beforePrep, if set, runs in a prep job before it touches git; tests
 	// stall it there.
 	beforePrep func(ctx context.Context, laneID string)

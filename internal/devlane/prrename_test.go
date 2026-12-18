@@ -14,7 +14,7 @@ type renameForge struct {
 	gh GH
 }
 
-func (f renameForge) SamePR(ctx context.Context, dir, old, current string) (bool, error) {
+func (f renameForge) SamePR(ctx context.Context, dir, old, current string) (string, error) {
 	return f.gh.SamePR(ctx, dir, old, current)
 }
 

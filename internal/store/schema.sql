@@ -209,7 +209,16 @@ CREATE TABLE IF NOT EXISTS side_findings (
 
 CREATE TABLE IF NOT EXISTS pr_url_aliases (
   old_url TEXT PRIMARY KEY,
-  pr_url  TEXT NOT NULL
+  pr_url  TEXT NOT NULL,
+  github_id TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS pr_lane_aliases (
+  lane_id TEXT NOT NULL REFERENCES lanes(id) ON DELETE CASCADE,
+  old_url TEXT NOT NULL,
+  pr_url TEXT NOT NULL,
+  github_id TEXT NOT NULL,
+  PRIMARY KEY (lane_id, old_url)
 );
 
 -- The forge poller's latest read of each delivered lane's PR, when the lane's
@@ -303,7 +312,14 @@ CREATE TABLE IF NOT EXISTS seen (
 -- preserve their ids. Other removals archive them.
 CREATE TABLE IF NOT EXISTS memory_repo_aliases (
   old_key TEXT PRIMARY KEY,
-  repo    TEXT NOT NULL
+  repo    TEXT NOT NULL,
+  github_id TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS memory_lane_repos (
+  lane_id TEXT PRIMARY KEY REFERENCES lanes(id) ON DELETE CASCADE,
+  repo TEXT NOT NULL,
+  github_id TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS memory_note_aliases (

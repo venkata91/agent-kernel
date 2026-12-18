@@ -2,19 +2,17 @@ package memory
 
 import (
 	"database/sql"
-	"slices"
 
 	"github.com/venkata91/agent-kernel/internal/store"
 )
 
-// Rekey moves all repo notes and aliases in the caller's transaction.
-// Duplicate notes retain the newest row, including its review status.
-func Rekey(tx *sql.Tx, old, current string) error {
-	oldKey, err := store.MemoryRepo(tx, old)
-	if err != nil {
+// Rekey moves this repo's notes, not the notes behind a reused target name.
+// The caller supplies the GitHub id verified for both names.
+func Rekey(tx *sql.Tx, old, current, githubID string) error {
+	if err := store.ExpireRepoAliases(tx, old, githubID); err != nil {
 		return err
 	}
-	targetKey, err := store.MemoryRepo(tx, current)
+	oldKey, err := store.MemoryRepo(tx, old)
 	if err != nil {
 		return err
 	}
@@ -26,12 +24,7 @@ func Rekey(tx *sql.Tx, old, current string) error {
 	if _, err := tx.Exec(`DELETE FROM memory_repo_aliases WHERE old_key = ?`, currentKey); err != nil {
 		return err
 	}
-	keys := []string{oldKey}
-	for _, key := range []string{targetKey, currentKey} {
-		if !slices.Contains(keys, key) {
-			keys = append(keys, key)
-		}
-	}
+	keys := []string{oldKey, currentKey}
 	all := []store.Memory{}
 	for _, key := range keys {
 		ms, err := store.ListMemory(tx, store.MemoryFilter{Scope: Repo, Repo: key})
@@ -41,17 +34,25 @@ func Rekey(tx *sql.Tx, old, current string) error {
 		all = append(all, ms...)
 	}
 	winners := map[string]store.Memory{}
+	rank := map[string]int{Active: 3, Unreviewed: 2, Archived: 1}
 	for _, m := range all {
 		norm := Normalize(m.Text)
 		w, ok := winners[norm]
-		if !ok || newer(m, w) {
+		if !ok || rank[m.Status] > rank[w.Status] || rank[m.Status] == rank[w.Status] && newer(m, w) {
 			winners[norm] = m
 		}
 	}
 	for _, m := range all {
+		norm := Normalize(m.Text)
+		w := winners[norm]
+		w.Reinforced, w.ReinforcedAt = max(w.Reinforced, m.Reinforced), max(w.ReinforcedAt, m.ReinforcedAt)
+		winners[norm] = w
+	}
+	for _, m := range all {
 		w := winners[Normalize(m.Text)]
 		if m.ID == w.ID {
-			if _, err := tx.Exec(`UPDATE memory SET repo = ?, norm = ? WHERE id = ?`, currentKey, Normalize(m.Text), m.ID); err != nil {
+			if _, err := tx.Exec(`UPDATE memory SET repo = ?, norm = ?, reinforced = ?, reinforced_at = ? WHERE id = ?`,
+				currentKey, Normalize(w.Text), w.Reinforced, w.ReinforcedAt, w.ID); err != nil {
 				return err
 			}
 			continue
@@ -71,15 +72,32 @@ func Rekey(tx *sql.Tx, old, current string) error {
 			return err
 		}
 	}
+	if _, err := tx.Exec(`UPDATE memory SET corrects = CASE WHEN corrects = id THEN 0 ELSE corrects END,
+		replaced_by = CASE WHEN replaced_by = id THEN 0 ELSE replaced_by END WHERE scope = 'repo' AND repo = ?`, currentKey); err != nil {
+		return err
+	}
 	for _, key := range keys {
 		if key == currentKey {
 			continue
 		}
-		if _, err := tx.Exec(`UPDATE memory_repo_aliases SET repo = ? WHERE repo = ?`, currentKey, key); err != nil {
+		if _, err := tx.Exec(`UPDATE memory_repo_aliases SET repo = ? WHERE repo = ? AND github_id = ?`, currentKey, key, githubID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO memory_repo_aliases (old_key, repo) VALUES (?, ?)
-			ON CONFLICT(old_key) DO UPDATE SET repo = excluded.repo`, key, currentKey); err != nil {
+		if _, err := tx.Exec(`INSERT INTO memory_repo_aliases (old_key, repo, github_id) VALUES (?, ?, ?)
+			ON CONFLICT(old_key) DO UPDATE SET repo = excluded.repo, github_id = excluded.github_id`, key, currentKey, githubID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE memory_lane_repos SET repo = ?, github_id = ?
+		WHERE repo = ? AND (github_id = ? OR github_id = '')`, currentKey, githubID, oldKey, githubID); err != nil {
+		return err
+	}
+	lanes, err := store.ListLanes(tx, "")
+	if err != nil {
+		return err
+	}
+	for i := range lanes {
+		if err := store.BindLaneMemory(tx, &lanes[i]); err != nil {
 			return err
 		}
 	}

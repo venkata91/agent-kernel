@@ -45,10 +45,7 @@ func UseAccounts(q store.Q, gh string) {
 		accounts.Store(nil)
 		return
 	}
-	if gh == "" {
-		gh = "gh"
-	}
-	accounts.Store(&accountSource{q, gh})
+	accounts.Store(&accountSource{q, GHBinary(gh)})
 }
 
 // AccountsGH is the gh binary UseAccounts set, or "" before it is called.
@@ -248,7 +245,7 @@ func gitURL(u string) bool {
 
 // AccountToken returns gh's token for its login account on host.
 func AccountToken(ctx context.Context, gh, account, host string) (string, error) {
-	cmd := command(ctx, gh, "auth", "token", "--hostname", host, "--user", account)
+	cmd := command(ctx, GHBinary(gh), "auth", "token", "--hostname", host, "--user", account)
 	cmd.Env = append(gitenv.Without(env(), tokenVars), "GH_PROMPT_DISABLED=1", "NO_COLOR=1")
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb

@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
@@ -15,11 +16,13 @@ func (sv *Supervisor) readPR(ctx context.Context, l *store.Lane, w devlane.PRWat
 	}
 	if st.URL != "" && st.URL != l.PRURL {
 		same, err := devlane.ReconcilePR(ctx, sv.S, sv.now(), l, sv.cfg.Forge, st.URL)
-		if err != nil {
-			return nil, fmt.Errorf("cannot verify renamed PR %s: %w", l.PRURL, err)
+		if errors.Is(err, devlane.ErrPRRenameSave) {
+			return nil, err
 		}
-		if !same {
-			return nil, fmt.Errorf("%s is not the lane's recorded PR %s", st.URL, l.PRURL)
+		if err != nil {
+			sv.logf("lane %s: keeping PR URL %s because its rename to %s could not be verified: %v", l.ID, l.PRURL, st.URL, err)
+		} else if !same {
+			sv.logf("lane %s: keeping PR URL %s because the forge did not verify %s as the same PR", l.ID, l.PRURL, st.URL)
 		}
 	}
 	return st, nil

@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
+	"github.com/venkata91/agent-kernel/internal/memory"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
@@ -148,17 +150,41 @@ func CheckAccount(q store.Q, gh string, c Command) error {
 			"older ak, which ignores repo %s's github account %s and would push and open the PR as gh's active "+
 			"account; ask the user before restarting it with this ak, then try again", l.PID, r.Name, r.Account)
 	}
-	if gh == "" {
-		gh = "gh"
-	}
+	gh = devlane.GHBinary(gh)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	origin := r.Origin
 	if _, push, err := devlane.Remotes(root); err == nil {
 		origin = push
 	}
+
 	if err := devlane.CheckAccount(ctx, gh, r.Account, origin); err != nil {
 		return fmt.Errorf("not submitted, nothing was queued: %w", err)
 	}
 	return nil
+}
+
+func refreshRepoAliases(s *store.Store, repo string) error {
+	origin, _, err := devlane.Remotes(repo)
+	if err != nil {
+		return nil // the submit handler reports an unreadable checkout
+	}
+	of, err := store.ResolveRepo(s.DB, repo)
+	if err != nil {
+		return err
+	}
+	account := ""
+	if r := of.Owner(); r != nil {
+		account = r.Account
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	id, err := (devlane.GH{Bin: devlane.AccountsGH()}).AliasRepositoryID(ctx, s.DB, repo, account, origin)
+	if err != nil {
+		return fmt.Errorf("not submitted: cannot verify repo aliases: %w", err)
+	}
+	if id == "" {
+		return nil
+	}
+	return s.Tx(func(tx *sql.Tx) error { return store.ExpireRepoAliases(tx, memory.OriginKey(origin, repo), id) })
 }

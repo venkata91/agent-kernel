@@ -7,10 +7,9 @@
 package memory
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -261,34 +260,23 @@ func CheckUntil(s string) (string, error) {
 	return s, nil
 }
 
-var scp = regexp.MustCompile(`^(?:[^@/]+@)?([^:/]+):(.+)$`)
-
 // OriginKey names a repo by its origin URL without scheme, credentials, port
 // or .git, so every clone and worktree of one repo shares its notes:
 // git@github.com:o/r.git and https://github.com/o/r both give github.com/o/r.
 // A local origin is an absolute path; a relative one resolves against top.
 func OriginKey(raw, top string) string {
-	u := strings.TrimSpace(raw)
-	trim := func(p string) string { return strings.TrimSuffix(strings.TrimRight(p, "/"), ".git") }
-	if strings.Contains(u, "://") {
-		if p, err := url.Parse(u); err == nil {
-			if p.Scheme == "file" {
-				return trim(filepath.Clean(p.Path))
-			}
-			return strings.ToLower(p.Hostname()) + "/" + trim(strings.TrimLeft(p.Path, "/"))
-		}
-	}
-	if m := scp.FindStringSubmatch(u); m != nil {
-		return strings.ToLower(m[1]) + "/" + trim(strings.TrimLeft(m[2], "/"))
-	}
-	if !filepath.IsAbs(u) {
-		u = filepath.Join(top, u)
-	}
-	return trim(filepath.Clean(u))
+	return store.MemoryOriginKey(raw, top)
 }
 
 // LaneKey is the key of a lane's repo, resolving verified renames since submit.
 func LaneKey(q store.Q, l *store.Lane) (string, error) {
+	if l.ID != "" {
+		var key string
+		err := q.QueryRow(`SELECT repo FROM memory_lane_repos WHERE lane_id = ?`, l.ID).Scan(&key)
+		if err == nil || !errors.Is(err, sql.ErrNoRows) {
+			return key, err
+		}
+	}
 	if l.OriginURL != "" {
 		return store.MemoryRepo(q, OriginKey(l.OriginURL, l.Repo))
 	}

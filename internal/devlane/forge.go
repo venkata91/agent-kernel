@@ -33,6 +33,14 @@ type GH struct {
 	Bin string // defaults to "gh"
 }
 
+// GHBinary applies the default for a configured gh executable.
+func GHBinary(bin string) string {
+	if bin == "" {
+		return "gh"
+	}
+	return bin
+}
+
 func (g GH) run(ctx context.Context, dir string, args ...string) (string, error) {
 	a, err := ghAuthFor(ctx, dir)
 	if err != nil {
@@ -42,11 +50,7 @@ func (g GH) run(ctx context.Context, dir string, args ...string) (string, error)
 }
 
 func (g GH) runAuth(ctx context.Context, dir string, a *accountAuth, args ...string) (string, error) {
-	bin := g.Bin
-	if bin == "" {
-		bin = "gh"
-	}
-	cmd := command(ctx, bin, args...)
+	cmd := command(ctx, GHBinary(g.Bin), args...)
 	cmd.Dir = dir
 	cmd.Env = env(append([]string{"GH_PROMPT_DISABLED=1", "NO_COLOR=1"}, a.ghEnv()...)...)
 	var out, errb bytes.Buffer
