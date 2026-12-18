@@ -80,7 +80,7 @@ func (g GH) RepositoryID(ctx context.Context, dir, account, origin string) (stri
 }
 
 // RepositoryRename returns the shared GitHub id, or no id when the repos
-// differ or either name no longer exists. Other lookup failures are errors.
+// differ or the old name no longer exists. The new name must resolve first.
 func (g GH) RepositoryRename(ctx context.Context, dir, account, old, current string) (string, error) {
 	if githubSlug(old) == "" || githubSlug(current) == "" {
 		return "", nil
@@ -89,14 +89,11 @@ func (g GH) RepositoryRename(ctx context.Context, dir, account, old, current str
 	if err != nil {
 		return "", err
 	}
-	a, err := g.repositoryID(ctx, dir, old, auth)
-	if errors.Is(err, ErrRepositoryGone) {
-		return "", nil
-	}
+	b, err := g.repositoryID(ctx, dir, current, auth)
 	if err != nil {
 		return "", err
 	}
-	b, err := g.repositoryID(ctx, dir, current, auth)
+	a, err := g.repositoryID(ctx, dir, old, auth)
 	if errors.Is(err, ErrRepositoryGone) || err == nil && a != b {
 		return "", nil
 	}

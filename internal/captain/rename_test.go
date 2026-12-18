@@ -13,24 +13,28 @@ import (
 
 func TestAddRepoRename(t *testing.T) {
 	for _, tt := range []struct {
-		name, id, apiError string
-		wantMove, wantErr  bool
+		name, id, apiError, failAt string
+		wantMove, wantErr          bool
 	}{
-		{"same id", "42", "", true, false},
-		{"different id", "43", "", false, false},
-		{"lookup error", "", "network timeout", false, true},
-		{"deleted", "42", "gh: Not Found (HTTP 404)", false, false},
-		{"gone", "42", "gh: Gone (HTTP 410)", false, false},
-		{"unauthorized", "42", "gh: Unauthorized (HTTP 401)", false, true},
-		{"forbidden", "42", "gh: Forbidden (HTTP 403)", false, true},
-		{"server error", "42", "gh: Bad Gateway (HTTP 502)", false, true},
+		{"same id", "42", "", "", true, false},
+		{"different id", "43", "", "", false, false},
+		{"lookup error", "42", "network timeout", "new", false, true},
+		{"deleted old name", "42", "gh: Not Found (HTTP 404)", "old", false, false},
+		{"gone old name", "42", "gh: Gone (HTTP 410)", "old", false, false},
+		{"inaccessible new name", "42", "gh: Not Found (HTTP 404)", "new", false, true},
+		{"gone new name", "42", "gh: Gone (HTTP 410)", "new", false, true},
+		{"unauthorized", "42", "gh: Unauthorized (HTTP 401)", "new", false, true},
+		{"forbidden", "42", "gh: Forbidden (HTTP 403)", "new", false, true},
+		{"server error", "42", "gh: Bad Gateway (HTTP 502)", "new", false, true},
+		{"old lookup error", "42", "network timeout", "old", false, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, s, home, _, repo := repoKit(t)
 			dir := t.TempDir()
 			t.Setenv("FAKE_GH_DIR", dir)
 			for path, content := range map[string]string{
-				"accounts/new-account": "new-account-token", "ids/old/r": "42", "ids/new/r": tt.id,
+				"accounts/new-account": "new-account-token", "accounts/right-account": "right-account-token",
+				"ids/old/r": "42", "ids/new/r": tt.id,
 			} {
 				if content == "" {
 					continue
@@ -42,10 +46,14 @@ func TestAddRepoRename(t *testing.T) {
 				if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				if tt.apiError != "" {
-					if err := os.WriteFile(filepath.Join(dir, "api-error"), []byte(tt.apiError), 0o600); err != nil {
-						t.Fatal(err)
-					}
+			}
+			errorPath := filepath.Join(dir, "id-errors", tt.failAt, "r")
+			if tt.apiError != "" {
+				if err := os.MkdirAll(filepath.Dir(errorPath), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(errorPath, []byte(tt.apiError), 0o600); err != nil {
+					t.Fatal(err)
 				}
 			}
 			bin, _ := filepath.Abs("../../demo/fake-gh")
@@ -80,12 +88,22 @@ func TestAddRepoRename(t *testing.T) {
 				t.Fatalf("note = %+v, %v; want %s", got, err, want)
 			}
 			calls, _ := os.ReadFile(filepath.Join(dir, "tokens.log"))
-			if !strings.Contains(string(calls), "new-account-token api --hostname github.com --jq .id repos/old/r") ||
+			if !strings.Contains(string(calls), "new-account-token api --hostname github.com --jq .id repos/new/r") ||
 				strings.Contains(string(calls), "old-account") {
 				t.Fatalf("identity check used wrong account: %s", calls)
 			}
 			if tt.wantMove {
 				c.ok("list_memory", map[string]any{"repo": memory.OriginKey(old, "")}, "Keep these notes")
+			}
+			if tt.name == "inaccessible new name" {
+				if err := os.Remove(errorPath); err != nil {
+					t.Fatal(err)
+				}
+				c.ok("add_repo", map[string]any{"path": repo, "account": "right-account"})
+				got, err := store.GetMemory(s.DB, m.Note.ID)
+				if err != nil || got.Repo != memory.OriginKey(current, "") {
+					t.Fatalf("retry stranded notes: %+v, %v", got, err)
+				}
 			}
 		})
 	}
