@@ -150,18 +150,9 @@ func (sv *Supervisor) postThread(ctx context.Context, l *store.Lane, p threadRep
 	if err != nil {
 		return err
 	}
-	threads, err := f.ReviewThreads(ctx, l.Repo, l.PRURL)
+	thread, err := f.ReviewThread(ctx, l.Repo, l.PRURL, p.Thread)
 	if err != nil {
 		return err
-	}
-	var thread *devlane.PRThread
-	for i := range threads {
-		if threads[i].ID == p.Thread {
-			thread = &threads[i]
-		}
-	}
-	if thread == nil {
-		return fmt.Errorf("thread %s is absent from the complete PR read", p.Thread)
 	}
 	replied := false
 	for _, c := range thread.Comments {
@@ -193,18 +184,9 @@ func (sv *Supervisor) postThread(ctx context.Context, l *store.Lane, p threadRep
 	if err := store.FinishEffect(sv.S.DB, sv.now(), e.ID, "posted", p.Head, e.Detail); err != nil {
 		return err
 	}
-	threads, err = f.ReviewThreads(ctx, l.Repo, l.PRURL)
+	thread, err = f.ReviewThread(ctx, l.Repo, l.PRURL, p.Thread)
 	if err != nil {
 		return err
-	}
-	thread = nil
-	for i := range threads {
-		if threads[i].ID == p.Thread {
-			thread = &threads[i]
-		}
-	}
-	if thread == nil {
-		return fmt.Errorf("thread %s disappeared after posting", p.Thread)
 	}
 	if !thread.Resolved {
 		if thread.WithoutReplies(login).Token() != p.Token ||

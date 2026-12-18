@@ -38,8 +38,41 @@ func (t PRThread) Token() string {
 
 type PRThreadForge interface {
 	ReviewThreads(context.Context, string, string) ([]PRThread, error)
+	ReviewThread(ctx context.Context, dir, prURL, threadID string) (PRThread, error)
 	ReplyThread(ctx context.Context, dir, prURL, threadID, body string) error
 	ResolveThread(ctx context.Context, dir, prURL, threadID string) error
+}
+
+type reviewThreadData struct {
+	ID         string
+	Path       string
+	Line       int
+	IsResolved bool
+	Comments   struct {
+		PageInfo struct{ HasNextPage bool }
+		Nodes    []struct {
+			ID        string
+			Body      string
+			UpdatedAt string
+			Author    struct{ Login string }
+		}
+	}
+	PullRequest struct {
+		Number     int
+		Repository struct{ NameWithOwner string }
+	}
+}
+
+func (x reviewThreadData) thread() (PRThread, error) {
+	if x.ID == "" || x.Comments.PageInfo.HasNextPage {
+		return PRThread{}, fmt.Errorf("thread %s is missing or has more than 100 comments. Its read is incomplete", x.ID)
+	}
+	t := PRThread{ID: x.ID, Path: x.Path, Line: x.Line, Resolved: x.IsResolved}
+	for _, c := range x.Comments.Nodes {
+		t.Comments = append(t.Comments, ThreadComment{ID: c.ID, Author: c.Author.Login,
+			Body: clipText(c.Body, maxCommentText), UpdatedAt: c.UpdatedAt, ReplyTag: replyOf(c.Body)})
+	}
+	return t, nil
 }
 
 func (t PRThread) WithoutReplies(login string) PRThread {
@@ -94,21 +127,7 @@ nodes{id body updatedAt author{login}}}}}}}}`
 	var threads []PRThread
 	for _, v := range vals {
 		var page struct {
-			Nodes []struct {
-				ID         string
-				Path       string
-				Line       int
-				IsResolved bool
-				Comments   struct {
-					PageInfo struct{ HasNextPage bool }
-					Nodes    []struct {
-						ID        string
-						Body      string
-						UpdatedAt string
-						Author    struct{ Login string }
-					}
-				}
-			}
+			Nodes []reviewThreadData
 		}
 		if string(v) == "null" {
 			return nil, fmt.Errorf("review thread read returned no PR")
@@ -117,18 +136,37 @@ nodes{id body updatedAt author{login}}}}}}}}`
 			return nil, err
 		}
 		for _, x := range page.Nodes {
-			if x.Comments.PageInfo.HasNextPage {
-				return nil, fmt.Errorf("thread %s has more than 100 comments. Its read is incomplete", x.ID)
-			}
-			t := PRThread{ID: x.ID, Path: x.Path, Line: x.Line, Resolved: x.IsResolved}
-			for _, c := range x.Comments.Nodes {
-				t.Comments = append(t.Comments, ThreadComment{ID: c.ID, Author: c.Author.Login,
-					Body: clipText(c.Body, maxCommentText), UpdatedAt: c.UpdatedAt, ReplyTag: replyOf(c.Body)})
+			t, err := x.thread()
+			if err != nil {
+				return nil, err
 			}
 			threads = append(threads, t)
 		}
 	}
 	return threads, nil
+}
+
+func (g GH) ReviewThread(ctx context.Context, dir, prURL, threadID string) (PRThread, error) {
+	host, repo, n, err := ParsePRURL(prURL)
+	if err != nil {
+		return PRThread{}, err
+	}
+	const query = `query($thread:ID!){node(id:$thread){... on PullRequestReviewThread{
+id path line isResolved pullRequest{number repository{nameWithOwner}}
+comments(first:100){pageInfo{hasNextPage} nodes{id body updatedAt author{login}}}}}}`
+	out, err := g.run(ctx, dir, "api", "--hostname", host, "graphql", "-f", "query="+query,
+		"-f", "thread="+threadID, "--jq", ".data.node")
+	if err != nil {
+		return PRThread{}, err
+	}
+	var x reviewThreadData
+	if err := json.Unmarshal([]byte(out), &x); err != nil {
+		return PRThread{}, err
+	}
+	if x.ID != threadID || x.PullRequest.Number != n || !strings.EqualFold(x.PullRequest.Repository.NameWithOwner, repo) {
+		return PRThread{}, fmt.Errorf("thread %s is absent from PR %s", threadID, prURL)
+	}
+	return x.thread()
 }
 
 func (c ThreadComment) IsReply(body, login string) bool {

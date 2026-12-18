@@ -41,6 +41,19 @@ func (f *threadForge) ReviewThreads(ctx context.Context, _, _ string) ([]devlane
 	return out, nil
 }
 
+func (f *threadForge) ReviewThread(ctx context.Context, dir, url, id string) (devlane.PRThread, error) {
+	threads, err := f.ReviewThreads(ctx, dir, url)
+	if err != nil {
+		return devlane.PRThread{}, err
+	}
+	for _, thread := range threads {
+		if thread.ID == id {
+			return thread, nil
+		}
+	}
+	return devlane.PRThread{}, fmt.Errorf("thread %s is absent", id)
+}
+
 func (f *threadForge) ReplyThread(ctx context.Context, dir, url, thread, body string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
