@@ -32,9 +32,10 @@ If the only agent-kernel tool is `check_setup`, the plugin is still getting its 
 | "which repos do you know?" | `list_repos` |
 | "remove the web repo" | `remove_repo`, only at the user's word |
 | "ship it through no-mistakes" | `submit_task` with `delivery: no-mistakes` |
-| "how are my tasks going?", "anything need me?" | `needs_attention` |
+| "bearings", "status", "latest status", "what's pending", "pending decisions", "where are we", "how are my tasks going?" | `bearings` for the whole current state (the agent-kernel-bearings skill) |
+| "anything need me?" | `needs_attention` for open attention items only |
 | "tell me when it's done" | `wait_attention`, again after each result |
-| "catch me up", "where did I leave off?", "what did I miss?" | `catch_up` (the agent-kernel-catch-up skill) |
+| "catch me up", "where did I leave off?", "what did I miss?" | `catch_up` for what changed since the last look (the agent-kernel-catch-up skill) |
 | "I'm going afk", "quiet mode", "I'm back" | `set_mode` `away` / `quiet` / `present` (the agent-kernel-away skill) |
 | an answer to a worker's question | `answer_question` |
 | "also add tests", "use v2 instead" (about a lane) | `steer_lane` |

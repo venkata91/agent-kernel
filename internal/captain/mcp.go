@@ -7,6 +7,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/venkata91/agent-kernel/internal/bearings"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
@@ -27,7 +28,7 @@ agent-kernel runs each task as a lane: its own git worktree and branch, a Claude
 - Show worker questions to the user and pass their reply to answer_question. Don't answer for the user unless they told you to.
 - steer_lane passes new instructions to a lane. Relay a report's findings (show_lane has them), then cleanup_lane.
 - The kernel follows a PR it opened until it merges (then it cleans up) or closes, sending the worker back for reviews, CI and conflicts. For other lanes, cleanup_lane after the user says the work merged; it checks only that the branch is on origin. discard_lane only when the user asks to throw work away.
-- check_setup when the user asks about setup or submit_task is refused. catch_up for "what did I miss".
+- check_setup for setup or a refused submit_task. bearings for the whole current state; catch_up for "what did I miss".
 - set_mode away: questions stay parked; answer one only when the user's own away instructions answer that exact question. When a result says mode away and the user is writing, call set_mode present first.
 
 Memory: the kernel keeps notes between tasks; every worker's brief carries the user's notes and its repo's, so leave them out of tasks. Follow the notes yourself too. Before the first submit_task on a repo in a conversation, call list_memory with that repo. When the user asks you to remember something, or states a lasting preference, save it with add_memory (no repo for a user note). Show a worker's unreviewed note to the user, then confirm_memory or forget_memory as they say.`
@@ -122,6 +123,11 @@ type WaitArg struct {
 type CatchUpArg struct {
 	Since    string `json:"since,omitempty" jsonschema:"start of the catch-up: a duration back from now (3h, 2d), a time today (09:00), a date (2026-11-28), a date and time (2026-11-28 09:00) or RFC 3339. Default: the user's last catch-up, or with no earlier catch-up the last 24 hours, or while away the earlier of that and when away mode started. A since later than that default leaves the mark where it is"`
 	KeepMark bool   `json:"keep_mark,omitempty" jsonschema:"don't move the user's last-seen mark to now, so the next catch-up covers this time again"`
+}
+
+type BearingsArg struct {
+	Repo  string `json:"repo,omitempty" jsonschema:"filter by registered repo name, stored checkout path or repo key; omit for all repos"`
+	Since string `json:"since,omitempty" jsonschema:"recently landed window: duration such as 3h or 2d, date, local time or RFC 3339; default last 24 hours. Current work is never filtered by time. This read-only tool moves no mark"`
 }
 
 type ModeArg struct {
@@ -243,7 +249,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 	// The tools that start a supervisor if none runs can launch queued
 	// workers, so they are not read-only.
 	mcp.AddTool(srv, &mcp.Tool{Name: "needs_attention", Annotations: change,
-		Description: "What needs the user now: questions from workers, blocked, stale or failed lanes, PRs ready for review, finished reports, silent workers, steer messages a worker never read, and dead events, each with what to do next. Call it when the user asks how their tasks are going, and before ending a turn after submitting work. Starts the kernel's supervisor if none is running."},
+		Description: "What needs the user now: questions from workers, blocked, stale or failed lanes, PRs ready for review, finished reports, silent workers, steer messages a worker never read, and dead events, each with what to do next. Call it for open attention items and before ending a turn after submitting work. Use bearings for the whole current state. Starts the kernel's supervisor if none is running."},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ NoArgs) (*mcp.CallToolResult, any, error) {
 			return text(c.Attention())
 		})
@@ -294,6 +300,12 @@ func NewServer(c *Service, version string) *mcp.Server {
 				f = devlane.FollowOff
 			}
 			return text(c.Command(supervisor.CmdFollow, in.Lane, supervisor.Command{Follow: f}))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "bearings", Annotations: readOnly,
+		Description: "The whole current state of the user's agent-kernel work, in exactly four sections: Your call (questions, stopped lanes, dead events on open lanes, PRs ready to merge, unreviewed memory grouped by repo with duplicates, reports awaiting cleanup), Recently landed, Underway, Next (queued work, blockers and kernel warnings). Includes full PR URLs, cached CI and kernel review state and each forge read's age. Never calls the forge, starts a supervisor or moves a mark. Use for bearings, status, latest status, what's pending, pending decisions or where are we. Use catch_up for what changed since the last look."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in BearingsArg) (*mcp.CallToolResult, *bearings.Report, error) {
+			b, err := c.Bearings(in.Repo, in.Since)
+			return nil, b, err
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "catch_up", Annotations: change,
 		Description: "Catch the user up: what landed (PRs, pushed or local branches, reports), what failed, was cancelled or stopped since the user last caught up, what is running now and for how long, every open worker question with its options and the worker's recommendation, other items that need the user (dead events, silent workers, unread steers), questions answered meanwhile (by the user or the kernel's judge), the judge's decisions and problems workers noticed outside their tasks, each with what to do next. Moves the user's last-seen mark to now unless keep_mark. Use it when the user asks where they left off, what happened while they were away, or for a recap. Starts the kernel's supervisor if none is running."},
