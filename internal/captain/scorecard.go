@@ -99,7 +99,7 @@ func (c *Service) ScorecardText(since string, failures bool) (string, error) {
 	w.Flush()
 	b.WriteString("first pass: the lanes whose checks passed the first time they ran. rounds/merge: the follow rounds " +
 		"a merged PR took. The per-PR ratios count only lanes that reached a PR. -failures still lists a lane without one. " +
-		"A ratio is - when nothing was there to divide by.\n")
+		"A ratio is - when nothing was there to divide by. Blocking findings can reflect different reviewer skills versions, listed below.\n")
 	if failures {
 		writeFailures(&b, sc.Failures)
 	}

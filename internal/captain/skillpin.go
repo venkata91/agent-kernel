@@ -25,6 +25,12 @@ func (c *Service) submitSkills(kind, harness string) (bool, error) {
 	if err != nil || !pinned {
 		return false, err
 	}
+	switch p.Reviewer {
+	case skills.ReviewerAbsent:
+		return false, nil
+	case skills.ReviewerPresent:
+		return true, nil
+	}
 	dir, err := skills.LaneDir(c.Home, p, kind)
 	return dir != "", err
 }
@@ -45,9 +51,11 @@ func (c *Service) PinSkills(tag, repo string) (string, error) {
 		return "", err
 	}
 	if err := c.S.Tx(func(tx *sql.Tx) error {
-		if l, err := store.CurrentLeader(tx); err == nil && !l.Skills && proc.Alive(l.PID, l.PIDStart) {
-			return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which would launch "+
-				"workers without the pack; ask the user before restarting it with this ak, then pin again", l.PID)
+		if l, err := store.CurrentLeader(tx); err == nil {
+			if proc.Alive(l.PID, l.PIDStart) && (!l.Skills || p.Reviewer == skills.ReviewerPresent && !l.ReviewerSkills) {
+				return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which cannot load "+
+					"the requested worker or reviewer skills pack. Ask the user before restarting it with this ak, then pin again", l.PID)
+			}
 		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}

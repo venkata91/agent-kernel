@@ -36,7 +36,7 @@ func TestPinClonesTheTagAndSavesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p != (Pin{Repo: repo, Tag: "good", SHA: sha}) {
+	if p != (Pin{Repo: repo, Tag: "good", SHA: sha, Reviewer: ReviewerAbsent}) {
 		t.Fatalf("pin %+v, want the tag's commit %s", p, sha)
 	}
 	if _, err := os.Stat(filepath.Join(PluginDir(home, p), "skills", "implement", "SKILL.md")); err != nil {

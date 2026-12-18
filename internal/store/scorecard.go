@@ -84,10 +84,12 @@ type LaneSkills struct {
 	Skills string `json:"skills"`
 }
 
-// ScoreLaneSkills lists report and review versions, oldest lane first.
+// ScoreLaneSkills lists report and review versions with a recorded run, oldest lane first.
 func ScoreLaneSkills(q Q, since int64) ([]LaneSkills, error) {
 	rows, err := q.Query(`SELECT id, pack, CASE WHEN skills = '' THEN 'none' ELSE skills END
-		FROM lanes WHERE pack IN ('report', 'review') AND created_at >= ? ORDER BY created_at, id`, since)
+		FROM lanes WHERE pack IN ('report', 'review') AND created_at >= ?
+			AND EXISTS (SELECT 1 FROM runs WHERE runs.lane_id = lanes.id)
+		ORDER BY created_at, id`, since)
 	if err != nil {
 		return nil, err
 	}

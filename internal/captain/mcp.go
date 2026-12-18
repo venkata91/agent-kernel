@@ -322,7 +322,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 			return text(c.PinSkills(in.Tag, in.Repo))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "scorecard", Annotations: readOnly,
-		Description: "Score the dev lanes by the skills version they loaded (none for no pack): lanes, the share whose checks passed the first time, blocking review findings per PR, follow rounds per merged PR, questions per PR, and rulings made and undone. The per-PR ratios count only lanes that reached a PR. failures still lists a lane without one. A ratio is - when there was nothing to divide by. Also list report and review lanes with their loaded skills versions, without changing dev metrics. Use it when the user asks how a skills version is doing or to compare versions."},
+		Description: "Score the dev lanes by the skills version they loaded (none for no pack): lanes, the share whose checks passed the first time, blocking review findings per PR, follow rounds per merged PR, questions per PR, and rulings made and undone. The per-PR ratios count only lanes that reached a PR. failures still lists a lane without one. A ratio is - when there was nothing to divide by. Also list report and review lanes with recorded runs and their skills versions. These lanes aren't added to dev counts, but different reviewer versions can affect blocking findings. Check them before comparing worker versions. Use since to narrow a long history. Use it when the user asks how a skills version is doing or to compare versions."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in ScorecardArg) (*mcp.CallToolResult, any, error) {
 			return text(c.ScorecardText(in.Since, in.Failures))
 		})

@@ -968,6 +968,9 @@ func TestScorecardCLI(t *testing.T) {
 			Skills: "v2@bbbbbbbbbbbb", CreatedAt: time.Now().Unix()}); err != nil {
 			t.Fatal(err)
 		}
+		if err := store.InsertRun(us.DB, &store.Run{LaneID: kind, Incarnation: 1, Token: kind}); err != nil {
+			t.Fatal(err)
+		}
 		if out, stderr, code := ak(t, user, "", "show", kind); code != 0 ||
 			!strings.Contains(out, "skills    v2@bbbbbbb\n") {
 			t.Fatalf("show %s: code %d %s %s", kind, code, out, stderr)

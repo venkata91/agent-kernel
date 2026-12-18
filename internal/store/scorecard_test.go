@@ -91,6 +91,33 @@ func TestScorecard(t *testing.T) {
 	}
 }
 
+func TestScoreLaneSkillsExcludesUnlaunched(t *testing.T) {
+	s := open(t)
+	for _, l := range []Lane{
+		{ID: "queued", Pack: "report", State: "queued", CreatedAt: 1},
+		{ID: "refused", Pack: "report", State: "failed", CreatedAt: 2},
+		{ID: "none", Pack: "report", State: "done", CreatedAt: 3},
+		{ID: "review", Pack: "review", State: "running", Skills: "v1@abc", CreatedAt: 4},
+	} {
+		if err := InsertLane(s.DB, &l); err != nil {
+			t.Fatal(err)
+		}
+		if l.ID == "none" || l.ID == "review" {
+			if err := InsertRun(s.DB, &Run{LaneID: l.ID, Incarnation: 1, Token: l.ID}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	got, err := ScoreLaneSkills(s.DB, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []LaneSkills{{LaneID: "none", Kind: "report", Skills: "none"}, {LaneID: "review", Kind: "review", Skills: "v1@abc"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("versions %+v, want %+v", got, want)
+	}
+}
+
 func TestScoreFailures(t *testing.T) {
 	s := scoreDB(t)
 	got, err := ScoreFailures(s.DB, 100)

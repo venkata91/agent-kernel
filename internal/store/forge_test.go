@@ -294,3 +294,55 @@ func TestPreSkillsLeaderRefused(t *testing.T) {
 		t.Fatalf("%+v", ld)
 	}
 }
+
+func TestDevOnlySkillsLeaderRefused(t *testing.T) {
+	const old = `INSERT INTO leader (id, epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch, verify_epoch,
+		judge_epoch, act_epoch, follow_epoch, account_epoch, skills_epoch) VALUES (1, 1, 9, 's', 'b', 'h', 1, 1, 1, 1, 1, 1, 1, 1)
+		ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, kinds_epoch = epoch + 1, verify_epoch = epoch + 1,
+		judge_epoch = epoch + 1, act_epoch = epoch + 1, follow_epoch = epoch + 1, account_epoch = epoch + 1,
+		skills_epoch = epoch + 1, pid = excluded.pid`
+	for _, reviewer := range []string{"present", "absent", ""} {
+		t.Run("pin/"+reviewer, func(t *testing.T) {
+			s := open(t)
+			if err := SetMeta(s.DB, "skills_pin", `{"tag":"v1","reviewer":"`+reviewer+`"}`); err != nil {
+				t.Fatal(err)
+			}
+			_, err := s.DB.Exec(old)
+			if reviewer == "absent" {
+				if err != nil {
+					t.Fatalf("worker-only pin: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "reviewer") {
+				t.Fatalf("reviewer-capable or unknown pin: %v", err)
+			}
+			if _, err := BumpEpoch(s.DB, Leader{PID: 2}); err != nil {
+				t.Fatal(err)
+			}
+			if l, err := CurrentLeader(s.DB); err != nil || !l.Skills || !l.ReviewerSkills {
+				t.Fatalf("current capabilities: %+v %v", l, err)
+			}
+			if _, err := s.DB.Exec(old); reviewer != "absent" && err == nil {
+				t.Fatal("old upsert took over from a current leader")
+			}
+		})
+	}
+	for _, kind := range []string{"report", "review"} {
+		t.Run("lane/"+kind, func(t *testing.T) {
+			s := open(t)
+			l := &Lane{ID: "l1", Pack: kind, State: "failed", Skills: "v1@abc"}
+			if err := InsertLane(s.DB, l); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.DB.Exec(old); err == nil || !strings.Contains(err.Error(), "reviewer") {
+				t.Fatalf("old leader could retry a reviewer version: %v", err)
+			}
+			l.State = "closed"
+			if err := SaveLane(s.DB, l, 2); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.DB.Exec(old); err != nil {
+				t.Fatalf("closed lane: %v", err)
+			}
+		})
+	}
+}

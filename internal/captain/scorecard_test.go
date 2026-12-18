@@ -86,6 +86,9 @@ func TestScorecardReviewerVersions(t *testing.T) {
 		if err := store.InsertLane(s.DB, &l); err != nil {
 			t.Fatal(err)
 		}
+		if err := store.InsertRun(s.DB, &store.Run{LaneID: l.ID, Incarnation: 1, Token: l.ID}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	out := c.ok("scorecard", nil, "scorecard: no dev lanes yet.", "report and review lane skills:",
 		"old", "none", "v2@bbbbbbb", "v1@aaaaaaa")

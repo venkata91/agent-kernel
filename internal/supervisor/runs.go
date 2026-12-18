@@ -845,7 +845,11 @@ func (sv *Supervisor) laneSkills(q store.Q, l *store.Lane, a adapter.Adapter, in
 		if repo == "" {
 			repo = skills.DefaultRepo
 		}
-		return lanePack{l.Skills, skills.Pin{Repo: repo, Tag: tag, SHA: sha}}, nil
+		p := skills.Pin{Repo: repo, Tag: tag, SHA: sha}
+		if skills.LanePlugin(l.Pack) == skills.ReviewerPlugin {
+			p.Reviewer = skills.ReviewerPresent
+		}
+		return lanePack{l.Skills, p}, nil
 	}
 	if inc != 1 || l.Skills != "" || skills.LanePlugin(l.Pack) == "" || !a.Caps().LoadSkills {
 		return lanePack{}, nil
@@ -853,6 +857,9 @@ func (sv *Supervisor) laneSkills(q store.Q, l *store.Lane, a adapter.Adapter, in
 	cur, pinned, err := skills.Current(q)
 	if err != nil || !pinned {
 		return lanePack{}, err
+	}
+	if skills.LanePlugin(l.Pack) == skills.ReviewerPlugin && cur.Reviewer == skills.ReviewerAbsent {
+		return lanePack{}, nil
 	}
 	return lanePack{cur.Version(), cur}, nil
 }
@@ -872,6 +879,8 @@ type skillsJob struct {
 // it ends: the lane stays queued, and other lanes launch meanwhile. A clone's
 // result counts only for the lanes that waited on it.
 func (sv *Supervisor) skillsReady(l *store.Lane, p skills.Pin) (wait bool, err error) {
+	// Clone jobs share one key even if a lane predates presence metadata.
+	p.Reviewer = ""
 	// A supervisor shutting down stopped its clones: the lane waits for the
 	// next one.
 	if sv.runCtx().Err() != nil {

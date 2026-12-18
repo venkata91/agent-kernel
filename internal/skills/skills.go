@@ -37,6 +37,13 @@ const Plugin = "factory-worker"
 
 const ReviewerPlugin = "factory-reviewer"
 
+// Reviewer presence is recorded at pin time. Empty means an older pin did
+// not record it, so the clone must still be inspected.
+const (
+	ReviewerPresent = "present"
+	ReviewerAbsent  = "absent"
+)
+
 // LanePlugin maps lane kinds to plugins. Judges load no pack.
 func LanePlugin(kind string) string {
 	switch kind {
@@ -50,9 +57,10 @@ func LanePlugin(kind string) string {
 
 // Pin is a tag of the pack's repo and the commit it pointed at when pinned.
 type Pin struct {
-	Repo string `json:"repo"`
-	Tag  string `json:"tag"`
-	SHA  string `json:"sha"`
+	Repo     string `json:"repo"`
+	Tag      string `json:"tag"`
+	SHA      string `json:"sha"`
+	Reviewer string `json:"reviewer,omitempty"`
 }
 
 // Version is how a lane records the pin: tag@sha.
@@ -82,8 +90,8 @@ func Dir(home string, p Pin) string {
 // PluginDir is the worker plugin inside a version's clone.
 func PluginDir(home string, p Pin) string { return filepath.Join(Dir(home, p), "plugins", Plugin) }
 
-// LaneDir selects a plugin from a checked clone. Older pins without the
-// reviewer plugin return no pack for report and review lanes.
+// LaneDir selects and validates a plugin from a checked clone. Older pins
+// without the reviewer plugin return no pack for report and review lanes.
 func LaneDir(home string, p Pin, kind string) (string, error) {
 	plugin := LanePlugin(kind)
 	if plugin == "" {
@@ -91,11 +99,17 @@ func LaneDir(home string, p Pin, kind string) (string, error) {
 	}
 	dir := filepath.Join(Dir(home, p), "plugins", plugin)
 	if plugin == ReviewerPlugin {
-		if _, err := os.Stat(dir); os.IsNotExist(err) {
+		if p.Reviewer == ReviewerAbsent {
+			return "", nil
+		}
+		if _, err := os.Stat(dir); os.IsNotExist(err) && p.Reviewer != ReviewerPresent {
 			return "", nil
 		} else if err != nil {
 			return "", err
 		}
+	}
+	if err := validatePlugin(Dir(home, p), p.Tag, plugin); err != nil {
+		return "", unavailable(p, err)
 	}
 	return dir, nil
 }
@@ -145,6 +159,14 @@ func Fetch(home, repo, tag string) (Pin, error) {
 	if err := ensure(context.Background(), home, p, true); err != nil {
 		return Pin{}, err
 	}
+	dir, err := LaneDir(home, p, lane.KindReport)
+	if err != nil {
+		return Pin{}, err
+	}
+	p.Reviewer = ReviewerAbsent
+	if dir != "" {
+		p.Reviewer = ReviewerPresent
+	}
 	return p, nil
 }
 
@@ -177,7 +199,7 @@ func Unpin(q store.Q) (p Pin, ok bool, err error) {
 	return p, true, store.ClearMeta(q, MetaKey)
 }
 
-// Check confirms p's clone in home is usable without touching the network.
+// Check confirms p's clone holds its unchanged commit without touching the network.
 // missing is true when there is no clone, which Ensure makes.
 func Check(home string, p Pin) (missing bool, err error) {
 	dir := Dir(home, p)
@@ -186,7 +208,7 @@ func Check(home string, p Pin) (missing bool, err error) {
 	} else if err != nil {
 		return false, unavailable(p, err)
 	}
-	return false, unavailable(p, check(context.Background(), dir, p))
+	return false, unavailable(p, check(context.Background(), dir, p, false))
 }
 
 // Ensure makes sure p's commit is cloned at Dir(home, p), cloning it again
@@ -208,7 +230,7 @@ func unavailable(p Pin, err error) error {
 func ensure(ctx context.Context, home string, p Pin, byTag bool) error {
 	dir := Dir(home, p)
 	if _, err := os.Stat(dir); err == nil {
-		return check(ctx, dir, p)
+		return check(ctx, dir, p, byTag)
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -231,13 +253,15 @@ func ensure(ctx context.Context, home string, p Pin, byTag bool) error {
 	} else if head != p.SHA {
 		return fmt.Errorf("the clone of %s holds commit %s, not %s", p.Repo, head, p.SHA)
 	}
-	if err := validate(tmp, p.Tag); err != nil {
-		return err
+	if byTag {
+		if err := validate(tmp, p.Tag); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(tmp, dir); err != nil {
 		// Another process cloned it first.
 		if _, serr := os.Stat(dir); serr == nil {
-			return check(ctx, dir, p)
+			return check(ctx, dir, p, byTag)
 		}
 		return err
 	}
@@ -280,8 +304,9 @@ func cloneCommit(ctx context.Context, tmp string, p Pin) error {
 }
 
 // check confirms an existing clone holds p's commit, with nothing changed,
-// added or left in its tree, and the worker plugin.
-func check(ctx context.Context, dir string, p Pin) error {
+// added or left in its tree. Pinning also validates both plugins. Launches
+// validate only the selected plugin, after any shared clone job finishes.
+func check(ctx context.Context, dir string, p Pin, pinning bool) error {
 	head, err := runCtx(ctx, dir, "rev-parse", "HEAD")
 	if err != nil {
 		return err
@@ -302,7 +327,10 @@ func check(ctx context.Context, dir string, p Pin) error {
 		return fmt.Errorf("%s has changes in its tree (%s%s). Workers load these files, so the kernel won't use "+
 			"or replace them: move the dir aside, and the next launch clones it again", dir, strings.Join(files, ", "), more)
 	}
-	return validate(dir, p.Tag)
+	if pinning {
+		return validate(dir, p.Tag)
+	}
+	return nil
 }
 
 // validate requires the worker plugin and checks the reviewer plugin when present.

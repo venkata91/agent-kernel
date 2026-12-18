@@ -289,6 +289,85 @@ func TestSkillsWorkerOnlyPin(t *testing.T) {
 	}
 }
 
+func TestWorkerOnlyPinDoesNotNeedCloneForReports(t *testing.T) {
+	for _, damage := range []string{"missing", "dirty"} {
+		t.Run(damage, func(t *testing.T) {
+			e := newEnv(t, skilled, nil)
+			url, _ := skillstest.Repo(t)
+			p, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good")
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := e.submitReviewed("change")
+			e.tick()
+			dev := e.launches(1)
+			switch damage {
+			case "missing":
+				if err := os.RemoveAll(skills.Dir(e.cfg.Home, p)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.RemoveAll(strings.TrimPrefix(url, "file://")); err != nil {
+					t.Fatal(err)
+				}
+			case "dirty":
+				if err := os.WriteFile(filepath.Join(skills.Dir(e.cfg.Home, p), "stray"), []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			rv, review := e.finish(id, dev, "change.txt")
+			if rv.Skills != "" || review.Spec.Skills != "" {
+				t.Fatalf("review loaded %q", review.Spec.Skills)
+			}
+			report := e.submitReport("investigate")
+			e.tick()
+			if r := e.launches(3); r.Spec.Skills != "" || e.lane(report).Skills != "" {
+				t.Fatalf("report loaded %q", r.Spec.Skills)
+			}
+			if len(e.sv.skillsJobs) != 0 {
+				t.Fatal("no-pack lanes started a clone")
+			}
+		})
+	}
+}
+
+func TestLegacyDevPinIgnoresInvalidReviewer(t *testing.T) {
+	e := newEnv(t, skilled, nil)
+	url, _ := skillstest.ReviewerRepo(t)
+	repo := strings.TrimPrefix(url, "file://")
+	path := filepath.Join(repo, "plugins", "factory-reviewer", "skills", "review", "SKILL.md")
+	if err := os.WriteFile(path, []byte("---\nname: review\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", ".")
+	git(t, repo, "commit", "-qm", "unfinished reviewer")
+	git(t, repo, "tag", "wip")
+	p := skills.Pin{Repo: url, Tag: "wip", SHA: git(t, repo, "rev-parse", "HEAD")}
+	// A previous kernel accepted this commit because it checked only the worker.
+	if err := skills.Save(e.sv.S.DB, p); err != nil {
+		t.Fatal(err)
+	}
+	id := e.submit("change")
+	e.tick()
+	r := e.launches(1)
+	if e.lane(id).Skills != p.Version() || r.Spec.Skills != skills.PluginDir(e.cfg.Home, p) {
+		t.Fatalf("dev version %q, dir %q", e.lane(id).Skills, r.Spec.Skills)
+	}
+	e.declare(r, worker.Declaration{Kind: worker.Fail, Note: "retry"})
+	e.tick()
+	e.send(CmdRetry, id, Command{})
+	e.launches(2)
+	if _, err := skills.Fetch(e.cfg.Home, url, "wip"); err == nil || !strings.Contains(err.Error(), "factory-reviewer") {
+		t.Fatalf("new pin accepted an invalid reviewer: %v", err)
+	}
+	report := e.submitReport("investigate")
+	e.tick()
+	if l := e.want(report, "failed"); !strings.Contains(l.OutcomeReason, "factory-reviewer") {
+		t.Fatalf("report refusal: %q", l.OutcomeReason)
+	}
+	e.launches(2)
+}
+
 func TestReportSkillsAdapters(t *testing.T) {
 	for _, harness := range []string{"claude", "copilot"} {
 		for _, tag := range []string{"good", "reviewer"} {
