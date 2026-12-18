@@ -53,15 +53,19 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 	if ch.FollowRounds < 0 || ch.FollowRounds > devlane.MaxFollowRounds {
 		return "", fmt.Errorf("follow_rounds must be from 1 to %d", devlane.MaxFollowRounds)
 	}
-	if err := supervisor.ValidateHarnessModel(ch.ReviewHarness, ch.ReviewModel); err != nil {
+	rc, err := devlane.LoadRepoConfig(s.DB, root)
+	if err != nil {
 		return "", err
 	}
-	if err := supervisor.ValidateHarnessEffort(ch.ReviewHarness, ch.ReviewReasoningEffort); err != nil {
+	reviewHarness := firstOf(ch.ReviewHarness, rc.ReviewHarness)
+	if err := supervisor.ValidateHarnessModel(reviewHarness, ch.ReviewModel); err != nil {
+		return "", err
+	}
+	if err := supervisor.ValidateHarnessEffort(reviewHarness, ch.ReviewReasoningEffort); err != nil {
 		return "", err
 	}
 	changed := set || ch.TimeoutMinutes > 0 || ch.Review != "" || ch.Follow != "" || ch.FollowRounds > 0 ||
 		ch.ReviewHarness != "" || ch.ReviewModel != "" || ch.ReviewReasoningEffort != ""
-	var rc devlane.RepoConfig
 	if changed {
 		rc, err = devlane.UpdateRepoConfig(s, now, root, func(rc *devlane.RepoConfig) {
 			switch {
@@ -94,8 +98,6 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 				rc.FollowRounds = ch.FollowRounds
 			}
 		})
-	} else {
-		rc, err = devlane.LoadRepoConfig(s.DB, root)
 	}
 	if err != nil {
 		return "", err

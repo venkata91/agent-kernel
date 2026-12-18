@@ -2,12 +2,28 @@ package captain
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
+
+func TestRepoChecksValidatesSavedReviewHarness(t *testing.T) {
+	c, s, _, _, repo := repoKit(t)
+	c.ok("repo_checks", map[string]any{"repo": repo, "review_harness": "agy"}, "review harness: agy")
+	for _, field := range []string{"review_model", "review_reasoning_effort"} {
+		out, isErr := c.call("repo_checks", map[string]any{"repo": repo, field: "unsupported"})
+		if !isErr || !strings.Contains(out, "can't pick") {
+			t.Errorf("%s accepted with saved agy review harness: %s", field, out)
+		}
+	}
+	rc, err := devlane.LoadRepoConfig(s.DB, repo)
+	if err != nil || rc.ReviewHarness != "agy" || rc.ReviewModel != "" || rc.ReviewReasoningEffort != "" {
+		t.Fatalf("refused change altered settings: %+v %v", rc, err)
+	}
+}
 
 func TestHarnessModelMCPFields(t *testing.T) {
 	c, s, _, _, repo := repoKit(t)
