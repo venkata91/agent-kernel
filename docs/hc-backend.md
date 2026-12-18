@@ -26,4 +26,4 @@ Anything you type goes to Claude Code. Detach with ctrl+\, or add `--observe` af
 - Nothing stops the kernel's hc core. It idles after the last run until you stop it (`HC_SESSION=ak-… hc server stop`) or reboot.
 - Two kernel homes sharing one core through `AK_HC_SESSION` can collide on terminal names, and the second launch fails with `name_taken`.
 - After switching backends, a stray session on the old one stays until a supervisor runs there again.
-- Terminals carry `herdr.space` and `herdr.tab` labels, so the Herdr app should show the kernel as one space with a tab per run. We haven't tried that.
+- Terminals carry `herdr.space` and `herdr.tab` labels, but they live on the kernel's private core, which the Herdr app doesn't show. To see the workers in Herdr, turn on the [Herdr board](internals.md#on-herdr) with `ak board on -target herdr`. It keeps a read-only viewer of each worker on your own core, for runs on tmux and hc alike. Only viewers of runs on hc scroll back, so this backend is the one to pair with it.

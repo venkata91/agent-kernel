@@ -69,9 +69,12 @@ Captain:
                             parked for you; away and quiet both keep silent
                             workers out of the notify command and attention
                             -wait; leaving away prints the catch-up
-  board [on|off]            show or set the board: a tmux session named ak on
-                            your own tmux server with a read-only window per
-                            live worker (tmux backend; off by default)
+  board [on [-target tmux|herdr] | off]
+                            show or set the board, a read-only view of each
+                            live worker: target tmux is a tmux session named
+                            ak on your own tmux server (tmux backend); target
+                            herdr is a terminal per worker in the Herdr space
+                            agent-kernel on your own hc core (off by default)
   skills pin [-repo URL] TAG
                             pin a tag of the skills pack workers load (default
                             repo: github.com/venkata91/software-factory-skills);
@@ -143,7 +146,10 @@ AK_GH, AK_ALLOW_UNVERIFIED=1,
 AK_MAX_LIVE (-max-live's default, else 20, also for a supervisor the MCP
 server starts),
 AK_SESSION_BACKEND (tmux or hc), AK_BOARD_SOCKET (the tmux -L socket the board
-uses; default: your tmux server), AK_HC, AK_HC_SESSION, AK_HC_SOCKET,
+uses; default: your tmux server), AK_BOARD_TARGET (tmux or herdr, the target ak
+board on takes without -target), AK_BOARD_HC_SOCKET (the hc core the herdr board
+uses; default: hc session default), AK_BOARD_HISTORY (scrollback lines a herdr
+board viewer of an hc run starts with; default 10000, 0 for none), AK_HC, AK_HC_SESSION, AK_HC_SOCKET,
 AK_HC_ENV (NAME=VALUE,... added to hc calls only, e.g. a lab core's XDG dirs),
 AK_PASS_ENV (extra variables workers get from the supervisor, e.g. "MAIGENT_*"),
 AK_NOTIFY_CMD (a shell command the supervisor runs at most once per new attention
@@ -316,6 +322,40 @@ func backends(h string) map[string]session.Backend {
 	}
 }
 
+// herdrBoard is the Herdr board of a kernel home: viewers on the user's
+// own hc core (AK_BOARD_HC_SOCKET, else hc session default) of the home's
+// runs on its private tmux server or hc core.
+func herdrBoard(h string, bs map[string]session.Backend) *session.Herdr {
+	tag := homeTag(h)
+	b := &session.Herdr{Bin: envOr("AK_HC", "hc"), Socket: os.Getenv("AK_BOARD_HC_SOCKET"), Home: tag, Private: tag,
+		History: boardHistory()}
+	if hc, ok := bs["hc"].(session.Hc); ok {
+		b.Kernel = hc
+	}
+	return b
+}
+
+// boardHistory reads AK_BOARD_HISTORY, the scrollback lines a Herdr board
+// viewer of a run on hc starts with, as session.Herdr.History takes it:
+// unset is the default, 0 none. A value that isn't a whole number is
+// reported and the default kept.
+func boardHistory() int {
+	v := strings.TrimSpace(os.Getenv("AK_BOARD_HISTORY"))
+	if v == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		fmt.Fprintf(os.Stderr, "ak: AK_BOARD_HISTORY=%q is not a whole number of lines; using %d\n", v,
+			session.DefaultHistory)
+		return 0
+	}
+	if n == 0 {
+		return -1
+	}
+	return n
+}
+
 // attach returns the command that attaches to r's session on the backend r
 // was started on, and the keys that detach from it.
 func attach(h string, r *store.Run) (cmd, detach string) {
@@ -411,6 +451,7 @@ func supervise(args []string) error {
 		Harnesses: harnesses, Forge: devlane.GH{Bin: *gh}, MaxLive: *maxLive, AllowUnverified: *allow,
 		NotifyCmd: *notifyCmd, NotifyTimeout: *notifyTimeout, DeliverTimeout: *deliverTimeout,
 		PrepTimeout: *prepTimeout, Board: &session.Board{Socket: os.Getenv("AK_BOARD_SOCKET"), Private: homeTag(h)},
+		Herdr:       herdrBoard(h, bs),
 		FollowEvery: max(int64(followEvery.Seconds()), 1)})
 	var held *lock.HeldError
 	if errors.As(err, &held) && held.Owner != nil {
@@ -1025,16 +1066,33 @@ func mode(args []string) error {
 	return nil
 }
 
+const boardUsage = "usage: ak board [on [-target tmux|herdr] | off]"
+
 func board(args []string) error {
-	if len(args) > 1 || (len(args) == 1 && strings.HasPrefix(args[0], "-")) {
-		return errors.New("usage: ak board [on|off]")
+	setting, target := "", ""
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-target" || a == "--target":
+			if i+1 >= len(args) {
+				return errors.New(boardUsage)
+			}
+			target = args[i+1]
+			i++
+		case strings.HasPrefix(a, "-target=") || strings.HasPrefix(a, "--target="):
+			_, target, _ = strings.Cut(a, "=")
+		case strings.HasPrefix(a, "-") || setting != "":
+			return errors.New(boardUsage)
+		default:
+			setting = a
+		}
 	}
 	s, err := openStore()
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	text, err := (&captain.Service{S: s, Home: home()}).SetBoard(strings.Join(args, ""))
+	text, err := (&captain.Service{S: s, Home: home()}).SetBoard(setting, target)
 	if err != nil {
 		return err
 	}

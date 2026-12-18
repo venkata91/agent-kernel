@@ -76,23 +76,40 @@ const NotifyMeta = "notify_cmd"
 // could pick a harness never writes it; see LeaderHarnesses.
 const HarnessesMeta = "harnesses"
 
-// BoardMeta is the user's board setting, "on" or "off"; absent is off and
-// never set. The captain writes it; the supervisor reads it each tick.
+// BoardMeta is the user's board setting: "on" shows the board in tmux,
+// "herdr" in the user's own hc core, and "off" or absent shows none. The
+// Herdr board has a value of its own so that a supervisor from before it,
+// which takes anything but "on" as off, never shows it in tmux. The captain
+// writes it; the supervisor reads it each tick.
 const BoardMeta = "board"
 
+// BoardTargetMeta is the target the board was last switched on with,
+// "tmux" or "herdr", which a plain on takes again. Absent is tmux. What
+// the board shows now is BoardMeta's.
+const BoardTargetMeta = "board_target"
+
 // BoardStatusMeta is "<epoch>:<text>", what the leader of that epoch last
-// found keeping the board; see LeaderBoard.
-const BoardStatusMeta = "board_status"
+// found keeping the tmux board; see LeaderBoard. BoardHerdrStatusMeta is the
+// same for the Herdr board.
+const (
+	BoardStatusMeta      = "board_status"
+	BoardHerdrStatusMeta = "board_status_herdr"
+)
 
 // BoardCleanupMeta is set while removing the board's windows is owed after
 // the board was switched off: the captain sets it with the setting, and a
 // supervisor clears it once the removal succeeds. A new supervisor takes up
-// a removal still owed.
-const BoardCleanupMeta = "board_cleanup"
+// a removal still owed. Switching the target away from tmux owes it too.
+// BoardHerdrCleanupMeta is the same for the Herdr board's viewers.
+const (
+	BoardCleanupMeta      = "board_cleanup"
+	BoardHerdrCleanupMeta = "board_cleanup_herdr"
+)
 
-// LeaderBoard reads what the current leader last said about the board.
-// known is false when there is no leader or it said nothing.
-func LeaderBoard(q Q) (status string, known bool, err error) {
+// LeaderBoard reads what the current leader last said about the board under
+// key, BoardStatusMeta or BoardHerdrStatusMeta. known is false when there is
+// no leader or it said nothing.
+func LeaderBoard(q Q, key string) (status string, known bool, err error) {
 	l, err := CurrentLeader(q)
 	if errors.Is(err, ErrNotFound) {
 		return "", false, nil
@@ -100,7 +117,7 @@ func LeaderBoard(q Q) (status string, known bool, err error) {
 	if err != nil {
 		return "", false, err
 	}
-	v, ok, err := MetaValue(q, BoardStatusMeta)
+	v, ok, err := MetaValue(q, key)
 	if err != nil || !ok {
 		return "", false, err
 	}
