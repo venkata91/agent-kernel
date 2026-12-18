@@ -59,3 +59,20 @@ func TestGitProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// An LFS download is its own step, so it isn't counted as checkout time.
+func TestGitProviderLFSStep(t *testing.T) {
+	f := lfsFixture(t)
+	var steps []string
+	req := Acquire{Lane: "s", Repo: f.repo, Dir: filepath.Join(f.tmp, "wt-s"), Branch: "ak/s", Base: "main",
+		Step: func(name string) func(error) {
+			steps = append(steps, name)
+			return func(error) {}
+		}}
+	if _, err := ProviderFor(nil).Acquire(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"fetch origin main", "lfs fetch", "worktree add"}; !slices.Equal(steps, want) {
+		t.Fatalf("steps %q, want %q", steps, want)
+	}
+}

@@ -320,10 +320,11 @@ func createWorktree(ctx context.Context, repo, path, branch, base string, step S
 // addWorktree runs git worktree add with args in repo, which checks out
 // commit. When ctx ends, git gets SIGTERM and removes the half-made worktree.
 func addWorktree(ctx context.Context, repo, commit string, step Step, args ...string) error {
+	// Timed apart from the checkout, since a download can take longer.
+	if err := fetchLFSStep(ctx, repo, commit, step); err != nil {
+		return err
+	}
 	return step.Run("worktree add", func() error {
-		if err := fetchLFS(ctx, repo, commit); err != nil {
-			return err
-		}
 		_, err := runGit(ctx, repo, repo, [][2]string{noLFSDownloads}, nil, append([]string{"worktree", "add"}, args...)...)
 		return err
 	})

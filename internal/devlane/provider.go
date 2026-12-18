@@ -19,10 +19,12 @@ type WorktreeProvider interface {
 	// stops when ctx ends and leaves no half-made directory.
 	Acquire(ctx context.Context, req Acquire) (Lease, error)
 	// Release gives the lane's directory back and deletes its branch. The
-	// caller runs every cleanup guard first, and only a discard sets force,
-	// which drops uncommitted and unlanded work. A provider must touch
-	// nothing it no longer holds, so a release replayed after a crash can't
-	// wipe a directory that went to someone else.
+	// caller runs every cleanup guard first. Only a discard, or dropping a
+	// review lane, sets force, which skips the guards and drops uncommitted
+	// and unlanded work. A provider must touch nothing it no longer holds,
+	// so a release replayed after a crash can't wipe a directory that went
+	// to someone else. Callers pass a ctx with no deadline today, so a
+	// provider that can hang must bring its own.
 	Release(ctx context.Context, l Lease, force bool) error
 }
 

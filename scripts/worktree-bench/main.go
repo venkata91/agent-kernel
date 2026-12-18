@@ -51,6 +51,11 @@ func run(repo, base string, runs int, fetch bool) error {
 	if base == "" {
 		base = devlane.DefaultBranch(repo)
 	}
+	// As a lane's base is checked: with -fetch it goes to git fetch, where
+	// a refspec would write a ref of its own choosing.
+	if !devlane.ValidBranch(base) {
+		return fmt.Errorf("-base %q is not a branch name", base)
+	}
 	start := ""
 	if !fetch {
 		out, err := exec.Command("git", "-C", repo, "rev-parse", "--verify", "origin/"+base+"^{commit}").Output()
@@ -70,27 +75,14 @@ func run(repo, base string, runs int, fetch bool) error {
 	p := devlane.ProviderFor(nil)
 	fmt.Printf("provider %s, repo %s, base %s, fetch %v\n", p.Name(), repo, base, fetch)
 	var acquires, releases []time.Duration
+	id := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
 	for i := 1; i <= runs; i++ {
-		var steps []string
 		req := devlane.Acquire{Lane: fmt.Sprintf("bench%d", i), Repo: repo, Dir: filepath.Join(tmp, fmt.Sprint(i)),
-			Branch: fmt.Sprintf("ak-bench/%d-%d", os.Getpid(), i), Base: base, Start: start,
-			Step: func(name string) func(error) {
-				began := time.Now()
-				return func(error) { steps = append(steps, fmt.Sprintf("%s %s", name, round(time.Since(began)))) }
-			}}
-		began := time.Now()
-		lease, err := p.Acquire(ctx, req)
-		acquire := time.Since(began)
+			Branch: fmt.Sprintf("ak-bench/%s-%d", id, i), Base: base, Start: start}
+		acquire, release, steps, err := once(ctx, p, req)
 		if err != nil {
-			// A half-made worktree or a new branch may be left: clean both.
-			p.Release(context.Background(), devlane.Lease{Repo: repo, Dir: req.Dir, Branch: req.Branch}, true)
-			return fmt.Errorf("run %d: acquire: %v", i, err)
+			return fmt.Errorf("run %d: %v", i, err)
 		}
-		began = time.Now()
-		if err := p.Release(context.Background(), lease, true); err != nil {
-			return fmt.Errorf("run %d: release: %v", i, err)
-		}
-		release := time.Since(began)
 		acquires, releases = append(acquires, acquire), append(releases, release)
 		fmt.Printf("run %d: acquire %s (%s), release %s\n", i, round(acquire), strings.Join(steps, ", "), round(release))
 	}
@@ -98,10 +90,49 @@ func run(repo, base string, runs int, fetch bool) error {
 	return nil
 }
 
+// once acquires req's worktree and releases it, timing both. req.Branch
+// must not exist yet, so the release deletes only a branch this run made.
+func once(ctx context.Context, p devlane.WorktreeProvider, req devlane.Acquire) (acquire, release time.Duration, steps []string, err error) {
+	if hasBranch(req.Repo, req.Branch) {
+		return 0, 0, nil, fmt.Errorf("branch %s already exists, and the benchmark only uses branches it makes", req.Branch)
+	}
+	req.Step = func(name string) func(error) {
+		began := time.Now()
+		return func(error) { steps = append(steps, fmt.Sprintf("%s %s", name, round(time.Since(began)))) }
+	}
+	began := time.Now()
+	lease, err := p.Acquire(ctx, req)
+	acquire = time.Since(began)
+	if err != nil {
+		// git removes a half-made worktree. The branch is this run's if it
+		// exists now, since it didn't before.
+		if hasBranch(req.Repo, req.Branch) {
+			lease = devlane.Lease{Provider: p.Name(), Repo: req.Repo, Dir: req.Dir, Branch: req.Branch}
+			if rerr := p.Release(context.Background(), lease, true); rerr != nil {
+				err = fmt.Errorf("%v, and cleaning up failed: %v", err, rerr)
+			}
+		}
+		return 0, 0, nil, fmt.Errorf("acquire: %v", err)
+	}
+	began = time.Now()
+	if err := p.Release(context.Background(), lease, true); err != nil {
+		return 0, 0, nil, fmt.Errorf("release: %v", err)
+	}
+	return acquire, time.Since(began), steps, nil
+}
+
+func hasBranch(repo, branch string) bool {
+	return exec.Command("git", "-C", repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch).Run() == nil
+}
+
 func median(ds []time.Duration) time.Duration {
 	ds = slices.Clone(ds)
 	slices.Sort(ds)
-	return ds[len(ds)/2]
+	n := len(ds)
+	if n%2 == 0 {
+		return (ds[n/2-1] + ds[n/2]) / 2
+	}
+	return ds[n/2]
 }
 
 func round(d time.Duration) time.Duration { return d.Round(10 * time.Millisecond) }

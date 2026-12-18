@@ -103,11 +103,11 @@ I think most of the speedup comes from reusing the checkout and its build output
 
 ### Phase 2 results
 
-Phase 2 is in. `WorktreeProvider` lives in `internal/devlane/provider.go`. `Acquire` takes the lane, repo, branch and base and returns a `Lease`. It must adopt what an earlier call for the same lane left, which covers a crash after the directory is made. `Release` takes the lease and runs only after the caller's cleanup guards, unless the lane is discarded. The `Lease` has `ID` and `Holder` fields for phase 3 to save on the lane row. The git provider leaves them empty and wraps today's `EnsureWorktree` and `RemoveWorktree` unchanged.
+Phase 2 is in. `WorktreeProvider` lives in `internal/devlane/provider.go`. `Acquire` takes the lane, repo, branch and base and returns a `Lease`. It must adopt what an earlier call for the same lane left, which covers a crash after the directory is made. `Release` takes the lease and runs only after the caller's cleanup guards. Only a discard or the drop of a review lane sets `force` and skips them. Callers pass a context with no deadline today, so phase 3 has to add one for a pool that can hang. The `Lease` has `ID` and `Holder` fields for phase 3 to save on the lane row. The git provider leaves them empty and wraps today's `EnsureWorktree` and `RemoveWorktree` unchanged.
 
 Two fixes came with it. A lane whose worktree is still being made shows `preparing worktree for <time>` in `ak status`, `list_lanes` and `show_lane`, where it used to say it was waiting for a free worker slot. The supervisor log now has start and end lines, with durations, for the prep, the fetch and the `worktree add`.
 
-`go run ./scripts/worktree-bench -repo <checkout> -runs N` times the git provider. Each run acquires a worktree on a new branch in a temp dir and then releases it with force. By default it starts at `origin/<base>` as it is and skips the fetch, so it leaves the checkout's refs alone. `-fetch` adds the fetch a new lane does. Numbers from 2026-12-17, on a shared dev box with other lanes running:
+`go run ./scripts/worktree-bench -repo <checkout> -runs N` times the git provider. Each run acquires a worktree on a new branch in a temp dir and then releases it with force. By default it starts at `origin/<base>` as it is and skips the base fetch, so it leaves the checkout's refs alone. It still downloads LFS objects the commit needs, timed as their own step. Each run uses a new branch and refuses one that exists, so it deletes only branches it made. `-base` must be a branch name. `-fetch` adds the fetch a new lane does. Numbers from 2026-12-17, on a shared dev box with other lanes running:
 
 | Repo | Tracked files | `.git` | Acquire (median) | Release (median) |
 |---|---|---|---|---|
