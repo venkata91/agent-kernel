@@ -5,7 +5,7 @@ description: Hand coding tasks, reviews and investigations to agent-kernel backg
 
 # agent-kernel
 
-agent-kernel runs each task as a lane: its own git worktree and branch, a Claude Code worker in a private tmux session, and, when the worker finishes and the repo's checks pass, a PR (or a pushed or local branch, or a hand-off to no-mistakes, by the lane's delivery). A report lane ends with the worker's findings instead and delivers nothing. The kernel never merges. You drive it with the `agent-kernel` MCP tools. The user never needs the `ak` CLI or the tool names, so don't ask them to type commands; do it for them.
+agent-kernel runs each task as a lane: its own git worktree and branch, a worker on the chosen harness in a private tmux session, and, when the worker finishes and the repo's checks pass, a PR (or a pushed or local branch, or a hand-off to no-mistakes, by the lane's delivery). A report lane ends with the worker's findings instead and delivers nothing. The kernel never merges. You drive it with the `agent-kernel` MCP tools. The user never needs the `ak` CLI or the tool names, so don't ask them to type commands. Do it for them.
 
 If the only agent-kernel tool is `check_setup`, the plugin is still getting its `ak` binary ready. Call `check_setup`, tell the user what it says, and follow the agent-kernel-setup skill. The full tool set appears once `ak` is ready, by itself or at the next `check_setup` call.
 
