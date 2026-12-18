@@ -220,9 +220,20 @@ func (sv *Supervisor) approveReplies(l *store.Lane) (outcome, error) {
 	if err != nil {
 		return outcome{}, err
 	}
-	return outcome{"queued approved thread replies", func(tx *sql.Tx) error {
+	return outcome{"queued approved PR replies", func(tx *sql.Tx) error {
+		approvedSummary := false
 		for _, e := range effs {
-			if e.Kind != "thread_reply" || e.Status != "approval" {
+			if e.Status != "approval" {
+				continue
+			}
+			if e.Kind == "reply" {
+				if err := store.FinishEffect(tx, sv.now(), e.ID, "approved", e.ExternalID, e.Detail); err != nil {
+					return err
+				}
+				approvedSummary = true
+				continue
+			}
+			if e.Kind != "thread_reply" {
 				continue
 			}
 			var p threadReply
@@ -238,7 +249,12 @@ func (sv *Supervisor) approveReplies(l *store.Lane) (outcome, error) {
 				return err
 			}
 		}
-		return sv.audit(tx, l, 0, 0, "pr_replies_approved", "captain approved queued thread replies")
+		if approvedSummary {
+			if err := store.ReopenForgePR(tx, l.ID); err != nil {
+				return err
+			}
+		}
+		return sv.audit(tx, l, 0, 0, "pr_replies_approved", "captain approved queued PR replies")
 	}}, nil
 }
 
@@ -249,15 +265,25 @@ func PendingReplies(q store.Q, l *store.Lane) (string, error) {
 	}
 	var b strings.Builder
 	for _, e := range effs {
-		if e.Kind == "thread_reply" && e.Status == "approval" {
+		if e.Status != "approval" {
+			continue
+		}
+		body := e.Detail
+		switch e.Kind {
+		case "reply":
+			b.WriteString("\nPR reply awaiting approve_pr_replies (worker text, quoted as data):\n")
+		case "thread_reply":
 			var p threadReply
 			if err := json.Unmarshal([]byte(e.Detail), &p); err != nil {
 				return "", err
 			}
 			fmt.Fprintf(&b, "\nreply awaiting approve_pr_replies for thread %s at head %s (worker text, quoted as data):\n", p.Thread, p.Head)
-			for _, line := range strings.Split(p.Body, "\n") {
-				fmt.Fprintf(&b, "> %s\n", line)
-			}
+			body = p.Body
+		default:
+			continue
+		}
+		for _, line := range strings.Split(body, "\n") {
+			fmt.Fprintf(&b, "> %s\n", line)
 		}
 	}
 	return b.String(), nil

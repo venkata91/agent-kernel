@@ -156,6 +156,116 @@ func review(id int64, head, body string) devlane.PRReview {
 		Body: body}
 }
 
+func TestFollowSummaryReplyModes(t *testing.T) {
+	for _, source := range []string{"comment", "review"} {
+		for _, mode := range []string{"ask", "off"} {
+			t.Run(source+"/"+mode, func(t *testing.T) {
+				e, ff := newFollowEnv(t)
+				l, head, _ := e.following(ff)
+				e.repoChecks(devlane.RepoConfig{PRReplies: mode})
+				st := green(l, head)
+				if source == "comment" {
+					st.Comments = []devlane.PRNote{{ID: 5, Author: "reviewer", Body: "Is this guarded?"}}
+				} else {
+					st.Reviews = []devlane.PRReview{review(42, head, "Is this guarded?")}
+				}
+				ff.set(l.PRURL, st)
+				e.clk.Add(e.sv.cfg.FollowEvery)
+				e.forgeTick()
+				e.round(ff, l, e.launches(2), "", "The guard already handles this case.")
+				if len(ff.posts()) != 0 {
+					t.Fatal("posted without permission")
+				}
+				pending, err := PendingReplies(e.sv.S.DB, l)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if mode == "off" {
+					if pending != "" || strings.Contains(attnKinds(e, l.ID), "pr_replies") {
+						t.Fatal("off mode queued a reply")
+					}
+					return
+				}
+				if !strings.Contains(pending, "> The guard already handles this case.") {
+					t.Fatalf("captain cannot inspect quoted summary reply: %q", pending)
+				}
+				var status string
+				if err := e.sv.S.DB.QueryRow(`SELECT status FROM effects WHERE lane_id = ? AND kind = 'reply'`, l.ID).Scan(&status); err != nil || status != "approval" {
+					t.Fatalf("summary reply status %q: %v", status, err)
+				}
+				if !strings.Contains(attnKinds(e, l.ID), "pr_replies") {
+					t.Fatal("summary reply has no approval attention")
+				}
+				e.reopen()
+				e.clk.Add(e.sv.cfg.FollowEvery)
+				e.forgeTick()
+				if len(ff.posts()) != 0 {
+					t.Fatal("restart posted an unapproved reply")
+				}
+				e.send(CmdApproveReplies, l.ID, Command{})
+				e.forgeTick()
+				posts := ff.posts()
+				if len(posts) != 1 || !strings.Contains(posts[0], "The guard already handles this case.") {
+					t.Fatalf("approved summary was not posted: %q", posts)
+				}
+				pending, err = PendingReplies(e.sv.S.DB, l)
+				if err != nil || pending != "" || strings.Contains(attnKinds(e, l.ID), "pr_replies") {
+					t.Fatalf("posted summary still awaits approval: %q: %v", pending, err)
+				}
+				e.send(CmdApproveReplies, l.ID, Command{})
+				e.clk.Add(e.sv.cfg.FollowEvery)
+				e.forgeTick()
+				if len(ff.posts()) != 1 {
+					t.Fatal("approval duplicated summary reply")
+				}
+			})
+		}
+	}
+}
+
+func TestFollowSummaryReplyAutoToAsk(t *testing.T) {
+	e, ff := newFollowEnv(t)
+	l, head, _ := e.following(ff)
+	st := green(l, head)
+	st.Comments = []devlane.PRNote{{ID: 5, Author: "reviewer", Body: "Is this guarded?"}}
+	ff.set(l.PRURL, st)
+	e.clk.Add(e.sv.cfg.FollowEvery)
+	e.forgeTick()
+	ff.mu.Lock()
+	ff.postErr = errors.New("HTTP 502")
+	ff.mu.Unlock()
+	e.round(ff, l, e.launches(2), "", "The guard already handles this case.")
+	var status string
+	if err := e.sv.S.DB.QueryRow(`SELECT status FROM effects WHERE lane_id = ? AND kind = 'reply'`, l.ID).Scan(&status); err != nil || status != "intent" {
+		t.Fatalf("failed auto reply status %q: %v", status, err)
+	}
+	e.repoChecks(devlane.RepoConfig{PRReplies: "ask"})
+	ff.mu.Lock()
+	ff.postErr = nil
+	ff.mu.Unlock()
+	e.reopen()
+	e.clk.Add(e.sv.cfg.FollowEvery)
+	e.forgeTick()
+	if len(ff.posts()) != 0 {
+		t.Fatal("auto-to-ask switch posted without approval")
+	}
+	pending, err := PendingReplies(e.sv.S.DB, l)
+	if err != nil || !strings.Contains(pending, "The guard already handles this case.") {
+		t.Fatalf("existing intent was stranded: %q: %v", pending, err)
+	}
+	if err := e.sv.S.DB.QueryRow(`SELECT status FROM effects WHERE lane_id = ? AND kind = 'reply'`, l.ID).Scan(&status); err != nil || status != "approval" {
+		t.Fatalf("auto-to-ask reply status %q: %v", status, err)
+	}
+	if !strings.Contains(attnKinds(e, l.ID), "pr_replies") {
+		t.Fatal("existing intent has no approval attention")
+	}
+	e.send(CmdApproveReplies, l.ID, Command{})
+	e.forgeTick()
+	if posts := ff.posts(); len(posts) != 1 || !strings.Contains(posts[0], "The guard already handles this case.") {
+		t.Fatalf("approved existing intent was not posted: %q", posts)
+	}
+}
+
 // A new review resumes the same worker conversation once, with the comment
 // quoted as data; its fix is pushed after the checks and the worker's
 // summary is posted on the PR as an automated reply, once.

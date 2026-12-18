@@ -212,9 +212,9 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 			return nil, 0, err
 		}
 		for _, e := range effs {
-			if e.Kind == "thread_reply" && e.Status == "approval" {
+			if (e.Kind == "thread_reply" || e.Kind == "reply") && e.Status == "approval" {
 				items = append(items, AttentionItem{Key: fmt.Sprintf("pr_replies:%d", e.ID), Kind: "pr_replies", Lane: v,
-					Judge: &JudgeItem{Lead: "review-thread reply awaits approve_pr_replies", Words: e.Detail}})
+					Judge: &JudgeItem{Lead: "PR reply awaits approve_pr_replies", Words: e.Detail}})
 			}
 		}
 		kind := ""

@@ -840,7 +840,16 @@ func (sv *Supervisor) startFollow(w devlane.PRWatcher, l *store.Lane) error {
 		return err
 	}
 	for _, e := range effs {
-		if e.Kind == "reply" && e.Status == "intent" && rc.Replies() == "auto" {
+		if e.Kind != "reply" || rc.Replies() == "off" {
+			continue
+		}
+		if e.Status == "intent" && rc.Replies() == "ask" {
+			if err := store.FinishEffect(sv.S.DB, sv.now(), e.ID, "approval", e.ExternalID, e.Detail); err != nil {
+				return err
+			}
+			continue
+		}
+		if e.Status == "intent" || e.Status == "approved" {
 			fj.replies = append(fj.replies, e)
 		}
 	}
@@ -1099,14 +1108,18 @@ func (sv *Supervisor) followOn(tx *sql.Tx, l *store.Lane, summary, pushed string
 	if err != nil {
 		return err
 	}
-	if !hasThreads && strings.Contains(l.FollowRound, devlane.RoundReview) && rc.Replies() == "auto" {
+	if !hasThreads && strings.Contains(l.FollowRound, devlane.RoundReview) && rc.Replies() != "off" {
 		e, err := store.EnsureEffect(tx, sv.now(), l.ID, "reply", fmt.Sprintf("reply:%s:%d", l.ID, l.FollowTotal))
 		if err != nil {
 			return err
 		}
 		if e.Status == "intent" {
 			body := devlane.FollowReply(l.ID, l.FollowTotal, summary, pushed, os.Environ())
-			if err := store.FinishEffect(tx, sv.now(), e.ID, "intent", "", body); err != nil {
+			status := "intent"
+			if rc.Replies() == "ask" {
+				status = "approval"
+			}
+			if err := store.FinishEffect(tx, sv.now(), e.ID, status, "", body); err != nil {
 				return err
 			}
 		}
