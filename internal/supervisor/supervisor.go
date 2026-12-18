@@ -284,6 +284,9 @@ func Open(cfg Config) (*Supervisor, error) {
 		checks: map[string]*checkJob{}, deliveries: map[int64]*deliverJob{}, forgeJobs: map[string]*forgeJob{},
 		skillsJobs: map[skills.Pin]*skillsJob{}, preps: map[string]*prepJob{}, forgeSkip: map[string]int64{}, forgeLogins: map[string]string{}}
 	sv.logf("leader epoch %d (pid %d)", epoch, o.PID)
+	// Publish the launch policy at once: the captain sees this leader from
+	// the lock on, and the version read below can take seconds.
+	sv.recordVersion(false, "", nil)
 	// A database from before attention was recorded has open items that are
 	// not news; record them unannounced rather than notify each at once. This
 	// runs before claims are released and runs reconciled, so what those find
@@ -312,7 +315,9 @@ func Open(cfg Config) (*Supervisor, error) {
 	for _, p := range left {
 		devlane.KillLeftoverChecks(p)
 	}
-	sv.recordVersion()
+	if _, err := sv.readVersion(cfg.Adapter); err != nil {
+		sv.logf("%s version: %v", cfg.Adapter.Name(), err)
+	}
 	for _, a := range append([]adapter.Adapter{cfg.Adapter}, cfg.Harnesses...) {
 		if l, ok := sv.checkLogin(a); ok && l.State != adapter.LoginOK {
 			sv.logf("%s worker login %s: %s", a.Name(), l.State, l.Detail)

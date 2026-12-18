@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/adapter/term"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
@@ -179,32 +180,7 @@ func (s *Setup) run(live, pr, pack bool) []Check {
 		}
 	}
 
-	harnessOK := false
-	allow, decided, supVer := s.unverifiedPolicy()
-	switch v, err := s.Harness.Version(); {
-	case err != nil:
-		add(s.Harness.Name(), Fail, err.Error(), "install it, or point AK_CLAUDE at it")
-	case !s.Harness.Verified(v) && allow:
-		harnessOK = true
-		// Info: the user opted in, so a submit need not repeat it.
-		info(s.Harness.Name(), Warn, v+" is outside the verified range. "+decided+" allows unverified versions, so workers run it"+sawVersion(supVer, v), "")
-	case !s.Harness.Verified(v):
-		harnessOK = true
-		fix := "install a verified version" + verifiedList(s.VerifiedVersions) + ", or set AK_ALLOW_UNVERIFIED=1 where the supervisor starts " +
-			"(for the plugin, the shell that starts the front end) to run this one anyway"
-		if Leader(s.Home) != nil {
-			fix += ". The running supervisor keeps the setting it started with, so it must be restarted from there. " +
-				"Ask the user before stopping it."
-		}
-		add(s.Harness.Name(), Fail, v+" is outside the verified range and "+decided+
-			" does not allow unverified versions, so workers are refused at launch"+sawVersion(supVer, v), fix)
-	default:
-		harnessOK = true
-		if s.HarnessBin != "" {
-			v += " via " + s.HarnessBin
-		}
-		add(s.Harness.Name(), Pass, v, "")
-	}
+	harnessOK := s.harnessCheck(add, info)
 	if s.HarnessBin == "" && s.Launcher != "" {
 		if p, err := exec.LookPath(s.Launcher); err == nil {
 			fix := fmt.Sprintf("if workers should log in through it, start the supervisor with AK_CLAUDE=%[1]s: "+
@@ -288,32 +264,82 @@ func WorkerLogin(home string, own func() adapter.Login) (adapter.Login, string) 
 	return own(), "this environment"
 }
 
-// unverifiedPolicy says whether workers may run a harness version outside
-// the verified range, and whose setting decides: the running supervisor's
-// record when it wrote one, else this environment's AK_ALLOW_UNVERIFIED,
-// which a supervisor started from here would inherit.
-// version is the harness version that supervisor read when it started, ""
-// if none.
-func (s *Setup) unverifiedPolicy() (allow bool, decided, version string) {
+// harnessCheck checks the harness version workers would launch, and reports
+// whether there is one. It judges whether an unverified version runs by the
+// running supervisor's recorded setting, or with no supervisor by this
+// environment's, which a supervisor started from here would inherit. When
+// the supervisor launches another binary than this environment finds, its
+// last reading of that binary decides, not the version read here.
+func (s *Setup) harnessCheck(add, info func(name, status, detail, fix string)) bool {
+	name := s.Harness.Name()
+	v, err := s.Harness.Version()
+	verified, from := err == nil && s.Harness.Verified(v), ""
 	o := Leader(s.Home)
-	if o == nil {
-		return s.AllowUnverified, "this environment's AK_ALLOW_UNVERIFIED", ""
+	rec, recorded := supervisor.VersionRecord{}, false
+	if o != nil {
+		r, rerr := supervisor.ReadVersion(s.Home)
+		recorded = rerr == nil && r.PID == o.PID && r.PIDStart == o.PIDStart
+		rec = r
 	}
-	if rec, err := supervisor.ReadVersion(s.Home); err == nil && rec.PID == o.PID && rec.PIDStart == o.PIDStart &&
-		rec.Harness == s.Harness.Name() {
-		return rec.AllowUnverified, fmt.Sprintf("the running supervisor (pid %d)", o.PID), rec.Version
+	if recorded && rec.Harness == name && rec.Bin != "" && !s.sameBin(rec.Bin) {
+		sup := fmt.Sprintf("the running supervisor (pid %d) launches %s", o.PID, rec.Bin)
+		if rec.Version == "" {
+			add(name, Warn, sup+", whose version it has no reading of yet, or failed to read. It reads it again at each launch", "")
+			return true
+		}
+		v, err, verified = rec.Version, nil, rec.Verified
+		from = fmt.Sprintf(" (%s, which reported it at %s)", sup, time.Unix(rec.CheckedAt, 0).Format(time.RFC3339))
 	}
-	return s.AllowUnverified, fmt.Sprintf("this environment's AK_ALLOW_UNVERIFIED (the running supervisor, pid %d, recorded no setting)", o.PID), ""
+	switch {
+	case err != nil:
+		add(name, Fail, err.Error(), "install it, or point AK_CLAUDE at it")
+		return false
+	case verified:
+		if s.HarnessBin != "" && from == "" {
+			v += " via " + s.HarnessBin
+		}
+		add(name, Pass, v+from, "")
+		return true
+	}
+	out := v + " is outside the verified range" + from
+	var allow bool
+	var decided string
+	switch {
+	case o == nil:
+		allow, decided = s.AllowUnverified, "this environment's AK_ALLOW_UNVERIFIED"
+	case recorded:
+		allow, decided = rec.AllowUnverified, fmt.Sprintf("the running supervisor (pid %d)", o.PID)
+	default:
+		// A supervisor from an older ak records nothing, and its setting may
+		// differ from this environment's.
+		add(name, Warn, fmt.Sprintf("%s. The running supervisor (pid %d) recorded no setting, so whether it refuses "+
+			"this version is unknown", out, o.PID), "")
+		return true
+	}
+	if allow {
+		// Info: the user opted in, so a submit need not repeat it.
+		info(name, Warn, out+". "+decided+" allows unverified versions, so workers run it", "")
+		return true
+	}
+	fix := "install a verified version" + verifiedList(s.VerifiedVersions) + ", or set AK_ALLOW_UNVERIFIED=1 where the supervisor starts " +
+		"(for the plugin, the shell that starts the front end) to run this one anyway"
+	if o != nil {
+		fix += ". The running supervisor keeps the setting it started with, so it must be restarted from there. " +
+			"Ask the user before stopping it."
+	}
+	add(name, Fail, out+", and "+decided+" does not allow unverified versions, so workers are refused at launch", fix)
+	return true
 }
 
-// sawVersion notes a version the running supervisor read at start that
-// differs from the one read here. Launches read it again, so the one here is
-// what they will see if both run the same binary.
-func sawVersion(sup, here string) string {
-	if sup == "" || sup == here {
-		return ""
+// sameBin reports whether bin is the harness binary this environment
+// resolves. An adapter that names no binary counts as the same.
+func (s *Setup) sameBin(bin string) bool {
+	b, ok := s.Harness.(supervisor.Binary)
+	if !ok {
+		return true
 	}
-	return " (the running supervisor read " + sup + " when it started)"
+	p, err := term.ResolveBin(b.Binary())
+	return err == nil && resolve(p) == resolve(bin)
 }
 
 // Healthy reports whether no check failed.
