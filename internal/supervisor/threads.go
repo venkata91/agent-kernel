@@ -173,7 +173,7 @@ func (sv *Supervisor) postThread(ctx context.Context, l *store.Lane, p threadRep
 		return fmt.Errorf("%s", why)
 	}
 	if !replied && e.Status != "posted" {
-		if err := devlane.VerifyPushed(ctx, l, p.Head); err != nil {
+		if err := devlane.VerifyPushed(ctx, sv.S, l, p.Head); err != nil {
 			return err
 		}
 		if thread.Token() != p.Token {
@@ -203,7 +203,7 @@ func (sv *Supervisor) postThread(ctx context.Context, l *store.Lane, p threadRep
 		if len(thread.Comments) == 0 || !thread.Comments[len(thread.Comments)-1].IsReply(p.Body, login) {
 			return fmt.Errorf("thread %s changed after the reply. It stays open for a new round", p.Thread)
 		}
-		if err := devlane.VerifyPushed(ctx, l, p.Head); err != nil {
+		if err := devlane.VerifyPushed(ctx, sv.S, l, p.Head); err != nil {
 			return err
 		}
 		if err := f.ResolveThread(ctx, l.Repo, l.PRURL, p.Thread); err != nil {

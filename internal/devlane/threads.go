@@ -183,15 +183,29 @@ func (g GH) ResolveThread(ctx context.Context, dir, prURL, threadID string) erro
 		"-f", "thread="+threadID)
 }
 
-// VerifyPushed checks the exact remote branch before a reply or resolution.
-func VerifyPushed(ctx context.Context, l *store.Lane, head string) error {
+// VerifyPushed permits a retained head beneath a later recorded kernel push.
+func VerifyPushed(ctx context.Context, s *store.Store, l *store.Lane, head string) error {
 	fetch, _ := remotes(l)
-	got, err := remoteSHA(ctx, LaneWorktree(l), fetch, l.Branch)
+	w := LaneWorktree(l)
+	got, err := remoteSHA(ctx, w, fetch, l.Branch)
 	if err != nil {
 		return err
 	}
-	if head == "" || got != head {
+	if head != "" && got == head {
+		return nil
+	}
+	if head == "" || got == "" {
 		return fmt.Errorf("PR branch is at %s, not the verified pushed head %s. No reply posted", got, head)
+	}
+	ours, err := kernelPushed(s, l.ID, "push", got)
+	if err != nil {
+		return err
+	}
+	if !ours {
+		return fmt.Errorf("PR branch is at %s, not a recorded kernel push. No reply posted", got)
+	}
+	if _, err := w.gitCtx(ctx, "merge-base", "--is-ancestor", head, got); err != nil {
+		return fmt.Errorf("PR branch at %s does not retain verified pushed head %s: %w", got, head, err)
 	}
 	return nil
 }

@@ -261,6 +261,95 @@ func TestThreadReplyRefusesAnUnverifiedHead(t *testing.T) {
 	}
 }
 
+func TestThreadDelayedRepliesAfterLaterKernelPush(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode string
+		rewrite    bool
+	}{{"ask", "ask", false}, {"auto", "auto", false}, {"rewritten-head", "ask", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode := tc.mode
+			e, f, l, _ := newThreadEnv(t)
+			e.repoChecks(devlane.RepoConfig{PRReplies: mode})
+			if mode == "auto" {
+				f.postErr = errors.New("posting unavailable")
+			}
+			r := e.launches(2)
+			e.hook(r, adapter.HookBusy)
+			e.commit(r, "first-fix.txt")
+			first := git(t, l.Worktree, "rev-parse", "HEAD")
+			f.set(l.PRURL, green(l, first))
+			e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "First fix",
+				ThreadOutcomes: []store.ThreadOutcome{{Thread: "thread-1", Action: "fix", Reply: "Fixed the first guard."}}})
+			e.tick()
+			e.want(l.ID, "following")
+			var dead int64
+			if mode == "auto" {
+				for range 10 {
+					e.clk.Add(1000)
+					e.tick()
+				}
+				if err := e.sv.S.DB.QueryRow(`SELECT id FROM events WHERE type = 'kernel.thread_reply' AND status = 'dead'`).Scan(&dead); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.forgeTick()
+			f.mu.Lock()
+			f.threads = append(f.threads, devlane.PRThread{ID: "thread-2",
+				Comments: []devlane.ThreadComment{{ID: "comment-2", Author: "reviewer", Body: "Fix the other guard."}}})
+			f.mu.Unlock()
+			e.clk.Add(e.sv.cfg.FollowEvery)
+			e.forgeTick()
+			r = e.launches(3)
+			e.hook(r, adapter.HookBusy)
+			if tc.rewrite {
+				git(t, l.Worktree, "reset", "--soft", first+"^")
+			}
+			e.commit(r, "second-fix.txt")
+			second := git(t, l.Worktree, "rev-parse", "HEAD")
+			f.set(l.PRURL, green(l, second))
+			e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "Second fix",
+				ThreadOutcomes: []store.ThreadOutcome{{Thread: "thread-2", Action: "fix", Reply: "Fixed the other guard."}}})
+			e.tick()
+			e.want(l.ID, "following")
+			if got := git(t, e.origin, "rev-parse", l.Branch); got != second || len(f.posts()) != 0 {
+				t.Fatalf("later push %s, want %s, with no replies yet: %q", got, second, f.posts())
+			}
+			if mode == "ask" {
+				e.send(CmdApproveReplies, l.ID, Command{})
+			} else {
+				f.mu.Lock()
+				f.postErr = nil
+				f.mu.Unlock()
+				e.send(CmdRedrive, "", Command{Event: dead})
+			}
+			e.tick()
+			e.clk.Add(1000)
+			e.tick()
+			posts := f.posts()
+			if tc.rewrite {
+				if len(posts) != 1 || len(f.resolved) != 1 || !strings.Contains(posts[0], "Pushed "+second+".") {
+					t.Fatalf("reply used a head that dropped its original commit: posts %q resolved %v", posts, f.resolved)
+				}
+				return
+			}
+			if len(posts) != 2 || len(f.resolved) != 2 {
+				t.Fatalf("delayed replies: posts %q resolved %v", posts, f.resolved)
+			}
+			for _, head := range []string{first, second} {
+				count := 0
+				for _, body := range posts {
+					if strings.Contains(body, "Pushed "+head+".") {
+						count++
+					}
+				}
+				if count != 1 {
+					t.Fatalf("expected one reply citing its original push %s: %q", head, posts)
+				}
+			}
+		})
+	}
+}
+
 func TestThreadReplyModes(t *testing.T) {
 	for _, mode := range []string{"ask", "off"} {
 		t.Run(mode, func(t *testing.T) {
