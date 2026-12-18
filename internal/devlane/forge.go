@@ -34,13 +34,17 @@ type GH struct {
 }
 
 func (g GH) run(ctx context.Context, dir string, args ...string) (string, error) {
-	bin := g.Bin
-	if bin == "" {
-		bin = "gh"
-	}
 	a, err := ghAuthFor(ctx, dir)
 	if err != nil {
 		return "", fmt.Errorf("gh %s: %w", args[0], err)
+	}
+	return g.runAuth(ctx, dir, a, args...)
+}
+
+func (g GH) runAuth(ctx context.Context, dir string, a *accountAuth, args ...string) (string, error) {
+	bin := g.Bin
+	if bin == "" {
+		bin = "gh"
 	}
 	cmd := command(ctx, bin, args...)
 	cmd.Dir = dir
