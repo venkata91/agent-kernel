@@ -1,5 +1,76 @@
 package store
 
+import (
+	"errors"
+	"strings"
+)
+
+type AwayAction struct {
+	ID        int64  `json:"id"`
+	AwayID    int64  `json:"away_id"`
+	MandateID int64  `json:"mandate_id"`
+	At        int64  `json:"at"`
+	Action    string `json:"action"`
+	Mandate   string `json:"mandate"`
+	LaneID    string `json:"lane,omitempty"`
+	EventID   int64  `json:"event,omitempty"`
+	Session   string `json:"session,omitempty"`
+	Status    string `json:"status"`
+	Result    string `json:"result,omitempty"`
+}
+
+// RecordAwayAction must share a transaction with the command it attributes.
+func RecordAwayAction(q Q, now int64, a AwayAction) error {
+	p, err := GetPresence(q)
+	if err != nil {
+		return err
+	}
+	if p.Mode != Away {
+		return errors.New("mandate is for away mode only; nothing was recorded")
+	}
+	if strings.TrimSpace(a.Mandate) == "" || !strings.Contains(p.Instructions, a.Mandate) {
+		return errors.New("mandate must quote text from the current away mandate; nothing was recorded")
+	}
+	if strings.TrimSpace(a.Action) == "" {
+		return errors.New("action is required; describe what happened and its outcome")
+	}
+	if err := StartAway(q, &p); err != nil {
+		return err
+	}
+	if err := SetPresence(q, p); err != nil {
+		return err
+	}
+	_, err = q.Exec(`INSERT INTO away_actions (away_id, mandate_id, at, action, mandate, lane_id, event_id, session)
+		VALUES (?,(SELECT MAX(id) FROM away_mandates WHERE away_id = ?),?,?,?,?,?,?)`,
+		p.AwayID, p.AwayID, now, a.Action, a.Mandate, a.LaneID, a.EventID, a.Session)
+	return err
+}
+
+func AwayActions(q Q, since, now int64) ([]AwayAction, error) {
+	rows, err := q.Query(`SELECT a.id, a.away_id, a.mandate_id, a.at, a.action, a.mandate, a.lane_id,
+		a.event_id, a.session, COALESCE(e.status, 'recorded'),
+		CASE WHEN e.last_error != '' AND e.status != 'done' THEN e.last_error ELSE COALESCE(e.result, '') END
+		FROM away_actions a LEFT JOIN events e ON e.id = a.event_id
+		WHERE a.at >= ? AND a.at <= ? ORDER BY a.at, a.id`, since, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AwayAction{}
+	for rows.Next() {
+		var a AwayAction
+		if err := rows.Scan(&a.ID, &a.AwayID, &a.MandateID, &a.At, &a.Action, &a.Mandate, &a.LaneID,
+			&a.EventID, &a.Session, &a.Status, &a.Result); err != nil {
+			return nil, err
+		}
+		if a.Status == "done" && strings.HasPrefix(a.Result, "rejected: ") {
+			a.Status = "rejected"
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 // AwayMandate is one verbatim version of the user's mandate.
 type AwayMandate struct {
 	ID             int64  `json:"id"`

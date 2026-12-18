@@ -55,6 +55,8 @@ type Command struct {
 	Answer   string `json:"answer,omitempty"`
 	Text     string `json:"text,omitempty"` // a steer message
 	Event    int64  `json:"event,omitempty"`
+	Mandate  string `json:"mandate,omitempty"`
+	Session  string `json:"session,omitempty"`
 	// Checks are the lane's own check commands, over the repo's settings and
 	// detection; NoChecks runs none. Auto (set_checks only) drops the lane's
 	// own setting. Review is on or off, or (set_checks only) repo for the
@@ -327,8 +329,39 @@ func Send(s *store.Store, now int64, kind, laneID string, c Command) (int64, err
 			return 0, fmt.Errorf("not sent: %w", err)
 		}
 	}
-	id, _, err := store.InsertEvent(s.DB, now, store.NewEvent{Source: "captain", Type: "captain." + kind,
-		LaneID: laneID, DedupKey: fmt.Sprintf("captain:%s:%s:%s", kind, laneID, randHex(8)), Payload: c})
+	var id int64
+	err := s.Tx(func(tx *sql.Tx) error {
+		p, err := store.GetPresence(tx)
+		if err != nil {
+			return err
+		}
+		if p.Mode != store.Away && c.Mandate != "" {
+			return errors.New("mandate is for away mode only; nothing was sent")
+		}
+		audited := kind == CmdAnswer || kind == CmdRetry || kind == CmdSteer || kind == CmdRedrive || kind == CmdCleanup
+		if c.Mandate != "" && !audited {
+			return errors.New("mandate is supported only for answer, retry, steer, redrive and cleanup")
+		}
+		id, _, err = store.InsertEvent(tx, now, store.NewEvent{Source: "captain", Type: "captain." + kind,
+			LaneID: laneID, DedupKey: fmt.Sprintf("captain:%s:%s:%s", kind, laneID, randHex(8)), Payload: c})
+		if err != nil {
+			return err
+		}
+		if p.Mode == store.Away && audited {
+			action := kind
+			switch kind {
+			case CmdAnswer:
+				action += ": " + c.Answer
+			case CmdSteer:
+				action += ": " + c.Text
+			case CmdRedrive:
+				action += fmt.Sprintf(" event %d", c.Event)
+			}
+			return store.RecordAwayAction(tx, now, store.AwayAction{Action: action, Mandate: c.Mandate,
+				LaneID: laneID, EventID: id, Session: c.Session})
+		}
+		return nil
+	})
 	return id, err
 }
 

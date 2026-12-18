@@ -64,7 +64,7 @@ Captain:
                             what landed, stopped and runs since your last
                             catch-up, and every open question; moves your mark
                             to now (-since: 3h, 2d, 09:00, 2026-11-28 09:00)
-  mode [present|away|quiet] [-note TEXT]
+  mode [present|away|quiet] [-note TEXT] [-expected-return RFC3339]
                             show or set your presence: away keeps questions
                             parked for you; away and quiet both keep silent
                             workers out of the notify command and attention
@@ -104,6 +104,10 @@ Captain:
   discard LANE              delete the worktree and branch even if unlanded
                             (queued, parked or finished lanes; cancel a running one)
   redrive EVENT             requeue a dead event
+                            answer, retry, steer, redrive and cleanup take
+                            -mandate TEXT before LANE/EVENT while away
+  away-action -mandate TEXT -action TEXT
+                            log an action taken outside the kernel while away
   checks [-repo DIR] [-set CMD]... [-auto] [-off] [-timeout MIN] [-review on|off]
          [-follow on|off] [-follow-rounds N]
                             show or change the checks a repo's lanes run before
@@ -178,6 +182,8 @@ func main() {
 		err = catchup(args)
 	case "mode":
 		err = mode(args)
+	case "away-action":
+		err = awayAction(args)
 	case "board":
 		err = board(args)
 	case "skills":
@@ -529,11 +535,12 @@ func submit(args []string) error {
 func command(kind string, args []string) error {
 	fs := flag.NewFlagSet(kind, flag.ExitOnError)
 	wait := fs.Duration("wait", 60*time.Second, "how long to wait for the result")
+	mandate := fs.String("mandate", "", "while away: quote the mandate sentence covering this action")
 	fs.Parse(args)
 	if fs.NArg() < 1 {
 		return fmt.Errorf("usage: ak %s %s", kind, map[bool]string{true: "EVENT", false: "LANE"}[kind == supervisor.CmdRedrive])
 	}
-	var c supervisor.Command
+	c := supervisor.Command{Mandate: *mandate}
 	laneID := fs.Arg(0)
 	switch kind {
 	case supervisor.CmdAnswer:
@@ -984,7 +991,7 @@ func catchup(args []string) error {
 		return err
 	}
 	b.ForJSON()
-	for _, items := range [][]captain.BriefItem{b.Landed, b.Stopped, b.Questions, b.Open, b.Running, b.Answered} {
+	for _, items := range [][]captain.BriefItem{b.Landed, b.Stopped, b.Questions, b.Open, b.Running, b.Answered, b.Waiting} {
 		for i := range items {
 			items[i].Next = captain.ForCLI(items[i].Next)
 		}
@@ -994,9 +1001,31 @@ func catchup(args []string) error {
 	return enc.Encode(b)
 }
 
+func awayAction(args []string) error {
+	fs := flag.NewFlagSet("away-action", flag.ExitOnError)
+	mandate := fs.String("mandate", "", "quote the current mandate sentence covering the action")
+	action := fs.String("action", "", "what happened outside the kernel and its actual outcome")
+	fs.Parse(args)
+	if fs.NArg() != 0 {
+		return errors.New("usage: ak away-action -mandate TEXT -action TEXT")
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	text, err := (&captain.Service{S: s, Home: home()}).RecordAwayAction(*action, *mandate, "")
+	if err != nil {
+		return err
+	}
+	fmt.Println(text)
+	return nil
+}
+
 func mode(args []string) error {
 	fs := flag.NewFlagSet("mode", flag.ExitOnError)
-	note := fs.String("note", "", "with away: your own words on how to answer specific questions while away")
+	note := fs.String("note", "", "with away: your whole mandate, stored verbatim")
+	expected := fs.String("expected-return", "", "with away: expected return in RFC 3339 (context only)")
 	// The mode may come before or after -note.
 	var m string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -1009,15 +1038,15 @@ func mode(args []string) error {
 	} else {
 		args = fs.Args()
 	}
-	if len(args) > 0 || (m == "" && *note != "") {
-		return errors.New("usage: ak mode [present|away|quiet] [-note TEXT]")
+	if len(args) > 0 || (m == "" && (*note != "" || *expected != "")) {
+		return errors.New("usage: ak mode [present|away|quiet] [-note TEXT] [-expected-return RFC3339]")
 	}
 	s, err := openStore()
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	text, err := (&captain.Service{S: s, Home: home()}).SetMode(m, *note)
+	text, err := (&captain.Service{S: s, Home: home()}).SetMode(m, *note, captain.AwayOptions{ExpectedReturn: *expected})
 	if err != nil {
 		return err
 	}
