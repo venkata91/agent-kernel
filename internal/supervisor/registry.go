@@ -180,6 +180,9 @@ func refreshRepoAliases(s *store.Store, repo string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	id, err := (devlane.GH{Bin: devlane.AccountsGH()}).AliasRepositoryID(ctx, s.DB, repo, account, origin)
+	if errors.Is(err, devlane.ErrRepositoryGone) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("not submitted: cannot verify repo aliases: %w", err)
 	}

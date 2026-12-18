@@ -20,6 +20,7 @@ func TestSubmitReusedRepoName(t *testing.T) {
 	}{
 		{"same repo", "42", false},
 		{"reused name", "99", false},
+		{"missing name", "", false},
 		{"lookup error", "invalid", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -34,6 +35,11 @@ func TestSubmitReusedRepoName(t *testing.T) {
 			gh := prRenameGH(t)
 			if err := os.WriteFile(filepath.Join(os.Getenv("FAKE_GH_DIR"), "ids", "old", "r"), []byte(tt.id), 0o600); err != nil {
 				t.Fatal(err)
+			}
+			if tt.id == "" {
+				if err := os.Remove(filepath.Join(os.Getenv("FAKE_GH_DIR"), "ids", "old", "r")); err != nil {
+					t.Fatal(err)
+				}
 			}
 			devlane.UseAccounts(e.sv.S.DB, gh.Bin)
 			t.Cleanup(func() { devlane.UseAccounts(nil, "") })
