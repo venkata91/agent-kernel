@@ -94,7 +94,7 @@ func TestLaneModelSurvivesRuns(t *testing.T) {
 	caps.PickModel = true
 	caps.PickReasoningEffort = true
 	e := newEnv(t, caps, nil)
-	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "task", Repo: e.repo, Model: "mai-experimental-internal", ReasoningEffort: "high"})
+	id, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "task", Repo: e.repo, Model: "mai-experimental-internal", ReasoningEffort: "high"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestReviewUsesLaneHarnessAndModel(t *testing.T) {
 	caps.PickModel = true
 	caps.PickReasoningEffort = true
 	e := newEnv(t, caps, nil)
-	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "task", Repo: e.repo,
+	id, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "task", Repo: e.repo,
 		Model: "worker-model", ReasoningEffort: "low", Review: ReviewOn, ReviewModel: "review-model",
 		ReviewReasoningEffort: "max", NoChecks: true})
 	if err != nil {
@@ -213,7 +213,7 @@ func TestSubmitRejectsAgyReasoningEffort(t *testing.T) {
 		{ReviewHarness: "agy", ReviewReasoningEffort: "high"},
 	} {
 		c.Repo, c.Task = e.repo, "task"
-		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "can't pick reasoning effort") {
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), "", c); err == nil || !strings.Contains(err.Error(), "can't pick reasoning effort") {
 			t.Fatalf("explicit agy effort: %+v, err %v", c, err)
 		}
 	}
@@ -228,7 +228,7 @@ func TestSubmitRejectsAgyModel(t *testing.T) {
 		{ReviewHarness: "agy", ReviewModel: "review-model"},
 	} {
 		c.Repo, c.Task = e.repo, "task"
-		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "can't pick a model") {
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), "", c); err == nil || !strings.Contains(err.Error(), "can't pick a model") {
 			t.Fatalf("expected explicit agy model refusal for %+v, got %v", c, err)
 		}
 	}
@@ -261,7 +261,7 @@ func TestReviewDifferentHarness(t *testing.T) {
 	e, sc := newScreenEnv(t, nil)
 	sc.Capability = hooked
 	sc.Capability.PickModel = true
-	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "task", Repo: e.repo,
+	id, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "task", Repo: e.repo,
 		NoChecks: true, Review: ReviewOn, ReviewHarness: "screeny", ReviewModel: "different-model"})
 	if err != nil {
 		t.Fatal(err)
@@ -289,7 +289,7 @@ func TestOldSupervisorRefusesModels(t *testing.T) {
 	if err := store.ClearMeta(e.sv.S.DB, store.ModelsMeta); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "task", Repo: e.repo, Model: "model"}); err == nil ||
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "task", Repo: e.repo, Model: "model"}); err == nil ||
 		!strings.Contains(err.Error(), "older ak") {
 		t.Fatalf("old supervisor accepted model: %v", err)
 	}
@@ -305,12 +305,12 @@ func TestOldSupervisorRefusesReasoningEffort(t *testing.T) {
 		{ReviewReasoningEffort: "max"},
 	} {
 		c.Repo, c.Task = e.repo, "task"
-		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "older ak") {
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), "", c); err == nil || !strings.Contains(err.Error(), "older ak") {
 			t.Fatalf("older supervisor accepted effort: %v", err)
 		}
 	}
 	t.Setenv("AK_REVIEW_REASONING_EFFORT", "high")
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Repo: e.repo, Task: "task"}); err == nil ||
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Repo: e.repo, Task: "task"}); err == nil ||
 		!strings.Contains(err.Error(), "older ak") {
 		t.Fatalf("older supervisor accepted default reviewer effort: %v", err)
 	}
@@ -403,7 +403,7 @@ func TestAgyIgnoresModelDefaults(t *testing.T) {
 			e.repoChecks(tt.repo)
 			c := tt.cmd
 			c.Task, c.Repo, c.NoChecks = "task", e.repo, true
-			id, _, err := Submit(e.sv.S, e.clk.Now(), c)
+			id, _, err := Submit(e.sv.S, e.clk.Now(), "", c)
 			if err != nil {
 				t.Fatal(err)
 			}
