@@ -52,6 +52,16 @@ func TestPollingKeepsUnverifiedRedirect(t *testing.T) {
 			if ff.count() <= before {
 				t.Fatal("following stopped polling after an unverified redirect")
 			}
+			if n := strings.Count(logs.String(), "keeping PR URL"); n != 1 {
+				t.Fatalf("same redirect logged %d times: %s", n, logs.String())
+			}
+			st.URL = strings.Replace(tt.current, "/new/", "/next/", 1)
+			ff.set(tt.old, st)
+			e.clk.Add(e.sv.cfg.FollowEvery)
+			e.forgeTick()
+			if n := strings.Count(logs.String(), "keeping PR URL"); n != 2 || !strings.Contains(logs.String(), st.URL) {
+				t.Fatalf("different redirect was not logged once: %s", logs.String())
+			}
 		})
 	}
 }

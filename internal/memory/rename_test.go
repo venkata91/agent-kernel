@@ -3,11 +3,39 @@ package memory
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/store"
 )
+
+func TestRekeyBindsLaneOrigins(t *testing.T) {
+	s := open(t)
+	var lanes []*store.Lane
+	for i, origin := range []string{
+		"https://github.com/old/r.git", "git@github.com:old/r.git",
+		"ssh://git@GitHub.com/old/r.git", "https://github.com/old/r/",
+	} {
+		l := &store.Lane{ID: fmt.Sprintf("old-%d", i), OriginURL: origin}
+		if err := store.InsertLane(s.DB, l); err != nil {
+			t.Fatal(err)
+		}
+		lanes = append(lanes, l)
+	}
+	const old, current = "github.com/old/r", "github.com/new/r"
+	if err := s.Tx(func(tx *sql.Tx) error { return Rekey(tx, old, current, "42") }); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ExpireRepoAliases(s.DB, old, "99"); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range lanes {
+		if key, err := LaneKey(s.DB, l); err != nil || key != current {
+			t.Fatalf("lane at %s lost its repo binding: %q, %v", l.OriginURL, key, err)
+		}
+	}
+}
 
 func TestRekey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ak.db")

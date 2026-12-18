@@ -92,16 +92,7 @@ func Rekey(tx *sql.Tx, old, current, githubID string) error {
 		WHERE repo = ? AND (github_id = ? OR github_id = '')`, currentKey, githubID, oldKey, githubID); err != nil {
 		return err
 	}
-	lanes, err := store.ListLanes(tx, "")
-	if err != nil {
-		return err
-	}
-	for i := range lanes {
-		if err := store.BindLaneMemory(tx, &lanes[i]); err != nil {
-			return err
-		}
-	}
-	return nil
+	return store.BindLaneMemories(tx)
 }
 
 func newer(a, b store.Memory) bool {

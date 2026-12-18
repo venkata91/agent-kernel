@@ -19,10 +19,15 @@ func (sv *Supervisor) readPR(ctx context.Context, l *store.Lane, w devlane.PRWat
 		if errors.Is(err, devlane.ErrPRRenameSave) {
 			return nil, err
 		}
-		if err != nil {
-			sv.logf("lane %s: keeping PR URL %s because its rename to %s could not be verified: %v", l.ID, l.PRURL, st.URL, err)
-		} else if !same {
-			sv.logf("lane %s: keeping PR URL %s because the forge did not verify %s as the same PR", l.ID, l.PRURL, st.URL)
+		if err != nil || !same {
+			if _, logged := sv.prRenameLogs.LoadOrStore([3]string{l.ID, l.PRURL, st.URL}, struct{}{}); logged {
+				return st, nil
+			}
+			if err != nil {
+				sv.logf("lane %s: keeping PR URL %s because its rename to %s could not be verified: %v", l.ID, l.PRURL, st.URL, err)
+			} else {
+				sv.logf("lane %s: keeping PR URL %s because the forge did not verify %s as the same PR", l.ID, l.PRURL, st.URL)
+			}
 		}
 	}
 	return st, nil

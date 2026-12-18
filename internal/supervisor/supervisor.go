@@ -201,6 +201,8 @@ type Supervisor struct {
 	brokers      map[string]*worker.Broker // by run token
 	brokerFailed map[string]bool           // runs whose broker failed to start, logged once
 
+	prRenameLogs sync.Map // [3]string{lane id, recorded URL, returned URL}, shared by PR readers
+
 	// The forge poller's state, touched only by the tick (and Close after it).
 	forgeJobs    map[string]*forgeJob // PR reads running, by lane id
 	forgeSkip    map[string]int64     // lanes whose repo has the poller off, until when

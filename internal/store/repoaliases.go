@@ -11,8 +11,6 @@ import (
 
 var memorySCP = regexp.MustCompile(`^(?:[^@/]+@)?([^:/]+):(.+)$`)
 
-const repoAliasesBound = "repo_alias_bindings"
-
 // MemoryOriginKey normalizes git origins for repo notes and lane bindings.
 func MemoryOriginKey(raw, top string) string {
 	u := strings.TrimSpace(raw)
@@ -45,40 +43,32 @@ func BindLaneMemory(q Q, l *Lane) error {
 	return err
 }
 
-func bindRepoAliases(tx *sql.Tx) error {
-	if bound, err := Meta(tx, repoAliasesBound); err != nil || bound {
-		return err
-	}
-	if _, err := tx.Exec(`INSERT INTO pr_lane_aliases (lane_id, old_url, pr_url, github_id)
-		SELECT l.id, a.old_url, a.pr_url, a.github_id FROM lanes l JOIN pr_url_aliases a ON l.pr_url = a.pr_url
-		WHERE true ON CONFLICT(lane_id, old_url) DO NOTHING`); err != nil {
-		return err
-	}
+// BindLaneMemories binds existing lanes after a verified repo rename.
+func BindLaneMemories(tx *sql.Tx) error {
 	rows, err := tx.Query(`SELECT id, origin_url, repo FROM lanes
-		WHERE id NOT IN (SELECT lane_id FROM memory_lane_repos)`)
+		WHERE origin_url != '' AND id NOT IN (SELECT lane_id FROM memory_lane_repos)`)
 	if err != nil {
 		return err
 	}
-	var lanes []Lane
+	var keys [][2]string
 	for rows.Next() {
-		var l Lane
-		if err := rows.Scan(&l.ID, &l.OriginURL, &l.Repo); err != nil {
+		var id, origin, repo string
+		if err := rows.Scan(&id, &origin, &repo); err != nil {
 			rows.Close()
 			return err
 		}
-		lanes = append(lanes, l)
+		keys = append(keys, [2]string{id, MemoryOriginKey(origin, repo)})
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return err
 	}
-	for i := range lanes {
-		if err := BindLaneMemory(tx, &lanes[i]); err != nil {
-			return err
-		}
-	}
-	return SetMeta(tx, repoAliasesBound, "1")
+	_, err = tx.Exec(`INSERT INTO memory_lane_repos (lane_id, repo, github_id)
+		SELECT json_extract(l.value, '$[0]'), a.repo, a.github_id
+		FROM json_each(?) l JOIN memory_repo_aliases a ON a.old_key = json_extract(l.value, '$[1]')
+		WHERE true ON CONFLICT(lane_id) DO NOTHING`, toJSON(keys))
+	return err
 }
 
 // HasRepoAliases reports whether reusing key could resolve another repo's notes or PRs.
