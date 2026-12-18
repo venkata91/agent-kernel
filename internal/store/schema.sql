@@ -295,7 +295,25 @@ CREATE TABLE IF NOT EXISTS presence (
   mode         TEXT    NOT NULL,
   since        INTEGER NOT NULL,
   audit_mark   INTEGER NOT NULL DEFAULT 0,  -- the newest audit id when the mode was set
-  instructions TEXT    NOT NULL DEFAULT ''  -- away mode: the user's own words, verbatim
+  instructions TEXT    NOT NULL DEFAULT '', -- away mode: the user's own words, verbatim
+  away_id      INTEGER NOT NULL DEFAULT 0,
+  expected_return TEXT NOT NULL DEFAULT '',
+  session      TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS away_windows (
+  id INTEGER PRIMARY KEY,
+  entered_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS away_mandates (
+  id INTEGER PRIMARY KEY,
+  away_id INTEGER NOT NULL REFERENCES away_windows(id),
+  at INTEGER NOT NULL,
+  words TEXT NOT NULL,
+  expected_return TEXT NOT NULL DEFAULT '',
+  session TEXT NOT NULL DEFAULT ''
 );
 
 -- When each user last caught up, so a catch-up can say what happened since.

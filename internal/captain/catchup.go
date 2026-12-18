@@ -107,23 +107,24 @@ type BriefItem struct {
 // Brief is a catch-up: what happened since a mark, what needs the user and
 // what is running.
 type Brief struct {
-	User         string      `json:"user"`
-	Now          int64       `json:"now"`
-	Since        int64       `json:"since"`
-	SinceReason  string      `json:"since_reason"`
-	LastSeen     int64       `json:"last_seen,omitempty"` // the user's last catch-up before this one
-	MarkMoved    bool        `json:"mark_moved"`          // the next catch-up starts from Now
-	Mode         string      `json:"mode"`
-	ModeSince    int64       `json:"mode_since,omitempty"`
-	Instructions string      `json:"away_instructions,omitempty"`
-	Landed       []BriefItem `json:"landed"`    // done since, or cleaned up since
-	Stopped      []BriefItem `json:"stopped"`   // failed, cancelled, blocked, stale, paused or discarded since
-	Questions    []BriefItem `json:"questions"` // every open worker question
-	Open         []BriefItem `json:"open"`      // anything else that needs the user now
-	Running      []BriefItem `json:"running"`   // queued, running or verifying now
-	Answered     []BriefItem `json:"answered"`  // questions answered since
-	Judged       []BriefItem `json:"judged"`    // the kernel's judge's decisions since
-	SideFindings []BriefItem `json:"side_findings"`
+	User         string              `json:"user"`
+	Now          int64               `json:"now"`
+	Since        int64               `json:"since"`
+	SinceReason  string              `json:"since_reason"`
+	LastSeen     int64               `json:"last_seen,omitempty"` // the user's last catch-up before this one
+	MarkMoved    bool                `json:"mark_moved"`          // the next catch-up starts from Now
+	Mode         string              `json:"mode"`
+	ModeSince    int64               `json:"mode_since,omitempty"`
+	Instructions string              `json:"away_instructions,omitempty"`
+	Mandates     []store.AwayMandate `json:"mandates,omitempty"`
+	Landed       []BriefItem         `json:"landed"`    // done since, or cleaned up since
+	Stopped      []BriefItem         `json:"stopped"`   // failed, cancelled, blocked, stale, paused or discarded since
+	Questions    []BriefItem         `json:"questions"` // every open worker question
+	Open         []BriefItem         `json:"open"`      // anything else that needs the user now
+	Running      []BriefItem         `json:"running"`   // queued, running or verifying now
+	Answered     []BriefItem         `json:"answered"`  // questions answered since
+	Judged       []BriefItem         `json:"judged"`    // the kernel's judge's decisions since
+	SideFindings []BriefItem         `json:"side_findings"`
 }
 
 // ForJSON rewords each item's Next, which in text output follows the quoted
@@ -231,6 +232,10 @@ func (c *Service) awayFrom(p store.Presence, seen store.Seen, now int64) (since,
 }
 
 func (c *Service) fill(b *Brief, after int64) error {
+	var err error
+	if b.Mandates, err = store.AwayMandates(c.S.DB, b.Since, b.Now); err != nil {
+		return err
+	}
 	views, err := supervisor.Status(c.S, b.Now, supervisor.DefaultBusyStale)
 	if err != nil {
 		return err
@@ -580,6 +585,13 @@ var sideStatus = map[string]string{
 func (c *Service) FormatBrief(b *Brief) string {
 	var w strings.Builder
 	fmt.Fprintf(&w, "catch-up since %s (%s ago, %s).\n", clock(b.Since, b.Now), ago(b.Now-b.Since), b.SinceReason)
+	if len(b.Mandates) > 0 {
+		w.WriteString("\nmandate words (oldest first, replaced words retained):\n")
+		for _, m := range b.Mandates {
+			fmt.Fprintf(&w, "  %s, session %q, expected return %q:\n    %s\n",
+				clock(m.At, b.Now), m.Session, m.ExpectedReturn, quoted(m.Words, "    "))
+		}
+	}
 	if b.Empty() {
 		w.WriteString("\nnothing happened since then, nothing needs the user, and no lane is running.\n" +
 			"next: tell the user so in one sentence; submit_task starts new work.\n")
@@ -740,7 +752,12 @@ func (c *Service) Mode() (string, error) {
 
 // SetMode switches the presence mode. Leaving away mode returns the catch-up
 // for the time away and moves the user's mark.
-func (c *Service) SetMode(mode, instructions string) (string, error) {
+type AwayOptions struct {
+	ExpectedReturn string
+	Session        string
+}
+
+func (c *Service) SetMode(mode, instructions string, options ...AwayOptions) (string, error) {
 	if strings.TrimSpace(mode) == "" {
 		return c.Mode()
 	}
@@ -748,9 +765,17 @@ func (c *Service) SetMode(mode, instructions string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	instructions = strings.TrimSpace(instructions)
-	if instructions != "" && m != store.Away {
+	var opt AwayOptions
+	if len(options) > 0 {
+		opt = options[0]
+	}
+	if (instructions != "" || opt.ExpectedReturn != "") && m != store.Away {
 		return "", errors.New("instructions are for away mode only; nothing was changed")
+	}
+	if opt.ExpectedReturn != "" {
+		if _, err := time.Parse(time.RFC3339, opt.ExpectedReturn); err != nil {
+			return "", fmt.Errorf("expected_return must be RFC 3339: %w", err)
+		}
 	}
 	now := c.now()
 	var prev store.Presence
@@ -758,17 +783,37 @@ func (c *Service) SetMode(mode, instructions string) (string, error) {
 		if prev, err = store.GetPresence(tx); err != nil {
 			return err
 		}
-		next := store.Presence{Mode: m, Since: now, Instructions: instructions}
+		if prev.Mode == store.Away {
+			if err := store.StartAway(tx, &prev); err != nil {
+				return err
+			}
+		}
+		next := store.Presence{Mode: m, Since: now, Instructions: instructions,
+			ExpectedReturn: opt.ExpectedReturn, Session: opt.Session}
 		if m == store.Away && prev.Mode == store.Away {
 			// Again while away: keep when it started; new words replace the old.
-			next.Since, next.AuditMark = prev.Since, prev.AuditMark
+			next.Since, next.AuditMark, next.AwayID = prev.Since, prev.AuditMark, prev.AwayID
+			if opt.ExpectedReturn == "" {
+				next.ExpectedReturn = prev.ExpectedReturn
+			}
 			if instructions == "" {
 				next.Instructions = prev.Instructions
+				next.Session = prev.Session
+			}
+			if instructions != "" || opt.ExpectedReturn != "" {
+				if err := store.SaveMandate(tx, next, now); err != nil {
+					return err
+				}
 			}
 		} else if m == prev.Mode {
 			return nil
 		} else if next.AuditMark, err = store.MaxAudit(tx); err != nil {
 			return err
+		}
+		if m == store.Away {
+			if err := store.StartAway(tx, &next); err != nil {
+				return err
+			}
 		}
 		return store.SetPresence(tx, next)
 	})
@@ -791,6 +836,9 @@ func (c *Service) SetMode(mode, instructions string) (string, error) {
 			out.WriteString("quiet mode is on. " + c.quietText())
 		}
 		out.WriteString("\n" + c.FormatBrief(b))
+		if err := store.EndAway(c.S.DB, prev.AwayID, now); err != nil {
+			return "", err
+		}
 		return out.String(), nil
 	}
 	switch m {

@@ -125,8 +125,9 @@ type CatchUpArg struct {
 }
 
 type ModeArg struct {
-	Mode         string `json:"mode,omitempty" jsonschema:"present (also back), away (also afk) or quiet; empty reports the current mode"`
-	Instructions string `json:"instructions,omitempty" jsonschema:"away mode only: the user's own words on how to answer specific worker questions while away, recorded verbatim. Calling away again with new words replaces them"`
+	Mode           string `json:"mode,omitempty" jsonschema:"present (also back), away (also afk) or quiet; empty reports the current mode"`
+	Instructions   string `json:"instructions,omitempty" jsonschema:"away mode only: the user's whole mandate, recorded verbatim without parsing. New words replace the mandate and archive the old words for the return brief"`
+	ExpectedReturn string `json:"expected_return,omitempty" jsonschema:"optional expected return in RFC 3339, recorded as context, not a timer or approval"`
 }
 
 type BoardArg struct {
@@ -302,8 +303,8 @@ func NewServer(c *Service, version string) *mcp.Server {
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "set_mode", Annotations: change,
 		Description: "Set or report the user's presence mode, which survives supervisor restarts. away: the user stepped away; worker questions keep their lanes parked until the user answers, except that in a repo whose judge config gives worker_question a model tier, the kernel's judge may answer with one of the worker's own options when it's confident and the question trips none of the kernel's safety keywords. quiet: the user is here but wants to hear only about worker questions, failures and finished work, not routine progress. In both, a silent worker is kept out of the notify command and wait_attention (needs_attention and catch_up still list it). present: back to normal; leaving away mode returns the catch-up for the time away. Without mode it reports the current one."},
-		func(_ context.Context, _ *mcp.CallToolRequest, in ModeArg) (*mcp.CallToolResult, any, error) {
-			return text(c.SetMode(in.Mode, in.Instructions))
+		func(_ context.Context, req *mcp.CallToolRequest, in ModeArg) (*mcp.CallToolResult, any, error) {
+			return text(c.SetMode(in.Mode, in.Instructions, AwayOptions{ExpectedReturn: in.ExpectedReturn, Session: req.Session.ID()}))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "set_board", Annotations: change,
 		Description: "Turn the board on or off, or report it. The board is a tmux session named ak on the user's own tmux server with one read-only window per live worker (tmux backend only), so the user can glance at every worker at once; it survives supervisor restarts. Off by default. Without board it reports the setting and what the supervisor last found."},
