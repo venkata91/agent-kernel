@@ -29,6 +29,7 @@ func (f *blockedBaseForge) FindPR(ctx context.Context, _, _ string) (*devlane.PR
 }
 
 func TestBasePRLookupDoesNotBlockAnotherLane(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	first, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "Needs no change", Repo: e.repo, Delivery: devlane.DeliverLocal})
 	if err != nil {
@@ -71,6 +72,7 @@ func TestBasePRLookupDoesNotBlockAnotherLane(t *testing.T) {
 }
 
 func TestStackedBaseIsShownButNotEnrolled(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	ff.forge.prs["main"] = &devlane.PR{Number: 80, URL: "https://github.com/o/r/pull/80", State: "OPEN"}
 	id, ev, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "Stacked change", Repo: e.repo})

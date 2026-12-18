@@ -22,6 +22,7 @@ func (f *adoptForge) ReadPR(context.Context, string, int) (*devlane.ExistingPR, 
 }
 
 func TestAdoptPR(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	git(t, e.repo, "checkout", "-b", "hand-opened")
 	git(t, e.repo, "push", "origin", "hand-opened")

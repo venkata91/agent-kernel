@@ -46,6 +46,7 @@ func TestUnansweredThreadReminder(t *testing.T) {
 }
 
 func TestDecisionThreadReminderStaysHeld(t *testing.T) {
+	parallelForgeTest(t)
 	e, f, l, _ := newThreadEnv(t)
 	e.repoChecks(devlane.RepoConfig{ReplyAgeSeconds: 300})
 	r := e.launches(2)
@@ -75,6 +76,7 @@ func TestDecisionThreadReminderStaysHeld(t *testing.T) {
 }
 
 func TestEndedPRRetiresApprovalAndReminder(t *testing.T) {
+	parallelForgeTest(t)
 	for _, state := range []string{"MERGED", "CLOSED"} {
 		for _, held := range []string{"approval", "decision"} {
 			t.Run(state+"/"+held, func(t *testing.T) {

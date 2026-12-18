@@ -119,14 +119,6 @@ func git(t *testing.T, dir string, args ...string) string {
 }
 
 func newEnv(t *testing.T, caps adapter.Caps, tweak func(*Config)) *env {
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
-		t.Setenv(k, "ak test")
-	}
-	for _, k := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
-		t.Setenv(k, "ak@example.invalid")
-	}
 	tmp, _ := filepath.EvalSymlinks(t.TempDir())
 	e := &env{t: t, tmp: tmp, origin: filepath.Join(tmp, "origin.git"), repo: filepath.Join(tmp, "repo"),
 		clk: &clock{t: 1000}, ad: &stub.Adapter{Capability: caps}}

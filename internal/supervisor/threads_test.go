@@ -197,6 +197,7 @@ func TestThreadReplyScheduling(t *testing.T) {
 }
 
 func TestSteerDropsStalePendingThreads(t *testing.T) {
+	parallelForgeTest(t)
 	e, f, l, _ := newThreadEnv(t)
 	e.send(CmdFollow, l.ID, Command{Follow: devlane.FollowOff})
 	r := e.launches(2)
@@ -302,6 +303,7 @@ func TestThreadFixRequiresNewRoundCommit(t *testing.T) {
 }
 
 func TestThreadReviewerUpdateStaysOpen(t *testing.T) {
+	parallelForgeTest(t)
 	for _, mode := range []string{"before_post", "edit_before_resolve_retry"} {
 		t.Run(mode, func(t *testing.T) {
 			e, f, _, _ := newThreadEnv(t)
@@ -344,6 +346,7 @@ func TestThreadReviewerUpdateStaysOpen(t *testing.T) {
 }
 
 func TestThreadFixPushThenReply(t *testing.T) {
+	parallelForgeTest(t)
 	e, f, l, _ := newThreadEnv(t)
 	r := e.launches(2)
 	if !strings.Contains(r.Spec.Prompt, "thread-1") {
@@ -397,6 +400,7 @@ func TestThreadFixPushThenReply(t *testing.T) {
 }
 
 func TestThreadPostFailureIsDeadEvent(t *testing.T) {
+	parallelForgeTest(t)
 	e, f, l, _ := newThreadEnv(t)
 	r := e.launches(2)
 	f.postErr = errors.New("posting unavailable")
@@ -425,6 +429,7 @@ func TestThreadPostFailureIsDeadEvent(t *testing.T) {
 }
 
 func TestThreadDecisionPostsNothing(t *testing.T) {
+	parallelForgeTest(t)
 	e, f, l, _ := newThreadEnv(t)
 	r := e.launches(2)
 	e.hook(r, adapter.HookBusy)
@@ -480,6 +485,7 @@ func TestThreadResolveFailureRedrivesWithoutDuplicateReply(t *testing.T) {
 }
 
 func TestThreadResolveRecoveryAfterHeadAdvances(t *testing.T) {
+	parallelForgeTest(t)
 	e, f, l, _ := newThreadEnv(t)
 	f.resolveErr = errors.New("resolution confirmation lost")
 	r := e.launches(2)
@@ -505,6 +511,7 @@ func TestThreadResolveRecoveryAfterHeadAdvances(t *testing.T) {
 }
 
 func TestThreadReplyRefusesAnUnverifiedHead(t *testing.T) {
+	parallelForgeTest(t)
 	e, f, l, _ := newThreadEnv(t)
 	e.repoChecks(devlane.RepoConfig{PRReplies: "ask"})
 	r := e.launches(2)
@@ -523,6 +530,7 @@ func TestThreadReplyRefusesAnUnverifiedHead(t *testing.T) {
 }
 
 func TestThreadDelayedRepliesAfterLaterKernelPush(t *testing.T) {
+	parallelForgeTest(t)
 	for _, tc := range []struct {
 		name, mode string
 		rewrite    bool
@@ -612,6 +620,7 @@ func TestThreadDelayedRepliesAfterLaterKernelPush(t *testing.T) {
 }
 
 func TestReplyApprovalLeavesUnseenRepliesPending(t *testing.T) {
+	parallelForgeTest(t)
 	e, f, l, head := newThreadEnv(t)
 	e.repoChecks(devlane.RepoConfig{PRReplies: "ask"})
 	r := e.launches(2)
@@ -658,6 +667,7 @@ func TestReplyApprovalLeavesUnseenRepliesPending(t *testing.T) {
 }
 
 func TestThreadReplyModes(t *testing.T) {
+	parallelForgeTest(t)
 	for _, mode := range []string{"ask", "off"} {
 		t.Run(mode, func(t *testing.T) {
 			e, f, l, _ := newThreadEnv(t)

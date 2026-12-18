@@ -43,6 +43,7 @@ func (e *env) notificationTick() {
 }
 
 func TestNotificationsKeepPendingCIAndMovedHeadsOnFollowCadence(t *testing.T) {
+	parallelForgeTest(t)
 	for _, mode := range []string{"run", "check", "moved"} {
 		t.Run(mode, func(t *testing.T) {
 			e, tf, l, head := newThreadEnv(t)
@@ -79,6 +80,7 @@ func TestNotificationsKeepPendingCIAndMovedHeadsOnFollowCadence(t *testing.T) {
 }
 
 func TestNotificationsFullOldPageDoesNotDirtyOwnedPR(t *testing.T) {
+	parallelForgeTest(t)
 	e, tf, l, _ := newThreadEnv(t)
 	r := e.launches(2)
 	e.declare(r, worker.Declaration{Kind: worker.Complete, NoChange: true, Note: "Already handled",
