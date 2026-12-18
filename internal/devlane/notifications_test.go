@@ -9,21 +9,21 @@ import (
 
 func TestConditionalNotifications(t *testing.T) {
 	gh, log := fakeGH(t, map[string]string{
-		"notifications?all=true&per_page=100&since=2026-01-02T00%3A00%3A00Z": "HTTP/2.0 200 OK\r\nLast-Modified: newer\r\n\r\n" +
+		"notifications?all=true&per_page=100&since=2026-01-02T00%3A00%3A00Z": "HTTP/2.0 200 OK\r\neTaG: W/\"newer\"\r\n\r\n" +
 			`[{"updated_at":"2026-01-02T00:00:00Z","subject":{"type":"PullRequest","url":"https://api.github.example/repos/o/r/pulls/12"}},
 {"updated_at":"2026-01-01T00:00:00Z","subject":{"type":"PullRequest","url":"https://api.github.example/repos/o/r/pulls/11"}},
 {"updated_at":"2026-01-03T00:00:00Z","subject":{"type":"Issue","url":"https://api.github.example/repos/o/r/issues/3"}}]`,
 	})
 	got, err := gh.Notifications(t.Context(), t.TempDir(), "github.example", "older", "2026-01-02T00:00:00Z")
-	if err != nil || got.LastModified != "newer" || got.Since != "2026-01-03T00:00:00Z" || len(got.URLs) != 1 || got.URLs[0] != "https://github.example/o/r/pull/12" {
+	if err != nil || got.ETag != `W/"newer"` || got.Since != "2026-01-03T00:00:00Z" || len(got.URLs) != 1 || got.URLs[0] != "https://github.example/o/r/pull/12" {
 		t.Fatalf("notifications %+v: %v", got, err)
 	}
 	calls, err := os.ReadFile(log)
-	if err != nil || !strings.Contains(string(calls), "If-Modified-Since: older") {
+	if err != nil || !strings.Contains(string(calls), "If-None-Match: older") || strings.Contains(string(calls), "If-Modified-Since") {
 		t.Fatalf("conditional cursor not sent: %s: %v", calls, err)
 	}
-	unchanged, err := parseNotifications("HTTP/2.0 304 Not Modified\n\n", "github.example", got.LastModified, got.Since)
-	if err != nil || unchanged.LastModified != "newer" || unchanged.Since != got.Since || len(unchanged.URLs) != 0 {
+	unchanged, err := parseNotifications("HTTP/2.0 304 Not Modified\n\n", "github.example", got.ETag, got.Since)
+	if err != nil || unchanged.ETag != `W/"newer"` || unchanged.Since != got.Since || len(unchanged.URLs) != 0 {
 		t.Fatalf("unchanged %+v: %v", unchanged, err)
 	}
 }
@@ -41,7 +41,7 @@ func TestNotificationsHTTPExitStatus(t *testing.T) {
 				if err == nil {
 					t.Fatal("command error was ignored")
 				}
-			} else if err != nil || got.LastModified != "older" || got.Since != "2026-01-02T00:00:00Z" || len(got.URLs) != 0 || got.Overflow {
+			} else if err != nil || got.ETag != "older" || got.Since != "2026-01-02T00:00:00Z" || len(got.URLs) != 0 || got.Overflow {
 				t.Fatalf("304 failed or changed cursors: %+v: %v", got, err)
 			}
 		})

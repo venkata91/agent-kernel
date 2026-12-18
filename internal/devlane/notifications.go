@@ -4,42 +4,41 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/textproto"
 	"net/url"
 	"strings"
 )
 
 type PRNotifications struct {
-	LastModified string
+	ETag         string
 	Since        string
 	URLs         []string
 	Overflow     bool
 }
 
 type NotificationReader interface {
-	Notifications(ctx context.Context, dir, host, lastModified, since string) (PRNotifications, error)
+	Notifications(ctx context.Context, dir, host, etag, since string) (PRNotifications, error)
 }
 
-func (g GH) Notifications(ctx context.Context, dir, host, lastModified, since string) (PRNotifications, error) {
+func (g GH) Notifications(ctx context.Context, dir, host, etag, since string) (PRNotifications, error) {
 	args := []string{"api", "--hostname", host, "--include", "--method", "GET"}
-	if lastModified != "" {
-		args = append(args, "-H", "If-Modified-Since: "+lastModified)
+	if etag != "" {
+		args = append(args, "-H", "If-None-Match: "+etag)
 	}
 	path := "notifications?all=true&per_page=100"
 	if since != "" {
 		path += "&since=" + url.QueryEscape(since)
 	}
 	args = append(args, path)
-	// gh exits nonzero for HTTP 304, but its headers prove the feed is unchanged.
+	// A matching ETag returns HTTP 304, which gh reports as a command error.
 	out, err := g.runOutput(ctx, dir, args...)
 	status := strings.Fields(strings.SplitN(out, "\n", 2)[0])
 	if err != nil && (len(status) < 2 || !strings.HasPrefix(status[0], "HTTP/") || status[1] != "304") {
 		return PRNotifications{}, err
 	}
-	return parseNotifications(out, host, lastModified, since)
+	return parseNotifications(out, host, etag, since)
 }
 
-func parseNotifications(out, host, lastModified, since string) (PRNotifications, error) {
+func parseNotifications(out, host, etag, since string) (PRNotifications, error) {
 	head, body, ok := strings.Cut(strings.ReplaceAll(out, "\r\n", "\n"), "\n\n")
 	if !ok {
 		head = strings.TrimSpace(out)
@@ -49,11 +48,14 @@ func parseNotifications(out, host, lastModified, since string) (PRNotifications,
 	if len(status) < 2 || status[1] != "200" && status[1] != "304" {
 		return PRNotifications{}, fmt.Errorf("notifications returned an unexpected HTTP status")
 	}
-	n := PRNotifications{LastModified: lastModified, Since: since}
+	n := PRNotifications{Since: since}
+	if status[1] == "304" {
+		n.ETag = etag
+	}
 	for _, line := range lines[1:] {
 		k, v, _ := strings.Cut(line, ":")
-		if textproto.CanonicalMIMEHeaderKey(k) == "Last-Modified" {
-			n.LastModified = strings.TrimSpace(v)
+		if strings.EqualFold(k, "ETag") {
+			n.ETag = strings.TrimSpace(v)
 		}
 	}
 	if status[1] == "304" {

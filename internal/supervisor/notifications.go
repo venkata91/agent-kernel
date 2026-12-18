@@ -15,7 +15,7 @@ import (
 const followSweepSeconds = 900
 
 type notificationState struct {
-	LastModified string
+	ETag         string
 	Since        string
 	At           int64
 	Serial       int64
@@ -100,7 +100,7 @@ func (sv *Supervisor) pollNotifications() error {
 			state := j.state
 			state.At, state.Serial, state.Fallback = sv.now(), state.Serial+1, j.err != nil || j.result.Overflow
 			if j.err == nil {
-				state.LastModified = j.result.LastModified
+				state.ETag = j.result.ETag
 				state.Since = j.result.Since
 			}
 			for _, l := range groups[key] {
@@ -142,7 +142,7 @@ func (sv *Supervisor) pollNotifications() error {
 		go func() {
 			defer close(j.done)
 			defer cancel()
-			j.result, j.err = reader.Notifications(ctx, dir, host, state.LastModified, state.Since)
+			j.result, j.err = reader.Notifications(ctx, dir, host, state.ETag, state.Since)
 		}()
 	}
 	return nil
