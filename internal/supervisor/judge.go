@@ -253,6 +253,15 @@ func (sv *Supervisor) prepareJudge(d decision, after string) (*judgeStart, error
 		return nil, err
 	}
 	harness := cfg.Harness
+	if harness == "" {
+		for _, name := range []string{sv.cfg.Adapter.Name(), "claude-code", "copilot"} {
+			a, ok := sv.adapterNamed(name)
+			if ok && a.Caps().PickModel && a.Caps().NoBuiltinTools {
+				harness = a.Name()
+				break
+			}
+		}
+	}
 	if a, ok := sv.adapterNamed(harness); ok {
 		harness = a.Name()
 	}
