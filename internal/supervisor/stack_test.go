@@ -2,15 +2,41 @@ package supervisor
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
+
+func TestBasePRNoticeIgnoresInactiveOwners(t *testing.T) {
+	parallelForgeTest(t)
+	e := newEnv(t, hooked, nil)
+	for i, state := range []lane.State{lane.Following, lane.Running, lane.Closed, lane.Cancelled, lane.Failed} {
+		t.Run(string(state), func(t *testing.T) {
+			url := fmt.Sprintf("https://github.com/o/r/pull/%d", i+100)
+			owner := &store.Lane{ID: "owner-" + string(state), Pack: lane.KindDev, Repo: e.repo,
+				State: string(state), PRURL: url, Follow: devlane.FollowOn, FollowRound: "review"}
+			if err := store.InsertLane(e.sv.S.DB, owner); err != nil {
+				t.Fatal(err)
+			}
+			stacked := &store.Lane{Repo: e.repo, FollowSeen: (devlane.FollowSeen{BasePRURL: url}).Encode()}
+			notice, err := basePRNotice(e.sv.S.DB, stacked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inactive := state == lane.Closed || state == lane.Cancelled || state == lane.Failed
+			if strings.Contains(notice, "adopt_pr") != inactive {
+				t.Fatalf("owner %s: %q", state, notice)
+			}
+		})
+	}
+}
 
 type blockedBaseForge struct {
 	devlane.Forge
@@ -31,7 +57,7 @@ func (f *blockedBaseForge) FindPR(ctx context.Context, _, _ string) (*devlane.PR
 func TestBasePRLookupDoesNotBlockAnotherLane(t *testing.T) {
 	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
-	first, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "Needs no change", Repo: e.repo, Delivery: devlane.DeliverLocal})
+	first, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "Needs no change", Repo: e.repo, Delivery: devlane.DeliverLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +66,7 @@ func TestBasePRLookupDoesNotBlockAnotherLane(t *testing.T) {
 	e.hook(r, adapter.HookBusy)
 	f := &blockedBaseForge{Forge: e.sv.cfg.Forge, started: make(chan struct{}), release: make(chan struct{})}
 	e.sv.cfg.Forge = f
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "Stacked change", Repo: e.repo}); err != nil {
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "Stacked change", Repo: e.repo}); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
@@ -75,7 +101,7 @@ func TestStackedBaseIsShownButNotEnrolled(t *testing.T) {
 	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	ff.forge.prs["main"] = &devlane.PR{Number: 80, URL: "https://github.com/o/r/pull/80", State: "OPEN"}
-	id, ev, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "Stacked change", Repo: e.repo})
+	id, ev, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "Stacked change", Repo: e.repo})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -71,14 +71,12 @@ func (sv *Supervisor) prepareAdoption(ctx context.Context, ev *store.Event, c Co
 	if !devlane.ValidBranch(pr.Branch) || !devlane.ValidBranch(pr.Base) || pr.HeadRefOid == "" {
 		return outcome{}, reject("PR has no valid head or base branch")
 	}
-	ls, err := store.ListLanes(sv.S.DB, "")
+	owner, err := activePROwner(sv.S.DB, pr.URL)
 	if err != nil {
 		return outcome{}, err
 	}
-	for _, l := range ls {
-		if l.PRURL == pr.URL && (l.FollowEnd == "" && l.Follow != devlane.FollowOff || followed(&l)) {
-			return outcome{}, reject("%s already belongs to lane %s. Use follow_lane or steer_lane on it", pr.URL, l.ID)
-		}
+	if owner != nil {
+		return outcome{}, reject("%s already belongs to lane %s. Use follow_lane or steer_lane on it", pr.URL, owner.ID)
 	}
 	fetch, push, err := devlane.Remotes(root)
 	if err != nil {
