@@ -67,7 +67,7 @@ func newScreenEnv(t *testing.T, tweak func(*Config)) (*env, *screenStub) {
 
 func (e *env) submitHarness(task, harness string) string {
 	e.t.Helper()
-	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: task, Repo: e.repo, Harness: harness})
+	id, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: task, Repo: e.repo, Harness: harness})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -224,14 +224,14 @@ func TestScreenLivenessSteerWaitsForStatus(t *testing.T) {
 func TestUnknownHarness(t *testing.T) {
 	e, sc := newScreenEnv(t, func(c *Config) { c.MaxLive = 1 })
 	for _, h := range []string{"nope", "Bad Name"} {
-		if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Harness: h}); err == nil {
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Harness: h}); err == nil {
 			t.Errorf("submit with harness %q accepted", h)
 		}
 	}
 	// A live leader that never said what it runs is an older ak, which would
 	// run the lane on its default harness.
 	store.SetMeta(e.sv.S.DB, store.HarnessesMeta, "0:stub,screeny")
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Harness: "screeny"}); err == nil ||
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Harness: "screeny"}); err == nil ||
 		!strings.Contains(err.Error(), "older ak") {
 		t.Fatalf("submit to an older leader: %v", err)
 	}
@@ -247,7 +247,7 @@ func TestUnknownHarness(t *testing.T) {
 	}
 	e.cfg.Harnesses = nil
 	e.reopen()
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "z", Repo: e.repo, Harness: "screeny"}); err == nil ||
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "z", Repo: e.repo, Harness: "screeny"}); err == nil ||
 		!strings.Contains(err.Error(), "screeny") {
 		t.Fatalf("submit to a supervisor without screeny: %v", err)
 	}

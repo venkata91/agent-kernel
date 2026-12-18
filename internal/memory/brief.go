@@ -18,6 +18,13 @@ type Set struct {
 // Load returns the live notes for a worker on repo, each list in Order. An
 // empty repo (one whose key could not be read) gets the user's notes only.
 func Load(q store.Q, repo string) (Set, error) {
+	if repo != "" {
+		var err error
+		repo, err = store.MemoryRepo(q, repo)
+		if err != nil {
+			return Set{}, err
+		}
+	}
 	s := Set{Repo: repo}
 	var err error
 	if s.User, err = status(q, User, "", Active); err != nil || repo == "" {

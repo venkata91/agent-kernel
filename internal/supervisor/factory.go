@@ -49,7 +49,7 @@ func (f *factory) Acquire(_ context.Context, l *store.Lane) error {
 	if l.Pack == lane.KindJudge {
 		return nil // a judge works in an empty dir of its run
 	}
-	if why := devlane.OriginMoved(l); why != "" {
+	if why := sv.originMoved(l); why != "" {
 		return app.Refuse("%s, then retry the lane", why)
 	}
 	job := sv.prepared(l)
@@ -101,7 +101,7 @@ func (f *factory) Finish(_ context.Context, l *store.Lane, c app.Completion) (ap
 	ev := &store.Event{ID: c.EventID, RunID: c.RunID, LaneID: l.ID}
 	// The event goes dead, not the lane, so restoring the remote and
 	// redriving delivers without a new run.
-	if why := devlane.OriginMoved(l); why != "" {
+	if why := sv.originMoved(l); why != "" {
 		return app.Step{}, nil, errors.New(why + ", then redrive the delivery")
 	}
 	// Infrastructure errors return as errors, so the event retries with

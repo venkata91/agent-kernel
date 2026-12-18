@@ -42,9 +42,12 @@ func scanMemory(sc interface{ Scan(...any) error }) (*Memory, error) {
 
 // InsertMemory stores m and sets its ID.
 func InsertMemory(q Q, m *Memory) error {
-	return q.QueryRow(`INSERT INTO memory (scope, repo, text, norm, tier, until_cond, status, source, lane_id, corrects,
+	// SQLite must not reuse a deduplicated id that an old brief still names.
+	return q.QueryRow(`INSERT INTO memory (id, scope, repo, text, norm, tier, until_cond, status, source, lane_id, corrects,
 		created_at, reinforced_at, reinforced, archived_at, archive_reason, replaced_by)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+		VALUES (MAX(COALESCE((SELECT MAX(id) FROM memory), 0),
+			COALESCE((SELECT MAX(old_id) FROM memory_note_aliases), 0)) + 1,
+			?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
 		m.Scope, m.Repo, m.Text, m.Norm, m.Tier, m.Until, m.Status, m.Source, m.LaneID, m.Corrects, m.CreatedAt,
 		m.ReinforcedAt, m.Reinforced, m.ArchivedAt, m.ArchiveReason, m.ReplacedBy).Scan(&m.ID)
 }
@@ -67,7 +70,32 @@ func CleanMemory(q Q, m *Memory) error {
 }
 
 func GetMemory(q Q, id int64) (*Memory, error) {
+	id, err := MemoryID(q, id)
+	if err != nil {
+		return nil, err
+	}
 	return scanMemory(q.QueryRow(`SELECT `+memoryCols+` FROM memory WHERE id = ?`, id))
+}
+
+// MemoryID resolves an id superseded by deduplication during a repo rename.
+func MemoryID(q Q, id int64) (int64, error) {
+	var target int64
+	err := q.QueryRow(`SELECT note_id FROM memory_note_aliases WHERE old_id = ?`, id).Scan(&target)
+	if errors.Is(err, sql.ErrNoRows) {
+		return id, nil
+	}
+	return target, err
+}
+
+// MemoryRepo resolves a key saved before a verified rename. Alias targets
+// are flattened by the rename transaction.
+func MemoryRepo(q Q, key string) (string, error) {
+	var target string
+	err := q.QueryRow(`SELECT repo FROM memory_repo_aliases WHERE old_key = ?`, key).Scan(&target)
+	if errors.Is(err, sql.ErrNoRows) {
+		return key, nil
+	}
+	return target, err
 }
 
 // MemoryFilter selects notes; empty fields match everything. Scope "user"
@@ -86,6 +114,11 @@ func ListMemory(q Q, f MemoryFilter) ([]Memory, error) {
 		where, args = append(where, "scope = ?"), append(args, f.Scope)
 	}
 	if f.Repo != "" {
+		var err error
+		f.Repo, err = MemoryRepo(q, f.Repo)
+		if err != nil {
+			return nil, err
+		}
 		where, args = append(where, "repo = ?"), append(args, f.Repo)
 	}
 	if f.LaneID != "" {

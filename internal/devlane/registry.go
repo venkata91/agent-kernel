@@ -29,9 +29,6 @@ func Clone(ctx context.Context, url, dir, gh, account string) error {
 	var set [][2]string
 	var env []string
 	if account != "" {
-		if gh == "" {
-			gh = "gh"
-		}
 		if set, env, err = urlAuth(ctx, gh, account, url); err != nil {
 			return err
 		}

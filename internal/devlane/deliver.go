@@ -141,7 +141,17 @@ func DeliverHead(ctx context.Context, s *store.Store, now int64, l *store.Lane, 
 			// a lane that followed one) delivers to it, never to a new one:
 			// that PR merged or closed since the kernel last read it.
 			if l.PRURL != "" && (found == nil || found.URL != l.PRURL) {
-				return app.Result{}, false, fmt.Errorf("%s is no longer open at %s; a lane with a PR never opens a new one", l.PRURL, l.Branch)
+				same := false
+				if found != nil {
+					same, err = ReconcilePR(ctx, s, now, l, forge, found.URL)
+				}
+				if !same {
+					why := fmt.Sprintf("%s is no longer open at %s; a lane with a PR never opens a new one", l.PRURL, l.Branch)
+					if err != nil {
+						return app.Result{}, false, fmt.Errorf("%s: %w", why, err)
+					}
+					return app.Result{}, false, fmt.Errorf("%s", why)
+				}
 			}
 			if found == nil {
 				return app.Result{}, false, nil

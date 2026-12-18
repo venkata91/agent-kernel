@@ -177,8 +177,9 @@ func OldVerifyLeader(home string) string {
 
 var laneIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
-// Submit queues a new lane. It returns the lane id and the event id.
-func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
+// Submit queues a new lane, using gh for repo identity checks.
+// It returns the lane id and the event id.
+func Submit(s *store.Store, now int64, gh string, c Command) (string, int64, error) {
 	c.Task = strings.TrimSpace(c.Task)
 	if c.Task == "" {
 		return "", 0, errors.New("empty task")
@@ -221,6 +222,9 @@ func Submit(s *store.Store, now int64, c Command) (string, int64, error) {
 		return "", 0, err
 	}
 	c.Repo = repo
+	if err := refreshRepoAliases(s, gh, repo); err != nil {
+		return "", 0, err
+	}
 	if c.Delivery == devlane.DeliverNoMistakes {
 		if why := devlane.NoMistakesReady(repo); why != "" {
 			return "", 0, fmt.Errorf("not submitted: delivery no-mistakes: %s", why)
@@ -759,6 +763,9 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 		if err := store.InsertLane(tx, l); err != nil {
 			return err
 		}
+		if err := store.BindLaneMemory(tx, l); err != nil {
+			return err
+		}
 		return sv.move(tx, l, lane.Submit, lane.Captain, ev.ID, 0, detail)
 	}}, nil
 }
@@ -855,10 +862,14 @@ func (sv *Supervisor) cleanWorktree(l *store.Lane) (string, error) {
 			return "", err
 		}
 	} else if l.WorktreeState == "present" {
-		if why := devlane.OriginMoved(l); why != "" {
+		if why := sv.originMoved(l); why != "" {
 			return "", reject("%s, then clean it up again; or discard the lane to remove it anyway", why)
 		}
 		ctx, cancel := context.WithTimeout(sv.runCtx(), sv.cfg.DeliverTimeout)
+		if err := sv.reconcilePRAtBranch(ctx, l); err != nil {
+			cancel()
+			return "", reject("%v; fix that, or discard the lane", err)
+		}
 		res, err := devlane.CheckLanded(ctx, devlane.LaneWorktree(l), devlane.FetchURL(l), l.BaseBranch, l.Branch, l.Delivery, sv.cfg.Forge)
 		cancel()
 		if err != nil {

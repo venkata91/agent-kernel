@@ -7,10 +7,9 @@
 package memory
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -261,38 +260,31 @@ func CheckUntil(s string) (string, error) {
 	return s, nil
 }
 
-var scp = regexp.MustCompile(`^(?:[^@/]+@)?([^:/]+):(.+)$`)
-
 // OriginKey names a repo by its origin URL without scheme, credentials, port
 // or .git, so every clone and worktree of one repo shares its notes:
 // git@github.com:o/r.git and https://github.com/o/r both give github.com/o/r.
 // A local origin is an absolute path; a relative one resolves against top.
 func OriginKey(raw, top string) string {
-	u := strings.TrimSpace(raw)
-	trim := func(p string) string { return strings.TrimSuffix(strings.TrimRight(p, "/"), ".git") }
-	if strings.Contains(u, "://") {
-		if p, err := url.Parse(u); err == nil {
-			if p.Scheme == "file" {
-				return trim(filepath.Clean(p.Path))
-			}
-			return strings.ToLower(p.Hostname()) + "/" + trim(strings.TrimLeft(p.Path, "/"))
-		}
-	}
-	if m := scp.FindStringSubmatch(u); m != nil {
-		return strings.ToLower(m[1]) + "/" + trim(strings.TrimLeft(m[2], "/"))
-	}
-	if !filepath.IsAbs(u) {
-		u = filepath.Join(top, u)
-	}
-	return trim(filepath.Clean(u))
+	return store.MemoryOriginKey(raw, top)
 }
 
-// LaneKey is the key of a lane's repo, from origin as it was at submit.
-func LaneKey(l *store.Lane) (string, error) {
-	if l.OriginURL != "" {
-		return OriginKey(l.OriginURL, l.Repo), nil
+// LaneKey is the key of a lane's repo, resolving verified renames since submit.
+func LaneKey(q store.Q, l *store.Lane) (string, error) {
+	if l.ID != "" {
+		var key string
+		err := q.QueryRow(`SELECT repo FROM memory_lane_repos WHERE lane_id = ?`, l.ID).Scan(&key)
+		if err == nil || !errors.Is(err, sql.ErrNoRows) {
+			return key, err
+		}
 	}
-	return RepoKey(l.Repo)
+	if l.OriginURL != "" {
+		return store.MemoryRepo(q, OriginKey(l.OriginURL, l.Repo))
+	}
+	key, err := RepoKey(l.Repo)
+	if err != nil {
+		return "", err
+	}
+	return store.MemoryRepo(q, key)
 }
 
 // RepoKey is the key of the repo checked out at dir.
@@ -393,6 +385,9 @@ func Add(q store.Q, now int64, n Note) (Result, error) {
 		if n.Repo == "" {
 			return res, refuse("a repo note needs its repo")
 		}
+		if n.Repo, err = store.MemoryRepo(q, n.Repo); err != nil {
+			return res, err
+		}
 	default:
 		return res, refuse("scope must be user or repo, not %q", n.Scope)
 	}
@@ -409,6 +404,8 @@ func Add(q store.Q, now int64, n Note) (Result, error) {
 		if old, err := store.GetMemory(q, n.Corrects); err != nil || old.Status == Archived ||
 			old.Scope != n.Scope || old.Repo != n.Repo || Protected(old) {
 			n.Corrects = 0
+		} else {
+			n.Corrects = old.ID
 		}
 	}
 	norm := Normalize(text)
@@ -730,6 +727,7 @@ func Stale(m *store.Memory, now int64) bool {
 // launched. It returns those it reinforced.
 func Reinforce(q store.Q, now int64, ids []int64, repo string) ([]int64, error) {
 	var done []int64
+	var reinforced []int64
 	for _, id := range ids {
 		if has(done, id) {
 			continue
@@ -744,10 +742,13 @@ func Reinforce(q store.Q, now int64, ids []int64, repo string) ([]int64, error) 
 		if m.Status != Active || m.Scope == Repo && m.Repo != repo || Expired(m, now) != "" {
 			continue
 		}
-		m.ReinforcedAt = now
-		m.Reinforced++
-		if err := store.SaveMemory(q, m); err != nil {
-			return nil, err
+		if !has(reinforced, m.ID) {
+			m.ReinforcedAt = now
+			m.Reinforced++
+			if err := store.SaveMemory(q, m); err != nil {
+				return nil, err
+			}
+			reinforced = append(reinforced, m.ID)
 		}
 		done = append(done, id)
 	}
@@ -775,7 +776,10 @@ func Confirm(q store.Q, now int64, ids []int64, tier string) ([]Result, error) {
 	if len(ids) == 0 {
 		return nil, refuse("name the notes to confirm by id")
 	}
-	ids = uniq(ids)
+	var err error
+	if ids, err = canonicalIDs(q, ids); err != nil {
+		return nil, err
+	}
 	for _, id := range ids {
 		m, err := getLive(q, id)
 		if err != nil {
@@ -867,6 +871,18 @@ func uniq(ids []int64) []int64 {
 	return out
 }
 
+func canonicalIDs(q store.Q, ids []int64) ([]int64, error) {
+	var out []int64
+	for _, id := range ids {
+		target, err := store.MemoryID(q, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, target)
+	}
+	return uniq(out), nil
+}
+
 // untilFor keeps a note's until only for a perishable tier.
 func untilFor(tier, until string) string {
 	if tier == Perishable {
@@ -880,6 +896,10 @@ func untilFor(tier, until string) string {
 func Forget(q store.Q, now int64, ids []int64, why string) ([]store.Memory, error) {
 	if len(ids) == 0 {
 		return nil, refuse("name the notes to forget by id")
+	}
+	var err error
+	if ids, err = canonicalIDs(q, ids); err != nil {
+		return nil, err
 	}
 	var out []store.Memory
 	for _, id := range uniq(ids) {
@@ -915,6 +935,9 @@ func Revise(q store.Q, now int64, ids []int64, text, tier, until string) (Result
 	}
 	if len(ids) == 0 {
 		return res, refuse("name the notes to replace by id")
+	}
+	if ids, err = canonicalIDs(q, ids); err != nil {
+		return res, err
 	}
 	var olds []*store.Memory
 	var seen []int64

@@ -5,7 +5,8 @@
 # worktree's origin. For a repo's account it also implements
 # `auth token --hostname H --user U`, printing $FAKE_GH_DIR/accounts/U, and
 # `api --hostname H repos/O/R --jq .permissions.push`, true when
-# $FAKE_GH_DIR/push/$GH_TOKEN exists. A call with GH_TOKEN set logs it, with
+# $FAKE_GH_DIR/push/$GH_TOKEN exists, and repository `.id` lookups from
+# $FAKE_GH_DIR/ids/O/R, or errors from $FAKE_GH_DIR/id-errors/O/R. A call with GH_TOKEN set logs it, with
 # its arguments, to $FAKE_GH_DIR/tokens.log. With $FAKE_GH_DIR/api-error, that
 # api call prints the file to stderr and fails instead.
 set -euo pipefail
@@ -23,6 +24,16 @@ if [ "${1:-} ${2:-} ${5:-} ${6:-}" = "api --hostname --jq .permissions.push" ]; 
   [ ! -f "$dir/api-error" ] || { cat "$dir/api-error" >&2; exit 1; }
   if [ -f "$dir/push/${GH_TOKEN:-none}" ]; then echo true; else echo false; fi
   exit 0
+fi
+if [ "${1:-} ${2:-} ${4:-} ${5:-}" = "api --hostname --jq .id" ]; then
+  [ ! -f "$dir/api-error" ] || { cat "$dir/api-error" >&2; exit 1; }
+  case "${6:-}" in
+    repos/*/*)
+      [ ! -f "$dir/id-errors/${6#repos/}" ] || { cat "$dir/id-errors/${6#repos/}" >&2; exit 1; }
+      [ -f "$dir/ids/${6#repos/}" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+      cat "$dir/ids/${6#repos/}"; exit 0 ;;
+    *) echo "fake-gh: unsupported repo: ${6:-}" >&2; exit 2 ;;
+  esac
 fi
 [ "${1:-}" = pr ] || { echo "fake-gh: unsupported: $*" >&2; exit 2; }
 sub=${2:-}

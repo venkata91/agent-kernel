@@ -513,10 +513,11 @@ func submit(args []string) error {
 	}
 	cmd := supervisor.Command{Title: *title, Task: task, Repo: *repo, Base: *base, Kind: *kind, Delivery: *deliver,
 		Checks: checks, NoChecks: *noChecks, Review: rv, Harness: *harness, PR: n, Follow: *follow}
-	if err := supervisor.CheckAccount(s.DB, envOr("AK_GH", "gh"), cmd); err != nil {
+	gh := envOr("AK_GH", "gh")
+	if err := supervisor.CheckAccount(s.DB, gh, cmd); err != nil {
 		return err
 	}
-	id, ev, err := supervisor.Submit(s, now(), cmd)
+	id, ev, err := supervisor.Submit(s, now(), gh, cmd)
 	if err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"io/fs"
 	"log"
@@ -17,6 +18,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/adapter/stub"
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/memory"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 	"github.com/venkata91/agent-kernel/internal/worker"
@@ -105,7 +107,7 @@ func TestAccountTokenStaysOutOfWorkers(t *testing.T) {
 	env := []string{"AK_HOME=" + home}
 	// Submitted past the account check, here and in the supervisor, which
 	// a local origin fails: TestSubmitChecksAccount covers that.
-	id, _, err := supervisor.Submit(sv.S, time.Now().Unix(), supervisor.Command{Repo: "repo", Task: "add hello.txt"})
+	id, _, err := supervisor.Submit(sv.S, time.Now().Unix(), fakeGH, supervisor.Command{Repo: "repo", Task: "add hello.txt"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,6 +218,29 @@ func TestSubmitChecksAccount(t *testing.T) {
 			t.Fatalf("%s with push access: code %d %s", delivery, code, stderr)
 		}
 	}
+	t.Run("configured gh for aliases", func(t *testing.T) {
+		const a, b = "github.com/o/r", "github.com/o/renamed"
+		if err := s.Tx(func(tx *sql.Tx) error { return memory.Rekey(tx, a, b, "42") }); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(ghDir, "ids", "o"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ghDir, "ids", "o", "r"), []byte("99"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		plainGH := t.TempDir()
+		if err := os.Symlink("/bin/false", filepath.Join(plainGH, "gh")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", plainGH+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if _, stderr, code := ak(t, env, "", "submit", "-repo", "repo", "-deliver", "local", "new task"); code != 0 {
+			t.Fatalf("configured gh ignored: code %d %s", code, stderr)
+		}
+		if key, err := store.MemoryRepo(s.DB, a); err != nil || key != a {
+			t.Fatalf("submit did not expire the reused name: %q, %v", key, err)
+		}
+	})
 }
 
 type lockedWriter struct {

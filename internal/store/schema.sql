@@ -207,6 +207,20 @@ CREATE TABLE IF NOT EXISTS side_findings (
   UNIQUE (run_id, idx)
 );
 
+CREATE TABLE IF NOT EXISTS pr_url_aliases (
+  old_url TEXT PRIMARY KEY,
+  pr_url  TEXT NOT NULL,
+  github_id TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS pr_lane_aliases (
+  lane_id TEXT NOT NULL REFERENCES lanes(id) ON DELETE CASCADE,
+  old_url TEXT NOT NULL,
+  pr_url TEXT NOT NULL,
+  github_id TEXT NOT NULL,
+  PRIMARY KEY (lane_id, old_url)
+);
+
 -- The forge poller's latest read of each delivered lane's PR, when the lane's
 -- repo turns the poller on. status is the last good read as JSON; a failed
 -- read keeps it and counts a failure.
@@ -294,7 +308,25 @@ CREATE TABLE IF NOT EXISTS seen (
 -- Memory: notes that later workers and the captain's assistant load, kept here
 -- and never written into a repo. scope is user (every repo) or repo, with repo
 -- the repo's key. status is active, unreviewed (a worker's note the user has
--- not confirmed) or archived. Rows are archived, never deleted.
+-- not confirmed) or archived. Only rename deduplication deletes rows; aliases
+-- preserve their ids. Other removals archive them.
+CREATE TABLE IF NOT EXISTS memory_repo_aliases (
+  old_key TEXT PRIMARY KEY,
+  repo    TEXT NOT NULL,
+  github_id TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS memory_lane_repos (
+  lane_id TEXT PRIMARY KEY REFERENCES lanes(id) ON DELETE CASCADE,
+  repo TEXT NOT NULL,
+  github_id TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memory_note_aliases (
+  old_id INTEGER PRIMARY KEY,
+  note_id INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS memory (
   id             INTEGER PRIMARY KEY,
   scope          TEXT    NOT NULL,

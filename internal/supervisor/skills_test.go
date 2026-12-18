@@ -277,7 +277,7 @@ func TestSkillsDevLanesOnly(t *testing.T) {
 	if e.lane(rv.ID).Skills != "" || rr.Spec.Skills != "" {
 		t.Fatalf("review lane: %q, spec %q", e.lane(rv.ID).Skills, rr.Spec.Skills)
 	}
-	rep, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "why", Repo: e.repo, Kind: lane.KindReport})
+	rep, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "why", Repo: e.repo, Kind: lane.KindReport})
 	if err != nil {
 		t.Fatal(err)
 	}

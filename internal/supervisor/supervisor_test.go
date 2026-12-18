@@ -227,7 +227,7 @@ func (e *env) waitDeliveries() {
 
 func (e *env) submit(task string) string {
 	e.t.Helper()
-	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: task, Repo: e.repo})
+	id, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: task, Repo: e.repo})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -424,7 +424,7 @@ func TestHappyPath(t *testing.T) {
 
 func TestSubmitRejectsBadRepo(t *testing.T) {
 	e := newEnv(t, hooked, nil)
-	id, evID, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.tmp})
+	id, evID, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.tmp})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +440,7 @@ func TestSubmitRejectsBadRepo(t *testing.T) {
 
 func (e *env) submitDelivery(task, delivery string) string {
 	e.t.Helper()
-	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: task, Repo: e.repo, Delivery: delivery})
+	id, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: task, Repo: e.repo, Delivery: delivery})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -449,7 +449,7 @@ func (e *env) submitDelivery(task, delivery string) string {
 
 func TestSubmitRejectsUnknownDelivery(t *testing.T) {
 	e := newEnv(t, hooked, nil)
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Delivery: "merge"}); err == nil ||
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Delivery: "merge"}); err == nil ||
 		!strings.Contains(err.Error(), `unknown delivery "merge"`) {
 		t.Fatalf("submit: %v", err)
 	}
@@ -1922,7 +1922,7 @@ func TestSteerDeliveredInNextPrompt(t *testing.T) {
 
 func (e *env) submitReport(task string) string {
 	e.t.Helper()
-	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: task, Repo: e.repo, Kind: lane.KindReport})
+	id, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: task, Repo: e.repo, Kind: lane.KindReport})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -1933,11 +1933,11 @@ func (e *env) submitReport(task string) string {
 // opened. Cleanup needs no landed check but refuses a worktree with changes.
 func TestReportLane(t *testing.T) {
 	e := newEnv(t, hooked, nil)
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Kind: lane.KindReport,
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Kind: lane.KindReport,
 		Delivery: devlane.DeliverPR}); err == nil || !strings.Contains(err.Error(), "delivers nothing") {
 		t.Fatalf("report with a delivery: %v", err)
 	}
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Kind: "review"}); err == nil {
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Kind: "review"}); err == nil {
 		t.Fatal("unknown kind accepted")
 	}
 	id := e.submitReport("Why is the cache slow?")
@@ -2094,7 +2094,7 @@ func TestSubmitRejectsBadBase(t *testing.T) {
 	os.WriteFile(evil, []byte("#!/bin/sh\ntouch "+pwned+"\nexec git-upload-pack \"$@\"\n"), 0o755)
 	// A base with no spaces passes check-ref-format; only the dash check stops it.
 	for _, base := range []string{"--upload-pack=" + evil, "+main:refs/heads/x", "a..b"} {
-		if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Base: base}); err == nil ||
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Base: base}); err == nil ||
 			!strings.Contains(err.Error(), "bad base branch") {
 			t.Fatalf("submit %q: %v", base, err)
 		}
@@ -2113,7 +2113,7 @@ func TestSubmitRejectsBadBase(t *testing.T) {
 		t.Fatal("the base ran a command")
 	}
 	e.launches(0)
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Base: "release/1.2"}); err != nil {
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Base: "release/1.2"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -2221,13 +2221,13 @@ func TestSubmitRefusedByOldSupervisor(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo, Delivery: devlane.DeliverLocal}); err != nil {
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Delivery: devlane.DeliverLocal}); err != nil {
 		t.Fatal(err)
 	}
 	exec(`UPDATE leader SET kinds_epoch = 0`)
 	for _, c := range []Command{{Kind: lane.KindReport}, {Delivery: devlane.DeliverLocal}, {Delivery: devlane.DeliverPush}} {
 		c.Task, c.Repo = "x", e.repo
-		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "older ak") {
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), "", c); err == nil || !strings.Contains(err.Error(), "older ak") {
 			t.Fatalf("%+v: %v", c, err)
 		}
 	}
@@ -2306,8 +2306,8 @@ func TestSubmitRedrawsTakenID(t *testing.T) {
 	ids := []string{"lsame", "lsame", "lother"}
 	t.Cleanup(func(f func() string) func() { return func() { newLaneID = f } }(newLaneID))
 	newLaneID = func() string { id := ids[0]; ids = ids[1:]; return id }
-	a, evA, errA := Submit(e.sv.S, e.clk.Now(), Command{Task: "a", Repo: e.repo})
-	b, evB, errB := Submit(e.sv.S, e.clk.Now(), Command{Task: "b", Repo: e.repo})
+	a, evA, errA := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "a", Repo: e.repo})
+	b, evB, errB := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "b", Repo: e.repo})
 	if errA != nil || errB != nil || a != "lsame" || b != "lother" || evA == evB {
 		t.Fatalf("%s %d %v; %s %d %v", a, evA, errA, b, evB, errB)
 	}
@@ -2387,14 +2387,14 @@ func TestSubmitRejectsSecret(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	tok := "gh" + "p_" + strings.Repeat("a1", 18)
 	for _, c := range []Command{{Task: "push with " + tok, Repo: e.repo}, {Task: "x", Title: tok, Repo: e.repo}} {
-		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "holds a secret") {
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), "", c); err == nil || !strings.Contains(err.Error(), "holds a secret") {
 			t.Fatalf("submit %+v: %v", c, err)
 		}
 	}
 	if evs, err := store.ListEvents(e.sv.S.DB, "", "", 10); err != nil || len(evs) != 0 {
 		t.Fatalf("events %v %v", evs, err)
 	}
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "use the token in $GH_TOKEN", Repo: e.repo}); err != nil {
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "use the token in $GH_TOKEN", Repo: e.repo}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -2439,11 +2439,11 @@ func TestReportLanePR(t *testing.T) {
 	git(t, e.repo, "branch", "-qD", "feature")
 
 	for _, c := range []Command{{Task: "x", Repo: e.repo, PR: 7}, {Task: "x", Repo: e.repo, Kind: lane.KindReport, PR: -1}} {
-		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil {
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), "", c); err == nil {
 			t.Fatalf("submit %+v accepted", c)
 		}
 	}
-	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "Review it", Repo: e.repo, Kind: lane.KindReport, PR: 7})
+	id, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "Review it", Repo: e.repo, Kind: lane.KindReport, PR: 7})
 	if err != nil {
 		t.Fatal(err)
 	}

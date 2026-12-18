@@ -39,14 +39,18 @@ func (c *Service) memoryRepo(repo string) (string, error) {
 	if fi, err := os.Stat(repo); err == nil && fi.IsDir() {
 		key, err := memory.RepoKey(repo)
 		if err == nil {
-			return key, nil
+			return store.MemoryRepo(c.S.DB, key)
 		}
 		if !slices.Contains(keys, repo) {
 			return "", fmt.Errorf("%s: %v. Repo notes are kept per repo by its origin remote, so pass a git checkout that has one", repo, err)
 		}
 	}
-	if slices.Contains(keys, repo) {
-		return repo, nil
+	canonical, err := store.MemoryRepo(c.S.DB, repo)
+	if err != nil {
+		return "", err
+	}
+	if slices.Contains(keys, canonical) {
+		return canonical, nil
 	}
 	return "", fmt.Errorf("no repo %q: pass the path of a local git checkout, or a repo key %s shows", repo,
 		c.tool("list_memory"))

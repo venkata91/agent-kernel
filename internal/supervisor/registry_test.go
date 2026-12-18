@@ -19,7 +19,7 @@ func TestSubmitByRegistry(t *testing.T) {
 	}
 	submit := func(c Command) (string, error) {
 		c.Task = "x"
-		id, _, err := Submit(e.sv.S, e.clk.Now(), c)
+		id, _, err := Submit(e.sv.S, e.clk.Now(), "", c)
 		return id, err
 	}
 	id, err := submit(Command{Repo: "web"})
@@ -154,7 +154,7 @@ func TestSubmitQueuesRegisteredPath(t *testing.T) {
 		if _, err := e.sv.S.DB.Exec(`UPDATE events SET status = 'done'`); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: repo, Delivery: devlane.DeliverLocal}); err != nil {
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: repo, Delivery: devlane.DeliverLocal}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := e.sv.S.DB.Exec(old); err == nil || !strings.Contains(err.Error(), "github account") {
@@ -184,7 +184,7 @@ func TestSubmitInAccountLaneWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := Command{Task: "x", Repo: wt, Delivery: devlane.DeliverLocal}
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err != nil {
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", c); err != nil {
 		t.Fatalf("no account: %v", err)
 	}
 	if _, err := devlane.UpdateRepoConfig(e.sv.S, 1, root, func(rc *devlane.RepoConfig) { rc.Account = "bob" }); err != nil {
@@ -193,7 +193,7 @@ func TestSubmitInAccountLaneWorktree(t *testing.T) {
 	if err := CheckAccount(e.sv.S.DB, "", Command{Task: "x", Repo: wt}); err == nil || !strings.Contains(err.Error(), "lane's worktree") {
 		t.Fatalf("account check: %v", err)
 	}
-	if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "lane's worktree") {
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", c); err == nil || !strings.Contains(err.Error(), "lane's worktree") {
 		t.Fatalf("submit: %v", err)
 	}
 	// Registered on its own before that was refused, by path and by name.
@@ -202,7 +202,7 @@ func TestSubmitInAccountLaneWorktree(t *testing.T) {
 	}
 	for _, repo := range []string{wt, "legacy"} {
 		c.Repo = repo
-		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "lane's worktree") {
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), "", c); err == nil || !strings.Contains(err.Error(), "lane's worktree") {
 			t.Fatalf("submit to the registered worktree %s: %v", repo, err)
 		}
 		if err := CheckAccount(e.sv.S.DB, "", Command{Task: "x", Repo: repo}); err == nil ||
@@ -223,7 +223,7 @@ func TestSubmitEventChecksAccount(t *testing.T) {
 	fakeGH, _ := filepath.Abs("../../demo/fake-gh")
 	e.sv.cfg.CheckAccount = func(q store.Q, c Command) error { return CheckAccount(q, fakeGH, c) }
 	git(t, e.repo, "remote", "set-url", "origin", "https://github.com/o/r.git")
-	id, evID, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo})
+	id, evID, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestSubmitEventAccountUnchecked(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-gh")
 	e.sv.cfg.CheckAccount = func(q store.Q, c Command) error { return CheckAccount(q, missing, c) }
 	git(t, e.repo, "remote", "set-url", "origin", "https://github.com/o/r.git")
-	id, evID, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo})
+	id, evID, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo})
 	if err != nil {
 		t.Fatal(err)
 	}
