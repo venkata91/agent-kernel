@@ -135,7 +135,9 @@ func kernelAd(t *testing.T) (home, repo string, s *store.Store, ad *stub.Adapter
 	fg.s = sv.S
 	fg.mu.Unlock()
 	var blockedOnce sync.Once
+	workerDone := make(chan struct{})
 	ad.Behave = func(r *stub.Run) {
+		defer func() { workerDone <- struct{}{} }()
 		p := r.Spec.Prompt
 		switch {
 		case strings.Contains(p, "HANG"):
@@ -216,8 +218,13 @@ func kernelAd(t *testing.T) (home, repo string, s *store.Store, ad *stub.Adapter
 	t.Cleanup(func() {
 		stop()
 		<-done
+		// Stub callbacks can still declare completion after sv.Run stops.
+		runs := ad.Launches()
+		for range runs {
+			<-workerDone
+		}
 		sv.Close()
-		for _, r := range ad.Launches() {
+		for _, r := range runs {
 			r.Crash()
 		}
 	})
