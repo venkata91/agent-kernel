@@ -996,7 +996,7 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 		seen.ThreadsBaselined = true
 	}
 	var found devlane.FollowFound
-	found.Threads = devlane.FindThreads(st, seen, fj.login, devlane.MaxRoundNotes, sv.now(), rc.ReplyAgeSeconds)
+	found.Threads = devlane.FindThreads(st, seen, fj.login, devlane.MaxRoundNotes, sv.now(), 0)
 	found.Reviews, found.Comments = devlane.FindNotes(st, seen, fj.login, devlane.MaxRoundNotes)
 	found.Fails = newFails(st, l, head, seen)
 	for i, x := range found.Fails {
@@ -1006,7 +1006,8 @@ func (sv *Supervisor) followRead(tx *sql.Tx, l *store.Lane, st *devlane.PRStatus
 		found.Conflict = head
 	}
 	if found.Empty() {
-		return save()
+		l.FollowSeen = seen.Encode()
+		return sv.remindHeldThreads(tx, l, st, fj.login)
 	}
 	if limit := rc.MaxFollowRounds(); l.FollowRounds >= limit {
 		// Left unseen, so resuming the lane acts on them.

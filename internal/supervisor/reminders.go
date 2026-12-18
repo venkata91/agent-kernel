@@ -72,6 +72,6 @@ func reminderItem(q store.Q, v *LaneView) (*AttentionItem, error) {
 		return nil, err
 	}
 	return &AttentionItem{Key: fmt.Sprintf("pr_reminder:%s:%d", v.ID, seen.ReminderAt), Kind: "pr_reminder", Lane: v,
-		Judge: &JudgeItem{Lead: "unanswered review threads still await the captain's decision",
+		Judge: &JudgeItem{Lead: "unanswered review threads still await attention",
 			Words: strings.Join(seen.ReminderThreads, ", ")}}, nil
 }
