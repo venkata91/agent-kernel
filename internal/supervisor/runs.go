@@ -420,7 +420,7 @@ func (p *preflight) of(a adapter.Adapter) *harnessCheck {
 func (p *preflight) version(a adapter.Adapter) (string, error) {
 	c := p.of(a)
 	if !c.verRead {
-		ver, err := a.Version()
+		ver, err := p.sv.readVersion(a)
 		if err != nil {
 			return "", err
 		}

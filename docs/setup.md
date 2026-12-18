@@ -38,7 +38,7 @@ Pass `-no-autostart` to `ak mcp-captain` if you'd rather run `ak supervise` your
 
 Set these in the shell profile that starts your assistant, since the supervisor it starts takes that environment:
 
-- `export AK_ALLOW_UNVERIFIED=1` if your Claude Code isn't the verified version `check_setup` names. It updates itself, so it usually isn't, and without this every lane is refused.
+- `export AK_ALLOW_UNVERIFIED=1` if your Claude Code isn't the verified version `check_setup` names. It updates itself, so it usually isn't, and without this every lane is refused. A running supervisor keeps the setting it started with. `check_setup` reports that setting, and says whether the supervisor's setting or this shell's decided. If the supervisor launches a different `claude` than this shell finds (another `AK_CLAUDE`, say), the check judges the version the supervisor last read from its own binary.
 - `export AK_MAX_LIVE=4` (or whatever suits you) to change how many lanes run at once. The default is 20. A review lane counts against it.
 - Leave `MCP_TOOL_TIMEOUT` unset, or keep it above 1740000 (29 minutes, in milliseconds), since `wait_attention` can block that long. Claude Code's default is far higher.
 

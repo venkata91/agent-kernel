@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/adapter/term"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
@@ -32,7 +33,8 @@ type Setup struct {
 	// HarnessBin is empty.
 	HarnessBin, Launcher string
 	// AllowUnverified is AK_ALLOW_UNVERIFIED=1 here, which a supervisor
-	// started from this environment inherits.
+	// started from this environment inherits. A running supervisor's own
+	// recorded setting takes its place.
 	AllowUnverified bool
 	// Probe sends the harness one test prompt; nil skips the live check.
 	Probe func() adapter.Login
@@ -178,25 +180,7 @@ func (s *Setup) run(live, pr, pack bool) []Check {
 		}
 	}
 
-	harnessOK := false
-	switch v, err := s.Harness.Version(); {
-	case err != nil:
-		add(s.Harness.Name(), Fail, err.Error(), "install it, or point AK_CLAUDE at it")
-	case !s.Harness.Verified(v) && s.AllowUnverified:
-		harnessOK = true
-		add(s.Harness.Name(), Warn, v+" is outside the verified range; AK_ALLOW_UNVERIFIED=1 lets workers run it", "")
-	case !s.Harness.Verified(v):
-		harnessOK = true
-		add(s.Harness.Name(), Fail, v+" is outside the verified range, so workers are refused at launch",
-			"install a verified version"+verifiedList(s.VerifiedVersions)+", or set AK_ALLOW_UNVERIFIED=1 where the supervisor starts "+
-				"(for the plugin, the shell that starts the front end) to run this one anyway")
-	default:
-		harnessOK = true
-		if s.HarnessBin != "" {
-			v += " via " + s.HarnessBin
-		}
-		add(s.Harness.Name(), Pass, v, "")
-	}
+	harnessOK := s.harnessCheck(add, info)
 	if s.HarnessBin == "" && s.Launcher != "" {
 		if p, err := exec.LookPath(s.Launcher); err == nil {
 			fix := fmt.Sprintf("if workers should log in through it, start the supervisor with AK_CLAUDE=%[1]s: "+
@@ -278,6 +262,84 @@ func WorkerLogin(home string, own func() adapter.Login) (adapter.Login, string) 
 		return own(), fmt.Sprintf("this environment; the running supervisor (pid %d) recorded no login check, so its workers may differ", o.PID)
 	}
 	return own(), "this environment"
+}
+
+// harnessCheck checks the harness version workers would launch, and reports
+// whether there is one. It judges whether an unverified version runs by the
+// running supervisor's recorded setting, or with no supervisor by this
+// environment's, which a supervisor started from here would inherit. When
+// the supervisor launches another binary than this environment finds, its
+// last reading of that binary decides, not the version read here.
+func (s *Setup) harnessCheck(add, info func(name, status, detail, fix string)) bool {
+	name := s.Harness.Name()
+	v, err := s.Harness.Version()
+	verified, from := err == nil && s.Harness.Verified(v), ""
+	o := Leader(s.Home)
+	rec, recorded := supervisor.VersionRecord{}, false
+	if o != nil {
+		r, rerr := supervisor.ReadVersion(s.Home)
+		recorded = rerr == nil && r.PID == o.PID && r.PIDStart == o.PIDStart
+		rec = r
+	}
+	if recorded && rec.Harness == name && rec.Bin != "" && !s.sameBin(rec.Bin) {
+		sup := fmt.Sprintf("the running supervisor (pid %d) launches %s", o.PID, rec.Bin)
+		if rec.Version == "" {
+			add(name, Warn, sup+", whose version it has no reading of yet, or failed to read. It reads it again at each launch", "")
+			return true
+		}
+		v, err, verified = rec.Version, nil, rec.Verified
+		from = fmt.Sprintf(" (%s, which reported it at %s)", sup, time.Unix(rec.CheckedAt, 0).Format(time.RFC3339))
+	}
+	switch {
+	case err != nil:
+		add(name, Fail, err.Error(), "install it, or point AK_CLAUDE at it")
+		return false
+	case verified:
+		if s.HarnessBin != "" && from == "" {
+			v += " via " + s.HarnessBin
+		}
+		add(name, Pass, v+from, "")
+		return true
+	}
+	out := v + " is outside the verified range" + from
+	var allow bool
+	var decided string
+	switch {
+	case o == nil:
+		allow, decided = s.AllowUnverified, "this environment's AK_ALLOW_UNVERIFIED"
+	case recorded:
+		allow, decided = rec.AllowUnverified, fmt.Sprintf("the running supervisor (pid %d)", o.PID)
+	default:
+		// A supervisor from an older ak records nothing, and its setting may
+		// differ from this environment's.
+		add(name, Warn, fmt.Sprintf("%s. The running supervisor (pid %d) recorded no setting, so whether it refuses "+
+			"this version is unknown", out, o.PID), "")
+		return true
+	}
+	if allow {
+		// Info: the user opted in, so a submit need not repeat it.
+		info(name, Warn, out+". "+decided+" allows unverified versions, so workers run it", "")
+		return true
+	}
+	fix := "install a verified version" + verifiedList(s.VerifiedVersions) + ", or set AK_ALLOW_UNVERIFIED=1 where the supervisor starts " +
+		"(for the plugin, the shell that starts the front end) to run this one anyway"
+	if o != nil {
+		fix += ". The running supervisor keeps the setting it started with, so it must be restarted from there. " +
+			"Ask the user before stopping it."
+	}
+	add(name, Fail, out+", and "+decided+" does not allow unverified versions, so workers are refused at launch", fix)
+	return true
+}
+
+// sameBin reports whether bin is the harness binary this environment
+// resolves. An adapter that names no binary counts as the same.
+func (s *Setup) sameBin(bin string) bool {
+	b, ok := s.Harness.(supervisor.Binary)
+	if !ok {
+		return true
+	}
+	p, err := term.ResolveBin(b.Binary())
+	return err == nil && resolve(p) == resolve(bin)
 }
 
 // Healthy reports whether no check failed.

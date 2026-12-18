@@ -54,6 +54,9 @@ func (a *Adapter) Caps() adapter.Caps {
 		NoBuiltinTools: true, LoadSkills: true}
 }
 
+// Binary is the claude the adapter launches.
+func (a *Adapter) Binary() string { return a.bin() }
+
 func (a *Adapter) bin() string {
 	if a.Bin != "" {
 		return a.Bin
