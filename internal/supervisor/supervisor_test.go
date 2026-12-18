@@ -1324,6 +1324,14 @@ func TestDiscardParkedAndRunning(t *testing.T) {
 
 	// A queued lane that never launched has nothing on disk to remove.
 	id2 := e.submit("task 2")
+	if err := e.sv.drain(1); err != nil {
+		t.Fatal(err)
+	}
+	e.waitDeliveries()
+	if err := e.sv.finishDeliveries(); err != nil {
+		t.Fatal(err)
+	}
+	e.want(id2, "queued")
 	if res := e.send(CmdDiscard, id2, Command{}); !strings.HasPrefix(res, "worktree and branch discarded") {
 		t.Fatalf("discard queued: %q", res)
 	}
