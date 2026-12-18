@@ -14,6 +14,11 @@ import (
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
+func resetReviewBudget(l *store.Lane) {
+	l.ReviewCycle.Since = len(l.ReviewCycle.History)
+	l.ReviewCycle.Extra, l.ReviewCycle.OverrideHead, l.ReviewCycle.Retry = 0, "", false
+}
+
 func (sv *Supervisor) rotationReviewed(ev *store.Event, l, c *store.Lane, models []store.ReviewModel, limit int, drop func(*sql.Tx) error) (app.Step, app.Change, error) {
 	r := store.ReviewRound{Lane: c.ID, Model: c.Model, Harness: c.Harness, Effort: c.ReasoningEffort,
 		Head: c.StartAt, Verdict: c.Verdict, Findings: c.Findings}

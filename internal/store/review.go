@@ -8,7 +8,8 @@ type ReviewModel struct {
 }
 
 // ReviewCycle keeps settings and progress together across restarts. Since is
-// the history offset at the last successful delivery, not at a worker bounce.
+// the history offset when delivery or a lane retry last reset the review budget,
+// never a worker bounce.
 type ReviewCycle struct {
 	Models       []ReviewModel `json:"models,omitempty"`
 	Rounds       int           `json:"rounds,omitempty"`

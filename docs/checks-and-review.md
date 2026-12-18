@@ -49,6 +49,8 @@ Each round uses the next entry, continuing the rotation after a worker fix and a
 
 While the cap question is open, resume and steer are refused. Cancel and discard still work and withdraw the question.
 
+Retrying a failed or canceled lane starts a fresh round budget and reviewer retry, while preserving the review history and rotation position.
+
 Every kernel push uses this gate, including steers and PR-comment fix rounds on an open PR. Each reviewer sees the full diff against base and git commands for the commits and delta since the previous reviewed head. A follow round with no new commits skips review. `show_lane` lists every round's model, harness, effort, SHA, verdict and blocking count, with findings quoted as data. Round lanes remain `<lane>-r<n>`.
 
 Reviewer completions are parsed strictly, including enums, finding severities, unknown fields and contradictory verdicts. A malformed verdict or unfinished rotation review counts as a failed round and gets one fresh-session retry, on the same model, subject to the budget. A second failed attempt fails the lane unless the round cap has already sent it to the captain.

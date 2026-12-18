@@ -144,8 +144,15 @@ func (f *factory) Observe(_ context.Context, l *store.Lane, e app.Event) (app.St
 	return app.Step{}, nil, fmt.Errorf("factory: no observer for %s", e.Type)
 }
 
-// Transition tells the lane a review lane reviews that the review stopped.
-func (f *factory) Transition(q store.Q, l *store.Lane, _, _ lane.State) error {
+// Transition resets review attempts on retry and notifies a review's parent
+// when that review stops.
+func (f *factory) Transition(q store.Q, l *store.Lane, from, to lane.State) error {
+	if to == lane.Queued && (from == lane.Failed || from == lane.Cancelled) {
+		resetReviewBudget(l)
+		if err := store.SaveLane(q, l, f.sv.now()); err != nil {
+			return err
+		}
+	}
 	return f.sv.reviewEnded(q, l)
 }
 
