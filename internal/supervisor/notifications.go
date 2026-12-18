@@ -16,6 +16,7 @@ const followSweepSeconds = 900
 
 type notificationState struct {
 	LastModified string
+	Since        string
 	At           int64
 	Serial       int64
 	Fallback     bool
@@ -100,6 +101,7 @@ func (sv *Supervisor) pollNotifications() error {
 			state.At, state.Serial, state.Fallback = sv.now(), state.Serial+1, j.err != nil || j.result.Overflow
 			if j.err == nil {
 				state.LastModified = j.result.LastModified
+				state.Since = j.result.Since
 			}
 			for _, l := range groups[key] {
 				if j.err == nil && !j.result.Overflow && !slices.Contains(j.result.URLs, l.PRURL) {
@@ -140,7 +142,7 @@ func (sv *Supervisor) pollNotifications() error {
 		go func() {
 			defer close(j.done)
 			defer cancel()
-			j.result, j.err = reader.Notifications(ctx, dir, host, state.LastModified)
+			j.result, j.err = reader.Notifications(ctx, dir, host, state.LastModified, state.Since)
 		}()
 	}
 	return nil

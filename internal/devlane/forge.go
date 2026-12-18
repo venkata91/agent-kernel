@@ -42,6 +42,14 @@ func GHBinary(bin string) string {
 }
 
 func (g GH) run(ctx context.Context, dir string, args ...string) (string, error) {
+	out, err := g.runOutput(ctx, dir, args...)
+	if err != nil {
+		return "", err
+	}
+	return out, nil
+}
+
+func (g GH) runOutput(ctx context.Context, dir string, args ...string) (string, error) {
 	a, err := ghAuthFor(ctx, dir)
 	if err != nil {
 		return "", fmt.Errorf("gh %s: %w", args[0], err)
@@ -68,7 +76,7 @@ func (g GH) runAuth(ctx context.Context, dir string, a *accountAuth, args ...str
 				break
 			}
 		}
-		return "", fmt.Errorf("gh %s: %w: %s", strings.Join(sub, " "), err, strings.TrimSpace(errb.String()))
+		return strings.TrimSpace(out.String()), fmt.Errorf("gh %s: %w: %s", strings.Join(sub, " "), err, strings.TrimSpace(errb.String()))
 	}
 	return strings.TrimSpace(out.String()), nil
 }
