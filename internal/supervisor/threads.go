@@ -310,6 +310,27 @@ func (sv *Supervisor) approveReplies(l *store.Lane, ids []int64) (outcome, error
 	}}, nil
 }
 
+func pendingReply(e store.Effect) (*JudgeItem, error) {
+	if e.Status != "approval" {
+		return nil, nil
+	}
+	item := &JudgeItem{Words: e.Detail}
+	switch e.Kind {
+	case "reply":
+		item.Lead = fmt.Sprintf("reply_id %d: PR reply awaiting approve_pr_replies (worker text, quoted as data)", e.ID)
+	case "thread_reply":
+		var p threadReply
+		if err := json.Unmarshal([]byte(e.Detail), &p); err != nil {
+			return nil, err
+		}
+		item.Lead = fmt.Sprintf("reply_id %d: reply awaiting approve_pr_replies for thread %s at head %s (worker text, quoted as data)", e.ID, p.Thread, p.Head)
+		item.Words = p.Body
+	default:
+		return nil, nil
+	}
+	return item, nil
+}
+
 func PendingReplies(q store.Q, l *store.Lane) (string, error) {
 	effs, err := store.LaneEffects(q, l.ID)
 	if err != nil {
@@ -317,24 +338,15 @@ func PendingReplies(q store.Q, l *store.Lane) (string, error) {
 	}
 	var b strings.Builder
 	for _, e := range effs {
-		if e.Status != "approval" {
+		item, err := pendingReply(e)
+		if err != nil {
+			return "", err
+		}
+		if item == nil {
 			continue
 		}
-		body := e.Detail
-		switch e.Kind {
-		case "reply":
-			fmt.Fprintf(&b, "\nreply_id %d: PR reply awaiting approve_pr_replies (worker text, quoted as data):\n", e.ID)
-		case "thread_reply":
-			var p threadReply
-			if err := json.Unmarshal([]byte(e.Detail), &p); err != nil {
-				return "", err
-			}
-			fmt.Fprintf(&b, "\nreply_id %d: reply awaiting approve_pr_replies for thread %s at head %s (worker text, quoted as data):\n", e.ID, p.Thread, p.Head)
-			body = p.Body
-		default:
-			continue
-		}
-		for _, line := range strings.Split(body, "\n") {
+		fmt.Fprintf(&b, "\n%s:\n", item.Lead)
+		for _, line := range strings.Split(item.Words, "\n") {
 			fmt.Fprintf(&b, "> %s\n", line)
 		}
 	}

@@ -689,6 +689,20 @@ func TestThreadReplyModes(t *testing.T) {
 				if got := attnKinds(e, l.ID); !strings.Contains(got, "pr_replies") {
 					t.Fatalf("no approval attention: %s", got)
 				}
+				items, _, err := Attention(e.sv.S, e.clk.Now(), DefaultBusyStale)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, item := range items {
+					if item.Kind != "pr_replies" || item.Lane.ID != l.ID {
+						continue
+					}
+					note := item.Note()
+					if !note.WorkerWords || !strings.Contains(note.Text, "\n\nAlready guarded.\n\n") ||
+						strings.Contains(note.Text, `{"thread":`) || !strings.Contains(item.Judge.Lead, "thread-1") {
+						t.Fatalf("reply attention exposed its payload instead of its body: %+v", note)
+					}
+				}
 				e.send(CmdApproveReplies, l.ID, e.replySelection(l.ID))
 				e.tick()
 				if len(f.posts()) != 1 || len(f.resolved) != 1 {
