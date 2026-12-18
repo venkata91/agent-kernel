@@ -1725,7 +1725,7 @@ func TestLaunchStoppedByShutdownDuringLoginCheck(t *testing.T) {
 		<-ctx.Done()
 		return adapter.Login{State: adapter.LoginUnknown, Detail: "stopped"}
 	}
-	id := e.submit("task")
+	id := e.submitQueued("task")
 	e.tickOnce()
 	if l := e.want(id, "queued"); l.OutcomeReason != "" {
 		t.Fatalf("reason %q", l.OutcomeReason)
@@ -2257,7 +2257,7 @@ func TestFailedLaunchKeepsWorktreeState(t *testing.T) {
 	if _, err := e.sv.S.DB.Exec(`CREATE TRIGGER no_run BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT, 'no run'); END`); err != nil {
 		t.Fatal(err)
 	}
-	id := e.submit("x")
+	id := e.submitQueued("x")
 	if err := e.sv.Tick(); err == nil || !strings.Contains(err.Error(), "no run") {
 		t.Fatal(err)
 	}
@@ -2275,7 +2275,7 @@ func TestFailedLaunchKeepsWorktreeState(t *testing.T) {
 // A lane cancelled before it launched has no worktree to keep or remove.
 func TestCancelBeforeLaunch(t *testing.T) {
 	e := newEnv(t, hooked, nil)
-	id := e.submit("x")
+	id := e.submitQueued("x")
 	if res := e.send(CmdCancel, id, Command{}); res != "cancelled before it made a worktree" {
 		t.Fatalf("cancel: %q", res)
 	}

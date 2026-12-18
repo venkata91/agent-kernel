@@ -402,7 +402,7 @@ func TestSkillsPinChangesDuringPrepare(t *testing.T) {
 			skills.Unpin(e.sv.S.DB)
 		}
 	}
-	id := e.submit("task")
+	id := e.submitQueued("task")
 	e.tickOnce()
 	e.launches(0)
 	if l := e.lane(id); l.State != "queued" || l.Skills != "" {
@@ -421,7 +421,7 @@ func TestSkillsPinChangesDuringPrepare(t *testing.T) {
 			skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good")
 		}
 	}
-	id = e.submit("task")
+	id = e.submitQueued("task")
 	e.tickOnce()
 	e.launches(1)
 	e.tick()
