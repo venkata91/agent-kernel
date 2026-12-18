@@ -162,12 +162,27 @@ func (sv *Supervisor) notificationDue(l *store.Lane, now int64) (bool, error) {
 	if f.PRURL != l.PRURL || f.NextAt == 0 || f.LastError != "" || now-f.ReadAt >= followSweepSeconds {
 		return true, nil
 	}
+	seen := devlane.DecodeFollowSeen(l.FollowSeen)
+	if seen.Moved != "" {
+		return true, nil
+	}
+	if st := DecodePRStatus(f.Status); st != nil {
+		for _, r := range st.Runs {
+			if r.Result == devlane.CIPending {
+				return true, nil
+			}
+		}
+		for _, c := range st.Checks {
+			if c.Result == devlane.CIPending {
+				return true, nil
+			}
+		}
+	}
 	rc, err := devlane.LoadRepoConfig(sv.S.DB, l.Repo)
 	if err != nil {
 		return false, err
 	}
 	if rc.ReplyAgeSeconds > 0 {
-		seen := devlane.DecodeFollowSeen(l.FollowSeen)
 		for _, at := range seen.Raised {
 			if now-at >= rc.ReplyAgeSeconds {
 				return true, nil

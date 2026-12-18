@@ -42,6 +42,42 @@ func (e *env) notificationTick() {
 	e.forgeTick()
 }
 
+func TestNotificationsKeepPendingCIAndMovedHeadsOnFollowCadence(t *testing.T) {
+	for _, mode := range []string{"run", "check", "moved"} {
+		t.Run(mode, func(t *testing.T) {
+			e, tf, l, head := newThreadEnv(t)
+			e.declare(e.launches(2), worker.Declaration{Kind: worker.Complete, NoChange: true, Note: "Already handled",
+				ThreadOutcomes: []store.ThreadOutcome{{Thread: "thread-1", Action: "no_change", Reply: "Already guarded."}}})
+			e.forgeTick()
+			f := &notificationForge{threadForge: tf}
+			e.sv.cfg.Forge, e.cfg.Forge = f, f
+			st := green(l, head)
+			switch mode {
+			case "run":
+				st.Runs[0].Result = devlane.CIPending
+			case "check":
+				st.Checks = []devlane.CICheck{{Name: "external", Result: devlane.CIPending}}
+			case "moved":
+				st.Head = "outside-head"
+			}
+			f.set(l.PRURL, st)
+			if err := store.ReopenForgePR(e.sv.S.DB, l.ID); err != nil {
+				t.Fatal(err)
+			}
+			e.notificationTick()
+			before := f.count()
+			e.clk.Add(e.sv.cfg.FollowEvery)
+			e.notificationTick()
+			if f.count() <= before {
+				t.Fatal("in-flight CI or a head confirmation waited for the 15-minute sweep")
+			}
+			if mode == "moved" {
+				e.want(l.ID, "parked/follow")
+			}
+		})
+	}
+}
+
 func TestNotificationsFullOldPageDoesNotDirtyOwnedPR(t *testing.T) {
 	e, tf, l, _ := newThreadEnv(t)
 	r := e.launches(2)
