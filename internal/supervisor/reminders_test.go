@@ -120,62 +120,62 @@ func TestEndedPRRetiresApprovalAndReminder(t *testing.T) {
 }
 
 func TestAbandonedLaneRetiresPRReplies(t *testing.T) {
-					parallelForgeTest(t)
-					for _, command := range []string{CmdDiscard, CmdCleanup} {
-						t.Run(command, func(t *testing.T) {
-							e, f, l, head := newThreadEnv(t)
-							e.repoChecks(devlane.RepoConfig{PRReplies: "ask", ReplyAgeSeconds: 300})
-							r := e.launches(2)
-							e.hook(r, adapter.HookBusy)
-							e.declare(r, worker.Declaration{Kind: worker.Complete, NoChange: true, Note: "Already guarded",
-								ThreadOutcomes: []store.ThreadOutcome{{Thread: "thread-1", Action: "no_change", Reply: "The guard exists."}}})
-							e.tick()
-							e.clk.Add(301)
-							e.forgeTick()
-							if kinds := attnKinds(e, l.ID); !strings.Contains(kinds, "pr_replies") || !strings.Contains(kinds, "pr_reminder") {
-								t.Fatalf("missing pending approval or reminder: %s", kinds)
-							}
-							summary, err := store.EnsureEffect(e.sv.S.DB, e.clk.Now(), l.ID, "reply", "summary:"+l.ID)
-							if err != nil {
-								t.Fatal(err)
-							}
-							if err := store.FinishEffect(e.sv.S.DB, e.clk.Now(), summary.ID, "approval", head, "Queued summary"); err != nil {
-								t.Fatal(err)
-							}
-							if command == CmdCleanup {
-								git(t, e.repo, "merge", "--ff-only", l.Branch)
-								git(t, e.repo, "push", "origin", "main")
-								f.forge.mu.Lock()
-								f.forge.prs[l.Branch].State = "MERGED"
-								f.forge.mu.Unlock()
-							}
-							e.send(command, l.ID, Command{})
-							l = e.want(l.ID, "closed")
-							if kinds := attnKinds(e, l.ID); strings.Contains(kinds, "pr_replies") || strings.Contains(kinds, "pr_reminder") {
-								t.Errorf("closed lane still asks for action: %s", kinds)
-							}
-							if pending, err := PendingReplies(e.sv.S.DB, l); err != nil || pending != "" {
-								t.Errorf("closed lane retained approvals: %q: %v", pending, err)
-							}
-							seen := devlane.DecodeFollowSeen(l.FollowSeen)
-							if seen.ReminderAt != 0 || len(seen.ReminderThreads) != 0 || len(seen.Raised) != 0 {
-								t.Errorf("closed lane retained reminder state: %+v", seen)
-							}
-							p := threadReply{Thread: "thread-1", Token: f.threads[0].Token(), Head: head,
-								Key: "late-reply:" + l.ID, Body: "Do not post after cleanup", Approved: true}
-							evID, _, err := store.InsertEvent(e.sv.S.DB, e.clk.Now(), store.NewEvent{
-								Source: "kernel", Type: "kernel.thread_reply", LaneID: l.ID, DedupKey: p.Key, Payload: p})
-							if err != nil {
-								t.Fatal(err)
-							}
-							e.tick()
-							ev, err := store.GetEvent(e.sv.S.DB, evID)
-							if err != nil || ev.Status != "done" {
-								t.Errorf("closed lane's reply was retried: %+v: %v", ev, err)
-							}
-							if len(f.posts()) != 0 || len(f.resolved) != 0 {
-								t.Fatal("closed lane replied or resolved a thread")
-							}
-						})
-					}
-				}
+	parallelForgeTest(t)
+	for _, command := range []string{CmdDiscard, CmdCleanup} {
+		t.Run(command, func(t *testing.T) {
+			e, f, l, head := newThreadEnv(t)
+			e.repoChecks(devlane.RepoConfig{PRReplies: "ask", ReplyAgeSeconds: 300})
+			r := e.launches(2)
+			e.hook(r, adapter.HookBusy)
+			e.declare(r, worker.Declaration{Kind: worker.Complete, NoChange: true, Note: "Already guarded",
+				ThreadOutcomes: []store.ThreadOutcome{{Thread: "thread-1", Action: "no_change", Reply: "The guard exists."}}})
+			e.tick()
+			e.clk.Add(301)
+			e.forgeTick()
+			if kinds := attnKinds(e, l.ID); !strings.Contains(kinds, "pr_replies") || !strings.Contains(kinds, "pr_reminder") {
+				t.Fatalf("missing pending approval or reminder: %s", kinds)
+			}
+			summary, err := store.EnsureEffect(e.sv.S.DB, e.clk.Now(), l.ID, "reply", "summary:"+l.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.FinishEffect(e.sv.S.DB, e.clk.Now(), summary.ID, "approval", head, "Queued summary"); err != nil {
+				t.Fatal(err)
+			}
+			if command == CmdCleanup {
+				git(t, e.repo, "merge", "--ff-only", l.Branch)
+				git(t, e.repo, "push", "origin", "main")
+				f.forge.mu.Lock()
+				f.forge.prs[l.Branch].State = "MERGED"
+				f.forge.mu.Unlock()
+			}
+			e.send(command, l.ID, Command{})
+			l = e.want(l.ID, "closed")
+			if kinds := attnKinds(e, l.ID); strings.Contains(kinds, "pr_replies") || strings.Contains(kinds, "pr_reminder") {
+				t.Errorf("closed lane still asks for action: %s", kinds)
+			}
+			if pending, err := PendingReplies(e.sv.S.DB, l); err != nil || pending != "" {
+				t.Errorf("closed lane retained approvals: %q: %v", pending, err)
+			}
+			seen := devlane.DecodeFollowSeen(l.FollowSeen)
+			if seen.ReminderAt != 0 || len(seen.ReminderThreads) != 0 || len(seen.Raised) != 0 {
+				t.Errorf("closed lane retained reminder state: %+v", seen)
+			}
+			p := threadReply{Thread: "thread-1", Token: f.threads[0].Token(), Head: head,
+				Key: "late-reply:" + l.ID, Body: "Do not post after cleanup", Approved: true}
+			evID, _, err := store.InsertEvent(e.sv.S.DB, e.clk.Now(), store.NewEvent{
+				Source: "kernel", Type: "kernel.thread_reply", LaneID: l.ID, DedupKey: p.Key, Payload: p})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.tick()
+			ev, err := store.GetEvent(e.sv.S.DB, evID)
+			if err != nil || ev.Status != "done" {
+				t.Errorf("closed lane's reply was retried: %+v: %v", ev, err)
+			}
+			if len(f.posts()) != 0 || len(f.resolved) != 0 {
+				t.Fatal("closed lane replied or resolved a thread")
+			}
+		})
+	}
+}

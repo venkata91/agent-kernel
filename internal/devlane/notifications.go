@@ -9,10 +9,10 @@ import (
 )
 
 type PRNotifications struct {
-	ETag         string
-	Since        string
-	URLs         []string
-	Overflow     bool
+	ETag     string
+	Since    string
+	URLs     []string
+	Overflow bool
 }
 
 type NotificationReader interface {

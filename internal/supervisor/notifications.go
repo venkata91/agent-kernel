@@ -15,11 +15,11 @@ import (
 const followSweepSeconds = 900
 
 type notificationState struct {
-	ETag         string
-	Since        string
-	At           int64
-	Serial       int64
-	Fallback     bool
+	ETag     string
+	Since    string
+	At       int64
+	Serial   int64
+	Fallback bool
 }
 
 type notificationJob struct {
