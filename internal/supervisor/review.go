@@ -25,16 +25,39 @@ func (sv *Supervisor) startReview(ev *store.Event, l *store.Lane, head string) (
 	if err != nil {
 		return app.Step{}, nil, err
 	}
-	harness, model := sv.defaults.resolveReview(l.ReviewHarness, l.ReviewModel, rc, firstOf(l.Harness, sv.cfg.Adapter.Name()))
-	round := l.VerifyRound + 1
+	models, limit, rotating, err := reviewRotation(l, rc, firstOf(l.Harness, sv.cfg.Adapter.Name()))
+	if err != nil {
+		return app.Step{}, nil, err
+	}
+	if rotating && len(l.ReviewCycle.History)-l.ReviewCycle.Since >= limit {
+		return sv.reviewLimit(l, limit, nil)
+	}
+	index := l.ReviewCycle.Next
+	if l.ReviewCycle.Retry && index > 0 {
+		index--
+	}
+	reviewer := models[index%len(models)]
+	round := max(l.ReviewCycle.Started, l.VerifyRound) + 1
+	if rotating {
+		round = l.ReviewCycle.Started + 1
+	}
 	id := fmt.Sprintf("%s-r%d", l.ID, round)
+	delta := ""
+	if n := len(l.ReviewCycle.History); n > 0 {
+		delta = l.ReviewCycle.History[n-1].Head
+	}
 	c := &store.Lane{ID: id, Pack: lane.KindReview, Title: clipLine("review: "+l.Title, 72), Task: l.Task,
 		Repo: l.Repo, BaseBranch: l.BaseBranch, Branch: "ak/" + id, Worktree: filepath.Join(sv.cfg.Home, "worktrees", id),
 		WorktreeState: "none", Delivery: devlane.DeliverNone, CreatedAt: sv.now(), ReviewOf: l.ID, StartAt: head,
-		Severities: sv.judgeConfig(l).Severities(), Harness: harness, Model: model,
-		ReasoningEffort: sv.defaults.resolveReviewEffort(l.ReviewReasoningEffort, rc, harness)}
+		Severities: rotating || sv.judgeConfig(l).Severities(), Harness: reviewer.Harness, Model: reviewer.Model,
+		ReasoningEffort: reviewer.Effort, ReviewDelta: delta}
 	return app.Step{Kind: app.Wait, Result: "review started in lane " + id}, func(tx *sql.Tx) error {
-		l.VerifyStep, l.VerifyRound, l.ReviewLane = StepReview, round, id
+		if !l.ReviewCycle.Retry {
+			l.ReviewCycle.Next++
+		}
+		l.VerifyStep, l.ReviewLane = StepReview, id
+		l.ReviewCycle.Started = round
+		l.VerifyRound++
 		if err := store.SaveLane(tx, l, sv.now()); err != nil {
 			return err
 		}
@@ -44,7 +67,8 @@ func (sv *Supervisor) startReview(ev *store.Event, l *store.Lane, head string) (
 		if err := sv.move(tx, c, lane.Submit, lane.Kernel, ev.ID, 0, fmt.Sprintf("review of lane %s at %s", l.ID, head)); err != nil {
 			return err
 		}
-		return sv.audit(tx, l, ev.RunID, ev.ID, "review_started", fmt.Sprintf("lane %s reviews %s", id, head))
+		return sv.audit(tx, l, ev.RunID, ev.ID, "review_started",
+			fmt.Sprintf("lane %s model %s harness %s effort %s reviews %s", id, reviewer.Model, reviewer.Harness, reviewer.Effort, head))
 	}, nil
 }
 
@@ -113,6 +137,24 @@ func (sv *Supervisor) reviewed(ev *store.Event, l *store.Lane) (app.Step, app.Ch
 		return app.Step{Kind: app.Wait, Result: "stale: lane " + l.ID + " no longer waits on this review; review lane closed"},
 			drop, nil
 	}
+	rc, err := devlane.LoadRepoConfig(sv.S.DB, l.Repo)
+	if err != nil {
+		return app.Step{}, nil, err
+	}
+	models, limit, rotating, err := reviewRotation(l, rc, firstOf(l.Harness, sv.cfg.Adapter.Name()))
+	if err != nil {
+		return app.Step{}, nil, err
+	}
+	if rotating {
+		return sv.rotationReviewed(ev, l, c, models, limit, drop)
+	}
+	history := func(tx *sql.Tx) error {
+		l.ReviewCycle.History = append(l.ReviewCycle.History, store.ReviewRound{Lane: c.ID,
+			Model: c.Model, Harness: c.Harness, Effort: c.Effort, Head: c.StartAt, Verdict: verdict,
+			Blocking: len(blocking), Findings: c.Findings})
+		return store.SaveLane(tx, l, sv.now())
+	}
+	drop = then(drop, history)
 	nonBlocking := c.Severities && verdict == worker.VerdictChanges && len(blocking) == 0
 	switch {
 	case state == lane.Done && verdict == worker.VerdictChanges && sv.judging(l):

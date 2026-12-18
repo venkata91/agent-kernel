@@ -18,6 +18,8 @@ type ReviewCycle struct {
 	Pending      bool          `json:"pending,omitempty"`
 	OverrideHead string        `json:"override_head,omitempty"`
 	Retry        bool          `json:"retry,omitempty"`
+	Next         int           `json:"next,omitempty"`
+	Started      int           `json:"started,omitempty"`
 }
 
 type ReviewRound struct {

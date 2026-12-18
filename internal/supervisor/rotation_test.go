@@ -5,6 +5,7 @@ import (
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
 func TestRotationClean(t *testing.T) {
@@ -36,6 +37,7 @@ func TestRotationSettings(t *testing.T) {
 	if err != nil || !enabled || cap != 6 || len(models) != 2 || models[0].Effort != "high" {
 		t.Fatalf("models=%+v cap=%d enabled=%v err=%v", models, cap, enabled, err)
 	}
+
 	l.ReviewCycle.Models = []store.ReviewModel{{Model: "lane"}}
 	l.ReviewCycle.Rounds = 3
 	models, cap, _, err = reviewRotation(l, devlane.RepoConfig{ReviewRounds: 8}, "copilot")
@@ -45,5 +47,38 @@ func TestRotationSettings(t *testing.T) {
 	t.Setenv("AK_REVIEW_ROUNDS", "nonsense")
 	if _, _, _, err := reviewRotation(&store.Lane{}, devlane.RepoConfig{}, "copilot"); err == nil {
 		t.Fatal("invalid environment cap accepted")
+	}
+}
+
+func TestRotationReviewsTwoModels(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	caps := e.ad.Caps()
+	caps.PickModel = true
+	e.ad.Capability = caps
+	e.repoChecks(devlane.RepoConfig{NoChecks: true, Review: true,
+		ReviewModels: []store.ReviewModel{{Model: "a"}, {Model: "b"}}})
+	id := e.submit("x")
+	e.tick()
+	rv, rr := e.finish(id, e.launches(1), "a.txt")
+	if rr.Spec.Model != "a" || !rv.Severities {
+		t.Fatalf("first reviewer %+v", rv)
+	}
+	e.declare(rr, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictApprove})
+	e.tick()
+	e.tick()
+	l := e.want(id, "verifying")
+	if l.ReviewedHead != "" || e.fg.creates != 0 {
+		t.Fatal("delivered after only one model")
+	}
+	r2 := e.launches(3)
+	if r2.Spec.Model != "b" || r2.Spec.LaneID != id+"-r2" {
+		t.Fatalf("second reviewer %+v", r2.Spec)
+	}
+	e.declare(r2, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictApprove})
+	e.tick()
+	e.tick()
+	l = e.want(id, "done")
+	if len(l.ReviewCycle.History) != 2 || l.ReviewedHead != rv.StartAt {
+		t.Fatalf("completed cycle %+v", l.ReviewCycle)
 	}
 }

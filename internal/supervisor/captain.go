@@ -512,6 +512,9 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		}
 	}
 	if kind == CmdAnswer {
+		if l.State == string(lane.Parked) && l.ReviewCycle.Pending {
+			return sv.answerReviewLimit(ev, l, c.Answer)
+		}
 		if why, err := sv.judgeAnsweredFirst(l); err != nil || why != "" {
 			if err != nil {
 				return outcome{}, err
