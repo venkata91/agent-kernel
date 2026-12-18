@@ -738,6 +738,7 @@ var cliNames = strings.NewReplacer("answer_question", "ak answer", "check_setup"
 	"repo_checks", "ak checks", "set_lane_checks", "ak lane-checks",
 	"add_repo", "ak repo add", "list_repos", "ak repo list", "remove_repo", "ak repo remove",
 	"list_memory", "ak memory list", "add_memory", "ak memory add",
+	"add_todo", "ak todo add", "list_todos", "ak todo ls", "done_todo", "ak todo done",
 	"forget_memory", "ak memory forget", "confirm_memory", "ak memory confirm", "revise_memory", "ak memory revise")
 
 // ForCLI names the ak command for each captain tool text mentions.

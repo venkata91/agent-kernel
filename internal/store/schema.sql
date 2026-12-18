@@ -1,5 +1,14 @@
 PRAGMA user_version = 1;
 
+CREATE TABLE IF NOT EXISTS captain_todos (
+  id         INTEGER PRIMARY KEY,
+  text       TEXT NOT NULL,
+  repo       TEXT NOT NULL DEFAULT '',
+  blocker    TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  done_at    INTEGER NOT NULL DEFAULT 0
+);
+
 -- The inbox. Short-lived CLI calls (captain, worker, hook) only insert here.
 CREATE TABLE IF NOT EXISTS events (
   id               INTEGER PRIMARY KEY,
