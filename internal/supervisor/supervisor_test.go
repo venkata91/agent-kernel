@@ -2399,6 +2399,47 @@ func TestSubmitRejectsSecret(t *testing.T) {
 	}
 }
 
+func TestSendHumanCommandsWhileAway(t *testing.T) {
+	for _, words := range []string{"", "Retry flaky lanes once."} {
+		t.Run(words, func(t *testing.T) {
+			s, err := store.Open(filepath.Join(t.TempDir(), "ak.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if err := store.SetPresence(s.DB, store.Presence{Mode: store.Away, Since: 100, Instructions: words}); err != nil {
+				t.Fatal(err)
+			}
+			for kind, cmd := range map[string]Command{
+				CmdAnswer: {Answer: "hi"}, CmdRetry: {}, CmdSteer: {Text: "Add tests."},
+				CmdRedrive: {Event: 42}, CmdCleanup: {},
+			} {
+				id, err := Send(s, 100, kind, "lhuman", cmd)
+				if err != nil || id == 0 {
+					t.Fatalf("human %s while away: event %d, %v", kind, id, err)
+				}
+			}
+			actions, err := store.AwayActions(s.DB, 0, 100)
+			if err != nil || len(actions) != 0 {
+				t.Fatalf("human commands attributed to the assistant: %+v, %v", actions, err)
+			}
+			if _, err := Send(s, 100, CmdAnswer, "lhuman", Command{Answer: "hi", Session: "mcp:test"}); err == nil {
+				t.Fatal("MCP command without a mandate quote accepted")
+			}
+			if words != "" {
+				id, err := Send(s, 100, CmdRetry, "lhuman", Command{Mandate: words})
+				if err != nil {
+					t.Fatal(err)
+				}
+				actions, err = store.AwayActions(s.DB, 0, 100)
+				if err != nil || len(actions) != 1 || actions[0].Mandate != words || actions[0].EventID != id {
+					t.Fatalf("explicit CLI attribution: %+v, %v", actions, err)
+				}
+			}
+		})
+	}
+}
+
 // Steer text and answers reach briefs, logs and history too, so a token in
 // either is refused, unechoed, before anything is queued.
 func TestSendRejectsSecret(t *testing.T) {

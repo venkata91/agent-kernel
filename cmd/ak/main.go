@@ -535,7 +535,7 @@ func submit(args []string) error {
 func command(kind string, args []string) error {
 	fs := flag.NewFlagSet(kind, flag.ExitOnError)
 	wait := fs.Duration("wait", 60*time.Second, "how long to wait for the result")
-	mandate := fs.String("mandate", "", "while away: quote the mandate sentence covering this action")
+	mandate := fs.String("mandate", "", "optional while away: attribute an assistant action to this mandate quote")
 	fs.Parse(args)
 	if fs.NArg() < 1 {
 		return fmt.Errorf("usage: ak %s %s", kind, map[bool]string{true: "EVENT", false: "LANE"}[kind == supervisor.CmdRedrive])
