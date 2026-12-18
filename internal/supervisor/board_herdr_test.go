@@ -18,22 +18,15 @@ import (
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
-// herdrEnv is a supervisor on backend whose Herdr board reaches the fake hc,
-// with a listening socket standing in for the user's running core. Viewers
-// run sleep in place of their attach. It returns the fake's state dir.
-func herdrEnv(t *testing.T, backend string) (*env, string) {
+// listenSock is a socket a fake core listens on.
+func listenSock(t *testing.T) string {
 	t.Helper()
-	self, err := os.Executable()
+	dir, err := os.MkdirTemp("", "akhc")
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	sockDir, err := os.MkdirTemp("", "akhc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(sockDir) })
-	sock := filepath.Join(sockDir, "core.sock")
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "core.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -48,23 +41,34 @@ func herdrEnv(t *testing.T, backend string) (*env, string) {
 			c.Close()
 		}
 	}()
+	return sock
+}
+
+// herdrEnv is a supervisor on backend whose Herdr board reaches the fake hc,
+// with a listening socket standing in for the user's running core. Viewers
+// run sleep in place of their attach. It returns the fake's state dir.
+func herdrEnv(t *testing.T, backend string) (*env, string) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	sock, kernelSock := listenSock(t), listenSock(t)
 	t.Cleanup(func() { hcfake.KillLive(dir) })
 	e := newEnv(t, hooked, func(c *Config) {
 		c.Backend = backend
 		c.Board = &session.Board{Socket: "unused", Private: "unused", Cmd: func(string) string { return "sleep 600" }}
 		c.Herdr = &session.Herdr{Bin: self, Socket: sock, Home: "ak-home", Private: "ak-priv",
-			Kernel: session.Hc{Bin: "/opt/hc", Session: "ak-k"},
-			Env:    []string{"AK_FAKE_HC_DIR=" + dir, "AK_FAKE_HC_STANDIN=exec sleep 600"}}
+			Kernel: session.Hc{Bin: "/opt/hc", Session: "ak-k", Socket: kernelSock}, Settle: 100 * time.Millisecond,
+			Env: []string{"AK_FAKE_HC_DIR=" + dir, "AK_FAKE_HC_STANDIN=exec sleep 600"}}
 	})
 	return e, dir
 }
 
 func (e *env) setHerdr() {
 	e.t.Helper()
-	e.setBoard("on")
-	if err := store.SetMeta(e.sv.S.DB, store.BoardTargetMeta, "herdr"); err != nil {
-		e.t.Fatal(err)
-	}
+	e.setBoard("herdr")
 }
 
 // viewers lists the fake core's live terminals as name/herdr.tab/ak.run.
@@ -110,7 +114,8 @@ func TestHerdrBoardFollowsRuns(t *testing.T) {
 	for _, ft := range hcfake.Terms(dir) {
 		argv := strings.Join(ft.Argv, " ")
 		if ft.Labels["ak.view"] != id || ft.Labels["ak.home"] != "ak-home" || ft.Labels["herdr.space"] != "agent-kernel" ||
-			argv != fmt.Sprintf("env -u TMUX tmux -L ak-priv attach -r -t =ak-%s-1", id) {
+			!strings.HasPrefix(argv, "env -u TMUX tmux -S /") ||
+			!strings.HasSuffix(argv, fmt.Sprintf("/ak-priv attach -r -t =ak-%s-1", id)) {
 			t.Fatalf("viewer %v %s", ft.Labels, argv)
 		}
 	}
@@ -133,9 +138,7 @@ func TestHerdrBoardFollowsRuns(t *testing.T) {
 	e.tick()
 	e.waitViewers(dir, fmt.Sprintf("ak-%s/%s-second/ak-%s-1", id2, id2, id2))
 	// Moving the board to tmux owes removing the viewers.
-	if err := store.SetMeta(e.sv.S.DB, store.BoardTargetMeta, "tmux"); err != nil {
-		t.Fatal(err)
-	}
+	e.setBoard("on")
 	e.waitViewers(dir, "")
 	e.waitStatusOf(store.BoardHerdrStatusMeta, "off")
 	e.want(id2, "running")
@@ -154,7 +157,8 @@ func TestHerdrBoardHcRuns(t *testing.T) {
 	id := e.submit("Fix it")
 	e.tick()
 	e.waitViewers(dir, fmt.Sprintf("ak-%s/%s-fix-it/ak-%s-1", id, id, id))
-	want := "env -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE -u HC_SOCKET HC_SESSION=ak-k /opt/hc attach " +
+	want := "env -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE HC_SOCKET=" + e.cfg.Herdr.Kernel.Socket +
+		" HC_SESSION=ak-k /opt/hc attach " +
 		"--observe --history 10000 ak-" + id + "-1"
 	if ts := hcfake.Terms(dir); len(ts) != 1 || strings.Join(ts[0].Argv, " ") != want {
 		t.Fatalf("viewers %+v", ts)
@@ -236,8 +240,49 @@ func TestHerdrBoardNoCore(t *testing.T) {
 	id := e.submit("Fix it")
 	e.tick()
 	e.want(id, "running")
-	e.waitStatusOf(store.BoardHerdrStatusMeta, "your hc core isn't running")
+	e.waitStatusOf(store.BoardHerdrStatusMeta, "none.sock isn't running; the board fills in once it is")
 	if c := mustCalls(t, dir); len(c) != 0 {
 		t.Fatalf("hc called: %v", c)
+	}
+}
+
+// Switched off while the user's core can't be reached, and not because it
+// is down, the board keeps its viewers' removal owed and retries it.
+func TestHerdrBoardOffKeepsRemovalOwed(t *testing.T) {
+	defer func(lo, hi time.Duration) { boardRetryMin, boardRetryMax = lo, hi }(boardRetryMin, boardRetryMax)
+	boardRetryMin, boardRetryMax = 20*time.Millisecond, 100*time.Millisecond
+	e, dir := herdrEnv(t, "tmux")
+	e.setHerdr()
+	id := e.submit("Fix it")
+	e.tick()
+	want := fmt.Sprintf("ak-%s/%s-fix-it/ak-%s-1", id, id, id)
+	e.waitViewers(dir, want)
+
+	sock := e.cfg.Herdr.Socket
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.cfg.Herdr.Socket = filepath.Join(file, "core.sock") // ENOTDIR, which proves nothing
+	e.reopen()
+	e.waitStatusOf(store.BoardHerdrStatusMeta, "a board update failed")
+	e.setBoard("off")
+	e.waitStatusOf(store.BoardHerdrStatusMeta, "off, but removing the board's windows failed")
+	if ok, _ := store.Meta(e.sv.S.DB, store.BoardHerdrCleanupMeta); !ok {
+		t.Fatal("removal not owed after a dial error")
+	}
+	e.cfg.Herdr.Socket = sock
+	e.reopen()
+	e.waitViewers(dir, "")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		e.tick()
+		if ok, _ := store.Meta(e.sv.S.DB, store.BoardHerdrCleanupMeta); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("removal still owed")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

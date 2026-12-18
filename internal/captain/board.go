@@ -53,17 +53,24 @@ func (c *Service) SetBoard(v, target string) (string, error) {
 			// Switching off, or to another target, owes removing what the
 			// board showed, which the next supervisor takes up should none
 			// run now or this one stop before its next tick.
-			if was == "on" && (v == "off" || target != wasTarget) {
-				if err := store.SetMeta(tx, boardTargets[wasTarget].cleanup, "1"); err != nil {
+			if wasOn := boardOn(was); wasOn != "" && (v == "off" || target != wasOn) {
+				if err := store.SetMeta(tx, boardTargets[wasOn].cleanup, "1"); err != nil {
 					return err
 				}
 			}
-			if v == "on" {
-				if err := store.SetMeta(tx, store.BoardTargetMeta, target); err != nil {
-					return err
-				}
+			if v == "off" {
+				return store.SetMeta(tx, store.BoardMeta, "off")
 			}
-			return store.SetMeta(tx, store.BoardMeta, v)
+			if err := store.SetMeta(tx, store.BoardTargetMeta, target); err != nil {
+				return err
+			}
+			// The Herdr board is its own setting, which a supervisor from
+			// before it reads as off, so it never shows the board in tmux.
+			setting := "on"
+			if target == "herdr" {
+				setting = "herdr"
+			}
+			return store.SetMeta(tx, store.BoardMeta, setting)
 		})
 		if err != nil {
 			return "", err
@@ -73,22 +80,21 @@ func (c *Service) SetBoard(v, target string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	target, err = boardTarget(c.S.DB)
-	if err != nil {
-		return "", err
-	}
+	target = boardOn(setting)
 	var b strings.Builder
-	if setting != "on" {
+	if target == "" {
 		b.WriteString("board: off. set_board on shows each live worker read-only: as a window in tmux session " +
 			session.BoardSession + " on the user's own tmux server, or with target herdr as a terminal in the " +
 			"Herdr space " + session.HerdrSpace + " on the user's own hc core.\n")
 	} else if target == "herdr" {
 		fmt.Fprintf(&b, "board: on, target herdr. Each live worker, review lanes too, shows as a read-only viewer "+
-			"terminal in the Herdr space %s on the user's own hc core (hc session %s), named ak-<lane>. Taking "+
-			"over a worker still goes through the attach command show_lane gives. set_board off removes the viewers. "+
-			"A viewer of a worker on hc scrolls back: it starts with the worker's last %d lines (AK_BOARD_HISTORY). A "+
+			"terminal in the Herdr space %s on the user's own hc core (hc session %s, unless the supervisor's "+
+			"AK_BOARD_HC_SOCKET names another), named ak-<lane>. Taking over a worker still goes through the attach "+
+			"command show_lane gives. set_board off removes the viewers. A viewer of a worker on hc scrolls back: it "+
+			"starts with the worker's past output, %d lines unless the supervisor's AK_BOARD_HISTORY says otherwise. A "+
 			"viewer of a worker on tmux can't scroll, since a read-only tmux client has no copy mode, so for "+
-			"scrollable viewers run the supervisor with AK_SESSION_BACKEND=hc.\n",
+			"scrollable viewers run the supervisor with AK_SESSION_BACKEND=hc. The supervisor line below gives the "+
+			"core and scrollback it uses.\n",
 			session.HerdrSpace, session.HerdrDefault, session.DefaultHistory)
 	} else {
 		fmt.Fprintf(&b, "board: on, target tmux. Each live worker shows as a read-only window in tmux session %s on "+
@@ -99,22 +105,22 @@ func (c *Service) SetBoard(v, target string) (string, error) {
 			session.BoardSession)
 	}
 	running := Leader(c.Home) != nil
-	if setting == "on" {
+	if target != "" {
 		status, known, err := store.LeaderBoard(c.S.DB, boardTargets[target].status)
 		switch {
 		case err != nil:
 			return "", err
 		case !running:
 			b.WriteString("supervisor: not running; the board fills in once one runs.\n")
-		case known && (v == "" || strings.HasPrefix(status, "on, but workers run on")):
+		case known && (v == "" || target == "herdr" || strings.HasPrefix(status, "on, but workers run on")):
 			b.WriteString("supervisor: " + status + "\n")
-		case !known && v == "":
+		case !known:
 			b.WriteString("supervisor: an older build that keeps no " + target + " board; restarting it fixes that.\n")
 		}
 	}
 	// A removal still owed, from switching off or to another target.
 	for _, name := range []string{"tmux", "herdr"} {
-		if setting == "on" && name == target {
+		if name == target {
 			continue
 		}
 		owed, err := store.Meta(c.S.DB, boardTargets[name].cleanup)
@@ -137,7 +143,19 @@ func (c *Service) SetBoard(v, target string) (string, error) {
 	return b.String(), nil
 }
 
-// boardTarget is the board's target, tmux when never set.
+// boardOn is the target a board setting shows workers on, or "" when off.
+// "on" is the tmux board, kept from before the Herdr board.
+func boardOn(setting string) string {
+	switch setting {
+	case "on":
+		return "tmux"
+	case "herdr":
+		return "herdr"
+	}
+	return ""
+}
+
+// boardTarget is the target the board last had, tmux when never set.
 func boardTarget(q store.Q) (string, error) {
 	t, _, err := store.MetaValue(q, store.BoardTargetMeta)
 	if t == "" {

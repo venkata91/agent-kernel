@@ -76,12 +76,16 @@ const NotifyMeta = "notify_cmd"
 // could pick a harness never writes it; see LeaderHarnesses.
 const HarnessesMeta = "harnesses"
 
-// BoardMeta is the user's board setting, "on" or "off"; absent is off and
-// never set. The captain writes it; the supervisor reads it each tick.
+// BoardMeta is the user's board setting: "on" shows the board in tmux,
+// "herdr" in the user's own hc core, and "off" or absent shows none. The
+// Herdr board has a value of its own so that a supervisor from before it,
+// which takes anything but "on" as off, never shows it in tmux. The captain
+// writes it; the supervisor reads it each tick.
 const BoardMeta = "board"
 
-// BoardTargetMeta is where the board shows workers while on: "tmux", the
-// user's tmux server, or "herdr", the user's own hc core. Absent is tmux.
+// BoardTargetMeta is the target the board was last switched on with,
+// "tmux" or "herdr", which a plain on takes again. Absent is tmux. What
+// the board shows now is BoardMeta's.
 const BoardTargetMeta = "board_target"
 
 // BoardStatusMeta is "<epoch>:<text>", what the leader of that epoch last

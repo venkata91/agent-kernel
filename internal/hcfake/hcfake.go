@@ -31,6 +31,11 @@ type Term struct {
 	Argv    []string          `json:"argv"`
 	Cwd     string            `json:"cwd"`
 	Screen  string            `json:"screen"`
+	// Start is the process's start time, for a terminal the fake started.
+	// Once that process is gone the terminal is finished, or with Rm
+	// removed, as hc does.
+	Start string `json:"start,omitempty"`
+	Rm    bool   `json:"rm,omitempty"`
 }
 
 type State struct {
@@ -70,6 +75,7 @@ func Main(dir string, args []string) int {
 		json.NewEncoder(os.Stdout).Encode(v)
 		return 0
 	}
+	st.Terms = reap(st.Terms)
 	find := func(ref string) *Term {
 		var hit *Term
 		for _, t := range st.Terms {
@@ -131,6 +137,8 @@ func Main(dir string, args []string) int {
 		}
 		st.Next++
 		t.Address, t.PID = fmt.Sprintf("t%d", st.Next), c.Process.Pid
+		t.Start = proc.StartTime(t.PID)
+		_, t.Rm = flags["--rm"]
 		st.Terms = append(st.Terms, t)
 		save()
 		return out(map[string]any{"address": t.Address, "name": t.Name, "state": t.State})
@@ -222,13 +230,29 @@ func Main(dir string, args []string) int {
 	return fail(2, "usage", "fake hc does not do "+cmd)
 }
 
-// Terms reads the fake's terminals.
+// Terms reads the fake's terminals, as hc would list them now.
 func Terms(dir string) []*Term {
 	var st State
 	if b, err := os.ReadFile(filepath.Join(dir, "state.json")); err == nil {
 		json.Unmarshal(b, &st)
 	}
-	return st.Terms
+	return reap(st.Terms)
+}
+
+// reap finishes the terminals whose process ended, and drops them with
+// --rm, as hc does.
+func reap(terms []*Term) []*Term {
+	kept := terms[:0]
+	for _, t := range terms {
+		if t.State == "live" && t.Start != "" && !proc.Alive(t.PID, t.Start) {
+			t.State = "finished"
+			if t.Rm {
+				continue
+			}
+		}
+		kept = append(kept, t)
+	}
+	return kept
 }
 
 // SetTerms replaces the fake's terminals, keeping its address counter.

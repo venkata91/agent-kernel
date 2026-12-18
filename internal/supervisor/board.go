@@ -71,8 +71,10 @@ func startBoard(target string, b boarder, logf func(string, ...any)) *boardSync 
 		stopped: make(chan struct{}), describe: boardStatus, statusMeta: store.BoardStatusMeta,
 		cleanupMeta: store.BoardCleanupMeta}
 	if target == targetHerdr {
-		bs.describe, bs.statusMeta, bs.cleanupMeta = herdrStatus, store.BoardHerdrStatusMeta,
-			store.BoardHerdrCleanupMeta
+		bs.statusMeta, bs.cleanupMeta = store.BoardHerdrStatusMeta, store.BoardHerdrCleanupMeta
+		if hb, ok := b.(session.Herdr); ok {
+			bs.describe = func(n int, err error) string { return herdrStatus(hb, n, err) }
+		}
 	}
 	bs.ctx, bs.cancel = context.WithCancel(context.Background())
 	go bs.loop()
@@ -160,14 +162,21 @@ func boardStatus(n int, err error) string {
 	return fmt.Sprintf("on, %d live workers in tmux session %s", n, session.BoardSession)
 }
 
-func herdrStatus(n int, err error) string {
+// herdrStatus words what a Herdr board sync found, with the settings the
+// supervisor actually uses, which ak board can't know.
+func herdrStatus(b session.Herdr, n int, err error) string {
 	switch {
 	case errors.Is(err, session.ErrNoCore):
-		return "on, but your hc core isn't running; the board fills in once it is"
+		return "on, but your hc core at " + b.SocketPath() + " isn't running; the board fills in once it is"
 	case err != nil:
 		return fmt.Sprintf("on, %d live workers shown, but a board update failed: %v", n, err)
 	}
-	return fmt.Sprintf("on, %d live workers in Herdr space %s", n, session.HerdrSpace)
+	history := "no scrollback"
+	if h := b.HistoryLines(); h > 0 {
+		history = fmt.Sprintf("the worker's last %d lines of scrollback", h)
+	}
+	return fmt.Sprintf("on, %d live workers in Herdr space %s on hc core %s; a viewer of a worker on hc starts "+
+		"with %s", n, session.HerdrSpace, b.SocketPath(), history)
 }
 
 // tickBoard hands each target's goroutine the board the store asks for when
@@ -182,16 +191,10 @@ func (sv *Supervisor) tickBoard() {
 		sv.logf("board: %v", err)
 		return
 	}
-	target, _, err := store.MetaValue(sv.S.DB, store.BoardTargetMeta)
-	if err != nil {
-		sv.logf("board: %v", err)
-		return
-	}
-	if target == "" {
-		target = targetTmux
-	}
+	// "on" is the tmux board. The Herdr board is "herdr", which a supervisor
+	// from before it reads as off.
 	for _, bs := range sv.boards {
-		sv.tickTarget(bs, setting == "on" && target == bs.target)
+		sv.tickTarget(bs, (setting == "on" && bs.target == targetTmux) || (setting == "herdr" && bs.target == targetHerdr))
 	}
 }
 
@@ -309,9 +312,7 @@ func (sv *Supervisor) openBoard() error {
 	}
 	note := fmt.Sprintf("workers run on %s here; the tmux board mirrors tmux sessions only, so it shows nothing "+
 		"(ak board on -target herdr shows them in Herdr)", sv.cfg.Backend)
-	setting, _, _ := store.MetaValue(sv.S.DB, store.BoardMeta)
-	target, _, _ := store.MetaValue(sv.S.DB, store.BoardTargetMeta)
-	if setting == "on" && (target == "" || target == targetTmux) {
+	if setting, _, _ := store.MetaValue(sv.S.DB, store.BoardMeta); setting == "on" {
 		sv.logf("board: on, but %s", note)
 	}
 	return store.SetMeta(sv.S.DB, store.BoardStatusMeta, fmt.Sprintf("%d:%s", sv.epoch, "on, but "+note))

@@ -46,12 +46,25 @@ func TestSetBoardTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store.SetMeta(s.DB, store.BoardHerdrStatusMeta, fmt.Sprintf("%d:on, 2 live workers in Herdr space agent-kernel", l.Epoch))
+	// A supervisor from before the Herdr board writes no Herdr status.
 	c.ok("set_board", map[string]any{"board": "on", "target": "herdr"}, "board: on, target herdr", "Herdr space agent-kernel",
-		"last 10000 lines (AK_BOARD_HISTORY)", "AK_SESSION_BACKEND=hc")
-	c.ok("set_board", nil, "target herdr", "supervisor: on, 2 live workers in Herdr space")
+		"10000 lines unless the supervisor's AK_BOARD_HISTORY", "AK_SESSION_BACKEND=hc",
+		"supervisor: an older build that keeps no herdr board")
+	// Such a supervisor takes any setting but on as off, so it never shows
+	// the Herdr board in tmux.
+	if v, _, _ := store.MetaValue(s.DB, store.BoardMeta); v != "herdr" {
+		t.Fatalf("setting %q, which a pre-Herdr supervisor must read as off", v)
+	}
+	// What the supervisor uses comes from its status.
+	store.SetMeta(s.DB, store.BoardHerdrStatusMeta, fmt.Sprintf("%d:on, 2 live workers in Herdr space agent-kernel on "+
+		"hc core /lab.sock; a viewer of a worker on hc starts with no scrollback", l.Epoch))
+	c.ok("set_board", nil, "target herdr", "supervisor: on, 2 live workers in Herdr space", "/lab.sock",
+		"with no scrollback")
 	// Moving to tmux owes removing the viewers.
 	c.ok("set_board", map[string]any{"board": "on", "target": "tmux"}, "board: on, target tmux")
+	if v, _, _ := store.MetaValue(s.DB, store.BoardMeta); v != "on" {
+		t.Fatalf("setting %q", v)
+	}
 	if ok, _ := store.Meta(s.DB, store.BoardHerdrCleanupMeta); !ok {
 		t.Fatal("viewer removal not owed after moving to tmux")
 	}

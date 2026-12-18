@@ -5,8 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
 	"time"
 )
 
@@ -45,11 +50,26 @@ type Herdr struct {
 	History int
 	// Timeout bounds each hc call (default 5s).
 	Timeout time.Duration
+	// Settle is how long after adding viewers Sync looks again for the ones
+	// that ended at once (default 1s).
+	Settle time.Duration
 }
 
 // DefaultHistory is the scrollback lines a viewer of a run on hc starts
 // with, unless Herdr.History says otherwise.
 const DefaultHistory = 10000
+
+// HistoryLines is how many lines of scrollback a viewer of a run on hc
+// starts with, 0 for none.
+func (h Herdr) HistoryLines() int {
+	switch {
+	case h.History == 0:
+		return DefaultHistory
+	case h.History < 0:
+		return 0
+	}
+	return h.History
+}
 
 // ErrNoCore means the user's hc core isn't running. The board doesn't
 // start one.
@@ -70,18 +90,65 @@ func (h Herdr) SocketPath() string {
 	return hcSocketPath(HerdrDefault, Hc{Env: h.Env}.getenv)
 }
 
-// check refuses a Herdr board that would reach the kernel's own core.
+// check refuses a Herdr board that would reach the kernel's own core, by
+// path or through an alias such as a symlink.
 func (h Herdr) check() error {
 	if !hcAtom.MatchString(h.Home) {
 		return fmt.Errorf("refusing ak.home %q", h.Home)
 	}
-	if h.Kernel.Session != "" && h.SocketPath() == h.Kernel.SocketPath() {
+	if h.Kernel.Session != "" && samePath(h.SocketPath(), h.Kernel.SocketPath()) {
 		return fmt.Errorf("the Herdr board's core %s is the kernel's own", h.SocketPath())
 	}
 	return nil
 }
 
+// samePath reports whether two paths name one file: equal once made
+// absolute and clean, or the same file on disk.
+func samePath(a, b string) bool {
+	if aa, err := filepath.Abs(a); err == nil {
+		a = aa
+	}
+	if bb, err := filepath.Abs(b); err == nil {
+		b = bb
+	}
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(b)
+	return err == nil && os.SameFile(fa, fb)
+}
+
+// coreUp reports whether a core answers on the socket at path. Only a
+// socket that isn't there, or that nothing listens on, means no core: any
+// other dial error, such as a timeout or running out of file descriptors,
+// is returned, since it proves nothing.
+func coreUp(path string) (bool, error) {
+	c, err := net.DialTimeout("unix", path, time.Second)
+	if err == nil {
+		c.Close()
+		return true, nil
+	}
+	if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+		return false, nil
+	}
+	return false, fmt.Errorf("reaching hc core %s: %w", path, err)
+}
+
+// run makes one hc call on the user's core. hc starts a core on first
+// contact, so the core is checked before every call, not once per sync:
+// that leaves only the moment between the check and the call for a core
+// the user stops to be started again.
 func (h Herdr) run(ctx context.Context, args ...string) ([]byte, error) {
+	switch up, err := coreUp(h.SocketPath()); {
+	case err != nil:
+		return nil, err
+	case !up:
+		return nil, ErrNoCore
+	}
 	timeout := h.Timeout
 	if timeout == 0 {
 		timeout = 5 * time.Second
@@ -90,10 +157,8 @@ func (h Herdr) run(ctx context.Context, args ...string) ([]byte, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, h.bin(), args...)
 	cmd.WaitDelay = time.Second
-	env := append(hcEnviron(h.Env), "HC_SESSION="+HerdrDefault)
-	if h.Socket != "" {
-		env = append(env, "HC_SOCKET="+h.Socket)
-	}
+	// The socket checked is the socket hc uses.
+	env := append(hcEnviron(h.Env), "HC_SESSION="+HerdrDefault, "HC_SOCKET="+h.SocketPath())
 	out, err := runHc(cmd, env, args[0])
 	if err != nil && ctx.Err() != nil {
 		return nil, fmt.Errorf("hc %s: %w", args[0], ctx.Err())
@@ -165,16 +230,20 @@ func (h Herdr) argv(w BoardWindow) ([]string, error) {
 		// -r is read-only and ignore-size. TMUX is unset so tmux allows the
 		// nested client when Herdr itself runs inside tmux. A read-only
 		// client can't enter copy mode, so this viewer can't scroll back.
-		return []string{"env", "-u", "TMUX", "tmux", "-L", h.Private, "attach", "-r", "-t", "=" + w.Session}, nil
+		// The viewer runs in the user's core's environment, not the
+		// supervisor's, so it gets the socket's path (-S) as the supervisor
+		// finds it, not a name (-L) its own TMUX_TMPDIR would resolve.
+		return []string{"env", "-u", "TMUX", "tmux", "-S", tmuxSocketPath(h.Private), "attach", "-r", "-t",
+			"=" + w.Session}, nil
 	case "hc":
 		if h.Kernel.Session == "" {
 			return nil, errors.New("no kernel hc core to show")
 		}
-		history := h.History
-		if history == 0 {
-			history = DefaultHistory
-		}
-		return h.Kernel.ObserveArgv(w.Session, history), nil
+		history := h.HistoryLines()
+		// Pinned to the socket the supervisor finds, for the same reason.
+		k := h.Kernel
+		k.Socket = k.SocketPath()
+		return k.ObserveArgv(w.Session, history), nil
 	}
 	return nil, fmt.Errorf("can't show a %q session", w.Backend)
 }
@@ -193,6 +262,16 @@ func (h Herdr) add(ctx context.Context, w BoardWindow) error {
 	argv, err := h.argv(w)
 	if err != nil {
 		return fmt.Errorf("%s: %w", w.Lane, err)
+	}
+	if w.Backend == "hc" {
+		// hc attach starts a core on first contact too: a viewer must never
+		// bring up the kernel's.
+		switch up, err := coreUp(h.Kernel.SocketPath()); {
+		case err != nil:
+			return fmt.Errorf("%s: %w", w.Lane, err)
+		case !up:
+			return fmt.Errorf("%s: the kernel's hc core isn't running", w.Lane)
+		}
 	}
 	// --no-parent, --outlive-parent and --no-notify keep the viewer apart
 	// from any hc terminal the supervisor runs in. --rm removes it once its
@@ -235,10 +314,6 @@ func (h Herdr) Sync(ctx context.Context, want []BoardWindow) (int, error) {
 	if err := h.check(); err != nil {
 		return 0, err
 	}
-	// hc starts a core on first contact; the board never starts the user's.
-	if !dialable(h.SocketPath()) {
-		return 0, ErrNoCore
-	}
 	vs, err := h.viewers(ctx)
 	if err != nil {
 		return 0, err
@@ -260,6 +335,7 @@ func (h Herdr) Sync(ctx context.Context, want []BoardWindow) (int, error) {
 		}
 	}
 	shown := 0
+	var added []BoardWindow
 	for _, w := range want {
 		if have[[2]string{w.Lane, w.Session}] {
 			shown++
@@ -269,9 +345,60 @@ func (h Herdr) Sync(ctx context.Context, want []BoardWindow) (int, error) {
 			errs = append(errs, err)
 			continue
 		}
-		shown++
+		added = append(added, w)
+	}
+	if len(added) > 0 {
+		// hc run --bg returns once the viewer starts, and --rm removes one
+		// whose attach fails at once, so look again for the ones that stayed.
+		n, err := h.settled(ctx, added)
+		shown += n
+		if err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return shown, errors.Join(errs...)
+}
+
+// settled waits Settle, then counts the viewers in added still running, and
+// reports the ones that ended.
+func (h Herdr) settled(ctx context.Context, added []BoardWindow) (int, error) {
+	settle := h.Settle
+	if settle == 0 {
+		settle = time.Second
+	}
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-time.After(settle):
+	}
+	vs, err := h.viewers(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var gone []string
+	for _, w := range added {
+		if slices.ContainsFunc(vs, func(v herdrViewer) bool { return v.lane == w.Lane && v.run == w.Session }) {
+			n++
+		} else {
+			gone = append(gone, w.Lane)
+		}
+	}
+	if len(gone) > 0 {
+		return n, fmt.Errorf("the viewer of %s ended at once: check that tmux and hc are on your hc core's PATH "+
+			"and the worker's session is up", strings.Join(gone, ", "))
+	}
+	return n, nil
+}
+
+// tmuxSocketPath is where tmux -L name puts its socket, as tmux finds it
+// in this process's environment.
+func tmuxSocketPath(name string) string {
+	dir := os.Getenv("TMUX_TMPDIR")
+	if dir == "" {
+		dir = "/tmp"
+	}
+	return filepath.Join(dir, fmt.Sprintf("tmux-%d", os.Getuid()), name)
 }
 
 // Clear removes every viewer the board made from this kernel home. A core
