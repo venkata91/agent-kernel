@@ -106,7 +106,6 @@ func (g GH) CreatePR(ctx context.Context, dir, base, branch, title, body string)
 	if _, err := g.run(ctx, dir, "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body); err != nil {
 		return nil, err
 	}
-
 	pr, err := g.FindPR(ctx, dir, branch)
 	// Until gh lists the new PR, FindPR can return an older merged one.
 	if err == nil && (pr == nil || pr.State != "OPEN") {

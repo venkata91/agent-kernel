@@ -2,6 +2,7 @@ package devlane
 
 import (
 	"fmt"
+	"log"
 	"strings"
 	"unicode/utf8"
 
@@ -46,7 +47,7 @@ func DescriptionReject(l *store.Lane) Reject {
 	}
 	template, err := readPRTemplate(l.Worktree)
 	if err != nil {
-		reasons = append(reasons, "cannot read PR template: "+err.Error())
+		log.Printf("lane %s: skipping PR template check: %v", l.ID, err)
 	} else if template != nil && l.PRBody != nil {
 		reasons = append(reasons, prTemplateReasons(*template, *l.PRBody)...)
 	}
@@ -117,30 +118,39 @@ func inlineProseSemicolon(s string) bool {
 			i++
 			continue
 		}
-		start := i
-		for i < len(s) && s[i] == '`' {
-			i++
-		}
-		n, end := i-start, -1
-		for j := i; j < len(s); {
-			if s[j] != '`' {
-				j++
-				continue
+		i = inlineCodeEnd(s, i)
+	}
+	return false
+}
+
+func inlineCodeEnd(s string, start int) int {
+	i := start
+	for i < len(s) && s[i] == '`' {
+		i++
+	}
+	for j := i; j < len(s); {
+		if s[j] == '\n' {
+			k := j + 1
+			for k < len(s) && (s[k] == ' ' || s[k] == '\t') {
+				k++
 			}
-			a := j
-			for j < len(s) && s[j] == '`' {
-				j++
-			}
-			if j-a == n {
-				end = j
+			if k < len(s) && s[k] == '\n' {
 				break
 			}
 		}
-		if end >= 0 {
-			i = end
+		if s[j] != '`' {
+			j++
+			continue
+		}
+		a := j
+		for j < len(s) && s[j] == '`' {
+			j++
+		}
+		if j-a == i-start {
+			return j
 		}
 	}
-	return false
+	return i
 }
 
 func prFooter(l *store.Lane) string {

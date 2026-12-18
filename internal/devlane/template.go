@@ -71,7 +71,7 @@ func readPRTemplatePath(root *os.Root, dir string, parts []string) (*string, err
 func prTemplateBrief(dir string) string {
 	template, err := readPRTemplate(dir)
 	if err != nil {
-		return "The kernel could not read the repository's PR template. Delivery is blocked until this is fixed:\n\n" +
+		return "The kernel could not read the repository's PR template. Its template check will be skipped. Follow the default PR writing instructions:\n\n" +
 			quote(err.Error()) + "\n\n"
 	}
 	if template == nil {
@@ -84,10 +84,15 @@ func prTemplateBrief(dir string) string {
 }
 
 func prTemplateReasons(template, body string) []string {
-	headings := prTemplateHeadings(body)
+	prose, comment, unclosed := prTemplateProse(body)
+	if unclosed {
+		return []string{"pr_body contains an unclosed HTML comment"}
+	}
+	headings := prTemplateHeadings(prose)
+	templateProse, _, _ := prTemplateProse(template)
 	var missing, reasons []string
 	next := 0
-	for _, required := range prTemplateHeadings(template) {
+	for _, required := range prTemplateHeadings(templateProse) {
 		if i := slices.Index(headings[next:], required); i >= 0 {
 			next += i + 1
 		} else {
@@ -97,31 +102,49 @@ func prTemplateReasons(template, body string) []string {
 	if len(missing) > 0 {
 		reasons = append(reasons, "pr_body has missing or out-of-order template headings: "+strings.Join(missing, ", "))
 	}
-	if strings.Contains(body, "<!--") {
+	if comment {
 		reasons = append(reasons, "pr_body contains a leftover HTML comment")
 	}
 	return reasons
 }
 
-func prTemplateHeadings(text string) []string {
+func prTemplateProse(text string) (string, bool, bool) {
 	text = strings.Join(markdownProseLines(text), "\n")
 	var prose strings.Builder
-	for text != "" {
-		start := strings.Index(text, "<!--")
-		if start < 0 {
-			prose.WriteString(text)
-			break
+	comment := false
+	for i := 0; i < len(text); {
+		if text[i] == '\\' && i+1 < len(text) &&
+			(text[i+1] == '\\' || text[i+1] == '`' || text[i+1] == '<') {
+			prose.WriteString(text[i : i+2])
+			i += 2
+			continue
 		}
-		prose.WriteString(text[:start])
-		text = text[start+4:]
-		end := strings.Index(text, "-->")
-		if end < 0 {
-			break
+		if text[i] == '`' {
+			end := inlineCodeEnd(text, i)
+			prose.WriteString(text[i:end])
+			i = end
+			continue
 		}
-		text = text[end+3:]
+		if strings.HasPrefix(text[i:], "<!--") {
+			comment = true
+			end := strings.Index(text[i+4:], "-->")
+			if end < 0 {
+				return prose.String(), true, true
+			}
+			end += i + 7
+			prose.WriteString(strings.Repeat("\n", strings.Count(text[i:end], "\n")))
+			i = end
+			continue
+		}
+		prose.WriteByte(text[i])
+		i++
 	}
+	return prose.String(), comment, false
+}
+
+func prTemplateHeadings(prose string) []string {
 	var headings []string
-	for _, line := range strings.Split(prose.String(), "\n") {
+	for _, line := range strings.Split(prose, "\n") {
 		trimmed := strings.TrimLeft(line, " ")
 		if len(line)-len(trimmed) <= 3 && strings.HasPrefix(trimmed, "## ") {
 			headings = append(headings, strings.TrimSpace(trimmed[3:]))

@@ -1,6 +1,8 @@
 package devlane
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,6 +95,11 @@ func TestPRTemplateGate(t *testing.T) {
 		{"missing", "## Why\n\nExplain the fix.\n", []string{"Testing Done", "Risks"}},
 		{"reordered", "## Why\n\nFix it.\n\n## Risks\n\nNone.\n\n## Testing Done\n\n- `go test ./...`", []string{"Risks"}},
 		{"comment", "## Why\n\n<!-- Fill this. -->\n\n## Testing Done\n\n- `go test ./...`\n\n## Risks\n\nNone.", []string{"HTML comment"}},
+		{"inline comment example", "## Why\n\nUse `<!--` as an example.\n\n## Testing Done\n\n- `go test ./...`\n\n## Risks\n\nNone.", nil},
+		{"nested code span", "## Why\n\nUse `` `<!--` `` as an example.\n\n## Testing Done\n\n- `go test ./...`\n\n## Risks\n\nNone.", nil},
+		{"fenced comment example", "## Why\n\n```html\n<!-- Example -->\n```\n\n## Testing Done\n\n- `go test ./...`\n\n## Risks\n\nNone.", nil},
+		{"real comment after code", "## Why\n\nUse `<!--`.\n<!-- Remove this. -->\n\n## Testing Done\n\n- `go test ./...`\n\n## Risks\n\nNone.", []string{"HTML comment"}},
+		{"unclosed comment", "## Why\n\n<!-- Forgotten close.\n\n## Testing Done\n\n- `go test ./...`\n\n## Risks\n\nNone.", []string{"unclosed HTML comment"}},
 		{"code is not a heading", "## Why\n\n```\n## Testing Done\n## Risks\n```", []string{"Testing Done", "Risks"}},
 		{"valid", "## Why\n\nFix it.\n\n## Testing Done\n\n- `go test ./...`\n\n## Risks\n\nNone.", nil},
 	} {
@@ -106,6 +113,9 @@ func TestPRTemplateGate(t *testing.T) {
 			for _, reason := range tt.reasons {
 				if !strings.Contains(reject.Feedback, reason) {
 					t.Errorf("rejection %q lacks %q", reject.Feedback, reason)
+				}
+				if tt.name == "unclosed comment" && strings.Contains(reject.Feedback, "template headings") {
+					t.Fatal("an unclosed comment was misreported as missing headings")
 				}
 			}
 		})
@@ -121,8 +131,12 @@ func TestPRTemplateAbsentGate(t *testing.T) {
 }
 
 func TestPRTemplateReadError(t *testing.T) {
-	for _, kind := range []string{"directory", "outside symlink"} {
+	for _, kind := range []string{"directory", "outside symlink", "outside github symlink"} {
 		t.Run(kind, func(t *testing.T) {
+			var logs bytes.Buffer
+			writer := log.Writer()
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(writer) })
 			dir := t.TempDir()
 			name := filepath.Join(dir, "PULL_REQUEST_TEMPLATE.md")
 			if kind == "directory" {
@@ -130,9 +144,13 @@ func TestPRTemplateReadError(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				outside := filepath.Join(t.TempDir(), "template.md")
+				outsideDir := t.TempDir()
+				outside := filepath.Join(outsideDir, "pull_request_template.md")
 				if err := os.WriteFile(outside, []byte("outside worktree"), 0o644); err != nil {
 					t.Fatal(err)
+				}
+				if kind == "outside github symlink" {
+					name, outside = filepath.Join(dir, ".github"), outsideDir
 				}
 				if err := os.Symlink(outside, name); err != nil {
 					t.Fatal(err)
@@ -140,12 +158,20 @@ func TestPRTemplateReadError(t *testing.T) {
 			}
 			title, body := "Read the template", "Describe the change."
 			l := &store.Lane{Worktree: dir, Delivery: DeliverPR, PRTitle: &title, PRBody: &body}
-			if reject := DescriptionReject(l); !strings.Contains(reject.Feedback, "cannot read PR template") {
-				t.Fatalf("read error not rejected: %+v", reject)
+			if reject := DescriptionReject(l); reject.Feedback != "" {
+				t.Fatalf("template infrastructure error rejected the worker's prose: %+v", reject)
+			}
+			if !strings.Contains(logs.String(), "skipping PR template") {
+				t.Fatal("template infrastructure error was not logged")
 			}
 			brief := Brief(l, 1, nil, nil, "")
-			if !strings.Contains(brief, "could not read") || strings.Contains(brief, "outside worktree") {
-				t.Fatal("prompt hid the read error or included an outside file")
+			if !strings.Contains(brief, "could not read") || strings.Contains(brief, "outside worktree") ||
+				strings.Contains(brief, "Delivery is blocked") {
+				t.Fatal("prompt hid the read error, included an outside file or blocked delivery")
+			}
+			body = "Invalid; prose."
+			if reject := DescriptionReject(l); !strings.Contains(reject.Feedback, "semicolon") {
+				t.Fatal("template infrastructure error disabled ordinary writing checks")
 			}
 		})
 	}
