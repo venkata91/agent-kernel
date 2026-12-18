@@ -102,7 +102,7 @@ Your complete call's pr_title and pr_body become the PR's title and description 
 
 Write a prose summary of what changed and why, then a "Testing Done" section listing the exact commands you ran. Do not start with "This PR..." or include internal lane chatter, the captain's brief or your completion status. Do not use em-dashes or semicolons in prose. The body plus the kernel's one-line footer must fit 65536 characters.
 
-Pass both fields with complete for an initial PR delivery. On a follow-up that changes code, you may pass both to update the PR after the push, or omit both to keep its description. With no_change, omit both. A rejected description comes back like a failed check and uses the same retry budget.
+Pass both fields with complete for an initial PR delivery. On a follow-up that changes code, you may pass both to update the PR after the push, or omit both to keep its description. A retry that omits both retains any PR text already submitted for that round. With no_change, omit both. A rejected description comes back like a failed check and uses the same retry budget.
 
 `)
 			b.WriteString(prTemplateBrief(l.Worktree))

@@ -66,13 +66,55 @@ func TestFollowEditsDescriptionAfterPush(t *testing.T) {
 		git(t, e.origin, "rev-parse", l.Branch) != head {
 		t.Fatalf("edits=%d PR=%+v", edits, pr)
 	}
+	ff.mu.Lock()
+	ff.prs[l.Branch].Title, ff.prs[l.Branch].Body = "User-edited title", "User-edited description."
+	pr = *ff.prs[l.Branch]
+	ff.mu.Unlock()
 	e.send(CmdSteer, l.ID, Command{Text: "Another fix, keep the description"})
 	e.tick()
 	e.round(ff, l, e.launches(3), "another.txt", "fixed again")
 	ff.mu.Lock()
 	defer ff.mu.Unlock()
-	if ff.edits != 1 || ff.prs[l.Branch].Body != pr.Body {
+	if ff.edits != 1 || ff.prs[l.Branch].Title != pr.Title || ff.prs[l.Branch].Body != pr.Body {
 		t.Fatal("a completion without metadata changed the description")
+	}
+}
+
+func TestFollowDescriptionSurvivesReviewRejection(t *testing.T) {
+	e, ff := newFollowEnv(t)
+	l, _, _ := e.following(ff)
+	e.repoChecks(devlane.RepoConfig{Review: true, NoChecks: true})
+	e.send(CmdSteer, l.ID, Command{Text: "Fix the code and update the PR text"})
+	e.tick()
+	r := e.launches(2)
+	e.commit(r, "fix.txt")
+	title, body := "Describe the fix", "Explain the fix.\n\n## Testing Done\n\n- `go test ./...`"
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "fixed", PRTitle: &title, PRBody: &body})
+	e.tick()
+	reviewer := e.launches(3)
+	e.declare(reviewer, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictChanges, Note: "Fix one more case"})
+	e.tick()
+	e.tick()
+	r = e.launches(4)
+	e.commit(r, "another.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "addressed review"})
+	e.tick()
+	l = e.want(l.ID, "verifying")
+	if l.PRTitle == nil || *l.PRTitle != title || l.PRBody == nil || *l.PRBody != body {
+		t.Fatal("retry discarded the pending PR text")
+	}
+	reviewer = e.launches(5)
+	if !strings.Contains(reviewer.Spec.Prompt, "> Explain the fix.") {
+		t.Fatal("retry did not review the pending description")
+	}
+	e.declare(reviewer, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictApprove})
+	e.tick()
+	e.want(l.ID, "following")
+	ff.mu.Lock()
+	defer ff.mu.Unlock()
+	if ff.edits != 1 || ff.prs[l.Branch].Title != title ||
+		ff.prs[l.Branch].Body != body+"\n\nOpened by agent-kernel for lane "+l.ID+"." {
+		t.Fatalf("pending PR edit did not land: edits=%d PR=%+v", ff.edits, ff.prs[l.Branch])
 	}
 }
 

@@ -42,7 +42,7 @@ type Lane struct {
 	NoChecks bool
 	Review   string // on | off | "" (the repo's setting)
 	// Summary is the worker's status note. PRTitle and PRBody are separate
-	// reviewer-facing text, nil when this completion requests no PR edit.
+	// pending reviewer-facing text, cleared after successful delivery.
 	Summary string
 	PRTitle *string
 	PRBody  *string
