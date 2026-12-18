@@ -232,7 +232,7 @@ func validateEffort(harness, effort string) error {
 	if effort == "" {
 		return nil
 	}
-	if harness != "copilot" && harness != "claude-code" {
+	if harness != "" && harness != "copilot" && harness != "claude-code" {
 		return fmt.Errorf("harness %s cannot pick reasoning effort", harness)
 	}
 	switch effort {
@@ -240,6 +240,25 @@ func validateEffort(harness, effort string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown reasoning effort %q", effort)
+}
+
+// ValidateReviewOptions validates explicit settings before they enter the inbox.
+func ValidateReviewOptions(models []store.ReviewModel, rounds int) error {
+	if rounds < 0 || rounds > 1000 {
+		return fmt.Errorf("review_rounds must be from 1 to 1000")
+	}
+	for _, m := range models {
+		if strings.TrimSpace(m.Model) == "" {
+			return fmt.Errorf("review_models needs a nonempty model in every entry")
+		}
+		if err := ValidateHarnessModel(m.Harness, m.Model); err != nil {
+			return err
+		}
+		if err := validateEffort(m.Harness, m.Effort); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // rotationClean considers the latest result of the last two distinct models

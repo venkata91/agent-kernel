@@ -300,6 +300,11 @@ func Open(cfg Config) (*Supervisor, error) {
 		lk.Release()
 		return nil, err
 	}
+	if err = store.SetMeta(s.DB, store.RotationMeta, fmt.Sprint(epoch)); err != nil {
+		s.Close()
+		lk.Release()
+		return nil, err
+	}
 	defaults := environmentDefaults(cfg.Adapter.Name())
 	defaults.Epoch = epoch
 	b, err := json.Marshal(defaults)

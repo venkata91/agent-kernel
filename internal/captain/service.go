@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/skills"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
+	"github.com/venkata91/agent-kernel/internal/worker"
 )
 
 // Verdict is what became of a captain event.
@@ -917,6 +919,16 @@ func (c *Service) Show(laneID string) (string, error) {
 		firstOf(l.Model, "harness default"), firstOf(l.ReasoningEffort, "harness default"))
 	fmt.Fprintf(&b, "review harness: %s, model: %s, reasoning effort: %s\n", firstOf(l.ReviewHarness, "repo or worker harness"),
 		firstOf(l.ReviewModel, "repo or harness default"), firstOf(l.ReviewReasoningEffort, "repo or harness default"))
+	if len(l.ReviewCycle.Models) > 0 || l.ReviewCycle.Rounds > 0 {
+		fmt.Fprintf(&b, "review rotation: %+v; round cap: %d (0 uses repo/env/default)\n", l.ReviewCycle.Models, l.ReviewCycle.Rounds)
+	}
+	for _, r := range l.ReviewCycle.History {
+		fmt.Fprintf(&b, "review round %s: model %s, harness %s, effort %s, head %s, verdict %s, blocking %d\n",
+			r.Lane, strconv.Quote(r.Model), strconv.Quote(r.Harness), strconv.Quote(r.Effort), r.Head, strconv.Quote(r.Verdict), r.Blocking)
+		if len(r.Findings) > 0 {
+			fmt.Fprintf(&b, "reviewer findings, %s\n", quoted(worker.RenderFindings(r.Findings), "  "))
+		}
+	}
 	if rc, err := devlane.LoadRepoConfig(c.S.DB, l.Repo); err == nil && rc.Account != "" {
 		fmt.Fprintf(&b, "github account: %s\n", rc.Account)
 	}

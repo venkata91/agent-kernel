@@ -128,7 +128,13 @@ func (d launchDefaults) resolveCommand(q store.Q, c *Command) (bool, error) {
 	if err := ValidateHarnessModel(c.ReviewHarness, c.ReviewModel); err != nil {
 		return false, err
 	}
-	return checkReview, ValidateHarnessEffort(c.ReviewHarness, c.ReviewReasoningEffort)
+	if err := ValidateHarnessEffort(c.ReviewHarness, c.ReviewReasoningEffort); err != nil {
+		return false, err
+	}
+	_, _, _, err = reviewRotation(&store.Lane{ReviewHarness: c.ReviewHarness, ReviewModel: c.ReviewModel,
+		ReviewReasoningEffort: c.ReviewReasoningEffort,
+		ReviewCycle:           store.ReviewCycle{Models: c.ReviewModels, Rounds: c.ReviewRounds}}, rc, c.Harness)
+	return checkReview, err
 }
 
 func (d launchDefaults) resolveReviewEffort(effort string, rc devlane.RepoConfig, harness string) string {
