@@ -34,6 +34,10 @@ More detail: [catch-up, away mode and notifications](attention.md), [checks and 
 
 ## PR titles and descriptions
 
-The worker writes the PR title and description for reviewers in your voice. It uses the write-like-me skill when available, otherwise `$WRITE_LIKE_ME_RULES` or `~/write-like-me.md`. The description explains what changed and why in prose, followed by a "Testing Done" section with the exact commands run. The kernel adds only `Opened by agent-kernel for lane X.` at the end. Your task brief and the worker's status note stay out of it.
+The worker writes the PR title and description for reviewers in your voice. It uses the write-like-me skill when available, otherwise `$WRITE_LIKE_ME_RULES` or `~/write-like-me.md`. Without a repository template, the description explains what changed and why in prose, followed by a "Testing Done" section with the exact commands run. The kernel adds only `Opened by agent-kernel for lane X.` at the end. Your task brief and the worker's status note stay out of it.
+
+The kernel looks for `.github/pull_request_template.md`, `.github/PULL_REQUEST_TEMPLATE.md`, `PULL_REQUEST_TEMPLATE.md`, then `docs/pull_request_template.md` in the lane's worktree, using the first match and ignoring case. When one exists, its text reaches the worker beside the PR-writing instructions. The worker keeps the template's headings and order, fills every section, and removes HTML comments.
 
 Before checks or review, the kernel rejects empty fields, em-dashes, semicolons in prose and a description over 65536 characters including the footer. Fenced code blocks and inline code may contain semicolons. The worker gets the reasons and rewrites within the same retry budget as failed checks. An optional review sees the title and description with the diff. After a follow-up code fix, the worker can update both fields, which the kernel edits after pushing, or leave the description alone.
+
+With a template, the same check also requires every `## ` heading in template order and rejects leftover `<!--` comments. Missing or reordered headings are named in the rejection so the worker can fix them.

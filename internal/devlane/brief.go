@@ -105,6 +105,7 @@ Write a prose summary of what changed and why, then a "Testing Done" section lis
 Pass both fields with complete for an initial PR delivery. On a follow-up that changes code, you may pass both to update the PR after the push, or omit both to keep its description. With no_change, omit both. A rejected description comes back like a failed check and uses the same retry budget.
 
 `)
+			b.WriteString(prTemplateBrief(l.Worktree))
 		}
 	}
 

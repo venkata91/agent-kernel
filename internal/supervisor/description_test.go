@@ -1,6 +1,8 @@
 package supervisor
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,22 +15,27 @@ func TestDescriptionRejectThenRewrite(t *testing.T) {
 	id := e.submit("Write PR descriptions")
 	e.tick()
 	r := e.launches(1)
+	if err := os.WriteFile(filepath.Join(r.Spec.Worktree, "PULL_REQUEST_TEMPLATE.md"),
+		[]byte("## Why\n\n<!-- Explain why. -->\n\n## Testing Done\n\n## Risks\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	e.commit(r, "description.txt")
-	title, body := "Write descriptions", "Worker prose \u2014 with a semicolon; rewrite it."
+	title, body := "Write descriptions", "Worker prose \u2014 with a semicolon; rewrite it.\n<!-- Fill this. -->"
 	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "internal status", PRTitle: &title, PRBody: &body})
 	e.tick()
 	l := e.want(id, "running")
-	if l.VerifyAttempts != 1 || !strings.Contains(l.Feedback, "em-dash") || !strings.Contains(l.Feedback, "semicolon") {
+	if l.VerifyAttempts != 1 || !strings.Contains(l.Feedback, "em-dash") || !strings.Contains(l.Feedback, "semicolon") ||
+		!strings.Contains(l.Feedback, "Risks") || !strings.Contains(l.Feedback, "HTML comment") {
 		t.Fatalf("rejection: %+v", l)
 	}
 	if e.fg.opened() != 0 || git(t, e.origin, "branch", "--list", l.Branch) != "" {
 		t.Fatal("invalid description was delivered")
 	}
 	r = e.launches(2)
-	if !strings.Contains(r.Spec.Prompt, "Rewrite pr_title and pr_body") {
+	if !strings.Contains(r.Spec.Prompt, "Rewrite pr_title and pr_body") || !strings.Contains(r.Spec.Prompt, "> ## Risks") {
 		t.Fatal("rewrite instructions missing")
 	}
-	body = "Workers write descriptions for reviewers.\n\n## Testing Done\n\n- `go test ./...`"
+	body = "## Why\n\nWorkers write descriptions for reviewers.\n\n## Testing Done\n\n- `go test ./...`\n\n## Risks\n\nNone."
 	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "rewrote description", PRTitle: &title, PRBody: &body})
 	e.tick()
 	l = e.want(id, "done")

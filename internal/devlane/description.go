@@ -44,6 +44,12 @@ func DescriptionReject(l *store.Lane) Reject {
 	if l.PRBody != nil && utf8.RuneCountInString(*l.PRBody)+utf8.RuneCountInString(prFooter(l)) > PRBodyCap {
 		reasons = append(reasons, fmt.Sprintf("pr_body exceeds the %d-character cap including the footer", PRBodyCap))
 	}
+	template, err := readPRTemplate(l.Worktree)
+	if err != nil {
+		reasons = append(reasons, "cannot read PR template: "+err.Error())
+	} else if template != nil && l.PRBody != nil {
+		reasons = append(reasons, prTemplateReasons(*template, *l.PRBody)...)
+	}
 	if len(reasons) == 0 {
 		return Reject{}
 	}
@@ -55,6 +61,22 @@ func proseSemicolon(text string) bool {
 	// Strip fenced blocks before matching inline spans, whose delimiters
 	// must be backtick runs of the same length.
 	var prose strings.Builder
+	for _, line := range markdownProseLines(text) {
+		if strings.TrimSpace(line) == "" {
+			if inlineProseSemicolon(prose.String()) {
+				return true
+			}
+			prose.Reset()
+			continue
+		}
+		prose.WriteString(line)
+		prose.WriteByte('\n')
+	}
+	return inlineProseSemicolon(prose.String())
+}
+
+func markdownProseLines(text string) []string {
+	var lines []string
 	var fence byte
 	var size int
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
@@ -74,24 +96,13 @@ func proseSemicolon(text string) bool {
 			continue
 		}
 		if indent <= 3 && n >= 3 && (trimmed[0] == '~' || !strings.Contains(trimmed[n:], "`")) {
-			if inlineProseSemicolon(prose.String()) {
-				return true
-			}
-			prose.Reset()
+			lines = append(lines, "")
 			fence, size = trimmed[0], n
 			continue
 		}
-		if strings.TrimSpace(line) == "" {
-			if inlineProseSemicolon(prose.String()) {
-				return true
-			}
-			prose.Reset()
-			continue
-		}
-		prose.WriteString(line)
-		prose.WriteByte('\n')
+		lines = append(lines, line)
 	}
-	return inlineProseSemicolon(prose.String())
+	return lines
 }
 
 func inlineProseSemicolon(s string) bool {
