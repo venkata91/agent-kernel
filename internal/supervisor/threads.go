@@ -102,8 +102,14 @@ func (sv *Supervisor) threadReply(ev *store.Event) (outcome, error) {
 				return store.FinishEffect(tx, sv.now(), e.ID, status, "", string(ev.Payload))
 			}}, nil
 		}
+		if sv.now() < sv.forgeHold || sv.forgeBusy() >= forgeParallel {
+			if err := store.Defer(sv.S.DB, ev.ID, sv.owner, max(sv.now()+1, sv.forgeHold)); err != nil {
+				return outcome{}, err
+			}
+			return outcome{}, errDelivering
+		}
 		ctx, cancel := context.WithTimeout(sv.runCtx(), forgeTimeout)
-		job = &deliverJob{lane: l.ID, cancel: cancel, done: make(chan struct{})}
+		job = &deliverJob{lane: l.ID, forgeWrite: true, cancel: cancel, done: make(chan struct{})}
 		job.phase.Store(jobPushing)
 		sv.deliveries[ev.ID] = job
 		go func() {
@@ -117,6 +123,7 @@ func (sv *Supervisor) threadReply(ev *store.Event) (outcome, error) {
 		return outcome{}, errDelivering
 	}
 	delete(sv.deliveries, ev.ID)
+	sv.forgeResult(job.res.err)
 	if job.res.err != nil {
 		return outcome{}, job.res.err
 	}

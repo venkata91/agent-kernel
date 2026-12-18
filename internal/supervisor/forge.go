@@ -32,7 +32,7 @@ import (
 const SourceForge = "forge"
 
 const (
-	forgeParallel   = 2 // PR reads at once
+	forgeParallel   = 2 // PR reads and thread-reply jobs at once
 	forgeTimeout    = 2 * time.Minute
 	forgeMaxBackoff = 30 * 60 // seconds between reads of a PR that keeps failing
 	forgeHoldMin    = 5 * 60  // first pause on a rate limit, doubling
@@ -106,7 +106,7 @@ func (sv *Supervisor) pollForge() error {
 		}
 	}
 	now := sv.now()
-	if now < sv.forgeHold || sv.runCtx().Err() != nil || len(sv.forgeJobs) >= forgeParallel {
+	if now < sv.forgeHold || sv.runCtx().Err() != nil || sv.forgeBusy() >= forgeParallel {
 		return nil
 	}
 	lanes, err := store.ForgeDue(sv.S.DB, now)
@@ -116,7 +116,7 @@ func (sv *Supervisor) pollForge() error {
 	on := map[string]bool{} // by repo
 	for i := range lanes {
 		l := &lanes[i]
-		if len(sv.forgeJobs) >= forgeParallel {
+		if sv.forgeBusy() >= forgeParallel {
 			break
 		}
 		if sv.forgeJobs[l.ID] != nil {
@@ -205,18 +205,32 @@ func (sv *Supervisor) stopForge() {
 	}
 }
 
+func (sv *Supervisor) forgeBusy() int {
+	n := len(sv.forgeJobs)
+	for _, job := range sv.deliveries {
+		if job.forgeWrite {
+			n++
+		}
+	}
+	return n
+}
+
+func (sv *Supervisor) forgeResult(err error) {
+	now := sv.now()
+	switch {
+	case errors.Is(err, devlane.ErrRateLimited) && now >= sv.forgeHold:
+		sv.forgeHoldFor = min(max(sv.forgeHoldFor*2, forgeHoldMin), forgeHoldMax)
+		sv.forgeHold = now + sv.forgeHoldFor
+		sv.logf("forge rate limit: no PR reads or thread replies for %ds", sv.forgeHoldFor)
+	case err == nil:
+		sv.forgeHoldFor = 0
+	}
+}
+
 // forgeRead records a read of lane laneID's PR and raises what it shows.
 func (sv *Supervisor) forgeRead(laneID string, job *forgeJob) error {
 	now := sv.now()
-	switch {
-	case errors.Is(job.err, devlane.ErrRateLimited) && now >= sv.forgeHold:
-		// Reads that hit the same limit together pause once, not once each.
-		sv.forgeHoldFor = min(max(sv.forgeHoldFor*2, forgeHoldMin), forgeHoldMax)
-		sv.forgeHold = now + sv.forgeHoldFor
-		sv.logf("forge rate limit: no PR reads for %ds", sv.forgeHoldFor)
-	case job.err == nil:
-		sv.forgeHoldFor = 0
-	}
+	sv.forgeResult(job.err)
 	return sv.S.Tx(func(tx *sql.Tx) error {
 		l, err := store.GetLane(tx, laneID)
 		if errors.Is(err, store.ErrNotFound) {

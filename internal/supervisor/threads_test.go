@@ -23,9 +23,15 @@ type threadForge struct {
 	remote      string
 	resolveErr  error
 	beforeReply func()
+	beforeRead  func(context.Context) error
 }
 
-func (f *threadForge) ReviewThreads(context.Context, string, string) ([]devlane.PRThread, error) {
+func (f *threadForge) ReviewThreads(ctx context.Context, _, _ string) ([]devlane.PRThread, error) {
+	if f.beforeRead != nil {
+		if err := f.beforeRead(ctx); err != nil {
+			return nil, err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := slices.Clone(f.threads)
@@ -105,6 +111,76 @@ func (e *env) replySelection(id string) Command {
 		}
 	}
 	return cmd
+}
+
+func TestThreadReplyScheduling(t *testing.T) {
+	for _, mode := range []string{"budget", "rate_limit"} {
+		t.Run(mode, func(t *testing.T) {
+			e, f, l, head := newThreadEnv(t)
+			count := 1
+			if mode == "budget" {
+				count = 5
+				f.beforeRead = func(ctx context.Context) error {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+			} else {
+				f.postErr = devlane.ErrRateLimited
+			}
+			var ids []int64
+			for i := range count {
+				p := threadReply{Thread: "thread-1", Token: f.threads[0].Token(), Head: head,
+					Key:  fmt.Sprintf("scheduled-reply:%s:%d", l.ID, i),
+					Body: devlane.FollowReply(l.ID, i+1, "Already guarded.", "", nil)}
+				id, _, err := store.InsertEvent(e.sv.S.DB, e.clk.Now(), store.NewEvent{
+					Source: "kernel", Type: "kernel.thread_reply", LaneID: l.ID, DedupKey: p.Key, Payload: p})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, id)
+			}
+			if mode == "budget" {
+				for range 4 {
+					e.tickOnce()
+					if got := len(e.sv.deliveries) + len(e.sv.forgeJobs); got != forgeParallel {
+						t.Fatalf("forge jobs = %d, want %d", got, forgeParallel)
+					}
+					for _, id := range ids[forgeParallel:] {
+						ev, err := store.GetEvent(e.sv.S.DB, id)
+						if err != nil || ev.Status != "pending" || ev.Attempts != 0 {
+							t.Fatalf("waiting consumed retry budget: %+v: %v", ev, err)
+						}
+					}
+					e.clk.Add(1)
+				}
+				return
+			}
+			e.tick()
+			if e.sv.forgeHold <= e.clk.Now() {
+				t.Fatal("reply rate limit did not pause forge I/O")
+			}
+			f.mu.Lock()
+			f.postErr = nil
+			f.mu.Unlock()
+			e.clk.Add(2)
+			e.tick()
+			ev, err := store.GetEvent(e.sv.S.DB, ids[0])
+			if err != nil || ev.Status != "pending" || ev.Attempts != 1 || ev.AvailableAt < e.sv.forgeHold {
+				t.Fatalf("rate-limited reply did not wait: %+v: %v", ev, err)
+			}
+			e.reopen()
+			e.tick()
+			if len(f.posts()) != 0 {
+				t.Fatal("restart lost the durable rate-limit wait")
+			}
+			e.clk.Add(forgeHoldMin)
+			e.tick()
+			ev, err = store.GetEvent(e.sv.S.DB, ids[0])
+			if err != nil || ev.Status != "done" || len(f.posts()) != 1 || len(f.resolved) != 1 {
+				t.Fatalf("reply did not finish after the hold: %+v: %v", ev, err)
+			}
+		})
+	}
 }
 
 func TestSteerDropsStalePendingThreads(t *testing.T) {

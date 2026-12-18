@@ -559,6 +559,20 @@ func Ack(q Q, id int64, owner string, now int64, result string) error {
 	return nil
 }
 
+// Defer returns an owned claim to the queue without spending a retry on waiting.
+func Defer(q Q, id int64, owner string, until int64) error {
+	res, err := q.Exec(`UPDATE events SET status = 'pending', claimed_by = '', claim_expires_at = 0,
+		available_at = ?, attempts = attempts - 1
+		WHERE id = ? AND status = 'claimed' AND claimed_by = ?`, until, id, owner)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrClaimLost
+	}
+	return nil
+}
+
 // Fail releases a claimed event after a handler error. It retries after
 // 2^attempts seconds (capped at 5 minutes) and goes dead once attempts
 // reaches maxAttempts.

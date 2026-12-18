@@ -102,6 +102,29 @@ func TestNotYetAvailable(t *testing.T) {
 	}
 }
 
+func TestDeferKeepsRetryBudgetAndOwnership(t *testing.T) {
+	s := open(t)
+	id := insert(t, s, 10, "deferred")
+	if _, err := Claim(s.DB, "owner", 10, 30); err != nil {
+		t.Fatal(err)
+	}
+	if err := Defer(s.DB, id, "other", 20); !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("foreign owner deferred the event: %v", err)
+	}
+	if err := Defer(s.DB, id, "owner", 20); err != nil {
+		t.Fatal(err)
+	}
+	if ev, err := Claim(s.DB, "owner", 19, 30); err != nil || ev != nil {
+		t.Fatalf("claimed before the wait ended: %+v: %v", ev, err)
+	}
+	if ev, err := Claim(s.DB, "next", 20, 30); err != nil || ev == nil || ev.ID != id || ev.Attempts != 1 {
+		t.Fatalf("waiting spent a retry: %+v: %v", ev, err)
+	}
+	if err := Defer(s.DB, id, "owner", 30); !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("old owner deferred a new claim: %v", err)
+	}
+}
+
 func TestVisibilityTimeoutReclaim(t *testing.T) {
 	s := open(t)
 	id := insert(t, s, 0, "a")

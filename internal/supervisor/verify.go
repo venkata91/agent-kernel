@@ -256,12 +256,13 @@ func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (a
 // does, and one cut off by a restart runs again once the next supervisor
 // releases the claim; effect rows keep it from pushing or opening a PR twice.
 type deliverJob struct {
-	lane   string
-	round  int // the lane's VerifyRound when it started
-	phase  atomic.Int32
-	cancel context.CancelFunc
-	done   chan struct{}
-	res    deliverResult // set before done closes
+	forgeWrite bool
+	lane       string
+	round      int // the lane's VerifyRound when it started
+	phase      atomic.Int32
+	cancel     context.CancelFunc
+	done       chan struct{}
+	res        deliverResult // set before done closes
 }
 
 // A deliverJob's phase. It moves from deciding to pushing in the job, or to
