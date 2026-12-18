@@ -30,17 +30,18 @@ func (sv *Supervisor) startReview(ev *store.Event, l *store.Lane, head string) (
 		return app.Step{}, nil, err
 	}
 	if rotating && len(l.ReviewCycle.History)-l.ReviewCycle.Since >= limit {
-		return sv.reviewLimit(l, limit, nil)
+		return sv.reviewLimit(l, head, limit, nil)
 	}
 	index := l.ReviewCycle.Next
 	if l.ReviewCycle.Retry && index > 0 {
 		index--
 	}
 	reviewer := models[index%len(models)]
-	round := max(l.ReviewCycle.Started, l.VerifyRound) + 1
-	if rotating {
-		round = l.ReviewCycle.Started + 1
+	if l.ReviewCycle.Retry && len(l.ReviewCycle.History) > 0 {
+		last := l.ReviewCycle.History[len(l.ReviewCycle.History)-1]
+		reviewer = store.ReviewModel{Model: last.Model, Harness: last.Harness, Effort: last.Effort}
 	}
+	round := max(l.ReviewCycle.Started, l.VerifyRound) + 1
 	id := fmt.Sprintf("%s-r%d", l.ID, round)
 	delta := ""
 	if n := len(l.ReviewCycle.History); n > 0 {
@@ -51,6 +52,9 @@ func (sv *Supervisor) startReview(ev *store.Event, l *store.Lane, head string) (
 		WorktreeState: "none", Delivery: devlane.DeliverNone, CreatedAt: sv.now(), ReviewOf: l.ID, StartAt: head,
 		Severities: rotating || sv.judgeConfig(l).Severities(), Harness: reviewer.Harness, Model: reviewer.Model,
 		ReasoningEffort: reviewer.Effort, ReviewDelta: delta}
+	if rotating {
+		c.ReviewCycle.Models, c.ReviewCycle.Rounds = models, limit
+	}
 	return app.Step{Kind: app.Wait, Result: "review started in lane " + id}, func(tx *sql.Tx) error {
 		if !l.ReviewCycle.Retry {
 			l.ReviewCycle.Next++
@@ -137,21 +141,26 @@ func (sv *Supervisor) reviewed(ev *store.Event, l *store.Lane) (app.Step, app.Ch
 		return app.Step{Kind: app.Wait, Result: "stale: lane " + l.ID + " no longer waits on this review; review lane closed"},
 			drop, nil
 	}
-	rc, err := devlane.LoadRepoConfig(sv.S.DB, l.Repo)
-	if err != nil {
-		return app.Step{}, nil, err
+	if len(c.ReviewCycle.Models) > 0 {
+		return sv.rotationReviewed(ev, l, c, c.ReviewCycle.Models, c.ReviewCycle.Rounds, drop)
 	}
-	models, limit, rotating, err := reviewRotation(l, rc, firstOf(l.Harness, sv.cfg.Adapter.Name()))
-	if err != nil {
-		return app.Step{}, nil, err
+	if c.Verdict == "invalid" {
+		// Malformed output gets one retry even on the legacy path; normal
+		// legacy findings still use the existing bounce limit.
+		return sv.rotationReviewed(ev, l, c, []store.ReviewModel{{Model: c.Model}},
+			len(l.ReviewCycle.History)+2, drop)
 	}
-	if rotating {
-		return sv.rotationReviewed(ev, l, c, models, limit, drop)
-	}
+	l.ReviewCycle.Retry = false
 	history := func(tx *sql.Tx) error {
+		count := len(blocking)
+		fs := c.Findings
+		if !c.Severities && verdict == worker.VerdictChanges {
+			count = 1
+			fs = []store.Finding{{Text: c.Report, Severity: worker.SevBlocking}}
+		}
 		l.ReviewCycle.History = append(l.ReviewCycle.History, store.ReviewRound{Lane: c.ID,
-			Model: c.Model, Harness: c.Harness, Effort: c.Effort, Head: c.StartAt, Verdict: verdict,
-			Blocking: len(blocking), Findings: c.Findings})
+			Model: c.Model, Harness: c.Harness, Effort: c.ReasoningEffort, Head: c.StartAt, Verdict: verdict,
+			Blocking: count, Findings: fs})
 		return store.SaveLane(tx, l, sv.now())
 	}
 	drop = then(drop, history)

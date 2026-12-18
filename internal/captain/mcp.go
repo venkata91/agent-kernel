@@ -110,8 +110,8 @@ type LaneArg struct {
 }
 
 type AnswerArg struct {
-	Lane   string `json:"lane" jsonschema:"lane id whose worker asked"`
-	Answer string `json:"answer" jsonschema:"the user's answer, passed to the worker verbatim"`
+	Lane   string `json:"lane" jsonschema:"lane id with an open worker or review-limit question"`
+	Answer string `json:"answer" jsonschema:"the user's answer. For a review-limit question use exactly ship anyway, give it N more rounds (N from 1 to 1000), or fail"`
 }
 
 type SteerArg struct {
@@ -297,7 +297,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 			return text(c.Show(in.Lane))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "answer_question", Annotations: change,
-		Description: "Answer the open question a lane's worker asked, with the user's reply. The lane is requeued and the worker resumes its conversation with the answer."},
+		Description: "Answer a lane's open question with the user's reply. Worker questions requeue the worker. At the kernel's review limit, use ship anyway, give it N more rounds, or fail; only the captain can make that call."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in AnswerArg) (*mcp.CallToolResult, any, error) {
 			return text(c.Command(supervisor.CmdAnswer, in.Lane, supervisor.Command{Answer: in.Answer}))
 		})

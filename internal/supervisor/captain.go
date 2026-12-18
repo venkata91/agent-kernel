@@ -412,7 +412,8 @@ func Send(s *store.Store, now int64, kind, laneID string, c Command) (int64, err
 		if err := oldLeader(s, Command{Kind: lane.KindDev, Delivery: devlane.DeliverPR, NoChecks: true,
 			ReviewHarness: c.ReviewHarness, ReviewModel: c.ReviewModel, ReviewReasoningEffort: c.ReviewReasoningEffort,
 			ReviewHarnessSet: c.ReviewHarnessSet, ReviewModelSet: c.ReviewModelSet,
-			ReviewReasoningEffortSet: c.ReviewReasoningEffortSet}); err != nil {
+			ReviewReasoningEffortSet: c.ReviewReasoningEffortSet,
+			ReviewModels: c.ReviewModels, ReviewRounds: c.ReviewRounds}); err != nil {
 			return 0, fmt.Errorf("not sent: %w", err)
 		}
 	case kind == CmdFollow && c.Follow != devlane.FollowOff:
@@ -532,6 +533,9 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		if why, err := sv.judgeAnsweredFirst(l); err != nil || why != "" {
 			if err != nil {
 				return outcome{}, err
+			}
+			if kind == CmdResume && l.ReviewCycle.Pending {
+				return outcome{}, reject("answer the review limit question: ship anyway, give it N more rounds, or fail")
 			}
 			return outcome{}, reject("%s", why)
 		}

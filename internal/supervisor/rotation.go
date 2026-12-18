@@ -28,20 +28,23 @@ func (sv *Supervisor) rotationReviewed(ev *store.Event, l, c *store.Lane, models
 	r.Blocking = len(blocking)
 	if c.State != string(lane.Done) || !validReview(c) {
 		r.Verdict = "failed"
+		r.Reason = firstOf(c.OutcomeReason, firstOf(c.Report, "review ended without a valid verdict"))
 	}
 	l.ReviewCycle.History = append(l.ReviewCycle.History, r)
+	if r.Verdict != "failed" {
+		l.ReviewCycle.Optional = append(l.ReviewCycle.Optional, optional...)
+	}
 	record := then(drop, func(tx *sql.Tx) error {
-		if len(optional) > 0 {
-			if err := store.InsertMessage(tx, &store.Message{LaneID: l.ID, CreatedAt: sv.now(), Text: "Optional review findings (not required for delivery):\n" + worker.RenderFindings(optional)}); err != nil {
-				return err
-			}
-		}
 		return sv.audit(tx, l, ev.RunID, ev.ID, "review_round",
-			fmt.Sprintf("%s model %s harness %s effort %s head %s verdict %s blocking %d\n%s",
-				r.Lane, r.Model, r.Harness, r.Effort, r.Head, r.Verdict, r.Blocking, worker.RenderFindings(r.Findings)))
+			fmt.Sprintf("%s model %q harness %q effort %q head %s verdict %s blocking %d",
+				r.Lane, r.Model, r.Harness, r.Effort, r.Head, r.Verdict, r.Blocking))
 	})
 	l.VerifyStep = ""
 	if r.Verdict == "failed" {
+		if len(l.ReviewCycle.History)-l.ReviewCycle.Since >= limit {
+			l.ReviewCycle.Retry = !l.ReviewCycle.Retry
+			return sv.reviewLimit(l, c.StartAt, limit, record)
+		}
 		if l.ReviewCycle.Retry {
 			why := "review could not finish after one retry"
 			return app.Step{Kind: app.BackToWorkerFinal, Result: why, Detail: why}, then(record, func(*sql.Tx) error {
@@ -57,7 +60,7 @@ func (sv *Supervisor) rotationReviewed(ev *store.Event, l, c *store.Lane, models
 			l.ProceedVerdict = 0
 		}
 		if l.ReviewedHead != c.StartAt && len(l.ReviewCycle.History)-l.ReviewCycle.Since >= limit {
-			return sv.reviewLimit(l, limit, record)
+			return sv.reviewLimit(l, c.StartAt, limit, record)
 		}
 		if r.Blocking > 0 {
 			st, _, err := sv.verifyReject(l, reviewFeedback(worker.RenderFindings(blocking)), "review asked for blocking changes")
@@ -73,14 +76,15 @@ func (sv *Supervisor) rotationReviewed(ev *store.Event, l, c *store.Lane, models
 	}), nil
 }
 
-func (sv *Supervisor) reviewLimit(l *store.Lane, limit int, before app.Change) (app.Step, app.Change, error) {
+func (sv *Supervisor) reviewLimit(l *store.Lane, head string, limit int, before app.Change) (app.Step, app.Change, error) {
 	return app.Step{Kind: app.Ask, Result: "review round limit reached; captain decision required", Detail: "review round limit reached"},
 		then(before, func(tx *sql.Tx) error {
 			l.VerifyStep = ""
 			l.ReviewCycle.Pending = true
+			l.ReviewCycle.QuestionHead = head
 			l.OutcomeReason = fmt.Sprintf("review used its %d rounds without a clean head", limit)
 			q := &store.Decision{LaneID: l.ID, RunID: l.CurrentRunID, CreatedAt: sv.now(),
-				Question:       l.OutcomeReason + ". Open blocking findings (reviewer text):\n" + openReviewFindings(l.ReviewCycle),
+				Question:       l.OutcomeReason + " at head " + head + ". Open blocking findings (reviewer text):\n" + openReviewFindings(l.ReviewCycle),
 				Options:        []string{"ship anyway", "give it N more rounds", "fail"},
 				Recommendation: "give it N more rounds"}
 			return store.InsertDecision(tx, q)
@@ -92,6 +96,9 @@ func openReviewFindings(c store.ReviewCycle) string {
 	var lines []string
 	for i := len(c.History) - 1; i >= c.Since; i-- {
 		r := c.History[i]
+		if r.Verdict == "failed" {
+			continue
+		}
 		if seen[r.Model] {
 			continue
 		}
@@ -123,6 +130,7 @@ func (sv *Supervisor) answerReviewLimit(ev *store.Event, l *store.Lane, answer s
 		}
 	}
 	return outcome{"review limit answered: " + answer, func(tx *sql.Tx) error {
+		bounce := false
 		l.ReviewCycle.Pending = false
 		l.OutcomeReason = ""
 		if action == lane.ReviewAbort {
@@ -132,22 +140,23 @@ func (sv *Supervisor) answerReviewLimit(ev *store.Event, l *store.Lane, answer s
 			// A blocking last review must go to the worker before another
 			// reviewer sees this head again.
 			if n := len(l.ReviewCycle.History); n > 0 && l.ReviewCycle.History[n-1].Blocking > 0 {
+				bounce = true
 				l.Feedback = reviewFeedback(openReviewFindings(l.ReviewCycle))
 			}
-		} else if n := len(l.ReviewCycle.History); n > 0 {
-			l.ReviewCycle.OverrideHead = l.ReviewCycle.History[n-1].Head
+		} else {
+			l.ReviewCycle.OverrideHead = l.ReviewCycle.QuestionHead
 			l.ReviewedHead = l.ReviewCycle.OverrideHead
 		}
 		if err := store.CloseDecisions(tx, sv.now(), l.ID, answer); err != nil {
 			return err
 		}
-		if err := sv.move(tx, l, action, lane.Captain, ev.ID, l.CurrentRunID, answer); err != nil {
+		if err := sv.move(tx, l, action, lane.Captain, ev.ID, l.CurrentRunID, answer+" at "+l.ReviewCycle.QuestionHead); err != nil {
 			return err
 		}
 		if action == lane.ReviewAbort {
 			return nil
 		}
-		if extra > 0 && l.Feedback != "" {
+		if bounce {
 			return sv.move(tx, l, lane.VerifyReject, lane.Kernel, ev.ID, l.CurrentRunID, "captain granted more review rounds")
 		}
 		l.VerifyRound++
@@ -201,6 +210,9 @@ func reviewRotation(l *store.Lane, rc devlane.RepoConfig, workerHarness string) 
 		rounds = n
 	}
 	enabled := len(models) > 0 || rounds > 0
+	if err := ValidateReviewOptions(models, rounds); err != nil {
+		return nil, 0, false, err
+	}
 	if rounds == 0 {
 		rounds = 4
 	}
@@ -236,6 +248,10 @@ func validateEffort(harness, effort string) error {
 		return fmt.Errorf("harness %s cannot pick reasoning effort", harness)
 	}
 	switch effort {
+	case "none", "minimal":
+		if harness != "claude-code" {
+			return nil
+		}
 	case "low", "medium", "high", "xhigh", "max":
 		return nil
 	}

@@ -928,6 +928,9 @@ func (c *Service) Show(laneID string) (string, error) {
 		if len(r.Findings) > 0 {
 			fmt.Fprintf(&b, "reviewer findings, %s\n", quoted(worker.RenderFindings(r.Findings), "  "))
 		}
+		if r.Reason != "" {
+			fmt.Fprintf(&b, "review failure, %s\n", quoted(r.Reason, "  "))
+		}
 	}
 	if rc, err := devlane.LoadRepoConfig(c.S.DB, l.Repo); err == nil && rc.Account != "" {
 		fmt.Fprintf(&b, "github account: %s\n", rc.Account)

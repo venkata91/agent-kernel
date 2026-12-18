@@ -158,7 +158,7 @@ func TestLaunchModelNoTools(t *testing.T) {
 		t.Fatalf("caps %+v", c)
 	}
 	script := a.launchScript(adapter.LaunchSpec{LaneID: "l1-j1", RunDir: dir, Worktree: dir, HarnessSessionID: "s",
-		Model: "claude-haiku-5.5", NoTools: true, Tools: []string{"undecided", "fix", "it's"}})
+		Model: "claude-haiku-5.5", ReasoningEffort: "high", NoTools: true, Tools: []string{"undecided", "fix", "it's"}})
 	i := strings.Index(script, "\nexec ")
 	if i < 0 {
 		t.Fatalf("no exec line:\n%s", script)
@@ -168,7 +168,7 @@ func TestLaunchModelNoTools(t *testing.T) {
 		t.Fatalf("%v %s", err, out)
 	}
 	want := strings.Join([]string{"--no-auto-update", "--yolo", "--no-ask-user", "--disable-mcp-server", "agent-kernel", "--plugin-dir", filepath.Join(dir, "plugin"),
-		"--additional-mcp-config", "@" + filepath.Join(dir, "mcp.json"), "--session-id", "s", "--model", "claude-haiku-5.5",
+		"--additional-mcp-config", "@" + filepath.Join(dir, "mcp.json"), "--session-id", "s", "--model", "claude-haiku-5.5", "--reasoning-effort", "high",
 		"--available-tools", "ak-undecided", "ak-fix", "ak-it's", "-i", "Judge it."}, "]\n[")
 	if string(out) != "["+want+"]\n" {
 		t.Fatalf("args:\n%s\nwant:\n[%s]", out, want)

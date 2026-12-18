@@ -16,10 +16,12 @@ type ReviewCycle struct {
 	Since        int           `json:"since,omitempty"`
 	Extra        int           `json:"extra,omitempty"`
 	Pending      bool          `json:"pending,omitempty"`
+	QuestionHead string        `json:"question_head,omitempty"`
 	OverrideHead string        `json:"override_head,omitempty"`
 	Retry        bool          `json:"retry,omitempty"`
 	Next         int           `json:"next,omitempty"`
 	Started      int           `json:"started,omitempty"`
+	Optional     []Finding     `json:"optional,omitempty"`
 }
 
 type ReviewRound struct {
@@ -31,4 +33,5 @@ type ReviewRound struct {
 	Verdict  string    `json:"verdict"`
 	Blocking int       `json:"blocking"`
 	Findings []Finding `json:"findings,omitempty"`
+	Reason   string    `json:"reason,omitempty"`
 }

@@ -24,9 +24,10 @@ func TestRotationCapAnswers(t *testing.T) {
 			l := e.want(id, "parked/decision")
 			qs, err := store.Decisions(e.sv.S.DB, id, true)
 			if err != nil || len(qs) != 1 || !strings.Contains(qs[0].Question, "missing validation") ||
-				len(qs[0].Options) != 3 || !l.ReviewCycle.Pending {
+				len(qs[0].Options) != 3 || !l.ReviewCycle.Pending || !strings.Contains(qs[0].Question, l.ReviewCycle.QuestionHead) {
 				t.Fatalf("question %+v, err %v, lane %+v", qs, err, l)
 			}
+			e.reopen()
 			if res := e.send(CmdAnswer, id, Command{Answer: "sure"}); !strings.Contains(res, "answer with") {
 				t.Fatalf("ambiguous answer accepted: %s", res)
 			}
@@ -42,6 +43,11 @@ func TestRotationCapAnswers(t *testing.T) {
 				if l.ReviewCycle.Extra != 2 || !strings.Contains(e.launches(3).Spec.Prompt, "missing validation") {
 					t.Fatalf("extension: %+v", l)
 				}
+				_, review := e.finish(id, e.launches(3), "fixed.txt")
+				e.declare(review, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictApprove})
+				e.tick()
+				e.tick()
+				e.want(id, "done")
 			}
 		})
 	}

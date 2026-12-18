@@ -52,8 +52,7 @@ type Step struct {
 	NoRejectLimit bool
 }
 
-// Steps from finishing stay spelled verifying until the state is renamed
-// (phase 4). The design's Ask from finishing has no use yet, so it has no row.
+// Steps from finishing stay spelled verifying until the state is renamed.
 var steps = []struct {
 	kind StepKind
 	from lane.State

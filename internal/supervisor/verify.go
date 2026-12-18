@@ -279,6 +279,8 @@ func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (a
 			}
 		}
 		l.Feedback, l.VerifyStep = "", ""
+		l.ReviewCycle.Since = len(l.ReviewCycle.History)
+		l.ReviewCycle.Extra, l.ReviewCycle.OverrideHead, l.ReviewCycle.Retry = 0, "", false
 		if st.Kind == app.Follow {
 			return sv.followOn(tx, l, summary, d.Head)
 		}
