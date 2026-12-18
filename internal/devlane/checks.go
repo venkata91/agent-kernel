@@ -121,6 +121,15 @@ func NotLaneWorktree(q store.Q, dir string) error {
 // saves them in one transaction, so two updates at once both land. A repo
 // not yet registered is, under a name made from its directory.
 func UpdateRepoConfig(s *store.Store, now int64, repo string, change func(*RepoConfig)) (RepoConfig, error) {
+	return UpdateRepoConfigChecked(s, now, repo, func(c *RepoConfig) error {
+		change(c)
+		return nil
+	})
+}
+
+// UpdateRepoConfigChecked validates and changes settings in the same transaction.
+// A callback error rolls back both the settings and any implicit registration.
+func UpdateRepoConfigChecked(s *store.Store, now int64, repo string, change func(*RepoConfig) error) (RepoConfig, error) {
 	var c RepoConfig
 	err := s.Tx(func(tx *sql.Tx) error {
 		r, err := store.RepoAt(tx, repo)
@@ -143,7 +152,9 @@ func UpdateRepoConfig(s *store.Store, now int64, repo string, change func(*RepoC
 		if c, err = ParseRepoConfig(r); err != nil {
 			return err
 		}
-		change(&c)
+		if err := change(&c); err != nil {
+			return err
+		}
 		if c.Account != r.Account {
 			if err := store.SetRepoAccount(tx, repo, c.Account); err != nil {
 				return err

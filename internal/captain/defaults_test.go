@@ -2,6 +2,7 @@ package captain
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -22,6 +23,19 @@ func TestRepoChecksValidatesSavedReviewHarness(t *testing.T) {
 	rc, err := devlane.LoadRepoConfig(s.DB, repo)
 	if err != nil || rc.ReviewHarness != "agy" || rc.ReviewModel != "" || rc.ReviewReasoningEffort != "" {
 		t.Fatalf("refused change altered settings: %+v %v", rc, err)
+	}
+}
+
+func TestInvalidRepoReviewerDoesNotRegister(t *testing.T) {
+	c, s, _, _, repo := repoKit(t)
+	for _, field := range []string{"review_model", "review_reasoning_effort"} {
+		out, isErr := c.call("repo_checks", map[string]any{"repo": repo, "review_harness": "agy", field: "unsupported"})
+		if !isErr || !strings.Contains(out, "can't pick") {
+			t.Fatalf("invalid reviewer accepted: %s", out)
+		}
+		if _, err := store.RepoAt(s.DB, repo); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("refused reviewer registered a repo: %v", err)
+		}
 	}
 }
 
