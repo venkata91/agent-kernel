@@ -9,6 +9,8 @@ import (
 )
 
 type PR struct {
+	Title      string `json:"title"`
+	Body       string `json:"body"`
 	Number     int    `json:"number"`
 	URL        string `json:"url"`
 	State      string `json:"state"` // OPEN | MERGED | CLOSED
@@ -18,13 +20,13 @@ type PR struct {
 	CrossRepo bool `json:"isCrossRepository"`
 }
 
-// Forge is the code host. The kernel only looks up and creates PRs; it never
-// merges.
+// Forge is the code host. The kernel looks up, creates and edits its PRs.
 type Forge interface {
 	// FindPR returns the open (or else merged) PR whose head is branch in the
 	// repository itself (not a fork), or nil.
 	FindPR(ctx context.Context, dir, branch string) (*PR, error)
 	CreatePR(ctx context.Context, dir, base, branch, title, body string) (*PR, error)
+	EditPR(ctx context.Context, dir, url, title, body string) error
 }
 
 // GH is a Forge backed by the gh CLI, run inside the worktree so gh resolves
@@ -77,7 +79,7 @@ func (g GH) runAuth(ctx context.Context, dir string, a *accountAuth, args ...str
 // of the same name matches too.
 func (g GH) FindPR(ctx context.Context, dir, branch string) (*PR, error) {
 	out, err := g.run(ctx, dir, "pr", "list", "--head", branch, "--state", "all",
-		"--json", "number,url,state,headRefOid,isCrossRepository", "--limit", "20")
+		"--json", "number,url,state,headRefOid,isCrossRepository,title,body", "--limit", "20")
 	if err != nil {
 		return nil, err
 	}
@@ -104,10 +106,16 @@ func (g GH) CreatePR(ctx context.Context, dir, base, branch, title, body string)
 	if _, err := g.run(ctx, dir, "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body); err != nil {
 		return nil, err
 	}
+
 	pr, err := g.FindPR(ctx, dir, branch)
 	// Until gh lists the new PR, FindPR can return an older merged one.
 	if err == nil && (pr == nil || pr.State != "OPEN") {
 		err = fmt.Errorf("created a PR for %s but cannot find it", branch)
 	}
 	return pr, err
+}
+
+func (g GH) EditPR(ctx context.Context, dir, url, title, body string) error {
+	_, err := g.run(ctx, dir, "pr", "edit", url, "--title", title, "--body", body)
+	return err
 }

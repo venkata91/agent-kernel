@@ -2,6 +2,7 @@ package devlane
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -77,8 +78,8 @@ func plainReject(s string) Reject { return Reject{s, s} }
 // PR. Each external step is an effect row: intent first, then an external
 // lookup, then create only if absent, so a crash or retry never duplicates a
 // push or a PR. A local lane has no external step, and a no-mistakes lane's
-// only one is the push to its gate. summary is the worker's complete summary,
-// which goes into the PR body.
+// only one is the push to its gate. PR metadata comes from the completion
+// stored on the lane, separately from the worker's status summary.
 func Deliver(ctx context.Context, s *store.Store, now int64, l *store.Lane, forge Forge, summary string) (Delivery, error) {
 	head, reject, err := Precheck(ctx, l)
 	if err != nil || reject.Feedback != "" {
@@ -97,6 +98,9 @@ func DeliverHead(ctx context.Context, s *store.Store, now int64, l *store.Lane, 
 		return Delivery{}, err
 	} else if got != head {
 		return Delivery{}, fmt.Errorf("HEAD moved from %s to %s during delivery", head, got)
+	}
+	if reject := DescriptionReject(l); reject.Feedback != "" {
+		return Delivery{Reject: reject}, nil
 	}
 	mode := modeOf(l)
 	switch mode {
@@ -170,7 +174,7 @@ func DeliverHead(ctx context.Context, s *store.Store, now int64, l *store.Lane, 
 			if got != head {
 				return app.Result{}, fmt.Errorf("origin has %s at %q, not HEAD %s; not opening a PR for it", l.Branch, got, head)
 			}
-			if pr, err = forge.CreatePR(ctx, wt, l.BaseBranch, l.Branch, l.Title, prBody(l, summary)); err != nil {
+			if pr, err = forge.CreatePR(ctx, wt, l.BaseBranch, l.Branch, *l.PRTitle, prBody(l, *l.PRBody)); err != nil {
 				// A gh pr create that a killed supervisor left running may have
 				// opened the PR since FindPR looked, and this one failed on it.
 				// A cancelled or timed-out delivery stops here instead.
@@ -190,6 +194,32 @@ func DeliverHead(ctx context.Context, s *store.Store, now int64, l *store.Lane, 
 	}
 	if pr.HeadRefOid != "" && pr.HeadRefOid != head {
 		return Delivery{}, fmt.Errorf("PR %s head is %s, worktree HEAD is %s", pr.URL, pr.HeadRefOid, head)
+	}
+	if l.PRURL != "" && l.PRTitle != nil && l.PRBody != nil {
+		if pr.State != "OPEN" {
+			return Delivery{}, fmt.Errorf("PR %s is %s; not editing it", pr.URL, pr.State)
+		}
+		title, body := *l.PRTitle, prBody(l, *l.PRBody)
+		digest := sha256.Sum256([]byte(title + "\x00" + body))
+		_, err := app.RunEffect(ctx, s.DB, now, l.ID, app.Effect{Kind: "pr_edit",
+			Key: fmt.Sprintf("pr_edit:%s:%s:%x", l.ID, head, digest),
+			Find: func(ctx context.Context) (app.Result, bool, error) {
+				found, err := forge.FindPR(ctx, wt, l.Branch)
+				if err != nil {
+					return app.Result{}, false, err
+				}
+				if found == nil || found.URL != l.PRURL || found.State != "OPEN" || (found.HeadRefOid != "" && found.HeadRefOid != head) {
+					return app.Result{}, false, fmt.Errorf("PR changed before its description could be edited")
+				}
+				return app.Result{ExternalID: found.URL}, found.Title == title && found.Body == body, nil
+			},
+			Do: func(ctx context.Context) (app.Result, error) {
+				err := forge.EditPR(ctx, wt, l.PRURL, title, body)
+				return app.Result{ExternalID: l.PRURL}, err
+			}})
+		if err != nil {
+			return Delivery{}, err
+		}
 	}
 	return Delivery{PRURL: pr.URL, Head: head, Where: pr.URL}, nil
 }
@@ -375,15 +405,13 @@ func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func prBody(l *store.Lane, summary string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Opened by agent-kernel for lane %s.\n", l.ID)
-	// GitHub caps a PR body at 65536 characters.
-	if summary = strings.TrimSpace(summary); summary != "" {
-		fmt.Fprintf(&b, "\n## Summary\n\n%s\n", clipText(summary, 30000))
+func prBody(l *store.Lane, text string) string {
+	footer := prFooter(l)
+	body := []rune(text)
+	if max := PRBodyCap - len([]rune(footer)); len(body) > max {
+		body = append(body[:max-4], []rune("\n...")...)
 	}
-	fmt.Fprintf(&b, "\n## Task\n\n%s\n", clipText(quote(l.Task), 30000))
-	return b.String()
+	return string(body) + footer
 }
 
 func clipText(s string, n int) string {

@@ -41,6 +41,7 @@ type forge struct {
 	origin  string
 	prs     map[string]*devlane.PR
 	creates int
+	edits   int
 	fail    error
 	// hold, by branch, stalls FindPR until the channel closes or the call's
 	// ctx ends, as a hung network call would.
@@ -89,7 +90,7 @@ func (f *forge) CreatePR(ctx context.Context, dir, base, branch, title, body str
 	f.mu.Lock()
 	f.creates++
 	n := len(f.prs) + 1
-	f.prs[branch] = &devlane.PR{Number: n, URL: fmt.Sprintf("https://example.invalid/pull/%d", n), State: "OPEN"}
+	f.prs[branch] = &devlane.PR{Number: n, URL: fmt.Sprintf("https://example.invalid/pull/%d", n), State: "OPEN", Title: title, Body: body}
 	stall := f.stallCreate
 	f.mu.Unlock()
 	if stall {
@@ -97,6 +98,19 @@ func (f *forge) CreatePR(ctx context.Context, dir, base, branch, title, body str
 		return nil, ctx.Err()
 	}
 	return f.FindPR(ctx, dir, branch)
+}
+
+func (f *forge) EditPR(_ context.Context, dir, url, title, body string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, pr := range f.prs {
+		if pr.URL == url {
+			pr.Title, pr.Body = title, body
+			f.edits++
+			return nil
+		}
+	}
+	return fmt.Errorf("no PR %s", url)
 }
 
 type env struct {
@@ -304,6 +318,12 @@ func (e *env) launches(n int) *stub.Run {
 
 func (e *env) declare(r *stub.Run, d worker.Declaration) int64 {
 	e.t.Helper()
+	l := e.lane(r.Spec.LaneID)
+	if d.Kind == worker.Complete && !d.NoChange && l.Pack == lane.KindDev && l.Delivery == devlane.DeliverPR &&
+		l.PRURL == "" && d.PRTitle == nil && d.PRBody == nil {
+		title, body := "Write the requested change", "Make the requested change.\n\n## Testing Done\n\n- `go test ./...`"
+		d.PRTitle, d.PRBody = &title, &body
+	}
 	id, err := worker.Declare(e.sv.S, e.clk.Now(), r.Spec.Token, d)
 	if err != nil {
 		e.t.Fatal(err)

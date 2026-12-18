@@ -41,9 +41,11 @@ type Lane struct {
 	Checks   []string // nil: the repo's
 	NoChecks bool
 	Review   string // on | off | "" (the repo's setting)
-	// Summary is the worker's complete summary, kept for the PR body while
-	// checks and a review run.
+	// Summary is the worker's status note. PRTitle and PRBody are separate
+	// reviewer-facing text, nil when this completion requests no PR edit.
 	Summary string
+	PRTitle *string
+	PRBody  *string
 	// VerifyStep is what a verifying lane waits on: "" (nothing yet), checks,
 	// review, or judge (the judge deciding on a review). VerifyRound counts
 	// the steps started, so the result of an older one is ignored.
@@ -128,7 +130,7 @@ const laneCols = `id, pack, title, task, repo, base_branch, branch, worktree, wo
 	current_run_id, relaunches, verify_attempts, not_before, feedback, pr_url, outcome_reason, created_at, updated_at, delivery,
 	report, checks, no_checks, review, summary, verify_step, verify_round, checked_head, reviewed_head, review_lane, review_of,
 	start_at, verdict, verify_head, origin_url, push_url, handoff_url, harness, severities, findings, judge_of, judge,
-	proceed_verdict, pr, follow, follow_rounds, follow_round, follow_seen, follow_brief, follow_end, follow_total, skills, skills_repo, first_check`
+	proceed_verdict, pr, follow, follow_rounds, follow_round, follow_seen, follow_brief, follow_end, follow_total, skills, skills_repo, first_check, pr_title, pr_body`
 
 func scanLane(sc interface{ Scan(...any) error }) (*Lane, error) {
 	var l Lane
@@ -139,7 +141,7 @@ func scanLane(sc interface{ Scan(...any) error }) (*Lane, error) {
 		&l.Summary, &l.VerifyStep, &l.VerifyRound, &l.CheckedHead, &l.ReviewedHead, &l.ReviewLane, &l.ReviewOf, &l.StartAt,
 		&l.Verdict, &l.VerifyHead, &l.OriginURL, &l.PushURL, &l.HandoffURL, &l.Harness,
 		&l.Severities, &findings, &l.JudgeOf, &l.Judge, &l.ProceedVerdict, &l.PR,
-		&l.Follow, &l.FollowRounds, &l.FollowRound, &l.FollowSeen, &l.FollowBrief, &l.FollowEnd, &l.FollowTotal, &l.Skills, &l.SkillsRepo, &l.FirstCheck)
+		&l.Follow, &l.FollowRounds, &l.FollowRound, &l.FollowSeen, &l.FollowBrief, &l.FollowEnd, &l.FollowTotal, &l.Skills, &l.SkillsRepo, &l.FirstCheck, &l.PRTitle, &l.PRBody)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -170,13 +172,13 @@ func InsertLane(q Q, l *Lane) error {
 	if l.Delivery == "" {
 		l.Delivery = "pr"
 	}
-	_, err := q.Exec(`INSERT INTO lanes (`+laneCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := q.Exec(`INSERT INTO lanes (`+laneCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		l.ID, l.Pack, l.Title, l.Task, l.Repo, l.BaseBranch, l.Branch, l.Worktree, l.WorktreeState, l.State,
 		l.ParkedReason, l.CurrentRunID, l.Relaunches, l.VerifyAttempts, l.NotBefore, l.Feedback, l.PRURL,
 		l.OutcomeReason, l.CreatedAt, l.UpdatedAt, l.Delivery, l.Report, checksJSON(l.Checks), l.NoChecks, l.Review,
 		l.Summary, l.VerifyStep, l.VerifyRound, l.CheckedHead, l.ReviewedHead, l.ReviewLane, l.ReviewOf, l.StartAt, l.Verdict,
 		l.VerifyHead, l.OriginURL, l.PushURL, l.HandoffURL, l.Harness, l.Severities, findingsJSON(l.Findings), l.JudgeOf,
-		l.Judge, l.ProceedVerdict, l.PR, l.Follow, l.FollowRounds, l.FollowRound, l.FollowSeen, l.FollowBrief, l.FollowEnd, l.FollowTotal, l.Skills, l.SkillsRepo, l.FirstCheck)
+		l.Judge, l.ProceedVerdict, l.PR, l.Follow, l.FollowRounds, l.FollowRound, l.FollowSeen, l.FollowBrief, l.FollowEnd, l.FollowTotal, l.Skills, l.SkillsRepo, l.FirstCheck, l.PRTitle, l.PRBody)
 	return err
 }
 
@@ -195,13 +197,13 @@ func SaveLane(q Q, l *Lane, now int64) error {
 		checks = ?, no_checks = ?, review = ?, summary = ?, verify_step = ?, verify_round = ?, checked_head = ?,
 		reviewed_head = ?, review_lane = ?, verdict = ?, verify_head = ?, findings = ?, proceed_verdict = ?, start_at = ?,
 		follow = ?, follow_rounds = ?, follow_round = ?, follow_seen = ?, follow_brief = ?, follow_end = ?, follow_total = ?,
-		skills = ?, skills_repo = ?, first_check = ?, updated_at = ? WHERE id = ?`,
+		skills = ?, skills_repo = ?, first_check = ?, pr_title = ?, pr_body = ?, updated_at = ? WHERE id = ?`,
 		l.Worktree, l.WorktreeState, l.State, l.ParkedReason, l.CurrentRunID, l.Relaunches,
 		l.VerifyAttempts, l.NotBefore, l.Feedback, l.ID, l.PRURL, l.PRURL, l.OutcomeReason, l.Report,
 		checksJSON(l.Checks), l.NoChecks, l.Review, l.Summary, l.VerifyStep, l.VerifyRound, l.CheckedHead,
 		l.ReviewedHead, l.ReviewLane, l.Verdict, l.VerifyHead, findingsJSON(l.Findings), l.ProceedVerdict, l.StartAt,
 		l.Follow, l.FollowRounds, l.FollowRound, l.FollowSeen, l.FollowBrief, l.FollowEnd, l.FollowTotal,
-		l.Skills, l.SkillsRepo, l.FirstCheck, l.UpdatedAt, l.ID)
+		l.Skills, l.SkillsRepo, l.FirstCheck, l.PRTitle, l.PRBody, l.UpdatedAt, l.ID)
 	if err != nil {
 		return err
 	}

@@ -59,6 +59,8 @@ type Declaration struct {
 	Judgement *Judgement `json:"judgement,omitempty"`
 	// SideFindings (complete): problems the worker saw outside its task.
 	SideFindings []string `json:"side_findings,omitempty"`
+	PRTitle      *string  `json:"pr_title,omitempty"`
+	PRBody       *string  `json:"pr_body,omitempty"`
 }
 
 // ErrStale means the token does not belong to the lane's current, unended
@@ -174,6 +176,15 @@ func Declare(s *store.Store, now int64, token string, d Declaration) (int64, err
 		return 0, err
 	}
 	review, judge := l.Pack == lane.KindReview, l.Pack == lane.KindJudge
+	hasPR := d.PRTitle != nil || d.PRBody != nil
+	if hasPR && (d.Kind != Complete || l.Pack != lane.KindDev || (l.Delivery != "" && l.Delivery != "pr") || d.NoChange) {
+		return 0, errors.New("pr_title and pr_body are only for complete with a change on a pr delivery")
+	}
+	if d.Kind == Complete && l.Pack == lane.KindDev && (l.Delivery == "" || l.Delivery == "pr") && !d.NoChange {
+		if (l.PRURL == "" || hasPR) && (d.PRTitle == nil || d.PRBody == nil) {
+			return 0, errors.New("complete for pr delivery requires both pr_title and pr_body")
+		}
+	}
 	if judge && (d.Kind != Complete || d.Judgement == nil) {
 		return 0, errors.New("you are judging: call one of your verdict tools, or undecided")
 	}

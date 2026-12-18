@@ -51,6 +51,10 @@ git add GREETING.txt
 hook postToolUse
 # A relaunched run may find its commit already made.
 git diff --cached --quiet || git commit -qm "Add GREETING.txt"
-"$ak" worker complete -summary "added GREETING.txt"
+pr_args=()
+if [[ $prompt == *"## PR title and description"* ]]; then
+  pr_args=(-pr-title "Add the greeting" -pr-body $'Add GREETING.txt so the greeting is available.\n\n## Testing Done\n\n- `git diff --cached --quiet`')
+fi
+"$ak" worker complete -summary "added GREETING.txt" "${pr_args[@]}"
 hook agentStop
 exec sleep 3600

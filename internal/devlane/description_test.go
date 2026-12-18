@@ -1,0 +1,84 @@
+package devlane
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/venkata91/agent-kernel/internal/store"
+)
+
+func TestPRDescriptionGate(t *testing.T) {
+	for _, tt := range []struct {
+		name, title, body, reason string
+	}{
+		{"valid", "Let workers write PR descriptions", "Write for reviewers.\n\n## Testing Done\n\n- `go test ./...`", ""},
+		{"dash", "Write PR descriptions", "Changed \u2014 for reviewers.", "em-dash"},
+		{"title dash", "Write \u2014 descriptions", "Changed.", "em-dash"},
+		{"title semicolon", "Write; descriptions", "Changed.", "semicolon"},
+		{"semicolon", "Write descriptions", "Changed; for reviewers.", "semicolon"},
+		{"inline", "Write descriptions", "Ran `echo a; echo b`.", ""},
+		{"fenced", "Write descriptions", "Ran:\n```sh\necho a; echo b\n```\n", ""},
+		{"tilde fence", "Write descriptions", "Ran:\n~~~sh\necho a; echo b\n~~~\n", ""},
+		{"nested backticks", "Write descriptions", "Use ``echo `a`; echo b``.", ""},
+		{"unclosed inline", "Write descriptions", "An unmatched ` is prose; reject it.", "semicolon"},
+		{"escaped inline", "Write descriptions", "Escaped \\` is prose; not code \\`.", "semicolon"},
+		{"paragraphs", "Write descriptions", "Unmatched ` opener\n\nProse; then `.", "semicolon"},
+		{"code boundary", "Write descriptions", "`opener\n```\ncode\n```\nProse; then `.", "semicolon"},
+		{"empty title", " \n", "Changed.", "title"},
+		{"empty body", "Write descriptions", " \n", "body"},
+		{"oversize", "Write descriptions", strings.Repeat("x", 65537), "65536"},
+		{"footer counts", "Write descriptions", strings.Repeat("x", 65536), "65536"},
+		{"unicode characters", "Write descriptions", strings.Repeat("\u00e9", 40000), ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l := &store.Lane{ID: "l1", Delivery: DeliverPR, PRTitle: &tt.title, PRBody: &tt.body}
+			rej := DescriptionReject(l)
+			if tt.reason == "" && rej.Feedback != "" {
+				t.Fatal(rej.Feedback)
+			}
+			if tt.reason != "" && !strings.Contains(rej.Feedback, tt.reason) {
+				t.Fatalf("got %q, want %q", rej.Feedback, tt.reason)
+			}
+		})
+	}
+}
+
+func TestPRBodyUsesWorkerProse(t *testing.T) {
+	body := "Workers write the description for reviewers.\n\n## Testing Done\n\n- `go test ./...`\n"
+	l := &store.Lane{ID: "l1", Task: "internal task"}
+	if got, want := prBody(l, body), body+"\n\nOpened by agent-kernel for lane l1."; got != want {
+		t.Fatalf("body = %q, want %q", got, want)
+	}
+	if got := prBody(l, strings.Repeat("x", 70000)); len([]rune(got)) > 65536 ||
+		!strings.HasSuffix(got, "Opened by agent-kernel for lane l1.") {
+		t.Fatalf("clipped body length %d", len([]rune(got)))
+	}
+}
+
+func TestPREditRetryFindsLandedEdit(t *testing.T) {
+	f := newFixture(t)
+	s := openStore(t)
+	forge := &fakeForge{origin: f.origin, prs: map[string]*PR{}}
+	wt := f.worktree(t, "edit")
+	l := f.newLane(t, s, "edit", wt)
+	commit(t, wt, "first.txt", "first")
+	d, err := Deliver(t.Context(), s, 1, l, forge, "")
+	if err != nil || d.PRURL == "" {
+		t.Fatalf("initial delivery: %+v %v", d, err)
+	}
+	l.PRURL = d.PRURL
+	title, body := "Update the description", "Describe the fix for reviewers."
+	l.PRTitle, l.PRBody = &title, &body
+	head := commit(t, wt, "fix.txt", "fix")
+	forge.crashEdit = true
+	if _, err := Deliver(t.Context(), s, 2, l, forge, "internal status"); err == nil {
+		t.Fatal("expected the edit's interrupted result")
+	}
+	if forge.editHead != head {
+		t.Fatal("description edit ran before the push landed")
+	}
+	d, err = Deliver(t.Context(), s, 3, l, forge, "internal status")
+	if err != nil || d.Head != head || forge.edits != 1 {
+		t.Fatalf("retry: %+v %v, edits=%d", d, err, forge.edits)
+	}
+}

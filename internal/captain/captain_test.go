@@ -83,6 +83,10 @@ func (f *forge) CreatePR(ctx context.Context, dir, base, branch, title, body str
 	return f.FindPR(ctx, dir, branch)
 }
 
+func (f *forge) EditPR(_ context.Context, dir, url, title, body string) error {
+	return fmt.Errorf("unexpected PR edit")
+}
+
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
@@ -197,7 +201,14 @@ func kernelAd(t *testing.T) (home, repo string, s *store.Store, ad *stub.Adapter
 		os.WriteFile(filepath.Join(r.Spec.Worktree, "hello.txt"), []byte("hi\n"), 0o644)
 		exec.Command("git", "-C", r.Spec.Worktree, "add", ".").Run()
 		exec.Command("git", "-C", r.Spec.Worktree, "commit", "-qm", "add hello.txt").Run()
-		worker.Declare(sv.S, time.Now().Unix(), r.Spec.Token, worker.Declaration{Kind: worker.Complete, Note: "added"})
+		d := worker.Declaration{Kind: worker.Complete, Note: "added"}
+		if strings.Contains(p, "## PR title and description") {
+			title, body := "Add the greeting", "Add hello.txt with the greeting.\n\n## Testing Done\n\n- `go test ./...`"
+			d.PRTitle, d.PRBody = &title, &body
+		}
+		if _, err := worker.Declare(sv.S, time.Now().Unix(), r.Spec.Token, d); err != nil {
+			t.Errorf("complete: %v", err)
+		}
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})

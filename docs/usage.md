@@ -31,3 +31,9 @@ Say it in plain words. The plugin's skills map it to a tool.
 - **Memory.** Notes carry over between tasks. "Remember that the tests need Docker" saves a note for that repo, and "write prose like ~/write-like-me.md" can be one for every repo. Workers save what they learn about a repo, and the assistant asks you whether to keep each one.
 
 More detail: [catch-up, away mode and notifications](attention.md), [checks and review](checks-and-review.md), [memory](memory.md). Every tool is also an `ak` command, see [the ak CLI](cli.md).
+
+## PR titles and descriptions
+
+The worker writes the PR title and description for reviewers in your voice. It uses the write-like-me skill when available, otherwise `$WRITE_LIKE_ME_RULES` or `~/write-like-me.md`. The description explains what changed and why in prose, followed by a "Testing Done" section with the exact commands run. The kernel adds only `Opened by agent-kernel for lane X.` at the end. Your task brief and the worker's status note stay out of it.
+
+Before checks or review, the kernel rejects empty fields, em-dashes, semicolons in prose and a description over 65536 characters including the footer. Fenced code blocks and inline code may contain semicolons. The worker gets the reasons and rewrites within the same retry budget as failed checks. An optional review sees the title and description with the diff. After a follow-up code fix, the worker can update both fields, which the kernel edits after pushing, or leave the description alone.

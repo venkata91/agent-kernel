@@ -318,7 +318,8 @@ func TestWorkerSideOpensNoDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: worker.Complete, Arguments: map[string]any{"summary": "done"}})
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: worker.Complete, Arguments: map[string]any{
+		"summary": "done", "pr_title": "Write PR descriptions", "pr_body": "Write for reviewers."}})
 	if err != nil || res.IsError {
 		t.Fatalf("complete: %v %+v", err, res)
 	}
@@ -880,7 +881,8 @@ func TestWorkerMemoryCLI(t *testing.T) {
 		!strings.Contains(stderr, `"x" is not a note id`) {
 		t.Fatalf("bad -used: code %d %s", code, stderr)
 	}
-	if out, stderr, code := ak(t, env, "", "worker", "complete", "-summary", "done", "-used", "3, #5"); code != 0 {
+	if out, stderr, code := ak(t, env, "", "worker", "complete", "-summary", "done", "-used", "3, #5",
+		"-pr-title", "Write PR descriptions", "-pr-body", "Write for reviewers."); code != 0 {
 		t.Fatalf("complete: code %d %s %s", code, out, stderr)
 	}
 	evs, _ := store.ListEvents(s.DB, "", "l1", 10)
@@ -889,7 +891,7 @@ func TestWorkerMemoryCLI(t *testing.T) {
 		got = append(got, evs[i].Type+" "+string(evs[i].Payload))
 	}
 	want := `worker.remember {"note":"Run ./gen.sh first.","until":"PR 9 lands","corrects":3}|` +
-		`worker.complete {"kind":"complete","note":"done","memory_used":[3,5]}`
+		`worker.complete {"kind":"complete","note":"done","memory_used":[3,5],"pr_title":"Write PR descriptions","pr_body":"Write for reviewers."}`
 	if strings.Join(got, "|") != want {
 		t.Fatalf("events:\n%s\nwant\n%s", strings.Join(got, "\n"), want)
 	}

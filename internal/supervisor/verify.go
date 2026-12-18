@@ -224,7 +224,11 @@ func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (a
 			return sv.audit(tx, l, ev.RunID, ev.ID, "checks_started", p.Describe())
 		}, nil
 	case StepReview:
-		return sv.startReview(ev, l, head)
+		title, body := l.PRTitle, l.PRBody
+		if res.reviewPR != nil {
+			title, body = &res.reviewPR.Title, &res.reviewPR.Body
+		}
+		return sv.startReview(ev, l, head, title, body)
 	}
 	d := res.delivery
 	if d.Reject.Feedback != "" {
@@ -284,6 +288,7 @@ func (j *deliverJob) ended() bool {
 // deliverResult is what a deliverJob found: a reject for the worker, the next
 // verification step, or the delivery.
 type deliverResult struct {
+	reviewPR *devlane.PR
 	head     string
 	reject   devlane.Reject
 	plan     devlane.Plan
@@ -310,6 +315,9 @@ func (sv *Supervisor) startDelivery(evID int64, l store.Lane, summary string) {
 }
 
 func (sv *Supervisor) deliver(ctx context.Context, job *deliverJob, l *store.Lane, summary string) (r deliverResult) {
+	if r.reject = devlane.DescriptionReject(l); r.reject.Feedback != "" {
+		return r
+	}
 	if r.head, r.reject, r.err = devlane.Precheck(ctx, l); r.err != nil || r.reject.Feedback != "" {
 		return r
 	}
@@ -321,6 +329,12 @@ func (sv *Supervisor) deliver(ctx context.Context, job *deliverJob, l *store.Lan
 		r.step = StepChecks
 	case r.plan.Review && l.ReviewedHead != r.head:
 		r.step = StepReview
+		if l.PRURL != "" && l.PRTitle == nil && l.PRBody == nil {
+			r.reviewPR, r.err = sv.cfg.Forge.FindPR(ctx, l.Worktree, l.Branch)
+			if r.err == nil && (r.reviewPR == nil || r.reviewPR.URL != l.PRURL) {
+				r.err = errors.New("cannot find the lane's PR description for review")
+			}
+		}
 	default:
 		if l.PRURL != "" {
 			if r.prEnd, r.err = sv.followedPRState(ctx, l); r.err != nil || r.prEnd != "" {

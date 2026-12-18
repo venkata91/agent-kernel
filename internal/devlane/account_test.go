@@ -100,6 +100,21 @@ func TestAccountPlumbing(t *testing.T) {
 	if !strings.HasPrefix(string(tokens), token+" pr list --head ak/acct") {
 		t.Fatalf("gh pr list, run in the lane worktree, did not get the token: %q", tokens)
 	}
+	pr, err := gh.CreatePR(t.Context(), wt, "main", "ak/acct", "Add the change", "Describe the change.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gh.EditPR(t.Context(), wt, pr.URL, "Describe the fix", "Explain why the fix was needed."); err != nil {
+		t.Fatal(err)
+	}
+	pr, err = gh.FindPR(t.Context(), wt, "ak/acct")
+	if err != nil || pr == nil || pr.Title != "Describe the fix" || pr.Body != "Explain why the fix was needed." {
+		t.Fatalf("edited PR: %+v %v", pr, err)
+	}
+	tokens, _ = os.ReadFile(filepath.Join(ghDir, "tokens.log"))
+	if !strings.Contains(string(tokens), token+" pr edit "+pr.URL+" --title Describe the fix --body Explain why the fix was needed.") {
+		t.Fatal("gh pr edit did not use the repo's configured account")
+	}
 
 	// An https remote gets the token, from the helper, for the call's host.
 	t.Setenv("GIT_ASKPASS", "") // git would ask it for a username

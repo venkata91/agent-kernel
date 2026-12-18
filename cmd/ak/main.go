@@ -459,7 +459,7 @@ func submit(args []string) error {
 	fs := flag.NewFlagSet("submit", flag.ExitOnError)
 	repo := fs.String("repo", ".", "a registered repo's name (ak repo list), or a checkout's path")
 	base := fs.String("base", "", "base branch (default: origin's default)")
-	title := fs.String("title", "", "PR title (default: first line of the task)")
+	title := fs.String("title", "", "lane title (default: first line of the task)")
 	kind := fs.String("kind", "dev", "dev: change the code and deliver it; report: investigate or answer, ending with findings and no commit")
 	deliver := fs.String("deliver", "", "dev lanes: pr (default): push and open a PR; push: push, no PR; local: push nothing, leave the branch to merge; no-mistakes: push to the repo's no-mistakes gate, whose pipeline reviews, tests, pushes and opens the PR")
 	file := fs.String("f", "", "read the task from a file")
@@ -1396,6 +1396,7 @@ The worker MCP tools as commands, for this run ($AK_TOKEN):
   needs_decision -question TEXT [-option TEXT]... [-recommend TEXT]
   blocked -reason TEXT
   complete -summary TEXT [-no-change] [-used ID,ID...] [-side-finding TEXT]...
+           [-pr-title TEXT -pr-body TEXT]  required for an initial pr delivery
   fail -reason TEXT
   remember -note TEXT [-until TEXT] [-corrects ID]
   ruling -what TEXT -why TEXT -cost TEXT
@@ -1431,6 +1432,8 @@ func workerCmd(args []string) error {
 	rec := fs.String("recommend", "", "needs_decision: your recommendation")
 	reason := fs.String("reason", "", "blocked, fail: why")
 	summary := fs.String("summary", "", "complete: what you changed; for a report task, your findings")
+	prTitle := fs.String("pr-title", "", "complete: PR title for reviewers (pr delivery only)")
+	prBody := fs.String("pr-body", "", "complete: PR description with Testing Done and exact commands (pr delivery only)")
 	noChange := fs.Bool("no-change", false, "complete: the task needs no change; -summary says why")
 	findings := fs.String("findings", "", "request_changes: what the worker must fix")
 	var severe multi
@@ -1477,6 +1480,14 @@ func workerCmd(args []string) error {
 		d.Note = *reason
 	case worker.Complete:
 		d.Note, d.NoChange, d.SideFindings = *summary, *noChange, side
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "pr-title":
+				d.PRTitle = prTitle
+			case "pr-body":
+				d.PRBody = prBody
+			}
+		})
 		ids, err := parseIDs(*used)
 		if err != nil {
 			return err
