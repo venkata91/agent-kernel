@@ -157,7 +157,7 @@ func oldLeader(s *store.Store, c Command) error {
 	if c.Kind == lane.KindDev && c.Repo != "" {
 		root, err := devlane.RepoRoot(c.Repo)
 		if err != nil {
-			return err
+			root = c.Repo // the submit event reports an invalid checkout
 		}
 		rc, err := devlane.LoadRepoConfig(s.DB, root)
 		if err != nil {
