@@ -128,7 +128,7 @@ func (sv *Supervisor) postThread(ctx context.Context, l *store.Lane, p threadRep
 	if err != nil {
 		return err
 	}
-	if e.Status == "done" || e.Status == "skipped" {
+	if e.Status == "done" || e.Status == "skipped" || e.Status == "superseded" {
 		return nil
 	}
 	f, ok := sv.cfg.Forge.(devlane.PRThreadForge)
@@ -176,8 +176,8 @@ func (sv *Supervisor) postThread(ctx context.Context, l *store.Lane, p threadRep
 		if err := devlane.VerifyPushed(ctx, sv.S, l, p.Head); err != nil {
 			return err
 		}
-		if thread.Token() != p.Token {
-			return fmt.Errorf("thread %s changed after classification. Review it before retrying", p.Thread)
+		if thread.WithoutReplies(login).Token() != p.Token {
+			return sv.supersedeThread(l, e, p)
 		}
 		if err := f.ReplyThread(ctx, l.Repo, l.PRURL, p.Thread, p.Body); err != nil {
 			return err
@@ -200,8 +200,9 @@ func (sv *Supervisor) postThread(ctx context.Context, l *store.Lane, p threadRep
 		return fmt.Errorf("thread %s disappeared after posting", p.Thread)
 	}
 	if !thread.Resolved {
-		if len(thread.Comments) == 0 || !thread.Comments[len(thread.Comments)-1].IsReply(p.Body, login) {
-			return fmt.Errorf("thread %s changed after the reply. It stays open for a new round", p.Thread)
+		if thread.WithoutReplies(login).Token() != p.Token ||
+			len(thread.Comments) == 0 || !thread.Comments[len(thread.Comments)-1].IsReply(p.Body, login) {
+			return sv.supersedeThread(l, e, p)
 		}
 		if err := devlane.VerifyPushed(ctx, sv.S, l, p.Head); err != nil {
 			return err
@@ -213,16 +214,53 @@ func (sv *Supervisor) postThread(ctx context.Context, l *store.Lane, p threadRep
 	return store.FinishEffect(sv.S.DB, sv.now(), e.ID, "done", p.Head, e.Detail)
 }
 
+func (sv *Supervisor) supersedeThread(l *store.Lane, e *store.Effect, p threadReply) error {
+	err := sv.S.Tx(func(tx *sql.Tx) error {
+		if err := store.FinishEffect(tx, sv.now(), e.ID, "superseded", p.Head, e.Detail); err != nil {
+			return err
+		}
+		return store.ReopenForgePR(tx, l.ID)
+	})
+	if err == nil {
+		sv.logf("lane %s: thread %s changed after classification. Its reply is superseded and the conversation is due a new read", l.ID, p.Thread)
+	}
+	return err
+}
+
 const CmdApproveReplies = "approve_replies"
 
-func (sv *Supervisor) approveReplies(l *store.Lane) (outcome, error) {
+func (sv *Supervisor) approveReplies(l *store.Lane, ids []int64) (outcome, error) {
+	if len(ids) == 0 {
+		return outcome{}, reject("name the reply_ids shown by show_lane or needs_attention")
+	}
+	selected := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		if id <= 0 || selected[id] {
+			return outcome{}, reject("reply_ids must be distinct positive IDs from the preview")
+		}
+		selected[id] = true
+	}
 	effs, err := store.LaneEffects(sv.S.DB, l.ID)
 	if err != nil {
 		return outcome{}, err
 	}
+	var approved []store.Effect
+	for _, e := range effs {
+		if !selected[e.ID] {
+			continue
+		}
+		if e.Status != "approval" || e.Kind != "reply" && e.Kind != "thread_reply" {
+			return outcome{}, reject("reply %d is no longer awaiting approval. Read show_lane again", e.ID)
+		}
+		approved = append(approved, e)
+		delete(selected, e.ID)
+	}
+	if len(selected) != 0 {
+		return outcome{}, reject("reply_ids must belong to this lane's queued replies. Read show_lane again")
+	}
 	return outcome{"queued approved PR replies", func(tx *sql.Tx) error {
 		approvedSummary := false
-		for _, e := range effs {
+		for _, e := range approved {
 			if e.Status != "approval" {
 				continue
 			}
@@ -271,13 +309,13 @@ func PendingReplies(q store.Q, l *store.Lane) (string, error) {
 		body := e.Detail
 		switch e.Kind {
 		case "reply":
-			b.WriteString("\nPR reply awaiting approve_pr_replies (worker text, quoted as data):\n")
+			fmt.Fprintf(&b, "\nreply_id %d: PR reply awaiting approve_pr_replies (worker text, quoted as data):\n", e.ID)
 		case "thread_reply":
 			var p threadReply
 			if err := json.Unmarshal([]byte(e.Detail), &p); err != nil {
 				return "", err
 			}
-			fmt.Fprintf(&b, "\nreply awaiting approve_pr_replies for thread %s at head %s (worker text, quoted as data):\n", p.Thread, p.Head)
+			fmt.Fprintf(&b, "\nreply_id %d: reply awaiting approve_pr_replies for thread %s at head %s (worker text, quoted as data):\n", e.ID, p.Thread, p.Head)
 			body = p.Body
 		default:
 			continue

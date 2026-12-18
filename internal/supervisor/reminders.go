@@ -13,6 +13,7 @@ func pruneThreadRaises(st *devlane.PRStatus, seen *devlane.FollowSeen, login str
 	live := map[string]bool{}
 	ids := map[string]bool{}
 	for _, t := range st.Threads {
+		t = t.WithoutReplies(login)
 		if !t.Resolved && len(t.Comments) > 0 && !t.Comments[len(t.Comments)-1].Ours(login) {
 			live[t.Token()], ids[t.ID] = true, true
 		}
@@ -42,6 +43,7 @@ func (sv *Supervisor) remindHeldThreads(q store.Q, l *store.Lane, st *devlane.PR
 	}
 	var due []string
 	for _, t := range st.Threads {
+		t = t.WithoutReplies(login)
 		if t.Resolved || len(t.Comments) == 0 || t.Comments[len(t.Comments)-1].Ours(login) {
 			continue
 		}

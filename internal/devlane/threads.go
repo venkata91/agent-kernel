@@ -42,14 +42,16 @@ type PRThreadForge interface {
 	ResolveThread(ctx context.Context, dir, prURL, threadID string) error
 }
 
+func (t PRThread) WithoutReplies(login string) PRThread {
+	t.Comments = slices.DeleteFunc(slices.Clone(t.Comments), func(c ThreadComment) bool { return c.Ours(login) })
+	return t
+}
+
 func FindThreads(st *PRStatus, seen FollowSeen, login string, limit int, now, age int64) []PRThread {
 	var out []PRThread
 	for _, t := range st.Threads {
+		t = t.WithoutReplies(login)
 		if t.Resolved || len(t.Comments) == 0 {
-			continue
-		}
-		c := t.Comments[len(t.Comments)-1]
-		if c.Ours(login) {
 			continue
 		}
 		if slices.Contains(seen.Threads, t.Token()) && (age <= 0 || seen.Raised[t.Token()] == 0 || now-seen.Raised[t.Token()] < age) {

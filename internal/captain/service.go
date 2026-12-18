@@ -716,7 +716,7 @@ func (c *Service) next(it supervisor.AttentionItem) string {
 // only reads the PR, so every step here is the captain's.
 func judgeNext(kind string, j *supervisor.JudgeItem) string {
 	if kind == "pr_replies" {
-		return "show_lane has the queued replies. Ask the user to approve them, then call approve_pr_replies."
+		return "show_lane has the queued replies and reply_ids. Ask which IDs the user approves, then pass only those reply_ids to approve_pr_replies."
 	}
 	if kind == "pr_reminder" {
 		return "the review threads still await a scope or authority choice. Ask the user, then pass their answer to answer_question."

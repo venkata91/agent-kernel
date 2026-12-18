@@ -45,7 +45,7 @@ const usage = `usage: ak <command> [flags] [args]
 
 Captain:
   adopt REPO PR             enroll an open PR on its own branch (no forks)
-  approve-replies LANE      approve queued thread replies for pr_replies=ask
+  approve-replies LANE ID... approve selected queued PR replies
   supervise                 run the supervisor (holds the leader lock)
   submit -repo DIR [-base B] [-deliver pr|push|local|no-mistakes] [-check CMD]...
          [-no-checks] [-review|-no-review] [-follow on|off] TASK...
@@ -566,6 +566,17 @@ func command(kind string, args []string) error {
 	var c supervisor.Command
 	laneID := fs.Arg(0)
 	switch kind {
+	case supervisor.CmdApproveReplies:
+		if fs.NArg() < 2 {
+			return errors.New("usage: ak approve-replies LANE REPLY_ID... (IDs from ak show)")
+		}
+		for _, arg := range fs.Args()[1:] {
+			id, err := strconv.ParseInt(arg, 10, 64)
+			if err != nil || id <= 0 {
+				return fmt.Errorf("bad reply id %q", arg)
+			}
+			c.ReplyIDs = append(c.ReplyIDs, id)
+		}
 	case supervisor.CmdAnswer:
 		c.Answer = strings.Join(fs.Args()[1:], " ")
 	case supervisor.CmdSteer:

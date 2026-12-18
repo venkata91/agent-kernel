@@ -96,6 +96,11 @@ type LaneArg struct {
 	Lane string `json:"lane" jsonschema:"lane id, such as l3fa2c1, from list_lanes or submit_task"`
 }
 
+type ReplyApprovalArg struct {
+	Lane     string  `json:"lane" jsonschema:"lane id from the reply preview"`
+	ReplyIDs []int64 `json:"reply_ids" jsonschema:"only the explicit reply_id values shown in the preview and approved by the user"`
+}
+
 type AnswerArg struct {
 	Lane   string `json:"lane" jsonschema:"lane id whose worker asked"`
 	Answer string `json:"answer" jsonschema:"the user's answer, passed to the worker verbatim"`
@@ -214,9 +219,9 @@ func NewServer(c *Service, version string) *mcp.Server {
 			return text(c.Adopt(in.Repo, in.PR))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "approve_pr_replies", Annotations: change,
-		Description: "Approve the queued review-thread replies shown by show_lane or needs_attention for a repo using pr_replies=ask. Call only after the user approves those replies. Posts and resolves only after verifying the pushed head."},
-		func(_ context.Context, _ *mcp.CallToolRequest, in LaneArg) (*mcp.CallToolResult, any, error) {
-			return text(c.Command(supervisor.CmdApproveReplies, in.Lane, supervisor.Command{}))
+		Description: "Approve only the explicit reply_ids shown by show_lane or needs_attention and approved by the user. Newer queued replies remain pending. Handles thread replies and PR summaries. Posts and resolves threads only after verifying the pushed head."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in ReplyApprovalArg) (*mcp.CallToolResult, any, error) {
+			return text(c.Command(supervisor.CmdApproveReplies, in.Lane, supervisor.Command{ReplyIDs: in.ReplyIDs}))
 		})
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "submit_task", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false)},

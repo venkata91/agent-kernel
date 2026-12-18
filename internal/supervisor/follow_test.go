@@ -202,7 +202,7 @@ func TestFollowSummaryReplyModes(t *testing.T) {
 				if len(ff.posts()) != 0 {
 					t.Fatal("restart posted an unapproved reply")
 				}
-				e.send(CmdApproveReplies, l.ID, Command{})
+				e.send(CmdApproveReplies, l.ID, e.replySelection(l.ID))
 				e.forgeTick()
 				posts := ff.posts()
 				if len(posts) != 1 || !strings.Contains(posts[0], "The guard already handles this case.") {
@@ -212,7 +212,7 @@ func TestFollowSummaryReplyModes(t *testing.T) {
 				if err != nil || pending != "" || strings.Contains(attnKinds(e, l.ID), "pr_replies") {
 					t.Fatalf("posted summary still awaits approval: %q: %v", pending, err)
 				}
-				e.send(CmdApproveReplies, l.ID, Command{})
+				e.send(CmdApproveReplies, l.ID, e.replySelection(l.ID))
 				e.clk.Add(e.sv.cfg.FollowEvery)
 				e.forgeTick()
 				if len(ff.posts()) != 1 {
@@ -259,7 +259,7 @@ func TestFollowSummaryReplyAutoToAsk(t *testing.T) {
 	if !strings.Contains(attnKinds(e, l.ID), "pr_replies") {
 		t.Fatal("existing intent has no approval attention")
 	}
-	e.send(CmdApproveReplies, l.ID, Command{})
+	e.send(CmdApproveReplies, l.ID, e.replySelection(l.ID))
 	e.forgeTick()
 	if posts := ff.posts(); len(posts) != 1 || !strings.Contains(posts[0], "The guard already handles this case.") {
 		t.Fatalf("approved existing intent was not posted: %q", posts)

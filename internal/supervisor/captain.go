@@ -51,10 +51,11 @@ type Command struct {
 	Kind string `json:"kind,omitempty"`
 	// Delivery is pr, push, local or no-mistakes; empty means pr. A report
 	// lane takes none.
-	Delivery string `json:"delivery,omitempty"`
-	Answer   string `json:"answer,omitempty"`
-	Text     string `json:"text,omitempty"` // a steer message
-	Event    int64  `json:"event,omitempty"`
+	Delivery string  `json:"delivery,omitempty"`
+	Answer   string  `json:"answer,omitempty"`
+	Text     string  `json:"text,omitempty"` // a steer message
+	Event    int64   `json:"event,omitempty"`
+	ReplyIDs []int64 `json:"reply_ids,omitempty"`
 	// Checks are the lane's own check commands, over the repo's settings and
 	// detection; NoChecks runs none. Auto (set_checks only) drops the lane's
 	// own setting. Review is on or off, or (set_checks only) repo for the
@@ -424,7 +425,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 	}
 	switch kind {
 	case CmdApproveReplies:
-		return sv.approveReplies(l)
+		return sv.approveReplies(l, c.ReplyIDs)
 	case CmdSteer:
 		return sv.steer(ev, l, c.Text)
 	case CmdSetChecks:

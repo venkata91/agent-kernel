@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,17 +17,22 @@ import (
 
 type threadForge struct {
 	*followForge
-	threads    []devlane.PRThread
-	resolved   []string
-	order      []string
-	remote     string
-	resolveErr error
+	threads     []devlane.PRThread
+	resolved    []string
+	order       []string
+	remote      string
+	resolveErr  error
+	beforeReply func()
 }
 
 func (f *threadForge) ReviewThreads(context.Context, string, string) ([]devlane.PRThread, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]devlane.PRThread(nil), f.threads...), nil
+	out := slices.Clone(f.threads)
+	for i := range out {
+		out[i].Comments = slices.Clone(out[i].Comments)
+	}
+	return out, nil
 }
 
 func (f *threadForge) ReplyThread(ctx context.Context, dir, url, thread, body string) error {
@@ -33,6 +40,9 @@ func (f *threadForge) ReplyThread(ctx context.Context, dir, url, thread, body st
 	defer f.mu.Unlock()
 	if f.postErr != nil {
 		return f.postErr
+	}
+	if f.beforeReply != nil {
+		f.beforeReply()
 	}
 	f.order = append(f.order, "reply")
 	f.posted = append(f.posted, body)
@@ -80,6 +90,21 @@ func newThreadEnv(t *testing.T) (*env, *threadForge, *store.Lane, string) {
 	e.clk.Add(e.sv.cfg.FollowEvery)
 	e.forgeTick()
 	return e, f, l, head
+}
+
+func (e *env) replySelection(id string) Command {
+	e.t.Helper()
+	effects, err := store.LaneEffects(e.sv.S.DB, id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var cmd Command
+	for _, effect := range effects {
+		if effect.Status == "approval" && (effect.Kind == "reply" || effect.Kind == "thread_reply") {
+			cmd.ReplyIDs = append(cmd.ReplyIDs, effect.ID)
+		}
+	}
+	return cmd
 }
 
 func TestThreadBaselineUpgradeAndLateFollow(t *testing.T) {
@@ -159,6 +184,48 @@ func TestThreadFixRequiresNewRoundCommit(t *testing.T) {
 				if git(t, e.origin, "rev-parse", l.Branch) != head {
 					t.Fatal("unchanged fix pushed")
 				}
+			}
+		})
+	}
+}
+
+func TestThreadReviewerUpdateStaysOpen(t *testing.T) {
+	for _, mode := range []string{"before_post", "edit_before_resolve_retry"} {
+		t.Run(mode, func(t *testing.T) {
+			e, f, _, _ := newThreadEnv(t)
+			if mode == "before_post" {
+				f.beforeReply = func() {
+					f.threads[0].Comments = append(f.threads[0].Comments, devlane.ThreadComment{
+						ID: "correction", Author: "reviewer", Body: "New correction to review"})
+				}
+			} else {
+				f.resolveErr = errors.New("resolve temporarily unavailable")
+			}
+			r := e.launches(2)
+			e.hook(r, adapter.HookBusy)
+			e.declare(r, worker.Declaration{Kind: worker.Complete, NoChange: true, Note: "Already handled",
+				ThreadOutcomes: []store.ThreadOutcome{{Thread: "thread-1", Action: "no_change", Reply: "The guard exists."}}})
+			e.tick()
+			if mode == "edit_before_resolve_retry" {
+				f.mu.Lock()
+				f.threads[0].Comments[0].Body = "New correction to review"
+				f.threads[0].Comments[0].UpdatedAt = "2026-12-18T05:00:00Z"
+				f.resolveErr = nil
+				f.mu.Unlock()
+				e.clk.Add(1000)
+				e.tick()
+			}
+			if len(f.resolved) != 0 {
+				t.Fatal("reviewer update was resolved without review")
+			}
+			e.clk.Add(e.sv.cfg.FollowEvery)
+			e.forgeTick()
+			next := e.launches(3)
+			if !strings.Contains(next.Spec.Prompt, "New correction to review") {
+				t.Fatal("changed conversation was not sent back to the worker")
+			}
+			if len(f.posts()) != 1 {
+				t.Fatal("retry duplicated the old reply")
 			}
 		})
 	}
@@ -335,7 +402,7 @@ func TestThreadReplyRefusesAnUnverifiedHead(t *testing.T) {
 	e.tick()
 	e.commit(r, "outside-change.txt")
 	git(t, l.Worktree, "push", "origin", l.Branch)
-	e.send(CmdApproveReplies, l.ID, Command{})
+	e.send(CmdApproveReplies, l.ID, e.replySelection(l.ID))
 	e.tick()
 	e.want(l.ID, "following")
 	if len(f.posts()) != 0 || len(f.resolved) != 0 {
@@ -397,7 +464,7 @@ func TestThreadDelayedRepliesAfterLaterKernelPush(t *testing.T) {
 				t.Fatalf("later push %s, want %s, with no replies yet: %q", got, second, f.posts())
 			}
 			if mode == "ask" {
-				e.send(CmdApproveReplies, l.ID, Command{})
+				e.send(CmdApproveReplies, l.ID, e.replySelection(l.ID))
 			} else {
 				f.mu.Lock()
 				f.postErr = nil
@@ -432,6 +499,52 @@ func TestThreadDelayedRepliesAfterLaterKernelPush(t *testing.T) {
 	}
 }
 
+func TestReplyApprovalLeavesUnseenRepliesPending(t *testing.T) {
+	e, f, l, head := newThreadEnv(t)
+	e.repoChecks(devlane.RepoConfig{PRReplies: "ask"})
+	r := e.launches(2)
+	e.hook(r, adapter.HookBusy)
+	e.declare(r, worker.Declaration{Kind: worker.Complete, NoChange: true, Note: "Reply A",
+		ThreadOutcomes: []store.ThreadOutcome{{Thread: "thread-1", Action: "no_change", Reply: "Previewed reply A."}}})
+	e.tick()
+	e.forgeTick()
+	preview, err := PendingReplies(e.sv.S.DB, l)
+	if err != nil || !strings.Contains(preview, "Previewed reply A.") {
+		t.Fatalf("preview %q: %v", preview, err)
+	}
+	var first int64
+	if err := e.sv.S.DB.QueryRow(`SELECT id FROM effects WHERE lane_id = ? AND kind = 'thread_reply'`, l.ID).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(preview, fmt.Sprintf("reply_id %d:", first)) {
+		t.Fatal("preview omitted the selection ID")
+	}
+	for _, invalid := range []Command{{}, {ReplyIDs: []int64{first, first}}, {ReplyIDs: []int64{first, -1}}, {ReplyIDs: []int64{first, first + 100000}}} {
+		if got := e.send(CmdApproveReplies, l.ID, invalid); !strings.Contains(got, "rejected") {
+			t.Fatalf("invalid approval accepted: %s", got)
+		}
+		if len(f.posts()) != 0 {
+			t.Fatal("invalid selection partially approved a reply")
+		}
+	}
+	st := green(l, head)
+	st.Comments = []devlane.PRNote{{ID: 77, Author: "reviewer", Body: "Another question"}}
+	f.set(l.PRURL, st)
+	e.clk.Add(e.sv.cfg.FollowEvery)
+	e.forgeTick()
+	e.round(f.followForge, l, e.launches(3), "", "Unseen summary B.")
+	e.send(CmdApproveReplies, l.ID, Command{ReplyIDs: []int64{first}})
+	e.forgeTick()
+	posts := f.posts()
+	if len(posts) != 1 || !strings.Contains(posts[0], "Previewed reply A.") {
+		t.Fatalf("approval posted an unseen reply: %q", posts)
+	}
+	pending, err := PendingReplies(e.sv.S.DB, l)
+	if err != nil || !strings.Contains(pending, "Unseen summary B.") || strings.Contains(pending, "Previewed reply A.") {
+		t.Fatalf("newer reply was not left pending: %q: %v", pending, err)
+	}
+}
+
 func TestThreadReplyModes(t *testing.T) {
 	for _, mode := range []string{"ask", "off"} {
 		t.Run(mode, func(t *testing.T) {
@@ -454,12 +567,12 @@ func TestThreadReplyModes(t *testing.T) {
 				if got := attnKinds(e, l.ID); !strings.Contains(got, "pr_replies") {
 					t.Fatalf("no approval attention: %s", got)
 				}
-				e.send(CmdApproveReplies, l.ID, Command{})
+				e.send(CmdApproveReplies, l.ID, e.replySelection(l.ID))
 				e.tick()
 				if len(f.posts()) != 1 || len(f.resolved) != 1 {
 					t.Fatal("approved reply was not posted and resolved")
 				}
-				e.send(CmdApproveReplies, l.ID, Command{})
+				e.send(CmdApproveReplies, l.ID, e.replySelection(l.ID))
 				if len(f.posts()) != 1 {
 					t.Fatal("approval duplicated reply")
 				}
