@@ -709,6 +709,7 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 	if l.JudgeOf == "" {
 		spec.Model = l.Model
 	}
+	spec.ReasoningEffort = l.ReasoningEffort
 	if plan.Workdir != "" {
 		spec.Worktree = plan.Workdir
 	}

@@ -11,18 +11,19 @@ import (
 
 func TestHarnessModelMCPFields(t *testing.T) {
 	c, s, _, _, repo := repoKit(t)
-	c.ok("add_repo", map[string]any{"path": repo, "harness": "copilot", "model": "mai-experimental-internal"},
-		"harness: copilot, model: mai-experimental-internal")
-	c.ok("repo_checks", map[string]any{"repo": repo, "review": "on", "review_harness": "claude-code", "review_model": "reviewer"},
-		"review harness: claude-code, model: reviewer")
+	c.ok("add_repo", map[string]any{"path": repo, "harness": "copilot", "model": "mai-experimental-internal", "reasoning_effort": "high"},
+		"harness: copilot, model: mai-experimental-internal, reasoning effort: high")
+	c.ok("repo_checks", map[string]any{"repo": repo, "review": "on", "review_harness": "claude-code", "review_model": "reviewer",
+		"review_reasoning_effort": "max"}, "review harness: claude-code, model: reviewer, reasoning effort: max")
 	rc, err := devlane.LoadRepoConfig(s.DB, repo)
 	if err != nil || rc.Harness != "copilot" || rc.Model != "mai-experimental-internal" ||
-		rc.ReviewHarness != "claude-code" || rc.ReviewModel != "reviewer" {
+		rc.ReviewHarness != "claude-code" || rc.ReviewModel != "reviewer" ||
+		rc.ReasoningEffort != "high" || rc.ReviewReasoningEffort != "max" {
 		t.Fatalf("repo settings %+v %v", rc, err)
 	}
 
 	c.ok("submit_task", map[string]any{"repo": repo, "task": "task", "model": "lane-model",
-		"review_harness": "copilot", "review_model": "another-model"}, "queued")
+		"reasoning_effort": "low", "review_harness": "copilot", "review_model": "another-model", "review_reasoning_effort": "medium"}, "queued")
 	events, err := store.ListEvents(s.DB, "", "", 10)
 	if err != nil || len(events) != 1 {
 		t.Fatalf("events %+v %v", events, err)
@@ -31,16 +32,18 @@ func TestHarnessModelMCPFields(t *testing.T) {
 	if err := json.Unmarshal(events[0].Payload, &cmd); err != nil {
 		t.Fatal(err)
 	}
-	if cmd.Harness != "copilot" || cmd.Model != "lane-model" || cmd.ReviewHarness != "copilot" || cmd.ReviewModel != "another-model" {
+	if cmd.Harness != "copilot" || cmd.Model != "lane-model" || cmd.ReviewHarness != "copilot" || cmd.ReviewModel != "another-model" ||
+		cmd.ReasoningEffort != "low" || cmd.ReviewReasoningEffort != "medium" {
 		t.Fatalf("submit fields lost: %+v", cmd)
 	}
 	if err := store.InsertLane(s.DB, &store.Lane{ID: "ltest", Repo: repo, Pack: "dev", State: "queued",
-		Harness: "copilot", Model: "mai-experimental-internal"}); err != nil {
+		Harness: "copilot", Model: "mai-experimental-internal", ReasoningEffort: "high"}); err != nil {
 		t.Fatal(err)
 	}
-	c.ok("show_lane", map[string]any{"lane": "ltest"}, "harness: copilot, model: mai-experimental-internal")
-	c.ok("list_lanes", nil, "harness: copilot, model: mai-experimental-internal")
-	c.ok("set_lane_checks", map[string]any{"lane": "ltest", "review_harness": "copilot", "review_model": "new-reviewer"}, "queued")
+	c.ok("show_lane", map[string]any{"lane": "ltest"}, "harness: copilot, model: mai-experimental-internal, reasoning effort: high")
+	c.ok("list_lanes", nil, "harness: copilot, model: mai-experimental-internal, reasoning effort: high")
+	c.ok("set_lane_checks", map[string]any{"lane": "ltest", "review_harness": "copilot", "review_model": "new-reviewer",
+		"review_reasoning_effort": "xhigh"}, "queued")
 	events, err = store.ListEvents(s.DB, "", "ltest", 10)
 	if err != nil || len(events) != 1 {
 		t.Fatalf("set checks events %+v %v", events, err)
@@ -48,7 +51,7 @@ func TestHarnessModelMCPFields(t *testing.T) {
 	if err := json.Unmarshal(events[0].Payload, &cmd); err != nil {
 		t.Fatal(err)
 	}
-	if cmd.ReviewHarness != "copilot" || cmd.ReviewModel != "new-reviewer" {
+	if cmd.ReviewHarness != "copilot" || cmd.ReviewModel != "new-reviewer" || cmd.ReviewReasoningEffort != "xhigh" {
 		t.Fatalf("set_lane_checks lost reviewer fields: %+v", cmd)
 	}
 }

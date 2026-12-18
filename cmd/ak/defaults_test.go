@@ -1,11 +1,17 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/captain"
+	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
 
 func TestDefaultHarnessSetup(t *testing.T) {
@@ -36,8 +42,70 @@ func TestSuperviseDefaultHarnessBinary(t *testing.T) {
 	if err := supervise(nil); err == nil || !strings.Contains(err.Error(), "copilot binary") {
 		t.Fatalf("default copilot failure: %v", err)
 	}
+
 	t.Setenv("AK_HARNESS", "agy")
 	if err := supervise([]string{"-harness", "copilot"}); err == nil || !strings.Contains(err.Error(), "copilot binary") {
 		t.Fatalf("-harness did not override AK_HARNESS: %v", err)
+	}
+}
+
+func TestReasoningEffortCLI(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	env := []string{"AK_HOME=" + home, "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", filepath.Join(home, "origin.git")}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git: %v %s", err, out)
+		}
+	}
+	for _, args := range [][]string{
+		{"repo", "add", "-path", repo, "-harness", "copilot", "-effort", "high"},
+		{"checks", "-repo", repo, "-review-effort", "max"},
+	} {
+		if out, stderr, code := ak(t, env, "", args...); code != 0 {
+			t.Fatalf("%v: %d %s %s", args, code, out, stderr)
+		}
+	}
+	s, err := store.Open(supervisor.DBPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rc, err := devlane.LoadRepoConfig(s.DB, repo)
+	if err != nil || rc.ReasoningEffort != "high" || rc.ReviewReasoningEffort != "max" {
+		t.Fatalf("repo effort %+v %v", rc, err)
+	}
+	for _, tt := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"repo-default", []string{"submit", "-repo", repo, "-wait", "0", "task"}, "high"},
+		{"lane-override", []string{"submit", "-repo", repo, "-wait", "0", "-effort", "low", "-review-effort", "xhigh", "task"}, "low"},
+	} {
+		out, stderr, code := ak(t, env, "", tt.args...)
+		if code != 0 {
+			t.Fatalf("%s: %d %s %s", tt.name, code, out, stderr)
+		}
+		evs, err := store.ListEvents(s.DB, "pending", strings.TrimSpace(out), 1)
+		if err != nil || len(evs) != 1 {
+			t.Fatalf("submit events %+v %v", evs, err)
+		}
+		var cmd supervisor.Command
+		if err := json.Unmarshal(evs[0].Payload, &cmd); err != nil {
+			t.Fatal(err)
+		}
+		if cmd.ReasoningEffort != tt.want || tt.name == "lane-override" && cmd.ReviewReasoningEffort != "xhigh" {
+			t.Fatalf("%s effort %+v", tt.name, cmd)
+		}
+	}
+	if err := store.InsertLane(s.DB, &store.Lane{ID: "l1", Pack: "dev", State: "running", Repo: repo}); err != nil {
+		t.Fatal(err)
+	}
+	if out, stderr, code := ak(t, env, "", "lane-checks", "l1", "-review-effort", "medium"); code != 0 {
+		t.Fatalf("lane-checks: %d %s %s", code, out, stderr)
+	}
+	evs, err := store.ListEvents(s.DB, "pending", "l1", 1)
+	if err != nil || len(evs) != 1 || !strings.Contains(string(evs[0].Payload), `"review_reasoning_effort":"medium"`) {
+		t.Fatalf("lane-checks effort %+v %v", evs, err)
 	}
 }

@@ -46,7 +46,8 @@ const usage = `usage: ak <command> [flags] [args]
 Captain:
   supervise [-harness H]    run the supervisor (holds the leader lock)
   submit -repo DIR [-base B] [-deliver pr|push|local|no-mistakes] [-check CMD]...
-         [-harness H] [-model ID] [-review-harness H] [-review-model ID]
+         [-harness H] [-model ID] [-effort LEVEL]
+         [-review-harness H] [-review-model ID] [-review-effort LEVEL]
          [-no-checks] [-review|-no-review] [-follow on|off] TASK...
                             queue a coding task (TASK "-" reads stdin); -check
                             sets the commands that must pass before delivery,
@@ -106,14 +107,14 @@ Captain:
                             (queued, parked or finished lanes; cancel a running one)
   redrive EVENT             requeue a dead event
   checks [-repo DIR] [-set CMD]... [-auto] [-off] [-timeout MIN] [-review on|off]
-         [-review-harness H] [-review-model ID] [-follow on|off] [-follow-rounds N]
+         [-review-harness H] [-review-model ID] [-review-effort LEVEL] [-follow on|off] [-follow-rounds N]
                             show or change the checks a repo's lanes run before
                             delivery, whether a fresh worker reviews them, and
                             whether the kernel follows their PRs (saved in
                             AK_HOME; default: detected checks, no review,
                             follow on with 5 fix rounds)
   lane-checks LANE [-set CMD]... [-auto] [-off] [-review on|off|repo]
-         [-review-harness H] [-review-model ID]
+         [-review-harness H] [-review-model ID] [-review-effort LEVEL]
                             change one lane's checks or review
   repo list|add|remove [flags] [NAME]
                             the repos submit -repo can name; ak repo -h says more
@@ -144,6 +145,8 @@ without it), AK_COPILOT (copilot, for -harness copilot, skipped the same way),
 AK_GH, AK_ALLOW_UNVERIFIED=1,
 AK_HARNESS (default harness, else claude-code), AK_MODEL (default model),
 AK_COPILOT_MODEL, AK_CLAUDE_MODEL (per-harness model defaults),
+AK_REASONING_EFFORT, AK_COPILOT_REASONING_EFFORT, AK_CLAUDE_REASONING_EFFORT,
+AK_REVIEW_REASONING_EFFORT (review effort override),
 AK_REVIEW_HARNESS, AK_REVIEW_MODEL (review defaults),
 AK_MAX_LIVE (-max-live's default, else 20, also for a supervisor the MCP
 server starts),
@@ -496,8 +499,10 @@ func submit(args []string) error {
 	noReview := fs.Bool("no-review", false, "dev lanes: no review, whatever the repo's setting")
 	harness := fs.String("harness", "", "worker harness (default: repo, then AK_HARNESS, then claude-code)")
 	model := fs.String("model", "", "worker model ID, passed unchanged (default: repo, then harness model environment)")
+	effort := fs.String("effort", "", "worker reasoning effort, passed unchanged (default: repo, then harness effort environment)")
 	reviewHarness := fs.String("review-harness", "", "reviewer harness (default: repo, then AK_REVIEW_HARNESS, then worker harness)")
 	reviewModel := fs.String("review-model", "", "reviewer model ID (default: repo, then AK_REVIEW_MODEL, then harness model environment)")
+	reviewEffort := fs.String("review-effort", "", "reviewer reasoning effort (default: repo, then AK_REVIEW_REASONING_EFFORT, then harness effort environment)")
 	pr := fs.String("pr", "", "report lanes: a PR on the repo's origin to review, by number or URL; the kernel fetches its head and context for the worker")
 	follow := fs.String("follow", "", "pr delivery: on or off, whether the kernel follows the PR until it merges (default: the repo's setting, else on)")
 	wait := fs.Duration("wait", 30*time.Second, "how long to wait for the supervisor to accept it")
@@ -542,7 +547,8 @@ func submit(args []string) error {
 	}
 	cmd := supervisor.Command{Title: *title, Task: task, Repo: *repo, Base: *base, Kind: *kind, Delivery: *deliver,
 		Checks: checks, NoChecks: *noChecks, Review: rv, Harness: *harness, PR: n, Follow: *follow,
-		Model: *model, ReviewHarness: *reviewHarness, ReviewModel: *reviewModel}
+		Model: *model, ReviewHarness: *reviewHarness, ReviewModel: *reviewModel,
+		ReasoningEffort: *effort, ReviewReasoningEffort: *reviewEffort}
 	gh := envOr("AK_GH", "gh")
 	if err := supervisor.CheckAccount(s.DB, gh, cmd); err != nil {
 		return err
@@ -641,6 +647,7 @@ func repoChecks(args []string) error {
 	review := fs.String("review", "", "on: a fresh worker reviews each lane's change after its checks pass; off: no review unless a lane asks")
 	reviewHarness := fs.String("review-harness", "", "default reviewer harness")
 	reviewModel := fs.String("review-model", "", "default reviewer model ID")
+	reviewEffort := fs.String("review-effort", "", "default reviewer reasoning effort")
 	follow := fs.String("follow", "", "on: follow each PR the kernel opens until it merges or closes; off: stop at the open PR unless a lane asks")
 	rounds := fs.Int("follow-rounds", 0, "how many fix rounds the kernel sends the worker on for one followed PR (default 5)")
 	fs.Parse(args)
@@ -654,7 +661,8 @@ func repoChecks(args []string) error {
 	}
 	defer s.Close()
 	out, err := captain.RepoChecks(s, home(), now(), *repo, captain.RepoChange{Checks: set, Auto: *auto, Off: *off, TimeoutMinutes: *timeout,
-		Review: *review, Follow: *follow, FollowRounds: *rounds, ReviewHarness: *reviewHarness, ReviewModel: *reviewModel})
+		Review: *review, Follow: *follow, FollowRounds: *rounds, ReviewHarness: *reviewHarness, ReviewModel: *reviewModel,
+		ReviewReasoningEffort: *reviewEffort})
 	if err != nil {
 		return err
 	}
@@ -671,6 +679,7 @@ func laneChecks(args []string) error {
 	review := fs.String("review", "", "on or off: review this lane's change by a fresh worker, or not; repo: the repo's setting")
 	reviewHarness := fs.String("review-harness", "", "reviewer harness")
 	reviewModel := fs.String("review-model", "", "reviewer model ID")
+	reviewEffort := fs.String("review-effort", "", "reviewer reasoning effort")
 	wait := fs.Duration("wait", 60*time.Second, "how long to wait for the result")
 	// The lane may come before or after the flags.
 	var laneID string
@@ -692,7 +701,7 @@ func laneChecks(args []string) error {
 		return fmt.Errorf("lane %s: %w", laneID, err)
 	}
 	ev, err := supervisor.Send(s, now(), supervisor.CmdSetChecks, laneID, supervisor.Command{Checks: set, NoChecks: *off, Auto: *auto,
-		Review: *review, ReviewHarness: *reviewHarness, ReviewModel: *reviewModel})
+		Review: *review, ReviewHarness: *reviewHarness, ReviewModel: *reviewModel, ReviewReasoningEffort: *reviewEffort})
 	if err != nil {
 		return err
 	}
@@ -1354,10 +1363,10 @@ const repoUsage = `usage: ak repo COMMAND [flags] [args]
 
   list                      the registered repos: path, origin, delivery, base,
                             account, checks and lanes not yet closed
-  add -path DIR [-name N] [-delivery D] [-base B] [-account A] [-harness H] [-model ID]
+  add -path DIR [-name N] [-delivery D] [-base B] [-account A] [-harness H] [-model ID] [-effort LEVEL]
                             register your own checkout; with a registered path,
                             change its name, delivery, base or account
-  add -origin URL [-name N] [-delivery D] [-base B] [-account A] [-harness H] [-model ID]
+  add -origin URL [-name N] [-delivery D] [-base B] [-account A] [-harness H] [-model ID] [-effort LEVEL]
                             clone URL into AK_HOME/repos/NAME and register it
   remove NAME               unregister a repo and its checks; deletes the clone
                             if the kernel made it, never your checkout; refused
@@ -1367,7 +1376,7 @@ const repoUsage = `usage: ak repo COMMAND [flags] [args]
 repo; any stops enforcing one. -account names a gh login (gh auth login) the
 kernel pushes, opens and follows PRs as for the repo; none goes back to gh's
 active account. submit -repo takes a name as well as a path.
--harness and -model set defaults for this repo, over the global environment.
+-harness, -model and -effort set defaults for this repo, over the global environment.
 `
 
 func repoCmd(args []string) error {
@@ -1392,6 +1401,7 @@ func repoCmd(args []string) error {
 		fs.StringVar(&in.Account, "account", "", "gh login the kernel pushes and opens PRs as; none for gh's active account")
 		fs.StringVar(&in.Harness, "harness", "", "default worker harness for this repo")
 		fs.StringVar(&in.Model, "model", "", "default worker model ID for this repo")
+		fs.StringVar(&in.ReasoningEffort, "effort", "", "default worker reasoning effort for this repo")
 	}
 	fs.Parse(args)
 	s, err := openStore()

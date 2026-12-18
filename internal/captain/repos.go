@@ -26,7 +26,7 @@ const cloneTimeout = 10 * time.Minute
 // Account "none" clears the repo's GitHub account.
 type RepoAdd struct {
 	Name, Path, Origin, Delivery, Base, Account string
-	Harness, Model                              string
+	Harness, Model, ReasoningEffort             string
 }
 
 // ManagedDir is where the kernel clones a repo added by its origin.
@@ -36,6 +36,9 @@ func ManagedDir(home, name string) string { return filepath.Join(home, "repos", 
 // changes its name, delivery or base.
 func (c *Service) AddRepo(ctx context.Context, in RepoAdd) (string, error) {
 	if err := supervisor.ValidateHarnessModel(in.Harness, in.Model); err != nil {
+		return "", err
+	}
+	if err := supervisor.ValidateHarnessEffort(in.Harness, in.ReasoningEffort); err != nil {
 		return "", err
 	}
 	in.Path, in.Origin = strings.TrimSpace(in.Path), strings.TrimSpace(in.Origin)
@@ -163,7 +166,7 @@ func setRepoDefaults(q store.Q, root string, in RepoAdd) error {
 	if err := setAccount(q, root, in.Account); err != nil {
 		return err
 	}
-	if in.Harness == "" && in.Model == "" {
+	if in.Harness == "" && in.Model == "" && in.ReasoningEffort == "" {
 		return nil
 	}
 	r, err := store.RepoAt(q, root)
@@ -180,7 +183,13 @@ func setRepoDefaults(q store.Q, root string, in RepoAdd) error {
 	if in.Model != "" {
 		rc.Model = in.Model
 	}
+	if in.ReasoningEffort != "" {
+		rc.ReasoningEffort = in.ReasoningEffort
+	}
 	if err := supervisor.ValidateHarnessModel(rc.Harness, rc.Model); err != nil {
+		return err
+	}
+	if err := supervisor.ValidateHarnessEffort(rc.Harness, rc.ReasoningEffort); err != nil {
 		return err
 	}
 	b, err := json.Marshal(rc)
@@ -374,7 +383,8 @@ func (c *Service) writeRepo(b *strings.Builder, r *store.Repo) {
 	}
 	fmt.Fprintf(b, "  base: %s\n", firstOf(r.Base, "origin's default branch"))
 	if rc, err := devlane.ParseRepoConfig(r); err == nil {
-		fmt.Fprintf(b, "  harness: %s, model: %s\n", firstOf(rc.Harness, "global default"), firstOf(rc.Model, "harness default"))
+		fmt.Fprintf(b, "  harness: %s, model: %s, reasoning effort: %s\n", firstOf(rc.Harness, "global default"),
+			firstOf(rc.Model, "harness default"), firstOf(rc.ReasoningEffort, "harness default"))
 	}
 	if r.Account != "" {
 		fmt.Fprintf(b, "  github account: %s, for the kernel's gh calls and git pushes and fetches\n", r.Account)

@@ -52,11 +52,49 @@ func TestLaunchDefaults(t *testing.T) {
 	}
 }
 
+func TestReasoningEffortDefaults(t *testing.T) {
+	t.Setenv("AK_REASONING_EFFORT", "medium")
+	t.Setenv("AK_COPILOT_REASONING_EFFORT", "high")
+	t.Setenv("AK_CLAUDE_REASONING_EFFORT", "low")
+	for _, tt := range []struct {
+		name string
+		cmd  Command
+		repo devlane.RepoConfig
+		want string
+	}{
+		{"harness", Command{Harness: "copilot"}, devlane.RepoConfig{}, "high"},
+		{"claude", Command{Harness: "claude-code"}, devlane.RepoConfig{}, "low"},
+		{"repo", Command{Harness: "copilot"}, devlane.RepoConfig{ReasoningEffort: "xhigh"}, "xhigh"},
+		{"lane", Command{Harness: "copilot", ReasoningEffort: "max"}, devlane.RepoConfig{ReasoningEffort: "low"}, "max"},
+		{"agy", Command{Harness: "agy"}, devlane.RepoConfig{ReasoningEffort: "high"}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resolveLaunch(&tt.cmd, tt.repo, "")
+			if tt.cmd.ReasoningEffort != tt.want {
+				t.Fatalf("effort %q, want %q", tt.cmd.ReasoningEffort, tt.want)
+			}
+		})
+	}
+	t.Setenv("AK_COPILOT_REASONING_EFFORT", "")
+	c := Command{Harness: "copilot"}
+	resolveLaunch(&c, devlane.RepoConfig{}, "")
+	if c.ReasoningEffort != "medium" {
+		t.Fatalf("global effort %q", c.ReasoningEffort)
+	}
+	t.Setenv("AK_REASONING_EFFORT", "")
+	c = Command{Harness: "copilot"}
+	resolveLaunch(&c, devlane.RepoConfig{}, "")
+	if c.ReasoningEffort != "" {
+		t.Fatalf("kernel effort %q", c.ReasoningEffort)
+	}
+}
+
 func TestLaneModelSurvivesRuns(t *testing.T) {
 	caps := hooked
 	caps.PickModel = true
+	caps.PickReasoningEffort = true
 	e := newEnv(t, caps, nil)
-	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "task", Repo: e.repo, Model: "mai-experimental-internal"})
+	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "task", Repo: e.repo, Model: "mai-experimental-internal", ReasoningEffort: "high"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +103,8 @@ func TestLaneModelSurvivesRuns(t *testing.T) {
 		t.Fatalf("first model %q", got)
 	}
 	e.send(CmdPause, id, Command{})
+	e.reopen()
+	t.Setenv("AK_REASONING_EFFORT", "low")
 	e.send(CmdResume, id, Command{})
 	if got := e.ad.Launches()[1].Spec.Model; got != "mai-experimental-internal" {
 		t.Fatalf("relaunch model %q", got)
@@ -73,6 +113,14 @@ func TestLaneModelSurvivesRuns(t *testing.T) {
 	e.send(CmdRetry, id, Command{})
 	if got := e.ad.Launches()[2].Spec.Model; got != "mai-experimental-internal" {
 		t.Fatalf("retry model %q", got)
+	}
+	for _, r := range e.ad.Launches() {
+		if r.Spec.ReasoningEffort != "high" {
+			t.Fatalf("lost effort: %+v", r.Spec)
+		}
+	}
+	if e.lane(id).ReasoningEffort != "high" {
+		t.Fatal("effort not stored on lane")
 	}
 	if err := ValidateHarnessModel("agy", "model"); err == nil {
 		t.Fatal("agy accepted a model")
@@ -112,9 +160,11 @@ func TestReviewDefaults(t *testing.T) {
 func TestReviewUsesLaneHarnessAndModel(t *testing.T) {
 	caps := hooked
 	caps.PickModel = true
+	caps.PickReasoningEffort = true
 	e := newEnv(t, caps, nil)
 	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "task", Repo: e.repo,
-		Model: "worker-model", Review: ReviewOn, ReviewModel: "review-model", NoChecks: true})
+		Model: "worker-model", ReasoningEffort: "low", Review: ReviewOn, ReviewModel: "review-model",
+		ReviewReasoningEffort: "max", NoChecks: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +172,50 @@ func TestReviewUsesLaneHarnessAndModel(t *testing.T) {
 	rv, rr := e.finish(id, e.launches(1), "a.txt")
 	if rv.Harness != e.ad.Name() || rv.Model != "review-model" || rr.Spec.Model != "review-model" {
 		t.Fatalf("review settings: %+v, spec model %q", rv, rr.Spec.Model)
+	}
+	if rv.ReasoningEffort != "max" || rr.Spec.ReasoningEffort != "max" {
+		t.Fatalf("review effort: lane %q, spec %q", rv.ReasoningEffort, rr.Spec.ReasoningEffort)
+	}
+}
+
+func TestReviewReasoningEffortDefaults(t *testing.T) {
+	t.Setenv("AK_REASONING_EFFORT", "low")
+	t.Setenv("AK_COPILOT_REASONING_EFFORT", "medium")
+	t.Setenv("AK_REVIEW_REASONING_EFFORT", "")
+	if got := resolveReviewEffort("", devlane.RepoConfig{}, "copilot"); got != "medium" {
+		t.Fatalf("harness effort %q", got)
+	}
+	t.Setenv("AK_COPILOT_REASONING_EFFORT", "")
+	if got := resolveReviewEffort("", devlane.RepoConfig{}, "copilot"); got != "low" {
+		t.Fatalf("global effort %q", got)
+	}
+	t.Setenv("AK_REVIEW_REASONING_EFFORT", "high")
+	rc := devlane.RepoConfig{}
+	if got := resolveReviewEffort("", rc, "copilot"); got != "high" {
+		t.Fatalf("review env effort %q", got)
+	}
+	rc.ReviewReasoningEffort = "xhigh"
+	if got := resolveReviewEffort("", rc, "copilot"); got != "xhigh" {
+		t.Fatalf("repo effort %q", got)
+	}
+	if got := resolveReviewEffort("none", rc, "copilot"); got != "none" {
+		t.Fatalf("lane effort %q", got)
+	}
+	if got := resolveReviewEffort("", rc, "agy"); got != "" {
+		t.Fatalf("agy inherited effort %q", got)
+	}
+}
+
+func TestSubmitRejectsAgyReasoningEffort(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	for _, c := range []Command{
+		{Harness: "agy", ReasoningEffort: "high"},
+		{ReviewHarness: "agy", ReviewReasoningEffort: "high"},
+	} {
+		c.Repo, c.Task = e.repo, "task"
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "can't pick reasoning effort") {
+			t.Fatalf("explicit agy effort: %+v, err %v", c, err)
+		}
 	}
 }
 
@@ -201,6 +295,31 @@ func TestOldSupervisorRefusesModels(t *testing.T) {
 	}
 }
 
+func TestOldSupervisorRefusesReasoningEffort(t *testing.T) {
+	e := newEnv(t, hooked, nil)
+	if err := store.ClearMeta(e.sv.S.DB, store.EffortMeta); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []Command{
+		{ReasoningEffort: "high"},
+		{ReviewReasoningEffort: "max"},
+	} {
+		c.Repo, c.Task = e.repo, "task"
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil || !strings.Contains(err.Error(), "older ak") {
+			t.Fatalf("older supervisor accepted effort: %v", err)
+		}
+	}
+	t.Setenv("AK_REVIEW_REASONING_EFFORT", "high")
+	if _, _, err := Submit(e.sv.S, e.clk.Now(), Command{Repo: e.repo, Task: "task"}); err == nil ||
+		!strings.Contains(err.Error(), "older ak") {
+		t.Fatalf("older supervisor accepted default reviewer effort: %v", err)
+	}
+	if _, err := Send(e.sv.S, e.clk.Now(), CmdSetChecks, "l1", Command{ReviewReasoningEffort: "high"}); err == nil ||
+		!strings.Contains(err.Error(), "older ak") {
+		t.Fatalf("older supervisor accepted changed reviewer effort: %v", err)
+	}
+}
+
 func TestLeaderHarnessIgnoresDeadSupervisor(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	if h, err := LeaderHarness(e.sv.S.DB); err != nil || h != e.ad.Name() {
@@ -217,18 +336,36 @@ func TestLeaderHarnessIgnoresDeadSupervisor(t *testing.T) {
 func TestSetReviewerModelRestartsReview(t *testing.T) {
 	caps := hooked
 	caps.PickModel = true
+	caps.PickReasoningEffort = true
 	e := newEnv(t, caps, nil)
 	id := e.submitReviewed("task")
 	e.tick()
 	old, _ := e.finish(id, e.launches(1), "change.txt")
-	e.send(CmdSetChecks, id, Command{ReviewModel: "new-reviewer"})
+	e.send(CmdSetChecks, id, Command{ReviewModel: "new-reviewer", ReviewReasoningEffort: "high"})
 	e.tick()
 	e.want(old.ID, "closed")
 	r := e.launches(3)
 	l := e.lane(id)
 	if l.ReviewLane == old.ID || l.ReviewModel != "new-reviewer" ||
-		r.Spec.LaneID != l.ReviewLane || r.Spec.Model != "new-reviewer" {
+		r.Spec.LaneID != l.ReviewLane || r.Spec.Model != "new-reviewer" ||
+		l.ReviewReasoningEffort != "high" || r.Spec.ReasoningEffort != "high" {
 		t.Fatalf("review setting was not applied: lane %+v, spec %+v", l, r.Spec)
+	}
+}
+
+func TestSetReviewerEffortRestartsReview(t *testing.T) {
+	caps := hooked
+	caps.PickReasoningEffort = true
+	e := newEnv(t, caps, nil)
+	id := e.submitReviewed("task")
+	e.tick()
+	old, _ := e.finish(id, e.launches(1), "change.txt")
+	e.send(CmdSetChecks, id, Command{ReviewReasoningEffort: "xhigh"})
+	e.tick()
+	e.want(old.ID, "closed")
+	r := e.launches(3)
+	if e.lane(id).ReviewReasoningEffort != "xhigh" || r.Spec.ReasoningEffort != "xhigh" {
+		t.Fatal("reviewer effort-only change was lost")
 	}
 }
 
@@ -253,12 +390,16 @@ func TestAgyIgnoresModelDefaults(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("AK_MODEL", tt.model)
 			t.Setenv("AK_REVIEW_MODEL", tt.reviewModel)
+			t.Setenv("AK_REASONING_EFFORT", "high")
+			t.Setenv("AK_REVIEW_REASONING_EFFORT", "max")
 			t.Setenv("AK_REVIEW_HARNESS", "")
 			e, agy := newScreenEnv(t, func(c *Config) {
 				c.Harnesses[0].(*screenStub).name = "agy"
 			})
 			e.ad.Capability.PickModel = true
+			e.ad.Capability.PickReasoningEffort = true
 			agy.Capability = hooked
+			tt.repo.ReasoningEffort, tt.repo.ReviewReasoningEffort = "medium", "xhigh"
 			e.repoChecks(tt.repo)
 			c := tt.cmd
 			c.Task, c.Repo, c.NoChecks = "task", e.repo, true
@@ -278,6 +419,9 @@ func TestAgyIgnoresModelDefaults(t *testing.T) {
 			if r.Spec.Model != tt.workerModel || e.lane(id).Model != tt.workerModel {
 				t.Fatalf("worker model: lane %q, spec %q, want %q", e.lane(id).Model, r.Spec.Model, tt.workerModel)
 			}
+			if c.Harness == "agy" && (r.Spec.ReasoningEffort != "" || e.lane(id).ReasoningEffort != "") {
+				t.Fatal("agy worker inherited reasoning effort")
+			}
 			if c.Review == ReviewOff {
 				return
 			}
@@ -294,7 +438,8 @@ func TestAgyIgnoresModelDefaults(t *testing.T) {
 				t.Fatalf("agy launches %+v", reviews)
 			}
 			rv := e.lane(e.lane(id).ReviewLane)
-			if rv.Harness != "agy" || rv.Model != "" || reviews[want-1].Spec.Model != "" {
+			if rv.Harness != "agy" || rv.Model != "" || reviews[want-1].Spec.Model != "" ||
+				rv.ReasoningEffort != "" || reviews[want-1].Spec.ReasoningEffort != "" {
 				t.Fatalf("agy review inherited a model: lane %+v, spec model %q", rv, reviews[want-1].Spec.Model)
 			}
 		})

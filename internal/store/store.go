@@ -79,6 +79,9 @@ const HarnessesMeta = "harnesses"
 // ModelsMeta is the epoch of a supervisor that honors lane and review models.
 const ModelsMeta = "lane_models"
 
+// EffortMeta is the epoch of a supervisor that honors reasoning effort.
+const EffortMeta = "lane_reasoning_effort"
+
 // BoardMeta is the user's board setting, "on" or "off"; absent is off and
 // never set. The captain writes it; the supervisor reads it each tick.
 const BoardMeta = "board"
@@ -164,6 +167,8 @@ var added = []struct{ table, column, def string }{
 	{"lanes", "model", "TEXT NOT NULL DEFAULT ''"},
 	{"lanes", "review_harness", "TEXT NOT NULL DEFAULT ''"},
 	{"lanes", "review_model", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "reasoning_effort", "TEXT NOT NULL DEFAULT ''"},
+	{"lanes", "review_reasoning_effort", "TEXT NOT NULL DEFAULT ''"},
 	{"lanes", "delivery", "TEXT NOT NULL DEFAULT 'pr'"},
 	{"lanes", "report", "TEXT NOT NULL DEFAULT ''"},
 	{"leader", "kinds_epoch", "INTEGER NOT NULL DEFAULT 0"},

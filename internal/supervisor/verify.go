@@ -128,12 +128,15 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 			l.Review = ""
 		}
 	}
-	reviewerChanged := c.ReviewHarness != "" || c.ReviewModel != ""
+	reviewerChanged := c.ReviewHarness != "" || c.ReviewModel != "" || c.ReviewReasoningEffort != ""
 	if c.ReviewHarness != "" {
 		l.ReviewHarness = c.ReviewHarness
 	}
 	if c.ReviewModel != "" {
 		l.ReviewModel = c.ReviewModel
+	}
+	if c.ReviewReasoningEffort != "" {
+		l.ReviewReasoningEffort = c.ReviewReasoningEffort
 	}
 	if reviewerChanged {
 		rc, err := devlane.LoadRepoConfig(sv.S.DB, l.Repo)
@@ -145,7 +148,8 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 		if !ok {
 			return outcome{}, reject("review harness %s is not configured on this supervisor", h)
 		}
-		if why := a.Caps().Refuses(adapter.LaunchSpec{Model: m}); why != "" {
+		if why := a.Caps().Refuses(adapter.LaunchSpec{Model: m,
+			ReasoningEffort: resolveReviewEffort(l.ReviewReasoningEffort, rc, h)}); why != "" {
 			return outcome{}, reject("%s", why)
 		}
 		l.ReviewedHead = ""

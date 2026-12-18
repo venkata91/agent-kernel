@@ -66,10 +66,12 @@ type Command struct {
 	Review   string   `json:"review,omitempty"`
 	// Harness names the adapter that runs the lane, such as agy; empty means
 	// the supervisor's default.
-	Harness       string `json:"harness,omitempty"`
-	Model         string `json:"model,omitempty"`
-	ReviewHarness string `json:"review_harness,omitempty"`
-	ReviewModel   string `json:"review_model,omitempty"`
+	Harness               string `json:"harness,omitempty"`
+	Model                 string `json:"model,omitempty"`
+	ReviewHarness         string `json:"review_harness,omitempty"`
+	ReviewModel           string `json:"review_model,omitempty"`
+	ReasoningEffort       string `json:"reasoning_effort,omitempty"`
+	ReviewReasoningEffort string `json:"review_reasoning_effort,omitempty"`
 	// PR is the number of a PR on the repo's origin for a report lane to
 	// review; see store.Lane.PR.
 	PR int `json:"pr,omitempty"`
@@ -110,14 +112,14 @@ func VerifyOptions(c *Command, set bool) error {
 		return errors.New("review repo only changes an existing lane's review; leave it out to use the repo's setting")
 	case c.Review != "" && c.Review != ReviewOn && c.Review != ReviewOff && c.Review != ReviewRepo:
 		return fmt.Errorf("review is on, off or repo, not %q", c.Review)
-	case set && n == 0 && c.Review == "" && c.ReviewHarness == "" && c.ReviewModel == "":
+	case set && n == 0 && c.Review == "" && c.ReviewHarness == "" && c.ReviewModel == "" && c.ReviewReasoningEffort == "":
 		return errors.New("nothing to change: give check commands, no checks, auto, or a review setting")
 	}
 	return nil
 }
 
 func hasVerify(c Command) bool {
-	return len(c.Checks) > 0 || c.NoChecks || c.Review != "" || c.ReviewHarness != "" || c.ReviewModel != ""
+	return len(c.Checks) > 0 || c.NoChecks || c.Review != "" || c.ReviewHarness != "" || c.ReviewModel != "" || c.ReviewReasoningEffort != ""
 }
 
 // oldLeader refuses c when the live supervisor is too old to honour it.
@@ -125,6 +127,25 @@ func oldLeader(s *store.Store, c Command) error {
 	l, err := store.CurrentLeader(s.DB)
 	if err != nil || !proc.Alive(l.PID, l.PIDStart) {
 		return nil
+	}
+	reviewEffort := c.ReviewReasoningEffort
+	if c.Repo != "" {
+		rc, err := devlane.LoadRepoConfig(s.DB, c.Repo)
+		if err != nil {
+			return err
+		}
+		rh, _ := resolveReview(c.ReviewHarness, c.ReviewModel, rc, c.Harness)
+		reviewEffort = resolveReviewEffort(reviewEffort, rc, rh)
+	}
+	if c.ReasoningEffort != "" || reviewEffort != "" {
+		v, _, err := store.MetaValue(s.DB, store.EffortMeta)
+		if err != nil {
+			return err
+		}
+		if v != fmt.Sprint(l.Epoch) {
+			return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which ignores reasoning effort, "+
+				"ask the user before restarting it with this ak, then try again", l.PID)
+		}
 	}
 	if c.Model != "" || c.ReviewHarness != "" || c.ReviewModel != "" {
 		v, _, err := store.MetaValue(s.DB, store.ModelsMeta)
@@ -347,7 +368,7 @@ func Send(s *store.Store, now int64, kind, laneID string, c Command) (int64, err
 			return 0, err
 		}
 		if err := oldLeader(s, Command{Kind: lane.KindDev, Delivery: devlane.DeliverPR, NoChecks: true,
-			ReviewHarness: c.ReviewHarness, ReviewModel: c.ReviewModel}); err != nil {
+			ReviewHarness: c.ReviewHarness, ReviewModel: c.ReviewModel, ReviewReasoningEffort: c.ReviewReasoningEffort}); err != nil {
 			return 0, fmt.Errorf("not sent: %w", err)
 		}
 	case kind == CmdFollow && c.Follow != devlane.FollowOff:
@@ -745,7 +766,7 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	if a, ok := sv.adapterNamed(c.Harness); !ok {
 		return outcome{}, reject("harness %s is not configured on this supervisor (have %s)", c.Harness,
 			strings.Join(sv.HarnessNames(), ", "))
-	} else if why := a.Caps().Refuses(adapter.LaunchSpec{Model: c.Model}); why != "" {
+	} else if why := a.Caps().Refuses(adapter.LaunchSpec{Model: c.Model, ReasoningEffort: c.ReasoningEffort}); why != "" {
 		return outcome{}, reject("%s", why)
 	}
 	root, err := devlane.RepoRoot(c.Repo)
@@ -778,7 +799,8 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 		Branch: "ak/" + ev.LaneID, Worktree: filepath.Join(sv.cfg.Home, "worktrees", ev.LaneID),
 		WorktreeState: "none", Delivery: delivery, CreatedAt: sv.now(), Checks: c.Checks, NoChecks: c.NoChecks,
 		Review: c.Review, OriginURL: fetchURL, PushURL: pushURL, HandoffURL: handoff, Harness: c.Harness, PR: c.PR,
-		Follow: c.Follow, Model: c.Model, ReviewHarness: c.ReviewHarness, ReviewModel: c.ReviewModel}
+		Follow: c.Follow, Model: c.Model, ReviewHarness: c.ReviewHarness, ReviewModel: c.ReviewModel,
+		ReasoningEffort: c.ReasoningEffort, ReviewReasoningEffort: c.ReviewReasoningEffort}
 	detail := fmt.Sprintf("%s lane, %s onto %s, delivery %s", kind, root, base, delivery)
 	if c.PR > 0 {
 		detail += fmt.Sprintf(", PR #%d", c.PR)

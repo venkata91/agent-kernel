@@ -426,7 +426,8 @@ func (c *Service) writeLane(b *strings.Builder, v supervisor.LaneView) {
 		repo += ", report"
 	}
 	fmt.Fprintf(b, "\n%s  %s  %q  (%s)\n", v.ID, stateOf(&v.Lane), v.Title, repo)
-	fmt.Fprintf(b, "  harness: %s, model: %s\n", firstOf(v.Harness, "supervisor default"), firstOf(v.Model, "harness default"))
+	fmt.Fprintf(b, "  harness: %s, model: %s, reasoning effort: %s\n", firstOf(v.Harness, "supervisor default"),
+		firstOf(v.Model, "harness default"), firstOf(v.ReasoningEffort, "harness default"))
 	if v.Activity != "" {
 		fmt.Fprintf(b, "  activity: %s\n", activityText(v.Run, v.Activity, "    "))
 	}
@@ -912,8 +913,10 @@ func (c *Service) Show(laneID string) (string, error) {
 	}
 	fmt.Fprintf(&b, "lane %s (%s): %q\nrepo %s onto %s, branch %s, %s\nworktree %s (%s)\n", l.ID, stateOf(l),
 		l.Title, l.Repo, l.BaseBranch, l.Branch, delivery, l.Worktree, l.WorktreeState)
-	fmt.Fprintf(&b, "harness: %s, model: %s\n", firstOf(l.Harness, "supervisor default"), firstOf(l.Model, "harness default"))
-	fmt.Fprintf(&b, "review harness: %s, model: %s\n", firstOf(l.ReviewHarness, "repo or worker harness"), firstOf(l.ReviewModel, "repo or harness default"))
+	fmt.Fprintf(&b, "harness: %s, model: %s, reasoning effort: %s\n", firstOf(l.Harness, "supervisor default"),
+		firstOf(l.Model, "harness default"), firstOf(l.ReasoningEffort, "harness default"))
+	fmt.Fprintf(&b, "review harness: %s, model: %s, reasoning effort: %s\n", firstOf(l.ReviewHarness, "repo or worker harness"),
+		firstOf(l.ReviewModel, "repo or harness default"), firstOf(l.ReviewReasoningEffort, "repo or harness default"))
 	if rc, err := devlane.LoadRepoConfig(c.S.DB, l.Repo); err == nil && rc.Account != "" {
 		fmt.Fprintf(&b, "github account: %s\n", rc.Account)
 	}

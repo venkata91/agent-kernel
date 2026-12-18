@@ -22,6 +22,8 @@ Reviews can use any configured harness. Set `review_harness` and `review_model` 
 
 For adversarial review, choose a different model from the worker. For example, with `AK_HARNESS=copilot`, submit `model: "mai-experimental-internal"`, `review: "on"` and `review_model: "claude-opus-5.5"`. Both sessions run on Copilot CLI, on different models. To cross harnesses too, set `review_harness: "claude-code"` and use a Claude Code model ID. Model IDs are not translated between harnesses. A reviewer still sees only the task and change, not the worker's reasoning.
 
+Set `review_reasoning_effort` on the same tools, or `-review-effort` on their CLI equivalents, to select reviewer effort independently. Precedence is lane, repo, `AK_REVIEW_REASONING_EFFORT`, the review harness's effort variable, then `AK_REASONING_EFFORT`. Without an override, the review uses its harness default, not the worker's explicit effort. `agy` ignores model and effort defaults but refuses explicit lane selections. See [configuration](configuration.md#harness-and-model-selection) for harness flags and supported effort levels.
+
 Review lanes launch ahead of queued lanes but count against `-max-live` (`AK_MAX_LIVE`). They show in `ak status` and stay out of `needs_attention` and the catch-up. Commands to a review lane are refused. To stop one, turn the review off on the lane it reviews, or cancel that lane.
 
 ## When verification fails
@@ -32,9 +34,9 @@ Two failures aren't the worker's to fix, so they fail the lane at once without c
 
 - Checks that couldn't run: the setup failed, or a command exited 127 and its program isn't on the supervisor's PATH. A missing script in the repo is the worker's to fix.
 - A review that ended without a verdict: the reviewer called `blocked`, sat idle until it was parked, or its run couldn't launch or was lost too many times.
-  If the reviewer's login, account or model failed, the reason says it could not run, and a new review won't help until that's fixed.
+  If the reviewer's login, account, model or reasoning effort failed, the reason says it could not run, and a new review won't help until that's fixed.
 
-`set_lane_checks` (`ak lane-checks`) changes a lane's checks or review until the lane is done. Checks running at that moment start again with the new setting. Turning review off stops a running review, and changing the reviewer harness or model starts a fresh review. A delivery running at that moment starts over with the new setting, unless it has begun pushing. Then it finishes under the old one.
+`set_lane_checks` (`ak lane-checks`) changes a lane's checks or review until the lane is done. Checks running at that moment start again with the new setting. Turning review off stops a running review, and changing the reviewer harness, model or reasoning effort starts a fresh review. A delivery running at that moment starts over with the new setting, unless it has begun pushing. Then it finishes under the old one.
 
 ## The judge
 

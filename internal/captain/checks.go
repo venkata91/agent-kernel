@@ -12,15 +12,16 @@ import (
 
 // RepoChange changes a repo's check settings; the zero value changes nothing.
 type RepoChange struct {
-	Checks         []string // the commands to run, in order
-	Auto           bool     // drop saved commands and the off switch: detect again
-	Off            bool     // run no checks
-	TimeoutMinutes int      // the time limit, when positive
-	Review         string   // on or off, or "" to leave it
-	ReviewHarness  string
-	ReviewModel    string
-	Follow         string // on or off: follow PR lanes' PRs once delivered, or "" to leave it
-	FollowRounds   int    // the automatic fix rounds a followed PR gets, when positive
+	Checks                []string // the commands to run, in order
+	Auto                  bool     // drop saved commands and the off switch: detect again
+	Off                   bool     // run no checks
+	TimeoutMinutes        int      // the time limit, when positive
+	Review                string   // on or off, or "" to leave it
+	ReviewHarness         string
+	ReviewModel           string
+	ReviewReasoningEffort string
+	Follow                string // on or off: follow PR lanes' PRs once delivered, or "" to leave it
+	FollowRounds          int    // the automatic fix rounds a followed PR gets, when positive
 }
 
 // RepoChecks shows a repo's check settings, after applying ch. The settings
@@ -55,8 +56,11 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 	if err := supervisor.ValidateHarnessModel(ch.ReviewHarness, ch.ReviewModel); err != nil {
 		return "", err
 	}
+	if err := supervisor.ValidateHarnessEffort(ch.ReviewHarness, ch.ReviewReasoningEffort); err != nil {
+		return "", err
+	}
 	changed := set || ch.TimeoutMinutes > 0 || ch.Review != "" || ch.Follow != "" || ch.FollowRounds > 0 ||
-		ch.ReviewHarness != "" || ch.ReviewModel != ""
+		ch.ReviewHarness != "" || ch.ReviewModel != "" || ch.ReviewReasoningEffort != ""
 	var rc devlane.RepoConfig
 	if changed {
 		rc, err = devlane.UpdateRepoConfig(s, now, root, func(rc *devlane.RepoConfig) {
@@ -80,6 +84,9 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 			if ch.ReviewModel != "" {
 				rc.ReviewModel = ch.ReviewModel
 			}
+			if ch.ReviewReasoningEffort != "" {
+				rc.ReviewReasoningEffort = ch.ReviewReasoningEffort
+			}
 			if ch.Follow != "" {
 				rc.NoFollow = ch.Follow == devlane.FollowOff
 			}
@@ -99,7 +106,8 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 	} else {
 		fmt.Fprintf(&b, "repo %s\n", root)
 	}
-	fmt.Fprintf(&b, "review harness: %s, model: %s\n", firstOf(rc.ReviewHarness, "worker harness"), firstOf(rc.ReviewModel, "harness default"))
+	fmt.Fprintf(&b, "review harness: %s, model: %s, reasoning effort: %s\n", firstOf(rc.ReviewHarness, "worker harness"),
+		firstOf(rc.ReviewModel, "harness default"), firstOf(rc.ReviewReasoningEffort, "harness default"))
 	switch {
 	case rc.NoChecks:
 		b.WriteString("saved setting: no checks\n")
