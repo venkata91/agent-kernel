@@ -79,6 +79,49 @@ func TestAwayActionsAndReturnBrief(t *testing.T) {
 	}
 }
 
+func TestAwayCatchUpUsesWholeWindows(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := int64(90)
+	svc := &Service{S: s, Home: t.TempDir(), Clock: func() int64 { return now }}
+	c := connect(t, svc)
+	c.ok("catch_up", nil)
+	now = 100
+	quote := "Retry flaky tests once."
+	c.ok("set_mode", map[string]any{"mode": "away", "instructions": quote})
+	now = 110
+	action := "Retried the lane after a flaky test."
+	c.ok("record_away_action", map[string]any{"action": action, "mandate": quote})
+	now = 120
+	b, err := svc.CatchUp("5s", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Mandates) != 1 || len(b.AwayActions) != 1 {
+		t.Errorf("partial away window lost its action: mandates %+v, actions %+v", b.Mandates, b.AwayActions)
+	}
+	now = 130
+	c.ok("set_mode", map[string]any{"mode": "present"}, action, quote)
+	now = 140
+	b, err = svc.CatchUp("", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Since != 130 || len(b.Mandates) != 0 || len(b.AwayActions) != 0 {
+		t.Errorf("normal catch-up repeated the returned window: %+v", b)
+	}
+	b, err = svc.CatchUp("20s", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Mandates) != 1 || len(b.AwayActions) != 1 {
+		t.Errorf("historical overlap lost its action: mandates %+v, actions %+v", b.Mandates, b.AwayActions)
+	}
+}
+
 func TestAwayMandateRecord(t *testing.T) {
 	s, err := store.Open(filepath.Join(t.TempDir(), "ak.db"))
 	if err != nil {
@@ -113,7 +156,7 @@ func TestAwayMandateRecord(t *testing.T) {
 		!strings.Contains(out, "Use hi.") {
 		t.Fatalf("return: %s, %v", out, err)
 	}
-	b, err = c.CatchUp("", true)
+	b, err = c.CatchUp("1m", true)
 	if err != nil || len(b.Mandates) != 2 {
 		t.Fatalf("archived catch-up: %+v, %v", b, err)
 	}

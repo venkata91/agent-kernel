@@ -51,7 +51,9 @@ func AwayActions(q Q, since, now int64) ([]AwayAction, error) {
 		a.event_id, a.session, COALESCE(e.status, 'recorded'),
 		CASE WHEN e.last_error != '' AND e.status != 'done' THEN e.last_error ELSE COALESCE(e.result, '') END
 		FROM away_actions a LEFT JOIN events e ON e.id = a.event_id
-		WHERE a.at >= ? AND a.at <= ? ORDER BY a.at, a.id`, since, now)
+		WHERE a.away_id IN (
+			SELECT id FROM away_windows WHERE entered_at <= ? AND (ended_at = 0 OR ended_at > ?)
+		) AND a.at <= ? ORDER BY a.at, a.id`, now, since, now)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +114,7 @@ func EndAway(q Q, id, now int64) error {
 func AwayMandates(q Q, since, now int64) ([]AwayMandate, error) {
 	rows, err := q.Query(`SELECT m.id, m.away_id, m.at, m.words, m.expected_return, m.session
 		FROM away_mandates m JOIN away_windows w ON w.id = m.away_id
-		WHERE w.entered_at <= ? AND (w.ended_at = 0 OR w.ended_at >= ?) ORDER BY m.id`, now, since)
+		WHERE w.entered_at <= ? AND (w.ended_at = 0 OR w.ended_at > ?) ORDER BY m.id`, now, since)
 	if err != nil {
 		return nil, err
 	}
