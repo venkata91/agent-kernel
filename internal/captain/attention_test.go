@@ -288,3 +288,19 @@ func TestReviewerCredentialsAdvice(t *testing.T) {
 		t.Fatalf("worker's note: %q", got)
 	}
 }
+
+// A queued lane whose worktree is being prepared says so, not that it waits
+// for a slot.
+func TestPreparingAdvice(t *testing.T) {
+	v := supervisor.LaneView{Lane: store.Lane{State: string(lane.Queued)}}
+	if got := (&Service{}).nextStep(v); !strings.HasPrefix(got, "waiting for a free worker slot") {
+		t.Fatalf("queued lane: %q", got)
+	}
+	v.PrepSince, v.Activity = 100, supervisor.PrepActivity(100, 280)
+	if got := (&Service{}).nextStep(v); !strings.HasPrefix(got, "the kernel is preparing the lane's worktree") {
+		t.Fatalf("preparing lane: %q", got)
+	}
+	if got := runningText(&v, nil, 280); got != "queued, preparing worktree for 3m" {
+		t.Fatalf("brief text %q", got)
+	}
+}

@@ -350,6 +350,9 @@ func (c *Service) view(l *store.Lane) (supervisor.LaneView, error) {
 	if l.State == string(lane.Verifying) {
 		v.Activity = supervisor.VerifyActivity(l)
 	}
+	if err := v.NotePrep(c.S.DB, c.now()); err != nil {
+		return v, err
+	}
 	ms, err := store.Messages(c.S.DB, l.ID, false)
 	if err != nil {
 		return v, err
@@ -516,6 +519,10 @@ func (c *Service) nextStep(v supervisor.LaneView) string {
 		}
 		if v.NotBefore > c.now() {
 			return fmt.Sprintf("relaunch scheduled in %ds; nothing to do.", v.NotBefore-c.now())
+		}
+		if v.PrepSince != 0 {
+			return "the kernel is preparing the lane's worktree (a fetch and a checkout, which take minutes on a big repo). " +
+				"The lane holds a worker slot meanwhile and starts once it is ready; nothing to do."
 		}
 		return "waiting for a free worker slot; nothing to do."
 	case lane.Running:

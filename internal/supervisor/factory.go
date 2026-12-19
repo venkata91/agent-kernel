@@ -197,7 +197,7 @@ func (f *factory) Release(_ context.Context, l *store.Lane, force bool) (string,
 	if !force {
 		return f.sv.cleanWorktree(l)
 	}
-	if err := devlane.RemoveWorktree(l.Repo, l.Worktree, l.Branch, true); errors.Is(err, devlane.ErrWontRemove) {
+	if err := devlane.ProviderFor(l).Release(context.Background(), devlane.LeaseOf(l), true); errors.Is(err, devlane.ErrWontRemove) {
 		// The detail can name a file the worker made.
 		detail := strings.TrimPrefix(err.Error(), devlane.ErrWontRemove.Error()+": ")
 		return "", reject("%v (%s); remove %s by hand, then discard again",

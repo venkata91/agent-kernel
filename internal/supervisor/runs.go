@@ -374,7 +374,12 @@ func (sv *Supervisor) launchQueued() error {
 		}
 		job := sv.preps[lanes[i].ID]
 		held := job != nil
-		if held && !job.ended() || !held && live >= sv.cfg.MaxLive || lanes[i].NotBefore > sv.now() {
+		if held && !job.ended() {
+			// A write that failed on an earlier pass is tried again.
+			sv.notePrep(&lanes[i], job)
+			continue
+		}
+		if !held && live >= sv.cfg.MaxLive || lanes[i].NotBefore > sv.now() {
 			continue
 		}
 		ok, err := sv.launch(&lanes[i], pf)

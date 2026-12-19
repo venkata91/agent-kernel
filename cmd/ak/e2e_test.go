@@ -171,8 +171,9 @@ func endToEnd(t *testing.T, extraEnv []string, banner, sessions func(home string
 			t.Fatal(err)
 		}
 		// Wait until this one holds the lock, or a submit would find no
-		// supervisor. The log keeps the previous supervisor's lines.
-		deadline := time.Now().Add(10 * time.Second)
+		// supervisor. The log keeps the previous supervisor's lines. Its
+		// fsyncs can take seconds on a busy disk, so wait as fleet tests do.
+		deadline := time.Now().Add(30 * time.Second)
 		for strings.Count(svLog.String(), "supervising") == started {
 			if time.Now().After(deadline) {
 				t.Fatalf("supervisor did not start:\n%s", svLog.String())
@@ -489,7 +490,7 @@ func (d *demo) supervise(t *testing.T) {
 			t.Logf("supervisor log:\n%s", svLog.String())
 		}
 	})
-	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(svLog.String(), "supervising"); {
+	for deadline := time.Now().Add(30 * time.Second); !strings.Contains(svLog.String(), "supervising"); {
 		if time.Now().After(deadline) {
 			t.Fatal("supervisor did not start")
 		}

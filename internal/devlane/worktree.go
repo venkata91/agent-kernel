@@ -200,12 +200,19 @@ func worktreeConfig(ctx context.Context, file string) ([]string, error) {
 // own git-lfs then finds them locally (see noLFSDownloads). It does nothing
 // when repo's config keeps no git-lfs filter or commit doesn't use LFS.
 func fetchLFS(ctx context.Context, repo, commit string) error {
+	return fetchLFSStep(ctx, repo, commit, nil)
+}
+
+// fetchLFSStep is fetchLFS that reports a download as step "lfs fetch".
+func fetchLFSStep(ctx context.Context, repo, commit string, step Step) error {
 	if _, lfs := configOff(ctx, repo); !lfs {
 		return nil
 	}
 	if uses, err := usesLFS(ctx, repo, commit); err != nil || !uses {
 		return err
 	}
-	_, err := gitCtx(ctx, repo, "lfs", "fetch", "origin", commit)
-	return err
+	return step.Run("lfs fetch", func() error {
+		_, err := gitCtx(ctx, repo, "lfs", "fetch", "origin", commit)
+		return err
+	})
 }

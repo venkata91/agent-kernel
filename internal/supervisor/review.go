@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -201,7 +202,7 @@ func (sv *Supervisor) dropReview(eventID int64, c *store.Lane, why string) (func
 	if err != nil {
 		return nil, err
 	}
-	if err := devlane.RemoveWorktree(c.Repo, c.Worktree, c.Branch, true); err != nil {
+	if err := devlane.ProviderFor(c).Release(context.Background(), devlane.LeaseOf(c), true); err != nil {
 		return nil, err
 	}
 	return func(tx *sql.Tx) error {

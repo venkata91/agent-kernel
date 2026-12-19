@@ -55,6 +55,8 @@ func newLaunchEnv(t *testing.T, bin string) *launchEnv {
 [ "$1" = version ] && { echo "go version fake"; exit 0; }
 echo "$* GOWORK=${GOWORK:-}" >> "$FAKE_GO_LOG"
 sleep "${FAKE_GO_SLEEP:-0}"
+# A build held this way stays under way until the test removes the file.
+while [ -n "${FAKE_GO_HOLD:-}" ] && [ -e "$FAKE_GO_HOLD" ]; do sleep 0.1; done
 [ -z "${FAKE_GO_FAIL:-}" ] || { echo "boom: compile error" >&2; exit 1; }
 cp "$FAKE_GO_BIN" "$3"
 `), 0o755)
@@ -229,6 +231,18 @@ func (c *lclient) waitNote(method string, d time.Duration) {
 	}
 }
 
+// hold returns a file that keeps the fake go's build running while it
+// exists, so a check that the build is under way doesn't race a slow box.
+// Remove it to let the build end.
+func (e *launchEnv) hold(t *testing.T) string {
+	t.Helper()
+	f := filepath.Join(t.TempDir(), "go.hold")
+	if err := os.WriteFile(f, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
 func (e *launchEnv) waitBuild(t *testing.T) {
 	t.Helper()
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
@@ -362,10 +376,12 @@ func TestLauncher(t *testing.T) {
 		// A changed source, here one outside git, is rebuilt in the background
 		// for the session after.
 		os.WriteFile(filepath.Join(e.src, "cmd", "ak", "main.go"), []byte("package main\n"), 0o644)
-		c3 := e.start(t, "AK_SRC="+e.src, "FAKE_GO_SLEEP=2")
+		hold := e.hold(t)
+		c3 := e.start(t, "AK_SRC="+e.src, "FAKE_GO_HOLD="+hold)
 		must(t, c3.init, realInstr)
 		out, _ = c3.call("check_setup")
 		must(t, out, "has changed, so a new build for the next session is under way")
+		os.Remove(hold)
 		e.waitBuild(t)
 		if b, _ := os.ReadFile(filepath.Join(e.akHome, "bin", "ak.stamp")); !strings.HasPrefix(string(b), e.src+" ") {
 			t.Fatalf("stamp %q", b)
@@ -422,10 +438,12 @@ func TestLauncher(t *testing.T) {
 				e.env[i] = "PATH=" + pathDir + string(os.PathListSeparator) + kv[len("PATH="):]
 			}
 		}
-		c := e.start(t, "AK_SRC="+e.src, "FAKE_GO_SLEEP=2")
+		hold := e.hold(t)
+		c := e.start(t, "AK_SRC="+e.src, "FAKE_GO_HOLD="+hold)
 		must(t, c.init, realInstr)
 		out, _ := c.call("check_setup")
 		must(t, out, "(found on PATH; a build from "+e.src+" for the next session is under way")
+		os.Remove(hold)
 		e.waitBuild(t)
 		out, _ = c.call("check_setup")
 		must(t, out, "(found on PATH. A new build from the plugin's source is ready")

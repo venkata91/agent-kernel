@@ -527,6 +527,9 @@ func parkedText(v *supervisor.LaneView) string {
 func runningText(v *supervisor.LaneView, runs []store.Run, now int64) string {
 	switch lane.State(v.State) {
 	case lane.Queued:
+		if v.PrepSince != 0 {
+			return "queued, " + v.Activity
+		}
 		if len(runs) == 0 {
 			return "queued, not started yet"
 		}
