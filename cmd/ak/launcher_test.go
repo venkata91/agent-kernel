@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/venkata91/agent-kernel/internal/testenv"
 )
 
 // lclient speaks JSON-RPC to the plugin's launcher, plugins/agent-kernel/scripts/ak-mcp,
@@ -278,7 +280,7 @@ func TestLauncher(t *testing.T) {
 	t.Run("worker", func(t *testing.T) {
 		e := newLaunchEnv(t, bin)
 		cmd := exec.Command("bash", e.script)
-		cmd.Env = append(append([]string{}, e.env...), "AK_BIN="+bin, "AK_TOKEN=tok")
+		cmd.Env = append(append([]string{}, e.env...), "AK_BIN="+bin, "AK_TOKEN="+testenv.Token(t))
 		cmd.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` + "\n")
 		var stderr strings.Builder
 		cmd.Stderr = &stderr
@@ -597,7 +599,7 @@ func TestSessionStartHook(t *testing.T) {
 		{[]string{"AK_BIN=" + old}, ""},
 		{[]string{"AK_BIN=" + filepath.Join(dir, "none")}, ""},
 		{[]string{"PATH=/usr/bin:/bin"}, ""},
-		{[]string{"AK_HOME=" + filepath.Join(dir, "home"), "AK_TOKEN=tok"}, ""},
+		{[]string{"AK_HOME=" + filepath.Join(dir, "home"), "AK_TOKEN=" + testenv.Token(t)}, ""},
 	} {
 		if got := run(c.env...); got != c.want {
 			t.Fatalf("%v: got %q, want %q", c.env, got, c.want)
