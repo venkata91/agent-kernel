@@ -266,6 +266,7 @@ for a in "$@"; do printf '%s\n' "$a"; done > "$AK_RUN_DIR/args"
 pwd > "$AK_RUN_DIR/cwd"
 echo "${COPILOT_HOME-unset}" > "$AK_RUN_DIR/home"
 echo "token=$AK_TOKEN lane=$AK_LANE bin=$AK_BIN allow=${COPILOT_ALLOW_ALL-unset} update=${COPILOT_AUTO_UPDATE-unset} claudecode=${CLAUDECODE-unset} parent=${COPILOT_AGENT_SESSION_ID-unset} git=${GIT_DIR-unset} pane=${TMUX_PANE-unset}" > "$AK_RUN_DIR/env"
+printf '%s' "${WRITE_LIKE_ME_RULES-unset}" > "$AK_RUN_DIR/writing-rules"
 printf 'token=%s proxy=%s extra=%s stale=%s gh=%s\n' "${COPILOT_GITHUB_TOKEN-unset}" "${HTTPS_PROXY-unset}" "${MY_EXTRA-unset}" "${STALE-unset}" "${GH_TOKEN-unset}" > "$AK_RUN_DIR/login"
 while [ $# -gt 0 ]; do [ "$1" = --plugin-dir ] && plugin=$2; shift; done
 hook() {
@@ -353,10 +354,12 @@ func TestLaunchWithTmux(t *testing.T) {
 	os.Unsetenv("STALE")
 	// A tmux server started from another environment must not hand it on.
 	keep := exec.Command("tmux", "-L", f.tm.Socket, "new-session", "-d", "-s", "keep", "sleep 600")
-	keep.Env = append(os.Environ(), "STALE=1")
+	keep.Env = append(os.Environ(), "STALE=1", "WRITE_LIKE_ME_RULES=/stale/rules.md")
 	if out, err := keep.CombinedOutput(); err != nil {
 		t.Fatalf("tmux: %v %s", err, out)
 	}
+	rules := filepath.Join(t.TempDir(), "chosen 'rules.md")
+	t.Setenv("WRITE_LIKE_ME_RULES", rules)
 	pass, _ := PassPatterns("MY_EXTRA,STALE,CLAUDE*,GIT_*")
 	f.a.Pass = pass
 
@@ -402,6 +405,9 @@ func TestLaunchWithTmux(t *testing.T) {
 	if got := read(t, run, "login"); got != "token=github_pat_'q' proxy=http://proxy extra=x stale=unset gh=unset\n" {
 		t.Fatalf("login env %q", got)
 	}
+	if got := read(t, run, "writing-rules"); got != rules {
+		t.Fatalf("writing rules %q, want %q", got, rules)
+	}
 	if got := read(t, run, "env"); got != "token="+tok+" lane=l1 bin="+f.akBin+" allow=true update=false claudecode=unset parent=unset git=unset pane=unset\n" {
 		t.Fatalf("env %q", got)
 	}
@@ -432,6 +438,7 @@ func TestLaunchWithTmux(t *testing.T) {
 	}
 
 	// A resumed relaunch names the earlier session.
+	os.Unsetenv("WRITE_LIKE_ME_RULES")
 	spec2 := f.spec(t, 2)
 	spec2.Resume = true
 	if err := f.a.Prepare(spec2); err != nil {
@@ -442,6 +449,9 @@ func TestLaunchWithTmux(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFile(t, spec2.RunDir, "hooks", "hook copilot userPromptSubmitted "+tok+"\nhook copilot agentStop "+tok+"\n")
+	if got := read(t, spec2.RunDir, "writing-rules"); got != "unset" {
+		t.Fatalf("relaunch inherited writing rules %q", got)
+	}
 	if got := read(t, spec2.RunDir, "args"); !strings.Contains(got, "\n--resume\nsid-1\n-i\n") || strings.Contains(got, "--session-id") {
 		t.Fatalf("relaunch args %q", got)
 	}

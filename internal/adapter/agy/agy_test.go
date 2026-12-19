@@ -159,6 +159,7 @@ if [ "$1" = --version ]; then echo "1.2.1"; exit 0; fi
 for a in "$@"; do printf '%s\n' "$a"; done > "$AK_RUN_DIR/args"
 pwd > "$AK_RUN_DIR/cwd"
 echo "token=$AK_TOKEN lane=$AK_LANE bin=$AK_BIN claudecode=${CLAUDECODE-unset} git=${GIT_DIR-unset} pane=${TMUX_PANE-unset}" > "$AK_RUN_DIR/env"
+printf '%s' "${WRITE_LIKE_ME_RULES-unset}" > "$AK_RUN_DIR/writing-rules"
 printf 'proxy=%s extra=%s stale=%s\n' "${HTTPS_PROXY-unset}" "${MY_EXTRA-unset}" "${STALE-unset}" > "$AK_RUN_DIR/login"
 draw() { printf '\033[2J\033[H'; printf '%s\n' "$@"; }
 if [ -e "$0.dialog" ] || ! grep -qF "\"$PWD\"" "$HOME/.gemini/antigravity-cli/settings.json" 2>/dev/null; then
@@ -244,10 +245,12 @@ func TestLaunchWithTmux(t *testing.T) {
 	os.Unsetenv("STALE")
 	// A tmux server started from another environment must not hand it on.
 	keep := exec.Command("tmux", "-L", f.tm.Socket, "new-session", "-d", "-s", "keep", "sleep 600")
-	keep.Env = append(os.Environ(), "STALE=1")
+	keep.Env = append(os.Environ(), "STALE=1", "WRITE_LIKE_ME_RULES=/stale/rules.md")
 	if out, err := keep.CombinedOutput(); err != nil {
 		t.Fatalf("tmux: %v %s", err, out)
 	}
+	rules := filepath.Join(t.TempDir(), "chosen 'rules.md")
+	t.Setenv("WRITE_LIKE_ME_RULES", rules)
 	pass, _ := PassPatterns("MY_EXTRA,STALE,CLAUDE*,GIT_*")
 	f.a.Pass = pass
 
@@ -279,6 +282,9 @@ func TestLaunchWithTmux(t *testing.T) {
 	}
 	if got := read(t, run, "login"); got != "proxy=http://proxy 'q' extra=x stale=unset\n" {
 		t.Fatalf("login env %q", got)
+	}
+	if got := read(t, run, "writing-rules"); got != rules {
+		t.Fatalf("writing rules %q, want %q", got, rules)
 	}
 	if got := read(t, run, "env"); got != "token="+spec.Token+" lane=l1 bin=/x/ak claudecode=unset git=unset pane=unset\n" {
 		t.Fatalf("env %q", got)
