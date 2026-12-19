@@ -476,12 +476,14 @@ func (c *Service) fill(b *Brief, after int64) error {
 	}
 	if len(b.Mandates) > 0 {
 		b.Waiting = append(b.Waiting, b.Questions...)
-		b.Waiting = append(b.Waiting, b.Open...)
-		for _, items := range [][]BriefItem{b.Stopped, b.Landed} {
-			for _, it := range items {
-				if it.Next != "" {
-					b.Waiting = append(b.Waiting, it)
-				}
+		for _, it := range b.Open {
+			if it.Kind != supervisor.AttnMerged && !(it.Kind == supervisor.AttnReview && it.State == string(lane.Following)) {
+				b.Waiting = append(b.Waiting, it)
+			}
+		}
+		for _, it := range b.Stopped {
+			if it.Next != "" {
+				b.Waiting = append(b.Waiting, it)
 			}
 		}
 	}
@@ -647,13 +649,14 @@ func (c *Service) FormatBrief(b *Brief) string {
 		return lines
 	}
 	at := func(it BriefItem) []string { return say(it, " ("+clock(it.At, b.Now)+")") }
+	question := func(it BriefItem) []string {
+		s := fmt.Sprintf("question (asked %s), %s", clock(it.At, b.Now),
+			askText(it.Text, it.Options, it.Recommendation, "  "))
+		return []string{s + judgeText(it.Draft, it.Refusal, "  ")}
+	}
 	questions := func() {
 		section(fmt.Sprintf("waiting on the user: %d open question(s), oldest first", len(b.Questions)), b.Questions,
-			func(it BriefItem) []string {
-				s := fmt.Sprintf("question (asked %s), %s", clock(it.At, b.Now),
-					askText(it.Text, it.Options, it.Recommendation, "  "))
-				return []string{s + judgeText(it.Draft, it.Refusal, "  ")}
-			})
+			question)
 		section("also needs the user", b.Open, func(it BriefItem) []string { return say(it, "") })
 	}
 	if len(b.Mandates) > 0 {
@@ -672,14 +675,12 @@ func (c *Service) FormatBrief(b *Brief) string {
 		if len(b.Waiting) == 0 {
 			w.WriteString("  none.\n")
 		}
-		questions()
-		for _, items := range [][]BriefItem{b.Stopped, b.Landed} {
-			for _, it := range items {
-				if it.Next != "" {
-					section("work waiting for the user", []BriefItem{it}, func(it BriefItem) []string { return say(it, "") })
-				}
+		section("work waiting for the user", b.Waiting, func(it BriefItem) []string {
+			if it.Kind == supervisor.AttnQuestion {
+				return question(it)
 			}
-		}
+			return say(it, "")
+		})
 		w.WriteString("\nmandate words (oldest first, replaced words retained):\n")
 		for _, m := range b.Mandates {
 			fmt.Fprintf(&w, "  %s, session %q, expected return %q:\n    %q\n",

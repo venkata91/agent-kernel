@@ -272,3 +272,72 @@ func TestAwayWaitingItemsListedOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestAwayWaitingSection(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := int64(100)
+	c := &Service{S: s, Home: t.TempDir(), Clock: func() int64 { return now }}
+	if _, err := c.SetMode("away", "Retry flaky tests once."); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []store.Lane{
+		{ID: "lask", State: "parked", ParkedReason: "decision"},
+		{ID: "lfailed", State: "failed", OutcomeReason: "checks failed"},
+		{ID: "lblocked", State: "parked", ParkedReason: "blocked", OutcomeReason: "needs credentials"},
+		{ID: "lready", State: "done", WorktreeState: "present", Delivery: "local"},
+		{ID: "lfollow", State: "following"},
+		{ID: "lmerged", State: "done", FollowEnd: "merged"},
+		{ID: "loldfollow", State: "following"},
+		{ID: "loldmerged", State: "done", FollowEnd: "merged"},
+	} {
+		l.Pack = "dev"
+		if err := store.InsertLane(s.DB, &l); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(l.ID, "lold") {
+			if err := store.Audit(s.DB, store.AuditRow{At: 110, Actor: "kernel", LaneID: l.ID,
+				Action: "test", Before: "running", After: l.State}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := store.InsertDecision(s.DB, &store.Decision{LaneID: "lask", CreatedAt: 110,
+		Question: "Which greeting?", Options: []string{"hello", "hi"}, Recommendation: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	now = 120
+	b, err := c.CatchUp("", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"lask": true, "lfailed": true, "lblocked": true}
+	if len(b.Waiting) != len(want) {
+		t.Errorf("waiting includes work that needs no user action: %+v", b.Waiting)
+	}
+	for _, it := range b.Waiting {
+		if !want[it.Lane] {
+			t.Errorf("unexpected waiting lane: %+v", it)
+		}
+	}
+	out := c.FormatBrief(b)
+	if strings.Count(out, "\nwork waiting for the user:\n") != 1 {
+		t.Errorf("waiting section missing or repeated:\n%s", out)
+	}
+	_, waiting, _ := strings.Cut(out, "\nwaiting on the user and why:\n")
+	waiting, _, _ = strings.Cut(waiting, "\nmandate words")
+	for id := range want {
+		if strings.Count(waiting, "\n  "+id+"\n") != 1 {
+			t.Errorf("%s missing or repeated in waiting section:\n%s", id, waiting)
+		}
+	}
+	for _, text := range []string{"Which greeting?", "options:", "| - hello", "| - hi", "worker recommends:", "| hi",
+		"checks failed", "needs credentials"} {
+		if !strings.Contains(waiting, text) {
+			t.Errorf("waiting section lost %q:\n%s", text, waiting)
+		}
+	}
+}
