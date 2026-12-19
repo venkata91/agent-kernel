@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 )
 
@@ -44,16 +45,25 @@ func GHBinary(bin string) string {
 }
 
 func (g GH) run(ctx context.Context, dir string, args ...string) (string, error) {
+	return g.runInput(ctx, dir, nil, args...)
+}
+
+func (g GH) runInput(ctx context.Context, dir string, input io.Reader, args ...string) (string, error) {
 	a, err := ghAuthFor(ctx, dir)
 	if err != nil {
 		return "", fmt.Errorf("gh %s: %w", args[0], err)
 	}
-	return g.runAuth(ctx, dir, a, args...)
+	return g.runAuthInput(ctx, dir, a, input, args...)
 }
 
 func (g GH) runAuth(ctx context.Context, dir string, a *accountAuth, args ...string) (string, error) {
+	return g.runAuthInput(ctx, dir, a, nil, args...)
+}
+
+func (g GH) runAuthInput(ctx context.Context, dir string, a *accountAuth, input io.Reader, args ...string) (string, error) {
 	cmd := command(ctx, GHBinary(g.Bin), args...)
 	cmd.Dir = dir
+	cmd.Stdin = input
 	cmd.Env = env(append([]string{"GH_PROMPT_DISABLED=1", "NO_COLOR=1"}, a.ghEnv()...)...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -103,7 +113,7 @@ func pickPR(prs []PR) *PR {
 }
 
 func (g GH) CreatePR(ctx context.Context, dir, base, branch, title, body string) (*PR, error) {
-	if _, err := g.run(ctx, dir, "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body); err != nil {
+	if _, err := g.runInput(ctx, dir, strings.NewReader(body), "pr", "create", "--base", base, "--head", branch, "--title", title, "--body-file", "-"); err != nil {
 		return nil, err
 	}
 	pr, err := g.FindPR(ctx, dir, branch)
@@ -115,6 +125,6 @@ func (g GH) CreatePR(ctx context.Context, dir, base, branch, title, body string)
 }
 
 func (g GH) EditPR(ctx context.Context, dir, url, title, body string) error {
-	_, err := g.run(ctx, dir, "pr", "edit", url, "--title", title, "--body", body)
+	_, err := g.runInput(ctx, dir, strings.NewReader(body), "pr", "edit", url, "--title", title, "--body-file", "-")
 	return err
 }

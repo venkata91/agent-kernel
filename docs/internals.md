@@ -59,6 +59,8 @@ The kernel finds the first PR template in `.github/pull_request_template.md`, `.
 
 A deterministic description check runs before repo checks and review, even when those are off. Empty fields, an em-dash, a semicolon outside fenced or inline code, or a body over 65536 characters including the footer returns the reasons through the existing verification rejection path and budget. Required template heading lines are exempt from the punctuation checks. Delivery uses the worker's title and body without assembling a summary or quoting the task. It appends only `Opened by agent-kernel for lane X.` and retains a 65536-character clip. Follow-up edits run after the push through a `pr_edit` effect keyed by the head and text. A retry reads the PR before editing, so a crash after a successful edit does not repeat it. `gh pr edit` uses the repo's configured account through the same command path as creation.
 
+PR creation and edits send the body through stdin with `--body-file -`, so valid Unicode descriptions do not hit per-argument size limits.
+
 ## Liveness
 
 The kernel reads Claude Code hooks and checks the worker process by pid plus start time:

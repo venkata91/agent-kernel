@@ -1,11 +1,60 @@
 package devlane
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/store"
 )
+
+func TestGHLargeUnicodePRBody(t *testing.T) {
+	for _, mode := range []string{"create", "edit"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFixture(t)
+			bin, err := filepath.Abs("../../demo/fake-gh")
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			t.Setenv("FAKE_GH_DIR", dir)
+			gh := GH{Bin: bin}
+			wt := f.worktree(t, "unicode")
+			commit(t, wt, "change.txt", "change")
+			must(t, wt, "push", "-q", "origin", "HEAD:ak/unicode")
+			title, body := "Describe the change", strings.Repeat("\u754c", 50000)+"\n\n"
+			l := &store.Lane{Delivery: DeliverPR, Worktree: wt, PRTitle: &title, PRBody: &body}
+			if reject := DescriptionReject(l); reject.Feedback != "" {
+				t.Fatal(reject.Feedback)
+			}
+			if mode == "create" {
+				if _, err := gh.CreatePR(t.Context(), wt, "main", "ak/unicode", title, body); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				pr, err := gh.CreatePR(t.Context(), wt, "main", "ak/unicode", "Initial title", "Initial description.")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := gh.EditPR(t.Context(), wt, pr.URL, title, body); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pr, err := gh.FindPR(t.Context(), wt, "ak/unicode")
+			if err != nil || pr == nil || pr.Title != title || pr.Body != body {
+				t.Fatalf("large Unicode body did not round-trip: %v", err)
+			}
+			calls, err := os.ReadFile(filepath.Join(dir, "calls.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(calls), "--body-file -") || strings.Contains(string(calls), "\u754c") {
+				t.Fatal("PR body was not sent outside the command arguments")
+			}
+		})
+	}
+}
 
 func TestPRDescriptionGate(t *testing.T) {
 	for _, tt := range []struct {

@@ -112,7 +112,7 @@ func TestAccountPlumbing(t *testing.T) {
 		t.Fatalf("edited PR: %+v %v", pr, err)
 	}
 	tokens, _ = os.ReadFile(filepath.Join(ghDir, "tokens.log"))
-	if !strings.Contains(string(tokens), token+" pr edit "+pr.URL+" --title Describe the fix --body Explain why the fix was needed.") {
+	if !strings.Contains(string(tokens), token+" pr edit "+pr.URL+" --title Describe the fix --body-file -") {
 		t.Fatal("gh pr edit did not use the repo's configured account")
 	}
 

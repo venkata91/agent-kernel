@@ -38,7 +38,7 @@ fi
 [ "${1:-}" = pr ] || { echo "fake-gh: unsupported: $*" >&2; exit 2; }
 sub=${2:-}
 shift 2
-head='' base='' title='' body=''
+head='' base='' title='' body='' body_file=''
 if [ "$sub" = edit ]; then
   url=${1:?fake-gh: PR URL required}
   shift
@@ -58,12 +58,23 @@ while [ $# -gt 0 ]; do
     --base) base=$2; shift 2 ;;
     --title) title=$2; shift 2 ;;
     --body) body=$2; shift 2 ;;
+    --body-file) body_file=$2; shift 2 ;;
     --state|--json|--limit) shift 2 ;;
     *) echo "fake-gh: unsupported flag $1" >&2; exit 2 ;;
   esac
 done
 [ -n "$head" ] || { echo "fake-gh: --head required" >&2; exit 2; }
 key=$(printf '%s' "$head" | tr '/' '_')
+
+write_body() {
+  if [ -z "$body_file" ]; then
+    printf '%s' "$body"
+  elif [ "$body_file" = - ]; then
+    cat
+  else
+    cat "$body_file"
+  fi
+}
 
 case $sub in
   list)
@@ -92,11 +103,11 @@ case $sub in
     num=$(( $(find "$dir/prs" -type f ! -name "*.title" ! -name "*.body" | wc -l) + 1 ))
     echo "$num OPEN" > "$dir/prs/$key"
     printf '%s' "$title" > "$dir/prs/$key.title"
-    printf '%s' "$body" > "$dir/prs/$key.body"
+    write_body > "$dir/prs/$key.body"
     echo "https://example.invalid/pull/$num base=$base" >&2
     echo "https://example.invalid/pull/$num" ;;
   edit)
     printf '%s' "$title" > "$dir/prs/$key.title"
-    printf '%s' "$body" > "$dir/prs/$key.body" ;;
+    write_body > "$dir/prs/$key.body" ;;
   *) echo "fake-gh: unsupported: pr $sub" >&2; exit 2 ;;
 esac
