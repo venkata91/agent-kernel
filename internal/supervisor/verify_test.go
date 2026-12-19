@@ -12,6 +12,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
@@ -830,18 +831,33 @@ func TestCancelAfterFailedDelivery(t *testing.T) {
 // A delivery cut off by its deadline after CreatePR opened the PR leaves no
 // job and no PR URL on the lane, and cancel still says a PR may be open.
 func TestCancelAfterTimedOutPR(t *testing.T) {
-	e := newEnv(t, hooked, func(c *Config) { c.DeliverTimeout = time.Second })
-	id := e.submit("task")
-	e.tick()
-	e.stallAfterOpen(id)
-	e.waitDeliveries()
-	e.tickOnce()
-	if len(e.sv.deliveries) != 0 {
-		t.Fatal("the delivery is still running")
-	}
-	if res := e.send(CmdCancel, id, Command{}); !strings.Contains(res, "may have opened a PR") {
-		t.Fatalf("cancel: %q", res)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, hooked, func(c *Config) { c.DeliverTimeout = time.Second })
+		id := e.submit("task")
+		e.tick()
+		// Declarations go straight to the store. A socket listener would keep
+		// the virtual clock from advancing while delivery waits on its timer.
+		for _, b := range e.sv.brokers {
+			b.Close()
+		}
+		e.stallAfterOpen(id)
+		e.waitDeliveries()
+		for _, j := range e.sv.deliveries {
+			if !errors.Is(j.res.err, context.DeadlineExceeded) {
+				t.Fatalf("delivery error: %v", j.res.err)
+			}
+		}
+		e.tickOnce()
+		if l := e.lane(id); l.PRURL != "" {
+			t.Fatalf("lane PR URL %q", l.PRURL)
+		}
+		if len(e.sv.deliveries) != 0 {
+			t.Fatal("the delivery is still running")
+		}
+		if res := e.send(CmdCancel, id, Command{}); !strings.Contains(res, "may have opened a PR") {
+			t.Fatalf("cancel: %q", res)
+		}
+	})
 }
 
 func TestLeftBehind(t *testing.T) {
