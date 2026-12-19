@@ -8,6 +8,7 @@ import (
 
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
+	"rsc.io/markdown"
 )
 
 const PRBodyCap = 65536
@@ -84,31 +85,28 @@ func proseSemicolon(text string) bool {
 func markdownProseLines(text string) []string {
 	// Keep line positions so template headings can be matched to the source.
 	lines := markdownLines(text)
-	var fence byte
-	var size int
-	for i, line := range lines {
-		trimmed := strings.TrimLeft(line, " ")
-		indent := len(line) - len(trimmed)
-		n := 0
-		if len(trimmed) > 0 && (trimmed[0] == '`' || trimmed[0] == '~') {
-			for n < len(trimmed) && trimmed[n] == trimmed[0] {
-				n++
+	var parser markdown.Parser
+	blankMarkdownFences(lines, parser.Parse(strings.Join(lines, "\n")).Blocks)
+	return lines
+}
+
+func blankMarkdownFences(lines []string, blocks []markdown.Block) {
+	for _, block := range blocks {
+		switch block := block.(type) {
+		case *markdown.CodeBlock:
+			if block.Fence != "" {
+				for i := block.StartLine - 1; i < block.EndLine; i++ {
+					lines[i] = ""
+				}
 			}
-		}
-		if fence != 0 {
-			lines[i] = ""
-			if indent <= 3 && n >= size && trimmed[0] == fence && strings.TrimSpace(trimmed[n:]) == "" {
-				fence = 0
-			}
-			continue
-		}
-		if indent <= 3 && n >= 3 && (trimmed[0] == '~' || !strings.Contains(trimmed[n:], "`")) {
-			lines[i] = ""
-			fence, size = trimmed[0], n
-			continue
+		case *markdown.Quote:
+			blankMarkdownFences(lines, block.Blocks)
+		case *markdown.List:
+			blankMarkdownFences(lines, block.Items)
+		case *markdown.Item:
+			blankMarkdownFences(lines, block.Blocks)
 		}
 	}
-	return lines
 }
 
 func markdownLines(text string) []string {

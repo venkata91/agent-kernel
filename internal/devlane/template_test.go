@@ -101,6 +101,7 @@ func TestPRTemplateGate(t *testing.T) {
 		{"real comment after code", "## Why\n\nUse `<!--`.\n<!-- Remove this. -->\n\n## Testing Done\n\n- `go test ./...`\n\n## Risks\n\nNone.", []string{"HTML comment"}},
 		{"unclosed comment", "## Why\n\n<!-- Forgotten close.\n\n## Testing Done\n\n- `go test ./...`\n\n## Risks\n\nNone.", []string{"unclosed HTML comment"}},
 		{"code is not a heading", "## Why\n\n```\n## Testing Done\n## Risks\n```", []string{"Testing Done", "Risks"}},
+		{"list code is not a heading", "## Why\n\n- ~~~md\n  ## Testing Done\n  ## Risks\n  ~~~", []string{"Testing Done", "Risks"}},
 		{"valid", "## Why\n\nFix it.\n\n## Testing Done\n\n- `go test ./...`\n\n## Risks\n\nNone.", nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

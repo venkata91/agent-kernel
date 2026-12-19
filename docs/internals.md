@@ -61,6 +61,8 @@ A deterministic description check runs before repo checks and review, even when 
 
 PR creation and edits send the body through stdin with `--body-file -`, so valid Unicode descriptions do not hit per-argument size limits.
 
+The punctuation and template checks use CommonMark fenced-block line ranges, including blocks nested in lists and quotes. Blanking those source lines preserves positions for required-heading exemptions without treating surrounding prose as code.
+
 ## Liveness
 
 The kernel reads Claude Code hooks and checks the worker process by pid plus start time:
