@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"strings"
+	"unicode/utf8"
 )
 
 type AwayAction struct {
@@ -28,8 +29,9 @@ func RecordAwayAction(q Q, now int64, a AwayAction) error {
 	if p.Mode != Away {
 		return errors.New("mandate is for away mode only; nothing was recorded")
 	}
-	if strings.TrimSpace(a.Mandate) == "" || !strings.Contains(p.Instructions, a.Mandate) {
-		return errors.New("mandate must quote text from the current away mandate; nothing was recorded")
+	if !validMandateQuote(p.Instructions, a.Mandate) {
+		return errors.New("mandate must quote a whole line or at least 8 characters from the current away mandate; " +
+			"if the user is back, call set_mode present first; nothing was recorded")
 	}
 	if strings.TrimSpace(a.Action) == "" {
 		return errors.New("action is required; describe what happened and its outcome")
@@ -44,6 +46,22 @@ func RecordAwayAction(q Q, now int64, a AwayAction) error {
 		VALUES (?,(SELECT MAX(id) FROM away_mandates WHERE away_id = ?),?,?,?,?,?,?)`,
 		p.AwayID, p.AwayID, now, a.Action, a.Mandate, a.LaneID, a.EventID, a.Session)
 	return err
+}
+
+func validMandateQuote(words, quote string) bool {
+	text := strings.TrimSpace(quote)
+	if text == "" || !strings.Contains(words, quote) {
+		return false
+	}
+	if utf8.RuneCountInString(text) >= 8 {
+		return true
+	}
+	for line := range strings.SplitSeq(words, "\n") {
+		if strings.TrimSpace(line) == text {
+			return true
+		}
+	}
+	return false
 }
 
 func AwayActions(q Q, since, now int64) ([]AwayAction, error) {
