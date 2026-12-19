@@ -3,6 +3,7 @@ package captain
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -58,6 +59,62 @@ func TestInvalidRepoReviewerDoesNotRegister(t *testing.T) {
 		if _, err := store.RepoAt(s.DB, repo); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("refused reviewer registered a repo: %v", err)
 		}
+	}
+}
+
+func TestRepoDefaultsMCPClearAndOmit(t *testing.T) {
+	c, s, _, _, repo := repoKit(t)
+	c.ok("add_repo", map[string]any{"path": repo, "harness": "copilot", "model": "worker", "reasoning_effort": "high"})
+	c.ok("repo_checks", map[string]any{"repo": repo, "review_harness": "claude-code", "review_model": "reviewer",
+		"review_reasoning_effort": "max"})
+	want, err := devlane.LoadRepoConfig(s.DB, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		tool, field string
+		clear       func(*devlane.RepoConfig)
+	}{
+		{"add_repo", "harness", func(c *devlane.RepoConfig) { c.Harness = "" }},
+		{"add_repo", "model", func(c *devlane.RepoConfig) { c.Model = "" }},
+		{"add_repo", "reasoning_effort", func(c *devlane.RepoConfig) { c.ReasoningEffort = "" }},
+		{"repo_checks", "review_harness", func(c *devlane.RepoConfig) { c.ReviewHarness = "" }},
+		{"repo_checks", "review_model", func(c *devlane.RepoConfig) { c.ReviewModel = "" }},
+		{"repo_checks", "review_reasoning_effort", func(c *devlane.RepoConfig) { c.ReviewReasoningEffort = "" }},
+	} {
+		for _, clear := range []bool{false, true} {
+			args := map[string]any{"repo": repo}
+			if tt.tool == "add_repo" {
+				args = map[string]any{"path": repo}
+			}
+			if clear {
+				args[tt.field] = ""
+				tt.clear(&want)
+			}
+			c.ok(tt.tool, args)
+			got, err := devlane.LoadRepoConfig(s.DB, repo)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s, clear %v: got %+v, want %+v (%v)", tt.field, clear, got, want, err)
+			}
+		}
+	}
+}
+
+func TestRepoDefaultsClearWhenSwitchingToAgy(t *testing.T) {
+	for _, role := range []string{"worker", "reviewer"} {
+		t.Run(role, func(t *testing.T) {
+			c, _, _, _, repo := repoKit(t)
+			tool, path, harness, model, effort := "add_repo", "path", "harness", "model", "reasoning_effort"
+			if role == "reviewer" {
+				tool, path, harness, model, effort = "repo_checks", "repo", "review_harness", "review_model", "review_reasoning_effort"
+			}
+			c.ok(tool, map[string]any{path: repo, harness: "copilot", model: "saved", effort: "high"})
+			if out, isErr := c.call(tool, map[string]any{path: repo, harness: "agy"}); !isErr || !strings.Contains(out, "can't pick") {
+				t.Fatalf("agy accepted saved model and effort: %s", out)
+			}
+			c.ok(tool, map[string]any{path: repo, harness: "agy", model: "", effort: ""},
+				"harness: agy, model: harness default, reasoning effort: harness default")
+		})
 	}
 }
 

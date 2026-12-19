@@ -26,7 +26,7 @@ const cloneTimeout = 10 * time.Minute
 // Account "none" clears the repo's GitHub account.
 type RepoAdd struct {
 	Name, Path, Origin, Delivery, Base, Account string
-	Harness, Model, ReasoningEffort             string
+	Harness, Model, ReasoningEffort             *string // nil keeps the default, empty clears it
 }
 
 // ManagedDir is where the kernel clones a repo added by its origin.
@@ -35,10 +35,7 @@ func ManagedDir(home, name string) string { return filepath.Join(home, "repos", 
 // AddRepo registers a repo, or with the path of one already registered,
 // changes its name, delivery or base.
 func (c *Service) AddRepo(ctx context.Context, in RepoAdd) (string, error) {
-	if err := supervisor.ValidateHarnessModel(in.Harness, in.Model); err != nil {
-		return "", err
-	}
-	if err := supervisor.ValidateHarnessEffort(in.Harness, in.ReasoningEffort); err != nil {
+	if err := applyRepoDefaults(&devlane.RepoConfig{}, in); err != nil {
 		return "", err
 	}
 	in.Path, in.Origin = strings.TrimSpace(in.Path), strings.TrimSpace(in.Origin)
@@ -166,7 +163,7 @@ func setRepoDefaults(q store.Q, root string, in RepoAdd) error {
 	if err := setAccount(q, root, in.Account); err != nil {
 		return err
 	}
-	if in.Harness == "" && in.Model == "" && in.ReasoningEffort == "" {
+	if in.Harness == nil && in.Model == nil && in.ReasoningEffort == nil {
 		return nil
 	}
 	r, err := store.RepoAt(q, root)
@@ -177,19 +174,7 @@ func setRepoDefaults(q store.Q, root string, in RepoAdd) error {
 	if err != nil {
 		return err
 	}
-	if in.Harness != "" {
-		rc.Harness = in.Harness
-	}
-	if in.Model != "" {
-		rc.Model = in.Model
-	}
-	if in.ReasoningEffort != "" {
-		rc.ReasoningEffort = in.ReasoningEffort
-	}
-	if err := supervisor.ValidateHarnessModel(rc.Harness, rc.Model); err != nil {
-		return err
-	}
-	if err := supervisor.ValidateHarnessEffort(rc.Harness, rc.ReasoningEffort); err != nil {
+	if err := applyRepoDefaults(&rc, in); err != nil {
 		return err
 	}
 	b, err := json.Marshal(rc)
@@ -197,6 +182,22 @@ func setRepoDefaults(q store.Q, root string, in RepoAdd) error {
 		return err
 	}
 	return store.SetRepoConfig(q, root, string(b))
+}
+
+func applyRepoDefaults(rc *devlane.RepoConfig, in RepoAdd) error {
+	if in.Harness != nil {
+		rc.Harness = *in.Harness
+	}
+	if in.Model != nil {
+		rc.Model = *in.Model
+	}
+	if in.ReasoningEffort != nil {
+		rc.ReasoningEffort = *in.ReasoningEffort
+	}
+	if err := supervisor.ValidateHarnessModel(rc.Harness, rc.Model); err != nil {
+		return err
+	}
+	return supervisor.ValidateHarnessEffort(rc.Harness, rc.ReasoningEffort)
 }
 
 // setAccount saves an add_repo account in the settings of the repo at path,

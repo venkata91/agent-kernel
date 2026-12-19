@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -143,5 +144,45 @@ func TestReasoningEffortCLI(t *testing.T) {
 	evs, err := store.ListEvents(s.DB, "pending", "l1", 1)
 	if err != nil || len(evs) != 1 || !strings.Contains(string(evs[0].Payload), `"review_reasoning_effort":"medium"`) {
 		t.Fatalf("lane-checks effort %+v %v", evs, err)
+	}
+}
+
+func TestRepoDefaultsCLIClearAndOmit(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	env := []string{"AK_HOME=" + home, "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", filepath.Join(home, "origin.git")}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git: %v %s", err, out)
+		}
+	}
+	s, err := store.Open(supervisor.DBPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	want := devlane.RepoConfig{Harness: "copilot", Model: "worker", ReasoningEffort: "high",
+		ReviewHarness: "claude-code", ReviewModel: "reviewer", ReviewReasoningEffort: "max", NoChecks: true}
+	if err := devlane.SaveRepoConfig(s, 1, repo, want); err != nil {
+		t.Fatal(err)
+	}
+	for _, clear := range []bool{false, true} {
+		worker := []string{"repo", "add", "-path", repo, "-base", "main"}
+		reviewer := []string{"checks", "-repo", repo, "-review", "on"}
+		if clear {
+			worker = append(worker, "-harness", "", "-model", "", "-effort", "")
+			reviewer = append(reviewer, "-review-harness", "", "-review-model", "", "-review-effort", "")
+			want.Harness, want.Model, want.ReasoningEffort = "", "", ""
+			want.ReviewHarness, want.ReviewModel, want.ReviewReasoningEffort = "", "", ""
+		}
+		for _, args := range [][]string{worker, reviewer} {
+			if out, stderr, code := ak(t, env, "", args...); code != 0 {
+				t.Fatalf("%v: %d %s %s", args, code, out, stderr)
+			}
+		}
+		want.Review = true
+		got, err := devlane.LoadRepoConfig(s.DB, repo)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("clear %v: got %+v, want %+v (%v)", clear, got, want, err)
+		}
 	}
 }

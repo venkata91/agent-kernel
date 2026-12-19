@@ -645,9 +645,9 @@ func repoChecks(args []string) error {
 	off := fs.Bool("off", false, "run no checks for this repo's lanes")
 	timeout := fs.Int("timeout", 0, "time limit in minutes for all the checks of one verification (default 15)")
 	review := fs.String("review", "", "on: a fresh worker reviews each lane's change after its checks pass; off: no review unless a lane asks")
-	reviewHarness := fs.String("review-harness", "", "default reviewer harness")
-	reviewModel := fs.String("review-model", "", "default reviewer model ID")
-	reviewEffort := fs.String("review-effort", "", "default reviewer reasoning effort")
+	reviewHarness := fs.String("review-harness", "", "default reviewer harness (empty clears the default)")
+	reviewModel := fs.String("review-model", "", "default reviewer model ID (empty clears the default)")
+	reviewEffort := fs.String("review-effort", "", "default reviewer reasoning effort (empty clears the default)")
 	follow := fs.String("follow", "", "on: follow each PR the kernel opens until it merges or closes; off: stop at the open PR unless a lane asks")
 	rounds := fs.Int("follow-rounds", 0, "how many fix rounds the kernel sends the worker on for one followed PR (default 5)")
 	fs.Parse(args)
@@ -660,9 +660,19 @@ func repoChecks(args []string) error {
 		return err
 	}
 	defer s.Close()
-	out, err := captain.RepoChecks(s, home(), now(), *repo, captain.RepoChange{Checks: set, Auto: *auto, Off: *off, TimeoutMinutes: *timeout,
-		Review: *review, Follow: *follow, FollowRounds: *rounds, ReviewHarness: *reviewHarness, ReviewModel: *reviewModel,
-		ReviewReasoningEffort: *reviewEffort})
+	ch := captain.RepoChange{Checks: set, Auto: *auto, Off: *off, TimeoutMinutes: *timeout,
+		Review: *review, Follow: *follow, FollowRounds: *rounds}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "review-harness":
+			ch.ReviewHarness = reviewHarness
+		case "review-model":
+			ch.ReviewModel = reviewModel
+		case "review-effort":
+			ch.ReviewReasoningEffort = reviewEffort
+		}
+	})
+	out, err := captain.RepoChecks(s, home(), now(), *repo, ch)
 	if err != nil {
 		return err
 	}
@@ -1388,6 +1398,7 @@ repo; any stops enforcing one. -account names a gh login (gh auth login) the
 kernel pushes, opens and follows PRs as for the repo; none goes back to gh's
 active account. submit -repo takes a name as well as a path.
 -harness, -model and -effort set defaults for this repo, over the global environment.
+An empty value clears that default. Omitted flags leave defaults unchanged.
 `
 
 func repoCmd(args []string) error {
@@ -1403,6 +1414,7 @@ func repoCmd(args []string) error {
 	fs := flag.NewFlagSet("repo "+sub, flag.ExitOnError)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, repoUsage) }
 	var in captain.RepoAdd
+	var harness, model, effort *string
 	if sub == "add" {
 		fs.StringVar(&in.Path, "path", "", "your own checkout")
 		fs.StringVar(&in.Origin, "origin", "", "a git URL the kernel clones and manages")
@@ -1410,11 +1422,21 @@ func repoCmd(args []string) error {
 		fs.StringVar(&in.Delivery, "delivery", "", "pr, push, local or no-mistakes, enforced; any to stop enforcing")
 		fs.StringVar(&in.Base, "base", "", "default base branch (default: origin's default branch)")
 		fs.StringVar(&in.Account, "account", "", "gh login the kernel pushes and opens PRs as; none for gh's active account")
-		fs.StringVar(&in.Harness, "harness", "", "default worker harness for this repo")
-		fs.StringVar(&in.Model, "model", "", "default worker model ID for this repo")
-		fs.StringVar(&in.ReasoningEffort, "effort", "", "default worker reasoning effort for this repo")
+		harness = fs.String("harness", "", "default worker harness for this repo (empty clears the default)")
+		model = fs.String("model", "", "default worker model ID for this repo (empty clears the default)")
+		effort = fs.String("effort", "", "default worker reasoning effort for this repo (empty clears the default)")
 	}
 	fs.Parse(args)
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "harness":
+			in.Harness = harness
+		case "model":
+			in.Model = model
+		case "effort":
+			in.ReasoningEffort = effort
+		}
+	})
 	s, err := openStore()
 	if err != nil {
 		return err

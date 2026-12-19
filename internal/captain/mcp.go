@@ -54,9 +54,9 @@ type RepoTask struct {
 }
 
 type RepoChecksArg struct {
-	ReviewReasoningEffort string   `json:"review_reasoning_effort,omitempty" jsonschema:"default reviewer reasoning effort, over AK_REVIEW_REASONING_EFFORT and harness effort environment. A lane override wins"`
-	ReviewHarness         string   `json:"review_harness,omitempty" jsonschema:"default reviewer harness: copilot, claude-code or agy. A lane override wins"`
-	ReviewModel           string   `json:"review_model,omitempty" jsonschema:"default reviewer model ID, passed unchanged. A lane override wins. agy refuses a model"`
+	ReviewReasoningEffort *string  `json:"review_reasoning_effort,omitempty" jsonschema:"default reviewer reasoning effort, over AK_REVIEW_REASONING_EFFORT and harness effort environment. A lane override wins. Empty clears the default, omission leaves it unchanged"`
+	ReviewHarness         *string  `json:"review_harness,omitempty" jsonschema:"default reviewer harness: copilot, claude-code or agy. A lane override wins. Empty clears the default, omission leaves it unchanged"`
+	ReviewModel           *string  `json:"review_model,omitempty" jsonschema:"default reviewer model ID, passed unchanged. A lane override wins. agy refuses a model. Empty clears the default, omission leaves it unchanged"`
 	Repo                  string   `json:"repo" jsonschema:"path of a local git checkout"`
 	Checks                []string `json:"checks,omitempty" jsonschema:"shell commands every lane of this repo must pass before delivery, in order; replaces detection"`
 	Auto                  bool     `json:"auto,omitempty" jsonschema:"drop the saved commands and the off switch, so checks are detected again"`
@@ -73,15 +73,15 @@ type FollowArg struct {
 }
 
 type RepoAddArg struct {
-	ReasoningEffort string `json:"reasoning_effort,omitempty" jsonschema:"default worker reasoning effort for this repo, over the effort environment. A lane override wins. agy cannot select effort"`
-	Harness         string `json:"harness,omitempty" jsonschema:"default worker harness for this repo, over AK_HARNESS: copilot, claude-code or agy. A lane override wins"`
-	Model           string `json:"model,omitempty" jsonschema:"default worker model ID for this repo, over the model environment. A lane override wins. agy refuses a model"`
-	Path            string `json:"path,omitempty" jsonschema:"the user's own local checkout (with an origin remote) to register; give this or origin"`
-	Origin          string `json:"origin,omitempty" jsonschema:"a git URL the kernel clones into its home and manages; give this or path"`
-	Name            string `json:"name,omitempty" jsonschema:"short name submit_task can use instead of a path: letters, digits, '.', '_' and '-'; default: the checkout's directory or the URL's last part"`
-	Delivery        string `json:"delivery,omitempty" jsonschema:"pr, push, local or no-mistakes: the only delivery this repo's dev lanes may use, and their default; any to stop enforcing one"`
-	Base            string `json:"base,omitempty" jsonschema:"default base branch for this repo's lanes; default: origin's default branch"`
-	Account         string `json:"account,omitempty" jsonschema:"a gh login (gh auth login) the kernel pushes, opens and follows PRs as for this repo, for a repo gh's active account can't reach; none to go back to the active account"`
+	ReasoningEffort *string `json:"reasoning_effort,omitempty" jsonschema:"default worker reasoning effort for this repo, over the effort environment. A lane override wins. agy cannot select effort. Empty clears the default, omission leaves it unchanged"`
+	Harness         *string `json:"harness,omitempty" jsonschema:"default worker harness for this repo, over AK_HARNESS: copilot, claude-code or agy. A lane override wins. Empty clears the default, omission leaves it unchanged"`
+	Model           *string `json:"model,omitempty" jsonschema:"default worker model ID for this repo, over the model environment. A lane override wins. agy refuses a model. Empty clears the default, omission leaves it unchanged"`
+	Path            string  `json:"path,omitempty" jsonschema:"the user's own local checkout (with an origin remote) to register; give this or origin"`
+	Origin          string  `json:"origin,omitempty" jsonschema:"a git URL the kernel clones into its home and manages; give this or path"`
+	Name            string  `json:"name,omitempty" jsonschema:"short name submit_task can use instead of a path: letters, digits, '.', '_' and '-'; default: the checkout's directory or the URL's last part"`
+	Delivery        string  `json:"delivery,omitempty" jsonschema:"pr, push, local or no-mistakes: the only delivery this repo's dev lanes may use, and their default; any to stop enforcing one"`
+	Base            string  `json:"base,omitempty" jsonschema:"default base branch for this repo's lanes; default: origin's default branch"`
+	Account         string  `json:"account,omitempty" jsonschema:"a gh login (gh auth login) the kernel pushes, opens and follows PRs as for this repo, for a repo gh's active account can't reach; none to go back to the active account"`
 }
 
 type RepoNameArg struct {

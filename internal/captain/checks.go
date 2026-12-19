@@ -17,9 +17,9 @@ type RepoChange struct {
 	Off                   bool     // run no checks
 	TimeoutMinutes        int      // the time limit, when positive
 	Review                string   // on or off, or "" to leave it
-	ReviewHarness         string
-	ReviewModel           string
-	ReviewReasoningEffort string
+	ReviewHarness         *string  // nil keeps the default, empty clears it
+	ReviewModel           *string
+	ReviewReasoningEffort *string
 	Follow                string // on or off: follow PR lanes' PRs once delivered, or "" to leave it
 	FollowRounds          int    // the automatic fix rounds a followed PR gets, when positive
 }
@@ -54,17 +54,10 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 		return "", fmt.Errorf("follow_rounds must be from 1 to %d", devlane.MaxFollowRounds)
 	}
 	changed := set || ch.TimeoutMinutes > 0 || ch.Review != "" || ch.Follow != "" || ch.FollowRounds > 0 ||
-		ch.ReviewHarness != "" || ch.ReviewModel != "" || ch.ReviewReasoningEffort != ""
+		ch.ReviewHarness != nil || ch.ReviewModel != nil || ch.ReviewReasoningEffort != nil
 	var rc devlane.RepoConfig
 	if changed {
 		rc, err = devlane.UpdateRepoConfigChecked(s, now, root, func(rc *devlane.RepoConfig) error {
-			reviewHarness := firstOf(ch.ReviewHarness, rc.ReviewHarness)
-			if err := supervisor.ValidateHarnessModel(reviewHarness, firstOf(ch.ReviewModel, rc.ReviewModel)); err != nil {
-				return err
-			}
-			if err := supervisor.ValidateHarnessEffort(reviewHarness, firstOf(ch.ReviewReasoningEffort, rc.ReviewReasoningEffort)); err != nil {
-				return err
-			}
 			switch {
 			case c.Auto:
 				rc.Checks, rc.NoChecks = nil, false
@@ -79,14 +72,20 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 			if ch.Review != "" {
 				rc.Review = ch.Review == supervisor.ReviewOn
 			}
-			if ch.ReviewHarness != "" {
-				rc.ReviewHarness = ch.ReviewHarness
+			if ch.ReviewHarness != nil {
+				rc.ReviewHarness = *ch.ReviewHarness
 			}
-			if ch.ReviewModel != "" {
-				rc.ReviewModel = ch.ReviewModel
+			if ch.ReviewModel != nil {
+				rc.ReviewModel = *ch.ReviewModel
 			}
-			if ch.ReviewReasoningEffort != "" {
-				rc.ReviewReasoningEffort = ch.ReviewReasoningEffort
+			if ch.ReviewReasoningEffort != nil {
+				rc.ReviewReasoningEffort = *ch.ReviewReasoningEffort
+			}
+			if err := supervisor.ValidateHarnessModel(rc.ReviewHarness, rc.ReviewModel); err != nil {
+				return err
+			}
+			if err := supervisor.ValidateHarnessEffort(rc.ReviewHarness, rc.ReviewReasoningEffort); err != nil {
+				return err
 			}
 			if ch.Follow != "" {
 				rc.NoFollow = ch.Follow == devlane.FollowOff

@@ -24,7 +24,9 @@ For adversarial review, choose a different model from the worker. For example, w
 
 Set `review_reasoning_effort` on the same tools, or `-review-effort` on their CLI equivalents, to select reviewer effort independently. Precedence is lane, repo, `AK_REVIEW_REASONING_EFFORT`, the review harness's effort variable, then `AK_REASONING_EFFORT`. Without an override, the review uses its harness default, not the worker's explicit effort. `agy` ignores model and effort defaults but refuses explicit lane selections. See [configuration](configuration.md#harness-and-model-selection) for harness flags and supported effort levels.
 
-On `set_lane_checks`, an empty `review_harness`, `review_model` or `review_reasoning_effort` clears that lane override and uses the repo and supervisor defaults again. Omit a field to keep its override. The CLI accepts the same reset with `ak lane-checks LANE -review-harness '' -review-model '' -review-effort ''`, or any one of those flags.
+On `set_lane_checks`, an empty `review_harness`, `review_model` or `review_reasoning_effort` clears that lane override and uses the repo and supervisor defaults again. On `repo_checks`, empty values clear the repo defaults instead. Omit a field to keep its saved value. The CLI accepts the same reset with `ak lane-checks LANE -review-harness '' -review-model '' -review-effort ''`, or `ak checks -repo DIR` with those flags, individually or together.
+
+A missing inherited reviewer harness blocks submission only when review is on for a dev lane. It does not block report lanes or dev lanes with review off. An explicit `review_harness` is checked even when review is off.
 
 Review lanes launch ahead of queued lanes but count against `-max-live` (`AK_MAX_LIVE`). They show in `ak status` and stay out of `needs_attention` and the catch-up. Commands to a review lane are refused. To stop one, turn the review off on the lane it reviews, or cancel that lane.
 
