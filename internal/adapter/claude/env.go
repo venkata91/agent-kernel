@@ -18,6 +18,7 @@ var DefaultPassEnv = []string{
 	"CLAUDE_CONFIG_DIR", // where an OAuth login lives; Trust writes there too
 	"AWS_*", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "CLOUD_ML_REGION", "VERTEX_REGION_*",
 	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS",
+	"WRITE_LIKE_ME_RULES",
 }
 
 // PassPatterns is DefaultPassEnv plus the names in extra (comma or space

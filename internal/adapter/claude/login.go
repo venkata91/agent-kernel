@@ -119,6 +119,10 @@ func (a *Adapter) CheckLogin() adapter.Login { return a.checkLogin(a.authEnv()) 
 func (a *Adapter) checkLogin(env []string) adapter.Login {
 	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
+	return a.checkLoginContext(ctx, env)
+}
+
+func (a *Adapter) checkLoginContext(ctx context.Context, env []string) adapter.Login {
 	cmd := term.Bounded(ctx, a.bin(), "auth", "status", "--json")
 	cmd.Env = env
 	var out bytes.Buffer

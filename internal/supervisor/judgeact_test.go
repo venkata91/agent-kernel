@@ -55,8 +55,14 @@ var strongReview = map[string][]string{ClassReviewDone: {"rule", "strong"}}
 // The item retires with the next review round.
 func TestJudgeRereview(t *testing.T) {
 	e, id, rv := reviewFindings(t, judgeCaps, strongReview, blockingAndNit)
+	// A follow-up may review existing PR text without proposing an edit.
+	l := e.lane(id)
+	l.PRTitle, l.PRBody = nil, nil
+	if err := store.SaveLane(e.sv.S.DB, l, e.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
 	e.verdict(id+"-j1", worker.Judgement{Action: "rereview", Confidence: "high", Reason: "the finding looks wrong"})
-	l := e.want(id, "verifying")
+	l = e.want(id, "verifying")
 	if l.VerifyStep != StepReview || l.ReviewLane == rv.ID || l.ReviewLane == "" {
 		t.Fatalf("lane %+v", l)
 	}
@@ -66,6 +72,9 @@ func TestJudgeRereview(t *testing.T) {
 	rv2 := e.lane(l.ReviewLane)
 	if rv2.StartAt != rv.StartAt {
 		t.Fatalf("rereview of %s, want %s", rv2.StartAt, rv.StartAt)
+	}
+	if rv2.PRTitle == nil || rv2.PRBody == nil || *rv2.PRTitle != *rv.PRTitle || *rv2.PRBody != *rv.PRBody {
+		t.Fatal("rereview lost the PR description snapshot")
 	}
 	rr2 := e.judgeRun(rv2.ID)
 	e.declare(rr2, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictChanges, Findings: blockingAndNit})

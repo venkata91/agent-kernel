@@ -32,8 +32,9 @@ var VerifiedVersions = []string{"1.2.0", "1.2.1"}
 
 // DefaultPassEnv names the variables workers get from the supervisor. A
 // signed-in agy needs no exported key, and no login variable was verified, so
-// only the proxy settings pass by default; AK_PASS_ENV adds more.
-var DefaultPassEnv = []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"}
+// only proxy settings and the writing-rules path pass by default; AK_PASS_ENV adds more.
+var DefaultPassEnv = []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+	"WRITE_LIKE_ME_RULES"}
 
 var (
 	_ adapter.Adapter        = (*Adapter)(nil)

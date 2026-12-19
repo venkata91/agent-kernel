@@ -49,6 +49,14 @@ The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` 
 
 `ak checks` shows a repo's settings, with what detection finds right now, and changes them with `-set CMD` (repeatable), `-off`, `-auto` (back to detection), `-timeout MIN`, `-review on|off`, `-follow on|off` (whether the repo's new PR lanes are followed) and `-follow-rounds N` (fix rounds per PR, default 5). `ak lane-checks <lane>` takes `-set`, `-off`, `-auto` and `-review on|off|repo`.
 
+## worker complete
+
+Inside a worker, `ak worker complete -summary TEXT -pr-title TEXT -pr-body TEXT` reports a committed change for an initial `pr` delivery. `summary` is a status note to the kernel, not the PR description. The two PR fields become the title and description reviewers read. Write prose about what changed and why, then "Testing Done" with the exact commands run, following the write-like-me skill or `$WRITE_LIKE_ME_RULES` (default `~/write-like-me.md`).
+
+A code follow-up may supply both PR flags to edit the description after the push, or neither to leave it alone. If a check or review rejects that completion, a retry without the flags retains any pending PR text until delivery succeeds or `-no-change` ends the round. Other deliveries, report lanes and `-no-change` refuse the PR flags. Empty text and writing-rule failures return to the worker through verification.
+
+When the repo has a supported PR template, the worker receives its text and keeps its headings and order while filling the sections and removing HTML comments. Required heading lines keep the template's punctuation. The description check names missing or reordered `## ` headings and rejects leftover or unclosed comments outside inline code and fenced blocks. An unreadable template produces a logged warning and skips only the template check, without spending the worker's retry budget. See [the worker protocol](internals.md#the-worker-protocol) for discovery order and the gate.
+
 ## repo
 
 `ak repo add` takes `-path DIR` (your checkout) or `-origin URL` (a clone the kernel makes), plus `-name`, `-delivery`, `-base` and `-account` (a gh login the kernel pushes and opens PRs as, for a repo gh's active account can't reach; `none` clears it). `ak repo remove NAME` deletes a kernel clone but never your checkout, and is refused while a lane of the repo isn't closed. See [repos](repos.md).

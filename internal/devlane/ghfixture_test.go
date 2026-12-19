@@ -348,13 +348,17 @@ func TestPRStatusRecordedRulesets(t *testing.T) {
 	}
 }
 
-// FindPR's --json fields are ones gh knows, and the recorded gh pr list
-// output fills every one of them.
+// FindPR's --json fields are ones gh knows. The older recordings need
+// title and body supplied by the script.
 func TestFindPRRecorded(t *testing.T) {
-	gh, log := replayGH(t, "agent-kernel")
+	gh, log, script := scriptedGH(t, "agent-kernel")
+	script.edit("pr list --head fm/ak-captain-mode --state all", "pr-list-open.json",
+		`map(. + {title: "Add captain mode", body: "Let the captain submit work."})`)
+	script.edit("pr list --head fm/ak-judge-tripwire --state all", "pr-list-merged.json",
+		`map(. + {title: "Add a judge", body: "Check decisions before acting."})`)
 	pr, err := gh.FindPR(t.Context(), t.TempDir(), "fm/ak-captain-mode")
 	if err != nil || pr == nil || *pr != (PR{Number: 211, URL: "https://github.com/venkata91/agent-kernel/pull/211", State: "OPEN",
-		HeadRefOid: "7d2e0b10e5c7f7d0fdc22aa8a8ee3e2922aa4ee3"}) {
+		HeadRefOid: "7d2e0b10e5c7f7d0fdc22aa8a8ee3e2922aa4ee3", Title: "Add captain mode", Body: "Let the captain submit work."}) {
 		t.Fatalf("open: %+v %v", pr, err)
 	}
 	pr, err = gh.FindPR(t.Context(), t.TempDir(), "fm/ak-judge-tripwire")
@@ -369,7 +373,8 @@ func TestFindPRRecorded(t *testing.T) {
 	}
 
 	// Every PR whose head is trunk in cli/cli comes from a fork.
-	gh, _ = replayGH(t, "cli")
+	gh, _, script = scriptedGH(t, "cli")
+	script.edit("pr list --head trunk --state all", "pr-list-forks.json", `map(. + {title: "A fork PR", body: "From a fork."})`)
 	if pr, err := gh.FindPR(t.Context(), t.TempDir(), "trunk"); err != nil || pr != nil {
 		t.Fatalf("forks: %+v %v", pr, err)
 	}

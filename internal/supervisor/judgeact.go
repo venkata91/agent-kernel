@@ -270,7 +270,7 @@ func (s *reviewSubject) Act(eventID int64, v *store.Verdict) (string, app.Change
 			return sv.queueDeliver(tx, l)
 		}, nil
 	case "rereview":
-		st, ch, err := sv.startReview(ev, l, c.StartAt)
+		st, ch, err := sv.startReview(ev, l, c.StartAt, c.PRTitle, c.PRBody)
 		if err != nil {
 			return "", nil, err
 		}

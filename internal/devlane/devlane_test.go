@@ -104,6 +104,9 @@ type fakeForge struct {
 	crashAfter int    // creates the PR, then fails as a crash before the effect is finished would
 	crashed    bool   // set by crashAfter: the next FindPR fails, as a crashed process makes no more calls
 	body       string // the last PR body created
+	edits      int
+	crashEdit  bool
+	editHead   string
 }
 
 func (f *fakeForge) FindPR(_ context.Context, dir, branch string) (*PR, error) {
@@ -135,13 +138,29 @@ func (f *fakeForge) CreatePR(ctx context.Context, dir, base, branch, title, body
 	}
 	f.creates++
 	f.body = body
-	f.prs[branch] = &PR{Number: f.creates, URL: "pr/" + branch, State: "OPEN"}
+	f.prs[branch] = &PR{Number: f.creates, URL: "pr/" + branch, State: "OPEN", Title: title, Body: body}
 	if f.crashAfter > 0 {
 		f.crashAfter--
 		f.crashed = true
 		return nil, errors.New("crashed after create")
 	}
 	return f.FindPR(ctx, dir, branch)
+}
+
+func (f *fakeForge) EditPR(_ context.Context, dir, url, title, body string) error {
+	for branch, pr := range f.prs {
+		if pr.URL == url {
+			pr.Title, pr.Body = title, body
+			f.edits++
+			f.editHead, _ = git(f.origin, "rev-parse", "refs/heads/"+branch)
+			if f.crashEdit {
+				f.crashEdit = false
+				return errors.New("crashed after edit")
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("no PR %s", url)
 }
 
 func TestWorktreeLifecycle(t *testing.T) {
@@ -772,6 +791,8 @@ func openStore(t *testing.T) *store.Store {
 func (f *fixture) newLane(t *testing.T, s *store.Store, id, wt string) *store.Lane {
 	l := &store.Lane{ID: id, Pack: "dev", Title: "Add " + id, Task: "do " + id, Repo: f.repo, BaseBranch: "main",
 		Branch: "ak/" + id, Worktree: wt, WorktreeState: "present", State: "verifying"}
+	title, body := "Add "+id, "Added "+id+".\n\n## Testing Done\n\n- `go test ./...`"
+	l.PRTitle, l.PRBody = &title, &body
 	if err := store.InsertLane(s.DB, l); err != nil {
 		t.Fatal(err)
 	}
@@ -815,8 +836,8 @@ func TestDeliver(t *testing.T) {
 	if forge.creates != 1 {
 		t.Fatalf("created %d PRs", forge.creates)
 	}
-	if !strings.Contains(forge.body, "## Summary\n\nAdded d.txt.\nTests pass.\n") || !strings.Contains(forge.body, "> do d") {
-		t.Fatalf("PR body lacks the worker's summary or the task:\n%s", forge.body)
+	if forge.body != prBody(l, *l.PRBody) || strings.Contains(forge.body, "> do d") {
+		t.Fatalf("PR body does not match the worker's description:\n%s", forge.body)
 	}
 
 	// A follow-up commit (after a verify reject) pushes again and reuses the PR.
@@ -1632,6 +1653,8 @@ func TestOriginPinned(t *testing.T) {
 	wt := f.worktree(t, "p")
 	l := &store.Lane{ID: "p", Pack: "dev", Title: "p", Task: "p", Repo: f.repo, BaseBranch: "main", Branch: "ak/p",
 		Worktree: wt, WorktreeState: "present", State: "verifying", OriginURL: fetch, PushURL: push}
+	title, body := "Pin origin", "Deliver to the recorded origin."
+	l.PRTitle, l.PRBody = &title, &body
 	if err := store.InsertLane(s.DB, l); err != nil {
 		t.Fatal(err)
 	}

@@ -209,6 +209,7 @@ for a in "$@"; do printf '%s\n' "$a"; done > "$AK_RUN_DIR/args"
 pwd > "$AK_RUN_DIR/cwd"
 echo "${CLAUDE_CONFIG_DIR-unset}" > "$AK_RUN_DIR/config"
 echo "token=$AK_TOKEN claudecode=${CLAUDECODE-unset} child=${CLAUDE_CODE_CHILD_SESSION-unset} suggest=$CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION autoupdate=${DISABLE_AUTOUPDATER-unset} hc=${HC_SESSION-unset}${HC_TERMINAL_ID-unset} git=${GIT_DIR-unset} pane=${TMUX_PANE-unset}" > "$AK_RUN_DIR/env"
+printf '%s' "${WRITE_LIKE_ME_RULES-unset}" > "$AK_RUN_DIR/writing-rules"
 printf 'key=%s tok=%s port=%s\n' "${ANTHROPIC_API_KEY-unset}" "${ANTHROPIC_AUTH_TOKEN-unset}" "${MY_PROXY_PORT-unset}" > "$AK_RUN_DIR/login"
 exec sleep 600
 `
@@ -232,10 +233,12 @@ func TestLaunchWithTmux(t *testing.T) {
 	// A tmux server started earlier, from an environment with another login,
 	// must not hand that login to the worker.
 	keep := exec.Command("tmux", "-L", tm.Socket, "new-session", "-d", "-s", "keep", "sleep 600")
-	keep.Env = append(os.Environ(), "ANTHROPIC_AUTH_TOKEN=stale-token", "MY_PROXY_PORT=1")
+	keep.Env = append(os.Environ(), "ANTHROPIC_AUTH_TOKEN=stale-token", "MY_PROXY_PORT=1", "WRITE_LIKE_ME_RULES=/stale/rules.md")
 	if out, err := keep.CombinedOutput(); err != nil {
 		t.Fatalf("tmux: %v %s", err, out)
 	}
+	rules := filepath.Join(t.TempDir(), "chosen 'rules.md")
+	t.Setenv("WRITE_LIKE_ME_RULES", rules)
 	const secret = "sk-secret 'quoted' $HOME\nline2"
 	t.Setenv("ANTHROPIC_API_KEY", secret)
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "") // registers the restore
@@ -275,6 +278,10 @@ func TestLaunchWithTmux(t *testing.T) {
 	login, _ := os.ReadFile(filepath.Join(runDir, "login"))
 	if string(login) != "key="+secret+" tok=unset port=8080\n" {
 		t.Fatalf("login env %q", login)
+	}
+	writingRules, err := os.ReadFile(filepath.Join(runDir, "writing-rules"))
+	if err != nil || string(writingRules) != rules {
+		t.Fatalf("writing rules %q, want %q: %v", writingRules, rules, err)
 	}
 	for _, f := range []string{"launch.sh", "settings.json", "mcp.json", "prompt.md"} {
 		if b, _ := os.ReadFile(filepath.Join(runDir, f)); strings.Contains(string(b), "sk-secret") {

@@ -35,7 +35,8 @@ var VerifiedVersions = []string{"1.0.123-2"}
 // GITHUB_TOKEN are usually a gh login that can push, so only Copilot's own
 // variable is in the login set; AK_PASS_ENV adds more.
 var DefaultPassEnv = []string{"COPILOT_GITHUB_TOKEN", "COPILOT_HOME", "COPILOT_CACHE_HOME", "COPILOT_GH_HOST", "GH_HOST",
-	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS"}
+	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS",
+	"WRITE_LIKE_ME_RULES"}
 
 var (
 	_ adapter.Adapter     = (*Adapter)(nil)

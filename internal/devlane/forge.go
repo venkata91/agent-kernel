@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 )
 
 type PR struct {
+	Title      string `json:"title"`
+	Body       string `json:"body"`
 	Number     int    `json:"number"`
 	URL        string `json:"url"`
 	State      string `json:"state"` // OPEN | MERGED | CLOSED
@@ -18,13 +21,13 @@ type PR struct {
 	CrossRepo bool `json:"isCrossRepository"`
 }
 
-// Forge is the code host. The kernel only looks up and creates PRs; it never
-// merges.
+// Forge is the code host. The kernel looks up, creates and edits its PRs.
 type Forge interface {
 	// FindPR returns the open (or else merged) PR whose head is branch in the
 	// repository itself (not a fork), or nil.
 	FindPR(ctx context.Context, dir, branch string) (*PR, error)
 	CreatePR(ctx context.Context, dir, base, branch, title, body string) (*PR, error)
+	EditPR(ctx context.Context, dir, url, title, body string) error
 }
 
 // GH is a Forge backed by the gh CLI, run inside the worktree so gh resolves
@@ -42,16 +45,25 @@ func GHBinary(bin string) string {
 }
 
 func (g GH) run(ctx context.Context, dir string, args ...string) (string, error) {
+	return g.runInput(ctx, dir, nil, args...)
+}
+
+func (g GH) runInput(ctx context.Context, dir string, input io.Reader, args ...string) (string, error) {
 	a, err := ghAuthFor(ctx, dir)
 	if err != nil {
 		return "", fmt.Errorf("gh %s: %w", args[0], err)
 	}
-	return g.runAuth(ctx, dir, a, args...)
+	return g.runAuthInput(ctx, dir, a, input, args...)
 }
 
 func (g GH) runAuth(ctx context.Context, dir string, a *accountAuth, args ...string) (string, error) {
+	return g.runAuthInput(ctx, dir, a, nil, args...)
+}
+
+func (g GH) runAuthInput(ctx context.Context, dir string, a *accountAuth, input io.Reader, args ...string) (string, error) {
 	cmd := command(ctx, GHBinary(g.Bin), args...)
 	cmd.Dir = dir
+	cmd.Stdin = input
 	cmd.Env = env(append([]string{"GH_PROMPT_DISABLED=1", "NO_COLOR=1"}, a.ghEnv()...)...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -77,7 +89,7 @@ func (g GH) runAuth(ctx context.Context, dir string, a *accountAuth, args ...str
 // of the same name matches too.
 func (g GH) FindPR(ctx context.Context, dir, branch string) (*PR, error) {
 	out, err := g.run(ctx, dir, "pr", "list", "--head", branch, "--state", "all",
-		"--json", "number,url,state,headRefOid,isCrossRepository", "--limit", "20")
+		"--json", "number,url,state,headRefOid,isCrossRepository,title,body", "--limit", "20")
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +113,7 @@ func pickPR(prs []PR) *PR {
 }
 
 func (g GH) CreatePR(ctx context.Context, dir, base, branch, title, body string) (*PR, error) {
-	if _, err := g.run(ctx, dir, "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body); err != nil {
+	if _, err := g.runInput(ctx, dir, strings.NewReader(body), "pr", "create", "--base", base, "--head", branch, "--title", title, "--body-file", "-"); err != nil {
 		return nil, err
 	}
 	pr, err := g.FindPR(ctx, dir, branch)
@@ -110,4 +122,9 @@ func (g GH) CreatePR(ctx context.Context, dir, base, branch, title, body string)
 		err = fmt.Errorf("created a PR for %s but cannot find it", branch)
 	}
 	return pr, err
+}
+
+func (g GH) EditPR(ctx context.Context, dir, url, title, body string) error {
+	_, err := g.runInput(ctx, dir, strings.NewReader(body), "pr", "edit", url, "--title", title, "--body-file", "-")
+	return err
 }

@@ -66,7 +66,11 @@ func TestDeadDelivery(t *testing.T) {
 		os.WriteFile(filepath.Join(r.Spec.Worktree, "hello.txt"), []byte("hi\n"), 0o644)
 		exec.Command("git", "-C", r.Spec.Worktree, "add", ".").Run()
 		exec.Command("git", "-C", r.Spec.Worktree, "commit", "-qm", "add hello.txt").Run()
-		worker.Declare(sv.S, time.Now().Unix(), r.Spec.Token, worker.Declaration{Kind: worker.Complete, Note: "added"})
+		title, body := "Add the greeting", "Add hello.txt with the greeting."
+		if _, err := worker.Declare(sv.S, time.Now().Unix(), r.Spec.Token,
+			worker.Declaration{Kind: worker.Complete, Note: "added", PRTitle: &title, PRBody: &body}); err != nil {
+			t.Errorf("complete: %v", err)
+		}
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})

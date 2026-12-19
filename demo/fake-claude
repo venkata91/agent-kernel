@@ -72,6 +72,10 @@ git diff --cached --quiet || git commit -qm "Add GREETING.txt"
 if [[ $prompt == *"MAKE A RULING"* ]]; then
   "$ak" worker ruling -what "wrote the greeting in English" -why "the task names no language" -cost "a one-line change"
 fi
-"$ak" worker complete -summary "added GREETING.txt"
+pr_args=()
+if [[ $prompt == *"## PR title and description"* ]]; then
+  pr_args=(-pr-title "Add the greeting" -pr-body $'Add GREETING.txt so the greeting is available.\n\n## Testing Done\n\n- `git diff --cached --quiet`')
+fi
+"$ak" worker complete -summary "added GREETING.txt" "${pr_args[@]}"
 hook Stop
 exec sleep 3600

@@ -1057,11 +1057,13 @@ func (sv *Supervisor) followNoChange(l *store.Lane, summary string) (app.Step, a
 	if sv.follows(l) {
 		return app.Step{Kind: app.Follow, Result: "no change needed", Detail: "no change: " + summary}, func(tx *sql.Tx) error {
 			l.Feedback = ""
+			l.PRTitle, l.PRBody = nil, nil
 			return sv.followOn(tx, l, summary, "")
 		}, nil
 	}
 	return app.Step{Kind: app.NoChange, Result: "no change needed", Detail: summary}, func(tx *sql.Tx) error {
 		l.Feedback = ""
+		l.PRTitle, l.PRBody = nil, nil
 		l.FollowRound, l.FollowBrief, l.Report = "", "", summary
 		return nil
 	}, nil

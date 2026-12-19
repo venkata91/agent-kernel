@@ -23,7 +23,7 @@ func setup(t *testing.T) (*store.Store, *store.Lane, *store.Run) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	l := &store.Lane{ID: "l1", Pack: "dev", State: "running"}
+	l := &store.Lane{ID: "l1", Pack: "dev", State: "running", Delivery: "local"}
 	if err := store.InsertLane(s.DB, l); err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,14 @@ func TestMCPServer(t *testing.T) {
 	if res.IsError || !strings.Contains(text(res), "Ruling noted") {
 		t.Fatalf("ruling: %s", text(res))
 	}
-	if res := call(r.Token, "complete", map[string]any{"summary": "done", "memory_used": []int64{4, 7}}); res.IsError {
+	if _, err := s.DB.Exec(`UPDATE lanes SET delivery = 'pr' WHERE id = ?`, l.ID); err != nil {
+		t.Fatal(err)
+	}
+	if res := call(r.Token, "complete", map[string]any{"summary": "done"}); !res.IsError {
+		t.Fatal("MCP accepted complete without PR metadata")
+	}
+	if res := call(r.Token, "complete", map[string]any{"summary": "done", "memory_used": []int64{4, 7},
+		"pr_title": "Write PR descriptions", "pr_body": "Write for reviewers."}); res.IsError {
 		t.Fatalf("complete: %s", text(res))
 	}
 	evs, _ = store.ListEvents(s.DB, "", "l1", 10)
@@ -200,7 +207,8 @@ func TestMCPServer(t *testing.T) {
 		}
 	}
 	if learned.Note != "Run make gen before make test." || learned.Corrects != 4 || len(done.MemoryUsed) != 2 ||
-		ruled.What != "kept the v1 API" {
+		ruled.What != "kept the v1 API" || done.PRTitle == nil || *done.PRTitle != "Write PR descriptions" ||
+		done.PRBody == nil || *done.PRBody != "Write for reviewers." {
 		t.Fatalf("payloads %+v %+v %+v", learned, done, ruled)
 	}
 	newRun(t, s, l, 2)
