@@ -325,3 +325,41 @@ func TestPrepStatusClearedOnRestart(t *testing.T) {
 	e.tick()
 	e.want(id, "running")
 }
+
+// A failed write of the preparing status neither fails the launch pass nor
+// is forgotten: the next pass writes it, and the lane still launches.
+func TestPrepStatusWriteRetried(t *testing.T) {
+	logs := &syncBuffer{}
+	e := newEnv(t, hooked, func(c *Config) { c.PrepWait, c.Log = 10*time.Millisecond, log.New(logs, "", 0) })
+	release := e.release()
+	e.sv.beforePrep = func(ctx context.Context, _ string) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	if _, err := e.sv.S.DB.Exec(`CREATE TRIGGER fail_prep BEFORE INSERT ON audit WHEN NEW.action = '` + ActionPrep +
+		`' BEGIN SELECT RAISE(ABORT, 'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	id := e.submit("task")
+	e.tickOnce()
+	e.want(id, "queued")
+	if at, err := Preparing(e.sv.S.DB, id); err != nil || at != 0 {
+		t.Fatalf("preparing %d: %v", at, err)
+	}
+	if !strings.Contains(logs.String(), "lane "+id+": auditing its worktree prep: ") {
+		t.Fatalf("log:\n%s", logs.String())
+	}
+	if _, err := e.sv.S.DB.Exec(`DROP TRIGGER fail_prep`); err != nil {
+		t.Fatal(err)
+	}
+	e.tickOnce()
+	if at, err := Preparing(e.sv.S.DB, id); err != nil || at == 0 {
+		t.Fatalf("preparing after the retry %d: %v", at, err)
+	}
+	e.unblock(release)
+	<-e.sv.preps[id].done
+	e.tickOnce()
+	e.want(id, "running")
+}

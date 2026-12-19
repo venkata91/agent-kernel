@@ -52,10 +52,7 @@ func (f *factory) Acquire(_ context.Context, l *store.Lane) error {
 	if why := sv.originMoved(l); why != "" {
 		return app.Refuse("%s, then retry the lane", why)
 	}
-	job, err := sv.prepared(l)
-	if err != nil {
-		return err
-	}
+	job := sv.prepared(l)
 	if job == nil {
 		return errPreparing
 	}

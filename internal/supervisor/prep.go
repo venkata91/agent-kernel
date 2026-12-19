@@ -79,7 +79,7 @@ func PrepActivity(since, now int64) string {
 // runs out, and returns nil. A job a shutdown stopped is forgotten and
 // returns nil too, so the lane stays queued. A job that outlasts PrepWait
 // is audited as preparing, and its end as well.
-func (sv *Supervisor) prepared(l *store.Lane) (*prepJob, error) {
+func (sv *Supervisor) prepared(l *store.Lane) *prepJob {
 	job := sv.preps[l.ID]
 	if job == nil {
 		job = sv.startPrep(l)
@@ -93,11 +93,8 @@ func (sv *Supervisor) prepared(l *store.Lane) (*prepJob, error) {
 		t.Stop()
 	}
 	if !job.ended() {
-		if job.noted {
-			return nil, nil
-		}
-		job.noted = true
-		return nil, sv.audit(sv.S.DB, l, l.CurrentRunID, 0, ActionPrep, "preparing the worktree")
+		sv.notePrep(l, job)
+		return nil
 	}
 	delete(sv.preps, l.ID)
 	stopped := job.stopped || sv.runCtx().Err() != nil
@@ -109,14 +106,31 @@ func (sv *Supervisor) prepared(l *store.Lane) (*prepJob, error) {
 		case job.why != "":
 			detail = "worktree prep failed after " + since(job.began)
 		}
+		// Only status reads it, so a failed write doesn't hold up the launch.
+		// A lane that stays queued keeps showing as preparing until the next
+		// prep of it, or a restart, ends that.
 		if err := sv.audit(sv.S.DB, l, l.CurrentRunID, 0, ActionPrepOver, detail); err != nil {
-			return nil, err
+			sv.logf("lane %s: auditing the end of its worktree prep: %v", l.ID, err)
 		}
 	}
 	if stopped {
-		return nil, nil
+		return nil
 	}
-	return job, nil
+	return job
+}
+
+// notePrep audits l as preparing its worktree, once per job. Only status
+// reads it, so a failed write is logged, not returned, and the next launch
+// pass tries again.
+func (sv *Supervisor) notePrep(l *store.Lane, job *prepJob) {
+	if job.noted {
+		return
+	}
+	if err := sv.audit(sv.S.DB, l, l.CurrentRunID, 0, ActionPrep, "preparing the worktree"); err != nil {
+		sv.logf("lane %s: auditing its worktree prep: %v", l.ID, err)
+		return
+	}
+	job.noted = true
 }
 
 // since is how long ago t was, to a tenth of a second.
