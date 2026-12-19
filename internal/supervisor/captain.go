@@ -66,12 +66,12 @@ type Command struct {
 	Review   string   `json:"review,omitempty"`
 	// Harness names the adapter that runs the lane, such as agy; empty means
 	// the supervisor's default.
-	Harness               string `json:"harness,omitempty"`
-	Model                 string `json:"model,omitempty"`
-	ReviewHarness         string `json:"review_harness,omitempty"`
-	ReviewModel           string `json:"review_model,omitempty"`
-	ReasoningEffort       string `json:"reasoning_effort,omitempty"`
-	ReviewReasoningEffort string `json:"review_reasoning_effort,omitempty"`
+	Harness               string              `json:"harness,omitempty"`
+	Model                 string              `json:"model,omitempty"`
+	ReviewHarness         string              `json:"review_harness,omitempty"`
+	ReviewModel           string              `json:"review_model,omitempty"`
+	ReasoningEffort       string              `json:"reasoning_effort,omitempty"`
+	ReviewReasoningEffort string              `json:"review_reasoning_effort,omitempty"`
 	ReviewModels          []store.ReviewModel `json:"review_models,omitempty"`
 	ReviewRounds          int                 `json:"review_rounds,omitempty"`
 	// Set flags distinguish clearing a set_checks override from omission.
@@ -155,6 +155,10 @@ func oldLeader(s *store.Store, c Command) error {
 	}
 	rotation := len(c.ReviewModels) > 0 || c.ReviewRounds > 0
 	if c.Kind == lane.KindDev && c.Repo != "" {
+		d, err := submissionDefaults(s.DB)
+		if err != nil {
+			return err
+		}
 		root, err := devlane.RepoRoot(c.Repo)
 		if err != nil {
 			root = c.Repo // the submit event reports an invalid checkout
@@ -164,7 +168,7 @@ func oldLeader(s *store.Store, c Command) error {
 			return err
 		}
 		rotation = rotation || len(rc.ReviewModels) > 0 || rc.ReviewRounds > 0 ||
-			os.Getenv("AK_REVIEW_MODELS") != "" || os.Getenv("AK_REVIEW_ROUNDS") != ""
+			d.Env["AK_REVIEW_MODELS"] != "" || d.Env["AK_REVIEW_ROUNDS"] != ""
 	}
 	if rotation {
 		v, _, err := store.MetaValue(s.DB, store.RotationMeta)
@@ -431,7 +435,7 @@ func Send(s *store.Store, now int64, kind, laneID string, c Command) (int64, err
 			ReviewHarness: c.ReviewHarness, ReviewModel: c.ReviewModel, ReviewReasoningEffort: c.ReviewReasoningEffort,
 			ReviewHarnessSet: c.ReviewHarnessSet, ReviewModelSet: c.ReviewModelSet,
 			ReviewReasoningEffortSet: c.ReviewReasoningEffortSet,
-			ReviewModels: c.ReviewModels, ReviewRounds: c.ReviewRounds}); err != nil {
+			ReviewModels:             c.ReviewModels, ReviewRounds: c.ReviewRounds}); err != nil {
 			return 0, fmt.Errorf("not sent: %w", err)
 		}
 	case kind == CmdFollow && c.Follow != devlane.FollowOff:

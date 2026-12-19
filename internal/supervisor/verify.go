@@ -149,7 +149,7 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 		if err != nil {
 			return outcome{}, err
 		}
-		models, _, _, err := reviewRotation(l, rc, firstOf(l.Harness, sv.cfg.Adapter.Name()))
+		models, _, _, err := sv.defaults.reviewRotation(l, rc, firstOf(l.Harness, sv.cfg.Adapter.Name()))
 		if err != nil {
 			return outcome{}, reject("%v", err)
 		}

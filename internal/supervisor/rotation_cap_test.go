@@ -87,7 +87,7 @@ func TestRotationCapCancellationClearsDecision(t *testing.T) {
 			if kind == CmdCancel {
 				e.send(CmdRetry, id, Command{})
 				l = e.want(id, "running")
-				if l.ReviewCycle.Since != 1 || l.ReviewCycle.Extra != 0 || l.ReviewCycle.Retry || l.ReviewCycle.OverrideHead != "" {
+				if l.ReviewCycle.Since != 1 || l.ReviewCycle.Extra != 0 || l.ReviewCycle.Retry {
 					t.Fatalf("cancel/retry retained the review budget: %+v", l.ReviewCycle)
 				}
 				e.declare(e.launches(3), worker.Declaration{Kind: worker.NeedsDecision,

@@ -33,20 +33,60 @@ func TestRotationSettings(t *testing.T) {
 	t.Setenv("AK_REVIEW_MODELS", "a:high,b")
 	t.Setenv("AK_REVIEW_ROUNDS", "6")
 	l := &store.Lane{}
-	models, cap, enabled, err := reviewRotation(l, devlane.RepoConfig{}, "copilot")
+	models, cap, enabled, err := environmentDefaults("copilot").reviewRotation(l, devlane.RepoConfig{}, "copilot")
 	if err != nil || !enabled || cap != 6 || len(models) != 2 || models[0].Effort != "high" {
 		t.Fatalf("models=%+v cap=%d enabled=%v err=%v", models, cap, enabled, err)
 	}
 
 	l.ReviewCycle.Models = []store.ReviewModel{{Model: "lane"}}
 	l.ReviewCycle.Rounds = 3
-	models, cap, _, err = reviewRotation(l, devlane.RepoConfig{ReviewRounds: 8}, "copilot")
+	models, cap, _, err = environmentDefaults("copilot").reviewRotation(l, devlane.RepoConfig{ReviewRounds: 8}, "copilot")
 	if err != nil || models[0].Model != "lane" || cap != 3 {
 		t.Fatalf("lane precedence: %+v %d %v", models, cap, err)
 	}
 	t.Setenv("AK_REVIEW_ROUNDS", "nonsense")
-	if _, _, _, err := reviewRotation(&store.Lane{}, devlane.RepoConfig{}, "copilot"); err == nil {
+	if _, _, _, err := environmentDefaults("copilot").reviewRotation(&store.Lane{}, devlane.RepoConfig{}, "copilot"); err == nil {
 		t.Fatal("invalid environment cap accepted")
+	}
+}
+
+func TestRotationUsesSupervisorDefaults(t *testing.T) {
+	t.Setenv("AK_REVIEW_MODELS", "a:high,b")
+	t.Setenv("AK_REVIEW_ROUNDS", "6")
+	t.Setenv("AK_REVIEW_HARNESS", "screeny")
+	t.Setenv("AK_REVIEW_REASONING_EFFORT", "medium")
+	e, sc := newScreenEnv(t, nil)
+	e.ad.Capability.PickModel, e.ad.Capability.PickReasoningEffort = true, true
+	sc.Capability = e.ad.Capability
+	t.Setenv("AK_REVIEW_MODELS", "frontend-reviewer")
+	t.Setenv("AK_REVIEW_ROUNDS", "invalid")
+	t.Setenv("AK_REVIEW_HARNESS", "frontend-unknown")
+	t.Setenv("AK_REVIEW_REASONING_EFFORT", "frontend-effort")
+	id, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "task", Repo: e.repo, Review: ReviewOn, NoChecks: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	r := e.launches(1)
+	e.commit(r, "change.txt")
+	e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "done"})
+	e.tick()
+	e.tick()
+	reviews := sc.Launches()
+	if len(reviews) != 1 || reviews[0].Spec.LaneID != id+"-r1" ||
+		reviews[0].Spec.Model != "a" || reviews[0].Spec.ReasoningEffort != "high" {
+		t.Fatalf("first review used frontend defaults: %+v", reviews)
+	}
+	rv := e.lane(reviews[0].Spec.LaneID)
+	if rv.ReviewCycle.Rounds != 6 || len(rv.ReviewCycle.Models) != 2 {
+		t.Fatalf("rotation used frontend defaults: %+v", rv.ReviewCycle)
+	}
+	e.declare(reviews[0], worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictApprove})
+	e.tick()
+	e.tick()
+	reviews = sc.Launches()
+	if len(reviews) != 2 || reviews[1].Spec.Model != "b" || reviews[1].Spec.ReasoningEffort != "medium" {
+		t.Fatalf("second review used frontend defaults: %+v", reviews)
 	}
 }
 

@@ -18,7 +18,6 @@ type ReviewCycle struct {
 	Extra        int           `json:"extra,omitempty"`
 	Pending      bool          `json:"pending,omitempty"`
 	QuestionHead string        `json:"question_head,omitempty"`
-	OverrideHead string        `json:"override_head,omitempty"`
 	Retry        bool          `json:"retry,omitempty"`
 	Next         int           `json:"next,omitempty"`
 	Started      int           `json:"started,omitempty"`

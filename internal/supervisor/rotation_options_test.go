@@ -9,7 +9,7 @@ import (
 func TestRotationSubmitAndSetChecks(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	models := []store.ReviewModel{{Model: "a"}, {Model: "b"}}
-	id, _, err := Submit(e.sv.S, e.clk.Now(), Command{Task: "x", Repo: e.repo,
+	id, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo,
 		NoChecks: true, Review: ReviewOn, ReviewModels: models, ReviewRounds: 7})
 	if err != nil {
 		t.Fatal(err)
@@ -29,7 +29,7 @@ func TestRotationSubmitAndSetChecks(t *testing.T) {
 		{ReviewModels: []store.ReviewModel{{Model: "a", Effort: "bogus"}}},
 	} {
 		c.Task, c.Repo = "bad", e.repo
-		if _, _, err := Submit(e.sv.S, e.clk.Now(), c); err == nil {
+		if _, _, err := Submit(e.sv.S, e.clk.Now(), "", c); err == nil {
 			t.Fatalf("invalid configuration accepted: %+v", c)
 		}
 	}

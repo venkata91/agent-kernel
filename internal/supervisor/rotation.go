@@ -3,7 +3,6 @@ package supervisor
 import (
 	"database/sql"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 
@@ -16,7 +15,7 @@ import (
 
 func resetReviewBudget(l *store.Lane) {
 	l.ReviewCycle.Since = len(l.ReviewCycle.History)
-	l.ReviewCycle.Extra, l.ReviewCycle.OverrideHead, l.ReviewCycle.Retry = 0, "", false
+	l.ReviewCycle.Extra, l.ReviewCycle.Retry = 0, false
 }
 
 func (sv *Supervisor) rotationReviewed(ev *store.Event, l, c *store.Lane, models []store.ReviewModel, limit int, drop func(*sql.Tx) error) (app.Step, app.Change, error) {
@@ -150,8 +149,7 @@ func (sv *Supervisor) answerReviewLimit(ev *store.Event, l *store.Lane, answer s
 				l.Feedback = reviewFeedback(openReviewFindings(l.ReviewCycle))
 			}
 		} else {
-			l.ReviewCycle.OverrideHead = head
-			l.ReviewedHead = l.ReviewCycle.OverrideHead
+			l.ReviewedHead = head
 		}
 		if err := store.CloseDecisions(tx, sv.now(), l.ID, answer); err != nil {
 			return err
@@ -193,13 +191,13 @@ func validReview(c *store.Lane) bool {
 	return true
 }
 
-func reviewRotation(l *store.Lane, rc devlane.RepoConfig, workerHarness string) ([]store.ReviewModel, int, bool, error) {
+func (d launchDefaults) reviewRotation(l *store.Lane, rc devlane.RepoConfig, workerHarness string) ([]store.ReviewModel, int, bool, error) {
 	models := l.ReviewCycle.Models
 	if len(models) == 0 {
 		models = rc.ReviewModels
 	}
-	if len(models) == 0 && os.Getenv("AK_REVIEW_MODELS") != "" {
-		for _, entry := range strings.Split(os.Getenv("AK_REVIEW_MODELS"), ",") {
+	if len(models) == 0 && d.Env["AK_REVIEW_MODELS"] != "" {
+		for _, entry := range strings.Split(d.Env["AK_REVIEW_MODELS"], ",") {
 			model, effort, _ := strings.Cut(strings.TrimSpace(entry), ":")
 			models = append(models, store.ReviewModel{Model: model, Effort: effort})
 		}
@@ -208,8 +206,8 @@ func reviewRotation(l *store.Lane, rc devlane.RepoConfig, workerHarness string) 
 	if rounds == 0 {
 		rounds = rc.ReviewRounds
 	}
-	if rounds == 0 && os.Getenv("AK_REVIEW_ROUNDS") != "" {
-		n, err := strconv.Atoi(os.Getenv("AK_REVIEW_ROUNDS"))
+	if rounds == 0 && d.Env["AK_REVIEW_ROUNDS"] != "" {
+		n, err := strconv.Atoi(d.Env["AK_REVIEW_ROUNDS"])
 		if err != nil || n <= 0 {
 			return nil, 0, false, fmt.Errorf("AK_REVIEW_ROUNDS must be a positive integer")
 		}
@@ -222,9 +220,9 @@ func reviewRotation(l *store.Lane, rc devlane.RepoConfig, workerHarness string) 
 	if rounds == 0 {
 		rounds = 4
 	}
-	h, m := resolveReview(l.ReviewHarness, l.ReviewModel, rc, workerHarness)
+	h, m := d.resolveReview(l.ReviewHarness, l.ReviewModel, rc, workerHarness)
 	if len(models) == 0 {
-		models = []store.ReviewModel{{Harness: h, Model: m, Effort: resolveReviewEffort(l.ReviewReasoningEffort, rc, h)}}
+		models = []store.ReviewModel{{Harness: h, Model: m, Effort: d.resolveReviewEffort(l.ReviewReasoningEffort, rc, h)}}
 	} else {
 		models = append([]store.ReviewModel(nil), models...)
 		for i := range models {
@@ -232,7 +230,7 @@ func reviewRotation(l *store.Lane, rc devlane.RepoConfig, workerHarness string) 
 				return nil, 0, false, fmt.Errorf("review_models needs a nonempty model in every entry")
 			}
 			models[i].Harness = firstOf(models[i].Harness, h)
-			models[i].Effort = resolveReviewEffort(firstOf(models[i].Effort, l.ReviewReasoningEffort), rc, models[i].Harness)
+			models[i].Effort = d.resolveReviewEffort(firstOf(models[i].Effort, l.ReviewReasoningEffort), rc, models[i].Harness)
 		}
 	}
 	for _, model := range models {

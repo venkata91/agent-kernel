@@ -25,18 +25,14 @@ func (sv *Supervisor) startReview(ev *store.Event, l *store.Lane, head string) (
 	if err != nil {
 		return app.Step{}, nil, err
 	}
-	models, limit, rotating, err := reviewRotation(l, rc, firstOf(l.Harness, sv.cfg.Adapter.Name()))
+	models, limit, rotating, err := sv.defaults.reviewRotation(l, rc, firstOf(l.Harness, sv.cfg.Adapter.Name()))
 	if err != nil {
 		return app.Step{}, nil, err
 	}
 	if rotating && len(l.ReviewCycle.History)-l.ReviewCycle.Since >= limit {
 		return sv.reviewLimit(l, head, limit, nil)
 	}
-	index := l.ReviewCycle.Next
-	if l.ReviewCycle.Retry && index > 0 {
-		index--
-	}
-	reviewer := models[index%len(models)]
+	reviewer := models[l.ReviewCycle.Next%len(models)]
 	if l.ReviewCycle.Retry && len(l.ReviewCycle.History) > 0 {
 		last := l.ReviewCycle.History[len(l.ReviewCycle.History)-1]
 		reviewer = store.ReviewModel{Model: last.Model, Harness: last.Harness, Effort: last.Effort}

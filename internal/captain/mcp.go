@@ -95,14 +95,14 @@ type RepoNameArg struct {
 type LaneChecksArg struct {
 	ReviewModels          []store.ReviewModel `json:"review_models,omitempty" jsonschema:"ordered reviewer rotation for this lane, each with model and optional harness and effort"`
 	ReviewRounds          int                 `json:"review_rounds,omitempty" jsonschema:"review round cap per delivery, 1 to 1000; overrides repo and AK_REVIEW_ROUNDS"`
-	ReviewReasoningEffort *string  `json:"review_reasoning_effort,omitempty" jsonschema:"reviewer reasoning effort for this lane, over repo and global defaults. Restarts an active review. Empty clears the override, omission leaves it unchanged"`
-	ReviewHarness         *string  `json:"review_harness,omitempty" jsonschema:"reviewer harness for this lane, over repo and global defaults. Empty clears the override, omission leaves it unchanged"`
-	ReviewModel           *string  `json:"review_model,omitempty" jsonschema:"reviewer model ID for this lane, passed unchanged. Use a different model from the worker for adversarial review. Empty clears the override, omission leaves it unchanged"`
-	Lane                  string   `json:"lane" jsonschema:"lane id"`
-	Checks                []string `json:"checks,omitempty" jsonschema:"shell commands this lane must pass before delivery, in order"`
-	SkipChecks            bool     `json:"skip_checks,omitempty" jsonschema:"run no checks for this lane"`
-	Auto                  bool     `json:"auto,omitempty" jsonschema:"drop the lane's own setting: use the repo's saved checks, else detected ones"`
-	Review                string   `json:"review,omitempty" jsonschema:"on or off: whether a fresh worker reviews this lane's change before delivery; repo to use the repo's setting"`
+	ReviewReasoningEffort *string             `json:"review_reasoning_effort,omitempty" jsonschema:"reviewer reasoning effort for this lane, over repo and global defaults. Restarts an active review. Empty clears the override, omission leaves it unchanged"`
+	ReviewHarness         *string             `json:"review_harness,omitempty" jsonschema:"reviewer harness for this lane, over repo and global defaults. Empty clears the override, omission leaves it unchanged"`
+	ReviewModel           *string             `json:"review_model,omitempty" jsonschema:"reviewer model ID for this lane, passed unchanged. Use a different model from the worker for adversarial review. Empty clears the override, omission leaves it unchanged"`
+	Lane                  string              `json:"lane" jsonschema:"lane id"`
+	Checks                []string            `json:"checks,omitempty" jsonschema:"shell commands this lane must pass before delivery, in order"`
+	SkipChecks            bool                `json:"skip_checks,omitempty" jsonschema:"run no checks for this lane"`
+	Auto                  bool                `json:"auto,omitempty" jsonschema:"drop the lane's own setting: use the repo's saved checks, else detected ones"`
+	Review                string              `json:"review,omitempty" jsonschema:"on or off: whether a fresh worker reviews this lane's change before delivery; repo to use the repo's setting"`
 }
 
 type LaneArg struct {
