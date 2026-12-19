@@ -44,6 +44,8 @@ const version = "0.1.0-dev"
 const usage = `usage: ak <command> [flags] [args]
 
 Captain:
+  adopt REPO PR             enroll an open PR on its own branch (no forks)
+  approve-replies LANE ID... approve selected queued PR replies
   supervise                 run the supervisor (holds the leader lock)
   submit -repo DIR [-base B] [-deliver pr|push|local|no-mistakes] [-check CMD]...
          [-no-checks] [-review|-no-review] [-follow on|off] TASK...
@@ -168,6 +170,8 @@ func main() {
 		err = supervise(args)
 	case "submit":
 		err = submit(args)
+	case "adopt":
+		err = adopt(args)
 	case "status":
 		err = status(args)
 	case "show":
@@ -188,6 +192,8 @@ func main() {
 		err = scorecard(args)
 	case supervisor.CmdFollow:
 		err = follow(args)
+	case "approve-replies":
+		err = command(supervisor.CmdApproveReplies, args)
 	case supervisor.CmdAnswer, supervisor.CmdPause, supervisor.CmdResume, supervisor.CmdCancel, supervisor.CmdRetry,
 		supervisor.CmdCleanup, supervisor.CmdDiscard, supervisor.CmdRedrive, supervisor.CmdSteer:
 		err = command(cmd, args)
@@ -525,6 +531,30 @@ func submit(args []string) error {
 	return waitEvent(s, ev, *wait)
 }
 
+func adopt(args []string) error {
+	if len(args) != 2 {
+		return errors.New("usage: ak adopt REPO PR")
+	}
+	n, err := strconv.Atoi(args[1])
+	if err != nil || n <= 0 {
+		return errors.New("adopt needs a positive PR number")
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	if err := supervisor.CheckAccount(s.DB, envOr("AK_GH", "gh"), supervisor.Command{Repo: args[0], PR: n}); err != nil {
+		return err
+	}
+	id, ev, err := supervisor.Adopt(s, now(), supervisor.Command{Repo: args[0], PR: n})
+	if err != nil {
+		return err
+	}
+	fmt.Println(id)
+	return waitEvent(s, ev, 60*time.Second)
+}
+
 // command sends a captain command and waits for the supervisor's verdict.
 func command(kind string, args []string) error {
 	fs := flag.NewFlagSet(kind, flag.ExitOnError)
@@ -536,6 +566,17 @@ func command(kind string, args []string) error {
 	var c supervisor.Command
 	laneID := fs.Arg(0)
 	switch kind {
+	case supervisor.CmdApproveReplies:
+		if fs.NArg() < 2 {
+			return errors.New("usage: ak approve-replies LANE REPLY_ID... (IDs from ak show)")
+		}
+		for _, arg := range fs.Args()[1:] {
+			id, err := strconv.ParseInt(arg, 10, 64)
+			if err != nil || id <= 0 {
+				return fmt.Errorf("bad reply id %q", arg)
+			}
+			c.ReplyIDs = append(c.ReplyIDs, id)
+		}
 	case supervisor.CmdAnswer:
 		c.Answer = strings.Join(fs.Args()[1:], " ")
 	case supervisor.CmdSteer:
@@ -611,6 +652,8 @@ func repoChecks(args []string) error {
 	review := fs.String("review", "", "on: a fresh worker reviews each lane's change after its checks pass; off: no review unless a lane asks")
 	follow := fs.String("follow", "", "on: follow each PR the kernel opens until it merges or closes; off: stop at the open PR unless a lane asks")
 	rounds := fs.Int("follow-rounds", 0, "how many fix rounds the kernel sends the worker on for one followed PR (default 5)")
+	replies := fs.String("pr-replies", "", "auto, ask or off: post and resolve review-thread replies (default auto)")
+	replyAge := fs.Int64("reply-age", -1, "seconds before re-raising an unanswered thread (0 disables)")
 	fs.Parse(args)
 	if fs.NArg() > 0 {
 		return errors.New("usage: ak checks [-repo DIR] [-set CMD]... [-auto] [-off] [-timeout MIN] [-review on|off] " +
@@ -621,8 +664,14 @@ func repoChecks(args []string) error {
 		return err
 	}
 	defer s.Close()
+	var age *int64
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "reply-age" {
+			age = replyAge
+		}
+	})
 	out, err := captain.RepoChecks(s, home(), now(), *repo, captain.RepoChange{Checks: set, Auto: *auto, Off: *off, TimeoutMinutes: *timeout,
-		Review: *review, Follow: *follow, FollowRounds: *rounds})
+		Review: *review, Follow: *follow, FollowRounds: *rounds, PRReplies: *replies, ReplyAgeSeconds: age})
 	if err != nil {
 		return err
 	}
@@ -787,6 +836,11 @@ func show(args []string) error {
 			fmt.Printf("%-9s %s\n", kv[0], kv[1])
 		}
 	}
+	replies, err := supervisor.PendingReplies(s.DB, l)
+	if err != nil {
+		return err
+	}
+	fmt.Print(replies)
 	dead, err := store.ListEvents(s.DB, "dead", l.ID, 5)
 	if err != nil {
 		return err
@@ -1443,6 +1497,7 @@ func workerCmd(args []string) error {
 	what := fs.String("what", "", "ruling: the call you made")
 	why := fs.String("why", "", "ruling: why you chose it")
 	cost := fs.String("cost", "", "ruling: what it costs if the call is wrong")
+	threadOutcomes := fs.String("thread-outcomes", "", "complete or needs_decision: JSON array of thread outcomes")
 	fs.Parse(args[1:])
 	if kind == worker.Remember {
 		return remember(*note, *until, *corrects)
@@ -1460,6 +1515,11 @@ func workerCmd(args []string) error {
 		return nil
 	}
 	d := worker.Declaration{Kind: kind}
+	if *threadOutcomes != "" {
+		if err := json.Unmarshal([]byte(*threadOutcomes), &d.ThreadOutcomes); err != nil {
+			return fmt.Errorf("thread-outcomes: %w", err)
+		}
+	}
 	switch kind {
 	case "approve":
 		d = worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictApprove, Note: *summary}

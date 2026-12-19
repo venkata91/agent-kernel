@@ -121,7 +121,7 @@ func TestCaptainMCPStdio(t *testing.T) {
 
 	var list struct{ Tools []struct{ Name string } }
 	json.Unmarshal(r.request("tools/list", map[string]any{}), &list)
-	if len(list.Tools) != 33 {
+	if len(list.Tools) != 35 {
 		t.Fatalf("%d tools: %+v", len(list.Tools), list.Tools)
 	}
 	if out, isErr := r.tool("check_setup", nil); isErr || !strings.Contains(out, "ok    worker login") ||

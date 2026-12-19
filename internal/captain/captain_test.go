@@ -310,7 +310,7 @@ func TestToolList(t *testing.T) {
 		}
 	}
 	sort.Strings(names)
-	want := "add_memory,add_repo,answer_question,cancel_lane,catch_up,check_setup,cleanup_lane,confirm_memory,discard_lane," +
+	want := "add_memory,add_repo,adopt_pr,answer_question,approve_pr_replies,cancel_lane,catch_up,check_setup,cleanup_lane,confirm_memory,discard_lane," +
 		"follow_lane,forget_memory,list_lanes,list_memory,list_repos,needs_attention,pause_lane,pin_skills,recent_events,redrive_event," +
 		"remove_repo,repo_checks,resume_lane,retry_lane,revise_memory,scorecard,set_board,set_lane_checks,set_mode,show_lane,steer_lane," +
 		"submit_task,undo_ruling,wait_attention"
@@ -601,6 +601,19 @@ func TestMessageState(t *testing.T) {
 	} {
 		if got := messageState(&store.Lane{State: c.state}, &c.m); got != c.want {
 			t.Errorf("%s %+v: %q, want %q", c.state, c.m, got, c.want)
+		}
+	}
+}
+
+func TestThreadReminderGuidanceUsesTheActualHold(t *testing.T) {
+	c := &Service{}
+	for _, reason := range []string{"decision", "follow"} {
+		it := supervisor.AttentionItem{Kind: "pr_reminder",
+			Lane:  &supervisor.LaneView{Lane: store.Lane{State: "parked", ParkedReason: reason}},
+			Judge: &supervisor.JudgeItem{}}
+		got := c.next(it)
+		if strings.Contains(got, "answer_question") != (reason == "decision") {
+			t.Fatalf("%s hold has wrong guidance: %s", reason, got)
 		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/adapter"
+	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/worker"
@@ -77,6 +78,9 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 	if err := json.Unmarshal(ev.Payload, &d); err != nil {
 		return outcome{}, reject("bad payload: %v", err)
 	}
+	if err := worker.ValidateThreadOutcomes(l, d); err != nil {
+		return outcome{}, reject("%v", err)
+	}
 	kind := strings.TrimPrefix(ev.Type, "worker.")
 	le := lane.Event(kind)
 	report := kind == worker.Complete && !sv.appOf(l).Profile(l).Finish
@@ -103,13 +107,24 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 	if kind == worker.Complete && len(d.MemoryUsed) > 0 {
 		key = sv.repoKey(l)
 	}
-	judge := kind == worker.NeedsDecision && sv.judging(l)
+	judge := kind == worker.NeedsDecision && sv.judging(l) && l.FollowRound == ""
 	// Every other declaration ends the run. Stop the session first; the
 	// worktree stays.
 	if err := sv.adapterOf(r).Exit(handleOf(r), sv.cfg.ExitTimeout); err != nil {
 		return outcome{}, err
 	}
 	return outcome{"run ended: " + kind, func(tx *sql.Tx) error {
+		if len(d.ThreadOutcomes) > 0 {
+			seen := devlane.DecodeFollowSeen(l.FollowSeen)
+			if seen.RoundHead == "" {
+				var err error
+				if seen.RoundHead, err = DeliveredHead(tx, l.ID); err != nil {
+					return err
+				}
+			}
+			seen.Outcomes = d.ThreadOutcomes
+			l.FollowSeen = seen.Encode()
+		}
 		if err := sv.endRun(tx, r, "worker reported "+kind); err != nil {
 			return err
 		}
@@ -122,6 +137,12 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 		switch kind {
 		case worker.NeedsDecision:
 			detail = d.Question
+			for _, o := range d.ThreadOutcomes {
+				if o.Action == "decision" {
+					d.Question += fmt.Sprintf("\n\nThread %s: %s\nOptions: %s\nRecommendation: %s",
+						o.Thread, o.Question, strings.Join(o.Options, " | "), o.Recommendation)
+				}
+			}
 			q := &store.Decision{LaneID: l.ID, RunID: r.ID, Question: d.Question, Options: d.Options,
 				Recommendation: d.Recommendation, CreatedAt: sv.now()}
 			if err := store.InsertDecision(tx, q); err != nil {

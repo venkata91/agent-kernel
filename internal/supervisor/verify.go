@@ -256,12 +256,13 @@ func (sv *Supervisor) advance(ev *store.Event, l *store.Lane, summary string) (a
 // does, and one cut off by a restart runs again once the next supervisor
 // releases the claim; effect rows keep it from pushing or opening a PR twice.
 type deliverJob struct {
-	lane   string
-	round  int // the lane's VerifyRound when it started
-	phase  atomic.Int32
-	cancel context.CancelFunc
-	done   chan struct{}
-	res    deliverResult // set before done closes
+	forgeWrite bool
+	lane       string
+	round      int // the lane's VerifyRound when it started
+	phase      atomic.Int32
+	cancel     context.CancelFunc
+	done       chan struct{}
+	res        deliverResult // set before done closes
 }
 
 // A deliverJob's phase. It moves from deciding to pushing in the job, or to
@@ -291,8 +292,31 @@ type deliverResult struct {
 	delivery devlane.Delivery
 	// prEnd is MERGED or CLOSED for a lane with a PR, whose PR ended while
 	// it ran: nothing was pushed.
-	prEnd string
-	err   error
+	prEnd   string
+	err     error
+	command *outcome
+}
+
+func (sv *Supervisor) commandIO(ev *store.Event, run func(context.Context) (outcome, error)) (outcome, error) {
+	job := sv.deliveries[ev.ID]
+	if job == nil {
+		ctx, cancel := context.WithTimeout(sv.runCtx(), forgeTimeout)
+		job = &deliverJob{lane: ev.LaneID, cancel: cancel, done: make(chan struct{})}
+		job.phase.Store(jobPushing)
+		sv.deliveries[ev.ID] = job
+		go func() {
+			defer close(job.done)
+			defer cancel()
+			result, err := run(ctx)
+			job.res.command, job.res.err = &result, err
+		}()
+		return outcome{}, errDelivering
+	}
+	if !job.ended() {
+		return outcome{}, errDelivering
+	}
+	delete(sv.deliveries, ev.ID)
+	return *job.res.command, job.res.err
 }
 
 // startDelivery runs event evID's delivery of l in the background, under one
@@ -312,6 +336,14 @@ func (sv *Supervisor) startDelivery(evID int64, l store.Lane, summary string) {
 func (sv *Supervisor) deliver(ctx context.Context, job *deliverJob, l *store.Lane, summary string) (r deliverResult) {
 	if r.head, r.reject, r.err = devlane.Precheck(ctx, l); r.err != nil || r.reject.Feedback != "" {
 		return r
+	}
+	seen := devlane.DecodeFollowSeen(l.FollowSeen)
+	for _, o := range seen.Outcomes {
+		if o.Action == "fix" && (seen.RoundHead == "" || seen.RoundHead == r.head) {
+			r.reject = devlane.Reject{Feedback: "A thread fix needs a new commit beyond this round's starting head. Commit the fix, or classify it as no_change with a reason.",
+				Reason: "thread fix has no new commit"}
+			return r
+		}
 	}
 	if r.plan, r.err = sv.plan(l); r.err != nil {
 		return r

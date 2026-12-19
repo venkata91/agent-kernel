@@ -23,6 +23,7 @@ func auditDetail(rows []store.AuditRow, action string) string {
 // A worker's learning reaches the next worker on the same repo only once the
 // user confirms it, and notes a worker relied on count as reinforced.
 func TestMemoryAcrossLanes(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	u, err := memory.Add(e.sv.S.DB, e.clk.Now(), memory.Note{Scope: memory.User, Text: "Commit subjects in the imperative."})
 	if err != nil {
@@ -105,6 +106,7 @@ func TestMemoryAcrossLanes(t *testing.T) {
 
 // A note sent alongside complete is kept, though complete ends the run first.
 func TestRememberWithComplete(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	id := e.submit("Add hello.txt")
 	e.tick()
@@ -124,6 +126,7 @@ func TestRememberWithComplete(t *testing.T) {
 
 // Notes age out at launch, before the brief is written.
 func TestMemoryCuratedAtLaunch(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	key, _ := memory.RepoKey(e.repo)
 	memory.Add(e.sv.S.DB, e.clk.Now(), memory.Note{Scope: memory.Repo, Repo: key, Text: "CI is red.", Until: "PR 9 lands"})
@@ -141,6 +144,7 @@ func TestMemoryCuratedAtLaunch(t *testing.T) {
 // A worker's note that pushes the repo over budget says what it archived,
 // and a refused one leaves nothing behind.
 func TestRememberBudget(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	key, _ := memory.RepoKey(e.repo)
 	big := func(c string) string { return strings.Repeat(c, 900) }
@@ -194,6 +198,7 @@ func TestRememberBudget(t *testing.T) {
 // If the user rejects it after the worker sent it, the supervisor refuses it
 // and the lane's audit says so.
 func TestRememberRejectedNote(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	key, _ := memory.RepoKey(e.repo)
 	add := func(text string) int64 {
@@ -238,6 +243,7 @@ func TestRememberRejectedNote(t *testing.T) {
 
 // A reviewer's brief has no memory section, so its launch loads no notes.
 func TestReviewGetsNoMemory(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	if _, err := memory.Add(e.sv.S.DB, e.clk.Now(), memory.Note{Scope: memory.User, Text: "Commit subjects in the imperative."}); err != nil {
 		t.Fatal(err)
@@ -261,6 +267,7 @@ func TestReviewGetsNoMemory(t *testing.T) {
 // Notes left out of a brief for size are named in the launch audit, and not
 // listed as notes the worker got.
 func TestLaunchAuditNamesDroppedNotes(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	// Pinned notes kept over the budget, as the user may.
 	for i := 0; i < 20; i++ {
@@ -297,6 +304,7 @@ func TestLaunchAuditNamesDroppedNotes(t *testing.T) {
 
 // memory_used counts only notes the run's brief showed.
 func TestMemoryUsedOnlyFromBrief(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	key, _ := memory.RepoKey(e.repo)
 	shown, err := memory.Add(e.sv.S.DB, e.clk.Now(), memory.Note{Scope: memory.Repo, Repo: key, Text: "Run ./gen.sh first."})
@@ -333,6 +341,7 @@ func TestMemoryUsedOnlyFromBrief(t *testing.T) {
 // config) moves neither its notes nor its delivery: the lane keeps origin as
 // it was at submit, and stops for the user once it sees the change.
 func TestOriginPinnedAtSubmit(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, func(c *Config) { c.MaxAttempts = 2 })
 	id := e.submit("Add hello.txt")
 	e.tick()
@@ -408,6 +417,7 @@ func TestOriginPinnedAtSubmit(t *testing.T) {
 // Git resolves a relative origin URL against the directory it runs in, so the
 // landed check fetches the lane's recorded URL rather than origin by name.
 func TestCleanupRelativeOrigin(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	git(t, e.repo, "remote", "set-url", "origin", "../origin.git")
 	id := e.submit("Add hello.txt")

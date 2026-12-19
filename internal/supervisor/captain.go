@@ -51,10 +51,11 @@ type Command struct {
 	Kind string `json:"kind,omitempty"`
 	// Delivery is pr, push, local or no-mistakes; empty means pr. A report
 	// lane takes none.
-	Delivery string `json:"delivery,omitempty"`
-	Answer   string `json:"answer,omitempty"`
-	Text     string `json:"text,omitempty"` // a steer message
-	Event    int64  `json:"event,omitempty"`
+	Delivery string  `json:"delivery,omitempty"`
+	Answer   string  `json:"answer,omitempty"`
+	Text     string  `json:"text,omitempty"` // a steer message
+	Event    int64   `json:"event,omitempty"`
+	ReplyIDs []int64 `json:"reply_ids,omitempty"`
 	// Checks are the lane's own check commands, over the repo's settings and
 	// detection; NoChecks runs none. Auto (set_checks only) drops the lane's
 	// own setting. Review is on or off, or (set_checks only) repo for the
@@ -390,6 +391,8 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 	}
 	kind := strings.TrimPrefix(ev.Type, "captain.")
 	switch kind {
+	case CmdAdopt:
+		return sv.adopt(ev, c)
 	case CmdSubmit:
 		return sv.submit(ev, c)
 	case CmdRedrive:
@@ -421,6 +424,8 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 			"at its deadline at the latest", l.ID, l.JudgeOf)
 	}
 	switch kind {
+	case CmdApproveReplies:
+		return sv.approveReplies(l, c.ReplyIDs)
 	case CmdSteer:
 		return sv.steer(ev, l, c.Text)
 	case CmdSetChecks:
@@ -514,7 +519,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 				}
 			}
 			if kind == CmdCancel {
-				return store.CloseDecisions(tx, sv.now(), l.ID, "")
+				return sv.retirePRReplies(tx, l)
 			}
 			return nil
 		})}, nil
@@ -531,10 +536,10 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 		if err != nil {
 			return outcome{}, err
 		}
-		return outcome{result, move("", func(*sql.Tx) error {
+		return outcome{result, move("", func(tx *sql.Tx) error {
 			l.WorktreeState = "removed"
 			l.FollowRound, l.FollowBrief = "", ""
-			return nil
+			return sv.retirePRReplies(tx, l)
 		})}, nil
 
 	case CmdDiscard:
@@ -555,7 +560,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 			}
 			l.WorktreeState = "removed"
 			l.FollowRound, l.FollowBrief = "", ""
-			return store.CloseDecisions(tx, sv.now(), l.ID, "")
+			return sv.retirePRReplies(tx, l)
 		})}, nil
 	}
 	return outcome{}, reject("unknown command %q", kind)
@@ -589,6 +594,9 @@ func (sv *Supervisor) steer(ev *store.Event, l *store.Lane, text string) (outcom
 				l.FollowRounds = 0
 			}
 			l.FollowRound, l.FollowBrief = devlane.RoundSteer, ""
+			seen := devlane.DecodeFollowSeen(l.FollowSeen)
+			seen.Pending, seen.Outcomes, seen.RoundHead = nil, nil, ""
+			l.FollowSeen = seen.Encode()
 			l.FollowTotal++
 			l.VerifyAttempts, l.Relaunches, l.NotBefore, l.Feedback, l.OutcomeReason = 0, 0, 0, "", ""
 			return sv.move(tx, l, lane.FollowUp, lane.Captain, ev.ID, 0, "steer")
@@ -746,7 +754,26 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 		WorktreeState: "none", Delivery: delivery, CreatedAt: sv.now(), Checks: c.Checks, NoChecks: c.NoChecks,
 		Review: c.Review, OriginURL: fetchURL, PushURL: pushURL, HandoffURL: handoff, Harness: c.Harness, PR: c.PR,
 		Follow: c.Follow}
-	detail := fmt.Sprintf("%s lane, %s onto %s, delivery %s", kind, root, base, delivery)
+	if kind == lane.KindDev && delivery == devlane.DeliverPR {
+		return sv.commandIO(ev, func(ctx context.Context) (outcome, error) {
+			warning := ""
+			pr, err := sv.cfg.Forge.FindPR(ctx, root, base)
+			if err != nil {
+				warning = ". Base PR lookup failed, so its follow status is unknown: " + clipLine(err.Error(), 400)
+				sv.logf("lane %s: %s", l.ID, warning)
+			} else if pr != nil && pr.State == "OPEN" {
+				seen := devlane.DecodeFollowSeen(l.FollowSeen)
+				seen.BasePRURL = pr.URL
+				l.FollowSeen = seen.Encode()
+			}
+			return sv.recordSubmit(ev, c, l, warning)
+		})
+	}
+	return sv.recordSubmit(ev, c, l, "")
+}
+
+func (sv *Supervisor) recordSubmit(ev *store.Event, c Command, l *store.Lane, warning string) (outcome, error) {
+	detail := fmt.Sprintf("%s lane, %s onto %s, delivery %s", l.Pack, l.Repo, l.BaseBranch, l.Delivery)
 	if c.PR > 0 {
 		detail += fmt.Sprintf(", PR #%d", c.PR)
 	}
@@ -759,14 +786,21 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	if hasVerify(c) {
 		detail += "; checks " + laneChecks(l)
 	}
-	return outcome{"queued lane " + l.ID, func(tx *sql.Tx) error {
+	notice, err := basePRNotice(sv.S.DB, l)
+	if err != nil {
+		return outcome{}, err
+	}
+	if url := devlane.DecodeFollowSeen(l.FollowSeen).BasePRURL; notice == "" && url != "" {
+		notice = ". Base PR " + url + " is already followed"
+	}
+	return outcome{"queued lane " + l.ID + notice + warning, func(tx *sql.Tx) error {
 		if err := store.InsertLane(tx, l); err != nil {
 			return err
 		}
 		if err := store.BindLaneMemory(tx, l); err != nil {
 			return err
 		}
-		return sv.move(tx, l, lane.Submit, lane.Captain, ev.ID, 0, detail)
+		return sv.move(tx, l, lane.Submit, lane.Captain, ev.ID, 0, detail+warning)
 	}}, nil
 }
 
@@ -911,7 +945,11 @@ func removeChecked(l *store.Lane) error {
 		return reject("ignored paths in the worktree hold git repos (%s), whose work the kernel doesn't check; "+
 			"once the user has checked nothing in them is needed, discard the lane to remove it", repos)
 	}
-	if err := devlane.RemoveWorktree(l.Repo, l.Worktree, l.Branch, false); err != nil {
+	branch := l.Branch
+	if devlane.DecodeFollowSeen(l.FollowSeen).Adopted {
+		branch = ""
+	}
+	if err := devlane.RemoveWorktree(l.Repo, l.Worktree, branch, false); err != nil {
 		if devlane.Locked(devlane.LaneWorktree(l)) {
 			return reject("the worktree is locked; unlock it with git worktree unlock %s, then clean up again, "+
 				"or discard the lane to remove it anyway", l.Worktree)

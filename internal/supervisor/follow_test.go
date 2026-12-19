@@ -156,10 +156,151 @@ func review(id int64, head, body string) devlane.PRReview {
 		Body: body}
 }
 
+func TestFollowSummaryReplyModes(t *testing.T) {
+	for _, source := range []string{"comment", "review"} {
+		for _, mode := range []string{"ask", "off"} {
+			t.Run(source+"/"+mode, func(t *testing.T) {
+				e, ff := newFollowEnv(t)
+				l, head, _ := e.following(ff)
+				e.repoChecks(devlane.RepoConfig{PRReplies: mode})
+				st := green(l, head)
+				if source == "comment" {
+					st.Comments = []devlane.PRNote{{ID: 5, Author: "reviewer", Body: "Is this guarded?"}}
+				} else {
+					st.Reviews = []devlane.PRReview{review(42, head, "Is this guarded?")}
+				}
+				ff.set(l.PRURL, st)
+				e.clk.Add(e.sv.cfg.FollowEvery)
+				e.forgeTick()
+				e.round(ff, l, e.launches(2), "", "The guard already handles this case.")
+				if len(ff.posts()) != 0 {
+					t.Fatal("posted without permission")
+				}
+				pending, err := PendingReplies(e.sv.S.DB, l)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if mode == "off" {
+					if pending != "" || strings.Contains(attnKinds(e, l.ID), "pr_replies") {
+						t.Fatal("off mode queued a reply")
+					}
+					return
+				}
+				if !strings.Contains(pending, "> The guard already handles this case.") {
+					t.Fatalf("captain cannot inspect quoted summary reply: %q", pending)
+				}
+				var status string
+				if err := e.sv.S.DB.QueryRow(`SELECT status FROM effects WHERE lane_id = ? AND kind = 'reply'`, l.ID).Scan(&status); err != nil || status != "approval" {
+					t.Fatalf("summary reply status %q: %v", status, err)
+				}
+				if !strings.Contains(attnKinds(e, l.ID), "pr_replies") {
+					t.Fatal("summary reply has no approval attention")
+				}
+				e.reopen()
+				e.clk.Add(e.sv.cfg.FollowEvery)
+				e.forgeTick()
+				if len(ff.posts()) != 0 {
+					t.Fatal("restart posted an unapproved reply")
+				}
+				e.send(CmdApproveReplies, l.ID, e.replySelection(l.ID))
+				e.forgeTick()
+				posts := ff.posts()
+				if len(posts) != 1 || !strings.Contains(posts[0], "The guard already handles this case.") {
+					t.Fatalf("approved summary was not posted: %q", posts)
+				}
+				pending, err = PendingReplies(e.sv.S.DB, l)
+				if err != nil || pending != "" || strings.Contains(attnKinds(e, l.ID), "pr_replies") {
+					t.Fatalf("posted summary still awaits approval: %q: %v", pending, err)
+				}
+				e.send(CmdApproveReplies, l.ID, e.replySelection(l.ID))
+				e.clk.Add(e.sv.cfg.FollowEvery)
+				e.forgeTick()
+				if len(ff.posts()) != 1 {
+					t.Fatal("approval duplicated summary reply")
+				}
+			})
+		}
+	}
+}
+
+func TestFollowSummaryReplyDoesNotPostAfterPREnds(t *testing.T) {
+	parallelForgeTest(t)
+	for _, state := range []string{"MERGED", "CLOSED"} {
+		t.Run(state, func(t *testing.T) {
+			e, ff := newFollowEnv(t)
+			l, head, _ := e.following(ff)
+			e.repoChecks(devlane.RepoConfig{PRReplies: "ask"})
+			st := green(l, head)
+			st.Comments = []devlane.PRNote{{ID: 5, Author: "reviewer", Body: "Is this guarded?"}}
+			ff.set(l.PRURL, st)
+			e.clk.Add(e.sv.cfg.FollowEvery)
+			e.forgeTick()
+			e.round(ff, l, e.launches(2), "", "The guard exists.")
+			selection := e.replySelection(l.ID)
+			ff.mu.Lock()
+			ff.st[l.PRURL].State = state
+			ff.mu.Unlock()
+			e.send(CmdApproveReplies, l.ID, selection)
+			e.forgeTick()
+			if len(ff.posts()) != 0 {
+				t.Fatal("summary was posted after the PR ended")
+			}
+			var status string
+			if err := e.sv.S.DB.QueryRow(`SELECT status FROM effects WHERE lane_id = ? AND kind = 'reply'`, l.ID).Scan(&status); err != nil || status != "skipped" {
+				t.Fatalf("ended summary still pending: %s: %v", status, err)
+			}
+		})
+	}
+}
+
+func TestFollowSummaryReplyAutoToAsk(t *testing.T) {
+	e, ff := newFollowEnv(t)
+	l, head, _ := e.following(ff)
+	st := green(l, head)
+	st.Comments = []devlane.PRNote{{ID: 5, Author: "reviewer", Body: "Is this guarded?"}}
+	ff.set(l.PRURL, st)
+	e.clk.Add(e.sv.cfg.FollowEvery)
+	e.forgeTick()
+	ff.mu.Lock()
+	ff.postErr = errors.New("HTTP 502")
+	ff.mu.Unlock()
+	e.round(ff, l, e.launches(2), "", "The guard already handles this case.")
+	var status string
+	if err := e.sv.S.DB.QueryRow(`SELECT status FROM effects WHERE lane_id = ? AND kind = 'reply'`, l.ID).Scan(&status); err != nil || status != "intent" {
+		t.Fatalf("failed auto reply status %q: %v", status, err)
+	}
+	e.repoChecks(devlane.RepoConfig{PRReplies: "ask"})
+	ff.mu.Lock()
+	ff.postErr = nil
+	ff.mu.Unlock()
+	e.reopen()
+	e.clk.Add(e.sv.cfg.FollowEvery)
+	e.forgeTick()
+	if len(ff.posts()) != 0 {
+		t.Fatal("auto-to-ask switch posted without approval")
+	}
+	pending, err := PendingReplies(e.sv.S.DB, l)
+	if err != nil || !strings.Contains(pending, "The guard already handles this case.") {
+		t.Fatalf("existing intent was stranded: %q: %v", pending, err)
+	}
+	if err := e.sv.S.DB.QueryRow(`SELECT status FROM effects WHERE lane_id = ? AND kind = 'reply'`, l.ID).Scan(&status); err != nil || status != "approval" {
+		t.Fatalf("auto-to-ask reply status %q: %v", status, err)
+	}
+	if !strings.Contains(attnKinds(e, l.ID), "pr_replies") {
+		t.Fatal("existing intent has no approval attention")
+	}
+	e.send(CmdApproveReplies, l.ID, e.replySelection(l.ID))
+	e.forgeTick()
+	if posts := ff.posts(); len(posts) != 1 || !strings.Contains(posts[0], "The guard already handles this case.") {
+		t.Fatalf("approved existing intent was not posted: %q", posts)
+	}
+}
+
 // A new review resumes the same worker conversation once, with the comment
 // quoted as data; its fix is pushed after the checks and the worker's
 // summary is posted on the PR as an automated reply, once.
 func TestFollowReviewRound(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	l, head, r1 := e.following(ff)
 	if v := e.lane(l.ID); v.FollowRounds != 0 || attnKinds(e, l.ID) != AttnReview {
@@ -279,6 +420,7 @@ func TestFollowCommentNoChange(t *testing.T) {
 // The login replies are posted as is cached per repo account: changing a
 // repo's account reads it again, since gh now posts as another login.
 func TestFollowLoginByAccount(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	l, _, _ := e.following(ff)
 	logins := func() int {
@@ -308,6 +450,7 @@ func TestFollowLoginByAccount(t *testing.T) {
 // conversation comments than a read keeps, lose none: what a round didn't
 // hand over waits for the next.
 func TestFollowManyComments(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	e.repoChecks(devlane.RepoConfig{FollowRounds: 5})
 	l, head, _ := e.following(ff)
@@ -379,6 +522,7 @@ func TestFollowHandledSurvivesRestart(t *testing.T) {
 // same failure read on an older head, as a read racing the fix's push may
 // see, starts none.
 func TestFollowCIRound(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	l, head, _ := e.following(ff)
 	st := green(l, head)
@@ -412,6 +556,7 @@ func TestFollowCIRound(t *testing.T) {
 
 // Two failing runs with the same name are two failures, each with its log.
 func TestFollowCISameName(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	l, head, _ := e.following(ff)
 	st := green(l, head)
@@ -435,6 +580,7 @@ func TestFollowCISameName(t *testing.T) {
 // A conflict with the base starts a rebase round; the rebased branch
 // replaces the PR's with the force-with-lease rule.
 func TestFollowConflictRound(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	l, head, _ := e.following(ff)
 	st := green(l, head)
@@ -471,6 +617,7 @@ func TestFollowConflictRound(t *testing.T) {
 // Once the rounds are used up the kernel stops acting and asks the user;
 // resuming the lane gives it a fresh limit and acts on what waited.
 func TestFollowRoundLimit(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	e.repoChecks(devlane.RepoConfig{FollowRounds: 1})
 	l, head, _ := e.following(ff)
@@ -517,6 +664,7 @@ func TestFollowRoundLimit(t *testing.T) {
 // queued lane again but keeps its PR: a retry whose PR closed meanwhile
 // pushes nothing and opens no new PR.
 func TestFollowRetryAfterParkedPRClosed(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	e.repoChecks(devlane.RepoConfig{FollowRounds: 1})
 	l, head, _ := e.following(ff)
@@ -564,6 +712,7 @@ func TestFollowRetryAfterParkedPRClosed(t *testing.T) {
 // A lane cancelled mid-round and then discarded or cleaned up is closed and
 // keeps no round, which would hold off an older ak for good.
 func TestFollowRoundClearedOnClose(t *testing.T) {
+	parallelForgeTest(t)
 	for _, cmd := range []string{CmdDiscard, CmdCleanup} {
 		t.Run(cmd, func(t *testing.T) {
 			e, ff := newFollowEnv(t)
@@ -589,6 +738,7 @@ func TestFollowRoundClearedOnClose(t *testing.T) {
 // A lane parked on its PR is read at the poller's pace, not following's,
 // and its failing runs' logs aren't read again on every read.
 func TestFollowParkedReads(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	e.repoChecks(devlane.RepoConfig{FollowRounds: 1})
 	l, head, _ := e.following(ff)
@@ -630,6 +780,7 @@ func TestFollowParkedReads(t *testing.T) {
 
 // A merge raises a news item and cleans up through the guards.
 func TestFollowMergeCleansUp(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	l, head, _ := e.following(ff)
 	st := green(l, head)
@@ -659,6 +810,7 @@ func TestFollowMergeCleansUp(t *testing.T) {
 
 // A guard that refuses the cleanup leaves the lane and says why.
 func TestFollowMergeCleanupRefused(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	l, head, r := e.following(ff)
 	e.commit(r, "unpushed.txt") // not on origin: the landed guard refuses
@@ -679,6 +831,7 @@ func TestFollowMergeCleanupRefused(t *testing.T) {
 
 // A PR closed without merging raises an item and changes nothing.
 func TestFollowClosedUnmerged(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	l, head, _ := e.following(ff)
 	st := green(l, head)
@@ -733,6 +886,7 @@ func TestFollowClosedUnmerged(t *testing.T) {
 // and its PR unread; follow starts it for such a lane, taking what the PR
 // already says as seen.
 func TestFollowOptOut(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	e.repoChecks(devlane.RepoConfig{NoFollow: true})
 	id := e.submit("Add hello.txt")
@@ -793,6 +947,7 @@ func TestFollowOptOut(t *testing.T) {
 
 // follow off stops following and leaves the lane done.
 func TestFollowOff(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	l, _, _ := e.following(ff)
 	e.send(CmdFollow, l.ID, Command{Follow: devlane.FollowOff})
@@ -804,6 +959,7 @@ func TestFollowOff(t *testing.T) {
 // A supervisor from before following can't follow a PR, so the commands
 // that ask for it are refused while one runs.
 func TestFollowRefusedByOldSupervisor(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	id := e.submit("x")
 	if _, err := e.sv.S.DB.Exec(`UPDATE leader SET follow_epoch = 0`); err != nil {
@@ -825,6 +981,7 @@ func TestFollowRefusedByOldSupervisor(t *testing.T) {
 
 // A steer to a followed lane is a round of its own.
 func TestFollowSteer(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	l, _, _ := e.following(ff)
 	e.send(CmdSteer, l.ID, Command{Text: "also add a newline"})
@@ -947,6 +1104,7 @@ func TestFollowCrashAfterPostMerged(t *testing.T) { testFollowCrashAfterPost(t, 
 
 // A failed post is retried on the next read.
 func TestFollowPostRetried(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	l, head, _ := e.following(ff)
 	st := green(l, head)
@@ -974,6 +1132,7 @@ func TestFollowPostRetried(t *testing.T) {
 // A PR that merges or closes while a round runs ends following: the round
 // pushes nothing, so a deleted branch stays deleted, and opens no new PR.
 func TestFollowRoundPREnded(t *testing.T) {
+	parallelForgeTest(t)
 	for _, state := range []string{"CLOSED", "MERGED"} {
 		t.Run(state, func(t *testing.T) {
 			e, ff := newFollowEnv(t)
@@ -1016,6 +1175,7 @@ func TestFollowRoundPREnded(t *testing.T) {
 // push finds no PR for the branch and opens none, and the retried delivery
 // reads the close and ends following.
 func TestFollowRoundPRClosedRace(t *testing.T) {
+	parallelForgeTest(t)
 	e, ff := newFollowEnv(t)
 	l, head, _ := e.following(ff)
 	st := green(l, head)

@@ -23,6 +23,7 @@ If the only agent-kernel tool is `check_setup`, the plugin is still getting its 
 | "start a task on ~/src/app to ...", "have a worker fix X" | `submit_task` (a dev lane) |
 | "find out why X", "explain", "review", any question with no change wanted | `submit_task` with `kind: report` |
 | "review PR #N" | `submit_task` with `kind: report` and `pr: N` |
+| "babysit PR N", "keep an eye on PR N" | `adopt_pr` with its repo and PR number. This enrolls that existing PR on its own branch, not a new task branch |
 | "no PR, just push it" / "keep it local, nothing leaves the machine" | `submit_task` with `delivery: push` / `local` |
 | "make sure tests pass before you open the PR" | `submit_task` as usual, then tell the user which checks it reports. If none, ask for the command and pass it in `checks` |
 | "skip checks for this one" | `submit_task` with `skip_checks: true`, or `set_lane_checks` on a submitted lane |
@@ -41,7 +42,8 @@ If the only agent-kernel tool is `check_setup`, the plugin is still getting its 
 | "pause that", "hold off" / "carry on" | `pause_lane` / `resume_lane` |
 | "stop it", "cancel" / "try it again" | `cancel_lane` / `retry_lane` |
 | "the PR merged", "I merged it", "done with that one" | `cleanup_lane`, unless the lane is following its PR (the kernel cleans up on merge) |
-| "keep an eye on that PR", "stop following it" | `follow_lane` (`off: true` to stop) |
+| "follow that lane's PR", "stop following it" | `follow_lane` (`off: true` to stop) |
+| "let me approve review replies", "don't post replies" | `repo_checks` with `pr_replies: ask` / `off`. Show queued replies with `show_lane`, then `approve_pr_replies` only after the user approves |
 | "throw it away", "delete that work" | confirm, then `discard_lane` |
 | "is agent-kernel set up?", or a refused submit | `check_setup` |
 | "remember that ...", "forget that", "what do you know about this repo?" | the memory tools, as the agent-kernel-memory skill says |

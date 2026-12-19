@@ -700,6 +700,9 @@ func (c *Service) writeItem(b *strings.Builder, it supervisor.AttentionItem) {
 }
 
 func (c *Service) next(it supervisor.AttentionItem) string {
+	if it.Kind == "pr_reminder" && it.Lane != nil && it.Lane.ParkedReason != lane.ReasonDecision {
+		return c.guidance(*it.Lane)
+	}
 	if it.Event != nil {
 		return fmt.Sprintf("fix the cause, then redrive_event %d.", it.Event.ID)
 	}
@@ -712,6 +715,12 @@ func (c *Service) next(it supervisor.AttentionItem) string {
 // judgeNext says what the captain can do about a forge item. The kernel
 // only reads the PR, so every step here is the captain's.
 func judgeNext(kind string, j *supervisor.JudgeItem) string {
+	if kind == "pr_replies" {
+		return "show_lane has the queued replies and reply_ids. Ask which IDs the user approves, then pass only those reply_ids to approve_pr_replies."
+	}
+	if kind == "pr_reminder" {
+		return "the review threads still await a scope or authority choice. Ask the user, then pass their answer to answer_question."
+	}
 	if kind == supervisor.AttnMergeReady {
 		return "merge the PR yourself if you agree; the kernel never merges. cleanup_lane after it lands."
 	}
@@ -729,6 +738,7 @@ func judgeNext(kind string, j *supervisor.JudgeItem) string {
 }
 
 var cliNames = strings.NewReplacer("answer_question", "ak answer", "check_setup", "ak doctor",
+	"adopt_pr", "ak adopt", "approve_pr_replies", "ak approve-replies",
 	"list_lanes", "ak status", "needs_attention", "ak attention", "wait_attention", "ak attention -wait",
 	"recent_events", "ak events", "redrive_event", "ak redrive", "submit_task", "ak submit",
 	"cancel_lane", "ak cancel", "cleanup_lane", "ak cleanup", "discard_lane", "ak discard",
@@ -931,6 +941,11 @@ func (c *Service) Show(laneID string) (string, error) {
 		if f := supervisor.FollowText(c.S.DB, l); f != "" {
 			fmt.Fprintf(&b, "following: %s\n", f)
 		}
+		replies, err := supervisor.PendingReplies(c.S.DB, l)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(replies)
 	}
 	if l.OutcomeReason != "" {
 		fmt.Fprintf(&b, "reason: %s\n", reasonText(&supervisor.LaneView{Lane: *l, ReasonByWorker: byWorker}, "  "))

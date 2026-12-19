@@ -200,6 +200,27 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 	}
 	for i := range views {
 		v := &views[i]
+		reminder, err := reminderItem(s.DB, v)
+		if err != nil {
+			return nil, 0, err
+		}
+		if reminder != nil {
+			items = append(items, *reminder)
+		}
+		effs, err := store.LaneEffects(s.DB, v.ID)
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, e := range effs {
+			reply, err := pendingReply(e)
+			if err != nil {
+				return nil, 0, err
+			}
+			if reply != nil {
+				items = append(items, AttentionItem{Key: fmt.Sprintf("pr_replies:%d", e.ID), Kind: "pr_replies", Lane: v,
+					Judge: reply})
+			}
+		}
 		kind := ""
 		switch lane.State(v.State) {
 		case lane.Parked:
