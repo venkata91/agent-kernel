@@ -118,6 +118,57 @@ func TestFollowDescriptionSurvivesReviewRejection(t *testing.T) {
 	}
 }
 
+func TestFollowNoChangeClearsRejectedDescription(t *testing.T) {
+	for _, follow := range []string{devlane.FollowOn, devlane.FollowOff} {
+		t.Run(follow, func(t *testing.T) {
+			e, ff := newFollowEnv(t)
+			l, head, _ := e.following(ff)
+			ff.mu.Lock()
+			original := *ff.prs[l.Branch]
+			ff.mu.Unlock()
+			e.repoChecks(devlane.RepoConfig{Review: true, NoChecks: true})
+			e.send(CmdSteer, l.ID, Command{Text: "Fix the code and update the PR text"})
+			e.tick()
+			r := e.launches(2)
+			e.commit(r, "fix.txt")
+			title, body := "Describe the rejected fix", "Explain the rejected fix."
+			e.declare(r, worker.Declaration{Kind: worker.Complete, Note: "fixed", PRTitle: &title, PRBody: &body})
+			e.tick()
+			reviewer := e.launches(3)
+			e.declare(reviewer, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictChanges, Note: "This fix is unnecessary"})
+			e.tick()
+			e.tick()
+			r = e.launches(4)
+			if follow == devlane.FollowOff {
+				e.send(CmdFollow, l.ID, Command{Follow: follow})
+			}
+			git(t, r.Spec.Worktree, "reset", "-q", "--hard", head)
+			e.declare(r, worker.Declaration{Kind: worker.Complete, NoChange: true, Note: "Discarded the unnecessary fix"})
+			e.tick()
+			state := "following"
+			if follow == devlane.FollowOff {
+				state = "done"
+			}
+			l = e.want(l.ID, state)
+			if l.PRTitle != nil || l.PRBody != nil {
+				t.Error("no_change retained the rejected PR text")
+			}
+			if follow == devlane.FollowOff {
+				e.send(CmdFollow, l.ID, Command{Follow: devlane.FollowOn})
+			}
+			e.repoChecks(devlane.RepoConfig{NoChecks: true})
+			e.send(CmdSteer, l.ID, Command{Text: "Another fix, keep the current PR text"})
+			e.tick()
+			e.round(ff, l, e.launches(5), "another.txt", "Fixed another case")
+			ff.mu.Lock()
+			defer ff.mu.Unlock()
+			if ff.edits != 0 || ff.prs[l.Branch].Title != original.Title || ff.prs[l.Branch].Body != original.Body {
+				t.Fatal("the next round published the abandoned PR text")
+			}
+		})
+	}
+}
+
 func TestReviewDescriptionRewriteSameHead(t *testing.T) {
 	e := newEnv(t, hooked, nil)
 	id := e.submitReviewed("Write a useful PR description")
