@@ -197,27 +197,41 @@ func TestAbandonedLaneRetiresPRReplies(t *testing.T) {
 
 }
 
-func TestThreadReplySkipsFailedLane(t *testing.T) {
+func TestThreadReplySurvivesFailureAndRetry(t *testing.T) {
 	parallelForgeTest(t)
-	e, f, l, head := newThreadEnv(t)
-	r := e.launches(2)
-	e.hook(r, adapter.HookBusy)
-	e.declare(r, worker.Declaration{Kind: worker.Fail, Note: "Cannot finish this round"})
-	e.tick()
-	e.want(l.ID, "failed")
-	p := threadReply{Thread: "thread-1", Token: f.threads[0].Token(), Head: head,
-		Key: "late-reply:" + l.ID, Body: "Do not post after failure", Approved: true}
-	evID, _, err := store.InsertEvent(e.sv.S.DB, e.clk.Now(), store.NewEvent{
-		Source: "kernel", Type: "kernel.thread_reply", LaneID: l.ID, DedupKey: p.Key, Payload: p})
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.tick()
-	ev, err := store.GetEvent(e.sv.S.DB, evID)
-	if err != nil || ev.Status != "done" || ev.Result != "reply skipped" {
-		t.Errorf("failed lane did not skip its reply: %+v: %v", ev, err)
-	}
-	if len(f.posts()) != 0 || len(f.resolved) != 0 {
-		t.Fatal("failed lane replied or resolved a thread")
+	for _, mode := range []string{"auto", "ask"} {
+		t.Run(mode, func(t *testing.T) {
+			e, f, l, head := newThreadEnv(t)
+			e.repoChecks(devlane.RepoConfig{PRReplies: mode})
+			r := e.launches(2)
+			e.hook(r, adapter.HookBusy)
+			if mode == "ask" {
+				e.declare(r, worker.Declaration{Kind: worker.Complete, NoChange: true, Note: "Already guarded",
+					ThreadOutcomes: []store.ThreadOutcome{{Thread: "thread-1", Action: "no_change", Reply: "The guard exists."}}})
+				e.tick()
+				e.send(CmdSteer, l.ID, Command{Text: "Check another edge case."})
+				r = e.launches(3)
+				e.hook(r, adapter.HookBusy)
+			}
+			e.declare(r, worker.Declaration{Kind: worker.Fail, Note: "Cannot finish this round"})
+			e.tick()
+			e.want(l.ID, "failed")
+			if mode == "ask" {
+				e.send(CmdApproveReplies, l.ID, e.replySelection(l.ID))
+			} else {
+				p := threadReply{Thread: "thread-1", Token: f.threads[0].Token(), Head: head,
+					Key: "late-reply:" + l.ID, Body: devlane.FollowReply(l.ID, 1, "The guard exists.", "", nil)}
+				if _, _, err := store.InsertEvent(e.sv.S.DB, e.clk.Now(), store.NewEvent{
+					Source: "kernel", Type: "kernel.thread_reply", LaneID: l.ID, DedupKey: p.Key, Payload: p}); err != nil {
+					t.Fatal(err)
+				}
+				e.tick()
+			}
+			e.send(CmdRetry, l.ID, Command{})
+			e.want(l.ID, "running")
+			if len(f.posts()) != 1 || len(f.resolved) != 1 {
+				t.Fatalf("verified reply was lost across failure and retry: posts %q, resolved %v", f.posts(), f.resolved)
+			}
+		})
 	}
 }
