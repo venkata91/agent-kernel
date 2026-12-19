@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 type ExistingPR struct {
@@ -30,6 +31,36 @@ func (g GH) ReadPR(ctx context.Context, dir string, n int) (*ExistingPR, error) 
 		return nil, fmt.Errorf("read PR: %w", err)
 	}
 	return &pr, nil
+}
+
+// BranchWorktree includes user-owned checkouts and stale Git registrations.
+// The boolean reports whether Git considers the registration prunable.
+func BranchWorktree(ctx context.Context, repo, branch string) (string, bool, error) {
+	out, err := gitCtx(ctx, repo, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return "", false, err
+	}
+	for _, record := range strings.Split(out, "\x00\x00") {
+		var path, ref string
+		var prunable bool
+		for _, field := range strings.Split(record, "\x00") {
+			switch {
+			case strings.HasPrefix(field, "worktree "):
+				path = strings.TrimPrefix(field, "worktree ")
+			case strings.HasPrefix(field, "branch "):
+				ref = strings.TrimPrefix(field, "branch ")
+			case field == "prunable" || strings.HasPrefix(field, "prunable "):
+				prunable = true
+			}
+		}
+		if ref == "refs/heads/"+branch {
+			if path == "" {
+				return "", false, fmt.Errorf("Git worktree registration for branch %s has no path", branch)
+			}
+			return path, prunable, nil
+		}
+	}
+	return "", false, nil
 }
 
 // AdoptWorktree never resets an existing local branch.

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -125,6 +127,59 @@ func TestAdoptPR(t *testing.T) {
 	var result string
 	if err := v.Scan(&result); err != nil || !strings.Contains(result, "fork") {
 		t.Fatalf("fork refusal %q: %v", result, err)
+	}
+}
+
+func TestAdoptRefusesRegisteredWorktree(t *testing.T) {
+	parallelForgeTest(t)
+	for _, kind := range []string{"main checkout", "linked checkout", "stale checkout"} {
+		t.Run(kind, func(t *testing.T) {
+			e, ff := newFollowEnv(t)
+			git(t, e.repo, "branch", "hand-opened")
+			git(t, e.repo, "push", "origin", "hand-opened")
+			path := e.repo
+			if kind == "main checkout" {
+				git(t, e.repo, "checkout", "hand-opened")
+			} else {
+				path = filepath.Join(e.tmp, "user \"checkout\"\n")
+				git(t, e.repo, "worktree", "add", path, "hand-opened")
+				if kind == "stale checkout" {
+					if err := os.RemoveAll(path); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			f := &adoptForge{threadForge: &threadForge{followForge: ff}, pr: devlane.ExistingPR{
+				PR: devlane.PR{Number: 81, URL: "https://github.com/o/r/pull/81", State: "OPEN",
+					HeadRefOid: git(t, e.repo, "rev-parse", "hand-opened")},
+				Title: "Hand opened", Body: "Keep existing behavior.", Branch: "hand-opened", Base: "main",
+			}}
+			e.sv.cfg.Forge, e.cfg.Forge = f, f
+			id, evID, err := Adopt(e.sv.S, e.clk.Now(), Command{Repo: e.repo, PR: 81})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.tick()
+			ev, err := store.GetEvent(e.sv.S.DB, evID)
+			if err != nil || ev.Status != "done" || ev.Attempts != 1 || !strings.Contains(ev.Result, strconv.Quote(path)) {
+				t.Fatalf("adoption did not clearly refuse the Git-registered checkout: %+v: %v", ev, err)
+			}
+			if _, err := store.GetLane(e.sv.S.DB, id); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("refusal created a lane: %v", err)
+			}
+			if kind == "stale checkout" {
+				if !strings.Contains(ev.Result, "git worktree prune") {
+					t.Fatalf("stale registration has no prune advice: %s", ev.Result)
+				}
+				git(t, e.repo, "worktree", "prune")
+				id, _, err := Adopt(e.sv.S, e.clk.Now(), Command{Repo: e.repo, PR: 81})
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.tick()
+				e.want(id, "following")
+			}
+		})
 	}
 }
 

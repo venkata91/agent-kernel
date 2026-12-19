@@ -95,6 +95,23 @@ func (sv *Supervisor) prepareAdoption(ctx context.Context, ev *store.Event, c Co
 		return outcome{}, reject("branch %s is retained in lane %s's worktree at %s. Please clean up or discard that lane before adopting",
 			pr.Branch, owner.ID, owner.Worktree)
 	}
+	occupied, prunable, err := devlane.BranchWorktree(ctx, root, pr.Branch)
+	if err != nil {
+		return outcome{}, err
+	}
+	if occupied != "" {
+		if _, err := os.Stat(occupied); errors.Is(err, os.ErrNotExist) {
+			prunable = true
+		} else if err != nil {
+			return outcome{}, err
+		}
+		if prunable {
+			return outcome{}, reject("branch %s is still registered to stale worktree %q. Run git worktree prune in %q before adopting",
+				pr.Branch, occupied, root)
+		}
+		return outcome{}, reject("branch %s is already checked out at %q. Switch that checkout to another branch or remove the worktree before adopting",
+			pr.Branch, occupied)
+	}
 	fetch, push, err := devlane.Remotes(root)
 	if err != nil {
 		return outcome{}, err
