@@ -249,6 +249,10 @@ func (c *Service) fill(b *Brief, after int64) error {
 		if v == nil || v.ReviewOf != "" || v.JudgeOf != "" {
 			continue // a review or judge lane shows as the lane it serves
 		}
+		class := supervisor.ClassifyMove(&v.Lane, m)
+		if class == "" {
+			continue
+		}
 		it := c.briefLane(v)
 		it.At = m.At
 		switch lane.State(v.State) {
@@ -263,26 +267,24 @@ func (c *Service) fill(b *Brief, after int64) error {
 			case "closed":
 				it.Text = "PR closed without merging; the worktree is kept: " + v.PRURL
 			}
-			b.Landed = append(b.Landed, it)
 		case lane.Following:
 			it.Text = "PR open, and the kernel follows it until it merges: " + v.PRURL
 			if v.FollowRounds > 0 {
 				it.Text = fmt.Sprintf("PR updated after fix round %d; the kernel follows it until it merges: %s",
 					v.FollowRounds, v.PRURL)
 			}
-			b.Landed = append(b.Landed, it)
 		case lane.Closed:
 			switch {
 			case m.Action == string(lane.Discard):
 				it.Text = "discarded: the worktree and local branch were deleted"
-				b.Stopped = append(b.Stopped, it)
 			case m.Before == string(lane.Failed) || m.Before == string(lane.Cancelled):
 				it.Text = m.Before + ", then cleaned up"
 				if m.Before == string(lane.Failed) && v.OutcomeReason != "" {
 					it.Text = "failed (" + v.OutcomeReason + "), then cleaned up"
 					quoteReason(&it, v, "failed", "then cleaned up")
 				}
-				b.Stopped = append(b.Stopped, it)
+			case v.FollowEnd == "closed":
+				it.Text = "PR closed without merging, then cleaned up"
 			default:
 				it.Text = "cleaned up and closed"
 				if v.FollowEnd == "merged" {
@@ -291,15 +293,12 @@ func (c *Service) fill(b *Brief, after int64) error {
 				if v.PRURL != "" {
 					it.Text += "; PR " + v.PRURL
 				}
-				b.Landed = append(b.Landed, it)
 			}
 		case lane.Failed:
 			it.Text = "failed: " + v.OutcomeReason
 			quoteReason(&it, v, "failed", "")
-			b.Stopped = append(b.Stopped, it)
 		case lane.Cancelled:
 			it.Text = "cancelled"
-			b.Stopped = append(b.Stopped, it)
 		case lane.Parked:
 			if v.ParkedReason == lane.ReasonDecision {
 				continue // under Questions
@@ -308,9 +307,13 @@ func (c *Service) fill(b *Brief, after int64) error {
 			if v.ParkedReason == lane.ReasonBlocked {
 				quoteReason(&it, v, "blocked", "")
 			}
-			b.Stopped = append(b.Stopped, it)
 		default:
 			continue // under Running
+		}
+		if class == supervisor.MoveLanded || class == supervisor.MoveDelivered {
+			b.Landed = append(b.Landed, it)
+		} else {
+			b.Stopped = append(b.Stopped, it)
 		}
 		listed[v.ID] = true
 	}

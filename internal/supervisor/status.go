@@ -87,18 +87,23 @@ func DeadLead(e *store.Event) string {
 
 // Status is a read-only view for the CLI. It needs no leader lock.
 func Status(s *store.Store, now, busyStale int64) ([]LaneView, error) {
-	lanes, err := store.ListLanes(s.DB, "")
+	return ReadStatus(s.DB, now, busyStale)
+}
+
+// ReadStatus builds Status from a database or the caller's read transaction.
+func ReadStatus(q store.Q, now, busyStale int64) ([]LaneView, error) {
+	lanes, err := store.ListLanes(q, "")
 	if err != nil {
 		return nil, err
 	}
 	out := make([]LaneView, 0, len(lanes))
 	for _, l := range lanes {
 		v := LaneView{Lane: l}
-		if v.ReasonByWorker, err = ReasonByWorker(s.DB, &l); err != nil {
+		if v.ReasonByWorker, err = ReasonByWorker(q, &l); err != nil {
 			return nil, err
 		}
 		if l.CurrentRunID != 0 {
-			if v.Run, err = store.GetRun(s.DB, l.CurrentRunID); err != nil {
+			if v.Run, err = store.GetRun(q, l.CurrentRunID); err != nil {
 				return nil, err
 			}
 			v.Activity = Activity(v.Run, now, busyStale)
@@ -107,7 +112,7 @@ func Status(s *store.Store, now, busyStale int64) ([]LaneView, error) {
 			v.Activity = VerifyActivity(&l)
 		}
 		if l.State == string(lane.Queued) && l.CurrentRunID != 0 {
-			w, err := relaunchWait(s.DB, l.ID)
+			w, err := relaunchWait(q, l.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -115,15 +120,15 @@ func Status(s *store.Store, now, busyStale int64) ([]LaneView, error) {
 				v.Activity = v.RelaunchWait
 			}
 		}
-		if v.Questions, err = store.Decisions(s.DB, l.ID, true); err != nil {
+		if v.Questions, err = store.Decisions(q, l.ID, true); err != nil {
 			return nil, err
 		}
-		ms, err := store.Messages(s.DB, l.ID, true)
+		ms, err := store.Messages(q, l.ID, true)
 		if err != nil {
 			return nil, err
 		}
 		v.Unread = Unread(&l, ms)
-		if v.Dead, err = store.ListEvents(s.DB, "dead", l.ID, 5); err != nil {
+		if v.Dead, err = store.ListEvents(q, "dead", l.ID, 5); err != nil {
 			return nil, err
 		}
 		out = append(out, v)

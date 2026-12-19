@@ -59,14 +59,13 @@
       "repo_url": "https://github.com/org/app",
       "kind": "stale",
       "state": "parked",
-      "text": "reason",
+      "text": "the worker went quiet, so the kernel stopped it",
       "at": 199950,
       "options": [
         "resume_lane",
         "leave parked"
       ],
-      "recommendation": "Inspect the reason before resuming.",
-      "worker_words": true
+      "recommendation": "Inspect the reason before resuming."
     },
     {
       "lane": "l01",
@@ -155,7 +154,7 @@
       "repo_url": "https://github.com/org/app",
       "kind": "report",
       "state": "done",
-      "text": "findings",
+      "text": "findings: findings",
       "at": 199950,
       "options": [
         "show_lane",
@@ -172,14 +171,13 @@
       "repo_url": "https://github.com/org/app",
       "kind": "paused",
       "state": "parked",
-      "text": "reason",
+      "text": "paused by the captain",
       "at": 199950,
       "options": [
         "resume_lane",
         "leave parked"
       ],
-      "recommendation": "Inspect the reason before resuming.",
-      "worker_words": true
+      "recommendation": "Inspect the reason before resuming."
     },
     {
       "lane": "l10",
@@ -188,14 +186,13 @@
       "repo_url": "https://github.com/org/app",
       "kind": "cancelled",
       "state": "cancelled",
-      "text": "reason",
+      "text": "cancelled; the work was kept",
       "at": 199950,
       "options": [
         "retry_lane",
-        "leave stopped"
+        "leave cancelled"
       ],
-      "recommendation": "Inspect the failure and fix its cause before retrying.",
-      "worker_words": true
+      "recommendation": "Retry only if you want to restart this cancelled work."
     },
     {
       "lane": "l12",
@@ -205,7 +202,7 @@
       "repo_url": "https://github.com/org/app",
       "kind": "review",
       "state": "done",
-      "text": "Delivered work is waiting for review or cleanup.",
+      "text": "ready for review: https://github.com/org/app/pull/12",
       "at": 199950,
       "pr": {
         "state": "OPEN",
@@ -220,7 +217,7 @@
         "show_lane",
         "leave open"
       ],
-      "recommendation": "Inspect the delivered work and any cached PR checks before deciding."
+      "recommendation": "Inspect the lane before deciding what to do next."
     },
     {
       "lane": "l14",
@@ -235,8 +232,7 @@
         "resume_lane",
         "leave parked"
       ],
-      "recommendation": "Inspect the reason before resuming.",
-      "worker_words": true
+      "recommendation": "Inspect the reason before resuming."
     }
   ],
   "recently_landed": [

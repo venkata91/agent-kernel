@@ -24,7 +24,7 @@ No tool starts the supervisor while a check it needs is failing, and a submit in
 
 ## The skills
 
-The plugin brings five skills. `agent-kernel` tells the model how to drive lanes. `agent-kernel-catch-up` has it brief you and go through open questions one at a time. `agent-kernel-away` maps "I'm going afk", "quiet mode" and "I'm back" to `set_mode`. `agent-kernel-memory` covers saving, reviewing and tidying notes. `agent-kernel-setup` has it run `check_setup`, explain each failure and fix what it can, asking you first before installing Go, cloning the source, stopping a running supervisor or running a live login check.
+The plugin brings six skills. `agent-kernel` tells the model how to drive lanes. `agent-kernel-bearings` shows the whole current state and takes pending decisions one at a time. `agent-kernel-catch-up` has it brief you on what changed and go through open questions one at a time. `agent-kernel-away` maps "I'm going afk", "quiet mode" and "I'm back" to `set_mode`. `agent-kernel-memory` covers saving, reviewing and tidying notes. `agent-kernel-setup` has it run `check_setup`, explain each failure and fix what it can, asking you first before installing Go, cloning the source, stopping a running supervisor or running a live login check.
 
 ## The supervisor
 

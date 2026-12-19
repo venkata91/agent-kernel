@@ -9,44 +9,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
 
-func projectCalls(q store.Q, b *Report, lanes map[string]*store.Lane, repo string) error {
-	ds, err := store.Decisions(q, "", true)
-	if err != nil {
-		return err
-	}
-	for _, d := range ds {
-		l := lanes[d.LaneID]
-		if l == nil || l.State == "closed" || l.ReviewOf != "" || l.JudgeOf != "" {
-			continue
-		}
-		it := baseItem(l)
-		if d.HeldUntil > b.Now {
-			it.Kind, it.Blocker, it.At = "queued", "judge", d.CreatedAt
-			it.Text = fmt.Sprintf("waiting for the kernel's judge until %d", d.HeldUntil)
-			b.Next = append(b.Next, it)
-			continue
-		}
-		it.Kind, it.Text, it.At, it.Decision = "question", d.Question, d.CreatedAt, d.ID
-		it.Options, it.Recommendation = d.Options, d.Recommendation
-		it.WorkerWords, it.WorkerAdvice = true, true
-		b.YourCall = append(b.YourCall, it)
-	}
-	events, err := store.ListEvents(q, "dead", "", -1)
-	if err != nil {
-		return err
-	}
-	for _, e := range events {
-		l := lanes[e.LaneID]
-		if l == nil || l.State == "closed" {
-			continue
-		}
-		it := baseItem(l)
-		it.Kind, it.Text, it.Event = "dead", supervisor.DeadText(&e), e.ID
-		it.WorkerWords = true
-		it.Options = []string{"redrive_event", "leave dead"}
-		it.Recommendation = "Fix the event's cause before redriving it."
-		b.YourCall = append(b.YourCall, it)
-	}
+func projectMemory(q store.Q, b *Report, lanes map[string]*store.Lane, repo string) error {
 	notes, err := store.ListMemory(q, store.MemoryFilter{Statuses: []string{memory.Active, memory.Unreviewed}})
 	if err != nil {
 		return err
@@ -90,27 +53,21 @@ func projectCalls(q store.Q, b *Report, lanes map[string]*store.Lane, repo strin
 }
 
 func projectLanded(q store.Q, b *Report, lanes map[string]*store.Lane) error {
-	rows, err := q.Query(`SELECT lane_id, at, action FROM audit
+	rows, err := q.Query(`SELECT lane_id, at, action, before, after FROM audit
 		WHERE at >= ? AND at <= ? AND before != after
-		AND (after = 'done' OR (after = 'closed' AND action = 'cleanup'))
 		ORDER BY at DESC, id DESC`, b.Since, b.Now)
 	if err != nil {
 		return err
 	}
-	type landing struct {
-		at     int64
-		action string
-	}
-	landed := map[string]landing{}
+	landed := map[string]store.AuditRow{}
 	for rows.Next() {
-		var id, action string
-		var at int64
-		if err := rows.Scan(&id, &at, &action); err != nil {
+		var m store.AuditRow
+		if err := rows.Scan(&m.LaneID, &m.At, &m.Action, &m.Before, &m.After); err != nil {
 			rows.Close()
 			return err
 		}
-		if _, ok := landed[id]; !ok {
-			landed[id] = landing{at, action}
+		if _, ok := landed[m.LaneID]; !ok {
+			landed[m.LaneID] = m
 		}
 	}
 	err = rows.Err()
@@ -125,12 +82,12 @@ func projectLanded(q store.Q, b *Report, lanes map[string]*store.Lane) error {
 	sort.Strings(ids)
 	for _, id := range ids {
 		l := lanes[id]
-		if l == nil || l.ReviewOf != "" || l.JudgeOf != "" {
+		if l == nil || supervisor.ClassifyMove(l, landed[id]) != supervisor.MoveLanded {
 			continue
 		}
 		it := baseItem(l)
-		it.Kind, it.At = "landed", landed[id].at
-		it.Text = fmt.Sprintf("finished (%s)", landed[id].action)
+		it.Kind, it.At = "landed", landed[id].At
+		it.Text = fmt.Sprintf("finished (%s)", landed[id].Action)
 		if it.PR, _, err = prRead(q, l, b.Now); err != nil {
 			return err
 		}

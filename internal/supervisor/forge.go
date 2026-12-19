@@ -511,12 +511,12 @@ type JudgeItem struct {
 // forgeItems works out the poller's attention items from its verdicts and
 // each PR's latest read, as dead items are worked out from events: an item
 // shows while what it's about still holds.
-func forgeItems(s *store.Store, views []LaneView) ([]AttentionItem, error) {
-	vs, err := store.ForgeVerdicts(s.DB)
+func forgeItems(q store.Q, views []LaneView) ([]AttentionItem, error) {
+	vs, err := store.ForgeVerdicts(q)
 	if err != nil || len(vs) == 0 {
 		return nil, err
 	}
-	prs, err := store.OpenForgePRs(s.DB)
+	prs, err := store.OpenForgePRs(q)
 	if err != nil {
 		return nil, err
 	}
@@ -537,7 +537,7 @@ func forgeItems(s *store.Store, views []LaneView) ([]AttentionItem, error) {
 		}
 		r := reads[v.LaneID]
 		if r == nil {
-			head, err := DeliveredHead(s.DB, v.LaneID)
+			head, err := DeliveredHead(q, v.LaneID)
 			if err != nil {
 				return nil, err
 			}

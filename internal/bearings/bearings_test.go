@@ -58,6 +58,7 @@ func fixture(t *testing.T) *store.Store {
 		}
 		if i == 7 || i == 12 {
 			l.PRURL, l.ReviewedHead = fmt.Sprintf("https://github.com/org/app/pull/%d", i), "head"
+			l.Review = "on"
 		}
 		if err := store.InsertLane(s.DB, l); err != nil {
 			t.Fatal(err)
@@ -245,6 +246,17 @@ func TestSnapshotMergeGates(t *testing.T) {
 		{"moved head", func(_ *store.Lane, st *devlane.PRStatus) { st.Head = "other" }},
 		{"changes requested", func(_ *store.Lane, st *devlane.PRStatus) {
 			st.Reviews = []devlane.PRReview{{Author: "reviewer", State: "CHANGES_REQUESTED"}}
+		}},
+		{"review off with changes requested", func(l *store.Lane, st *devlane.PRStatus) {
+			l.Review, l.ReviewedHead = "off", ""
+			st.Reviews = []devlane.PRReview{{Author: "reviewer", State: "CHANGES_REQUESTED"}}
+		}},
+		{"review off with judge override", func(l *store.Lane, _ *devlane.PRStatus) {
+			l.Review, l.ReviewedHead, l.ProceedVerdict = "off", "", 123
+		}},
+		{"review off with red CI", func(l *store.Lane, st *devlane.PRStatus) {
+			l.Review, l.ReviewedHead = "off", ""
+			st.Runs[0].Result = devlane.CIFail
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

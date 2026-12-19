@@ -86,22 +86,29 @@ func Snapshot(s *store.Store, o Options) (*Report, error) {
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
-		lanes, err := store.ListLanes(q, "")
+		views, err := supervisor.ReadStatus(q, o.Now, supervisor.DefaultBusyStale)
 		if err != nil {
 			return err
 		}
 		byID := map[string]*store.Lane{}
-		for i := range lanes {
-			l := &lanes[i]
+		selected := make([]supervisor.LaneView, 0, len(views))
+		ready := map[string]bool{}
+		for i := range views {
+			v := &views[i]
+			l := &v.Lane
 			if o.Repo != "" && o.Repo != l.Repo && o.Repo != repoKey(l) {
 				continue
 			}
 			byID[l.ID] = l
-			if err := projectLane(q, b, l); err != nil {
+			selected = append(selected, *v)
+			if ready[l.ID], err = projectLane(q, b, v); err != nil {
 				return err
 			}
 		}
-		if err := projectCalls(q, b, byID, o.Repo); err != nil {
+		if err := projectCalls(q, b, selected, ready); err != nil {
+			return err
+		}
+		if err := projectMemory(q, b, byID, o.Repo); err != nil {
 			return err
 		}
 		if err := projectLanded(q, b, byID); err != nil {
@@ -154,31 +161,29 @@ func callOrder(kind string) int {
 	return 8
 }
 
-func projectLane(q store.Q, b *Report, l *store.Lane) error {
+func projectLane(q store.Q, b *Report, v *supervisor.LaneView) (bool, error) {
+	l := &v.Lane
 	it := baseItem(l)
 	var ready bool
 	var err error
 	if it.PR, ready, err = prRead(q, l, b.Now); err != nil {
-		return err
+		return false, err
 	}
-	var r *store.Run
-	if l.CurrentRunID != 0 {
-		if r, err = store.GetRun(q, l.CurrentRunID); err != nil {
-			return err
-		}
+	r := v.Run
+	if r != nil {
 		age := max(int64(0), b.Now-r.StartedAt)
 		it.RunAgeSeconds = &age
 	}
 	it.At, it.Text = l.UpdatedAt, l.State
 	switch lane.State(l.State) {
 	case lane.Running:
-		it.Text = supervisor.Activity(r, b.Now, supervisor.DefaultBusyStale)
+		it.Text = v.Activity
 		if it.Text == "" {
 			it.Text = "running; no current activity recorded"
 		}
 		it.WorkerWords = r != nil && r.WaitReason != "" && r.WaitUntil > b.Now
 	case lane.Verifying:
-		it.Text = supervisor.VerifyActivity(l)
+		it.Text = v.Activity
 		if l.ReviewLane != "" && (l.VerifyStep == "review" || l.VerifyStep == "judge") {
 			n := it
 			n.Kind, n.Blocker, n.BlockerLane = "queued", "lane", l.ReviewLane
@@ -187,7 +192,7 @@ func projectLane(q store.Q, b *Report, l *store.Lane) error {
 	case lane.Queued:
 		it.Blocker, it.Text, err = queuedBlocker(q, l, b.Now)
 		if err != nil {
-			return err
+			return false, err
 		}
 		it.WorkerWords = it.Blocker == "process"
 		n := it
@@ -206,7 +211,7 @@ func projectLane(q store.Q, b *Report, l *store.Lane) error {
 		}
 	}
 	if l.ReviewOf != "" || l.JudgeOf != "" {
-		return nil
+		return false, nil
 	}
 	if ready {
 		n := it
@@ -215,26 +220,13 @@ func projectLane(q store.Q, b *Report, l *store.Lane) error {
 		n.Recommendation = "Review the cached read's age and confirm the exact head before deciding to merge."
 		b.YourCall = append(b.YourCall, n)
 	}
-	switch {
-	case l.State == "failed" || l.State == "cancelled":
-		it.Kind, it.Text, it.WorkerWords = l.State, l.OutcomeReason, true
-		it.Options = []string{"retry_lane", "leave stopped"}
-		it.Recommendation = "Inspect the failure and fix its cause before retrying."
-	case l.State == "parked" && l.ParkedReason != lane.ReasonDecision:
-		it.Kind, it.Text, it.WorkerWords = l.ParkedReason, l.OutcomeReason, true
-		it.Options = []string{"resume_lane", "leave parked"}
-		it.Recommendation = "Inspect the reason before resuming."
-	case l.State == "done" && l.WorktreeState == "present" && (l.Pack == lane.KindReport || l.Report != ""):
-		it.Kind, it.Text, it.WorkerWords = "report", l.Report, true
-		it.Options = []string{"show_lane", "cleanup_lane", "leave open"}
-		it.Recommendation = "Read the findings, then clean up when finished with them."
-	case l.State == "done" && l.WorktreeState == "present" && !ready:
-		it.Kind, it.Text = "review", "Delivered work is waiting for review or cleanup."
-		it.Options = []string{"show_lane", "leave open"}
-		it.Recommendation = "Inspect the delivered work and any cached PR checks before deciding."
-	default:
-		return nil
+	// Cancellation is the user's own action, so it is not an attention-feed
+	// notification. The full snapshot still includes work they can restart.
+	if lane.State(l.State) == lane.Cancelled {
+		it.Kind, it.Text = "cancelled", "cancelled; the work was kept"
+		it.Options = []string{"retry_lane", "leave cancelled"}
+		it.Recommendation = "Retry only if you want to restart this cancelled work."
+		b.YourCall = append(b.YourCall, it)
 	}
-	b.YourCall = append(b.YourCall, it)
-	return nil
+	return ready, nil
 }

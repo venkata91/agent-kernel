@@ -70,8 +70,13 @@ func prRead(q store.Q, l *store.Lane, now int64) (*PRRead, bool, error) {
 		return nil, false, err
 	}
 	p.State, p.Head = st.State, st.Head
+	rc, err := devlane.LoadRepoConfig(q, l.Repo)
+	if err != nil {
+		return nil, false, err
+	}
 	var ready bool
-	p.CI, p.Review, ready = supervisor.CachedPRSummary(l, &st, head)
+	p.CI, p.Review, ready = supervisor.CachedPRSummary(l, &st, head,
+		devlane.ReviewEnabled(rc, devlane.LaneChecks{Review: l.Review}))
 	return p, ready && f.ReadAt > 0, nil
 }
 
@@ -103,7 +108,7 @@ func queuedBlocker(q store.Q, l *store.Lane, now int64) (kind, text string, err 
 		return "process", rows[len(rows)-1].Detail, nil
 	}
 	if l.NotBefore > now {
-		return "backoff", fmt.Sprintf("waiting until %d to retry", l.NotBefore), nil
+		return "backoff", fmt.Sprintf("retry in %s", age(l.NotBefore-now)), nil
 	}
 	return "slot", "waiting for a worker slot", nil
 }
