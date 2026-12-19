@@ -405,10 +405,12 @@ func TestReviewReasoningEffortDefaults(t *testing.T) {
 }
 
 func TestSubmitRejectsAgyReasoningEffort(t *testing.T) {
+	t.Setenv("AK_REVIEW_HARNESS", "agy")
 	e := newEnv(t, hooked, nil)
 	for _, c := range []Command{
 		{Harness: "agy", ReasoningEffort: "high"},
 		{ReviewHarness: "agy", ReviewReasoningEffort: "high"},
+		{ReviewReasoningEffort: "high"},
 	} {
 		c.Repo, c.Task = e.repo, "task"
 		if _, _, err := Submit(e.sv.S, e.clk.Now(), "", c); err == nil || !strings.Contains(err.Error(), "can't pick reasoning effort") {
@@ -420,10 +422,12 @@ func TestSubmitRejectsAgyReasoningEffort(t *testing.T) {
 func TestSubmitRejectsAgyModel(t *testing.T) {
 	t.Setenv("AK_MODEL", "global-model")
 	t.Setenv("AK_REVIEW_MODEL", "global-review-model")
+	t.Setenv("AK_REVIEW_HARNESS", "agy")
 	e := newEnv(t, hooked, nil)
 	for _, c := range []Command{
 		{Harness: "agy", Model: "mai-experimental-internal"},
 		{ReviewHarness: "agy", ReviewModel: "review-model"},
+		{ReviewModel: "review-model"},
 	} {
 		c.Repo, c.Task = e.repo, "task"
 		if _, _, err := Submit(e.sv.S, e.clk.Now(), "", c); err == nil || !strings.Contains(err.Error(), "can't pick a model") {

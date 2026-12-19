@@ -125,13 +125,10 @@ func (d launchDefaults) resolveCommand(q store.Q, c *Command) (bool, error) {
 	}
 	c.ReviewHarness, c.ReviewModel = d.resolveReview(c.ReviewHarness, c.ReviewModel, rc, c.Harness)
 	c.ReviewReasoningEffort = d.resolveReviewEffort(c.ReviewReasoningEffort, rc, c.ReviewHarness)
-	if !checkReview {
-		return false, nil
-	}
 	if err := ValidateHarnessModel(c.ReviewHarness, c.ReviewModel); err != nil {
 		return false, err
 	}
-	return true, ValidateHarnessEffort(c.ReviewHarness, c.ReviewReasoningEffort)
+	return checkReview, ValidateHarnessEffort(c.ReviewHarness, c.ReviewReasoningEffort)
 }
 
 func (d launchDefaults) resolveReviewEffort(effort string, rc devlane.RepoConfig, harness string) string {
