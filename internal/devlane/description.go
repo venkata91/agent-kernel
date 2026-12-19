@@ -28,10 +28,18 @@ func DescriptionReject(l *store.Lane) Reject {
 	if l.PRBody == nil || strings.TrimSpace(*l.PRBody) == "" {
 		reasons = append(reasons, "pr_body is empty")
 	}
+	bodyForWriting := l.PRBody
+	template, err := readPRTemplate(l.Worktree)
+	if err != nil {
+		log.Printf("lane %s: skipping PR template check: %v", l.ID, err)
+	} else if template != nil && l.PRBody != nil {
+		text := prTemplateWritingText(*template, *l.PRBody)
+		bodyForWriting = &text
+	}
 	for _, field := range []struct {
 		name string
 		text *string
-	}{{"pr_title", l.PRTitle}, {"pr_body", l.PRBody}} {
+	}{{"pr_title", l.PRTitle}, {"pr_body", bodyForWriting}} {
 		if field.text == nil {
 			continue
 		}
@@ -45,10 +53,7 @@ func DescriptionReject(l *store.Lane) Reject {
 	if l.PRBody != nil && utf8.RuneCountInString(*l.PRBody)+utf8.RuneCountInString(prFooter(l)) > PRBodyCap {
 		reasons = append(reasons, fmt.Sprintf("pr_body exceeds the %d-character cap including the footer", PRBodyCap))
 	}
-	template, err := readPRTemplate(l.Worktree)
-	if err != nil {
-		log.Printf("lane %s: skipping PR template check: %v", l.ID, err)
-	} else if template != nil && l.PRBody != nil {
+	if err == nil && template != nil && l.PRBody != nil {
 		reasons = append(reasons, prTemplateReasons(*template, *l.PRBody)...)
 	}
 	if len(reasons) == 0 {
@@ -77,11 +82,11 @@ func proseSemicolon(text string) bool {
 }
 
 func markdownProseLines(text string) []string {
-	var lines []string
+	// Keep line positions so template headings can be matched to the source.
+	lines := markdownLines(text)
 	var fence byte
 	var size int
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-	for _, line := range strings.Split(text, "\n") {
+	for i, line := range lines {
 		trimmed := strings.TrimLeft(line, " ")
 		indent := len(line) - len(trimmed)
 		n := 0
@@ -91,19 +96,23 @@ func markdownProseLines(text string) []string {
 			}
 		}
 		if fence != 0 {
+			lines[i] = ""
 			if indent <= 3 && n >= size && trimmed[0] == fence && strings.TrimSpace(trimmed[n:]) == "" {
 				fence = 0
 			}
 			continue
 		}
 		if indent <= 3 && n >= 3 && (trimmed[0] == '~' || !strings.Contains(trimmed[n:], "`")) {
-			lines = append(lines, "")
+			lines[i] = ""
 			fence, size = trimmed[0], n
 			continue
 		}
-		lines = append(lines, line)
 	}
 	return lines
+}
+
+func markdownLines(text string) []string {
+	return strings.Split(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"), "\n")
 }
 
 func inlineProseSemicolon(s string) bool {

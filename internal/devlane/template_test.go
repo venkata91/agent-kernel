@@ -130,6 +130,37 @@ func TestPRTemplateAbsentGate(t *testing.T) {
 	}
 }
 
+func TestPRTemplateHeadingPunctuation(t *testing.T) {
+	dir := t.TempDir()
+	heading := "## Testing; rollout \u2014 plan"
+	writePRTemplate(t, dir, "PULL_REQUEST_TEMPLATE.md", "## Why\n\n"+heading+"\n")
+	body := "## Why\n\nKeep the required headings.\n\n```sh\necho a; echo b\n```\n\n   " + heading + "  \n\n- `go test ./...`"
+	for _, tt := range []struct {
+		name, title, body, reason string
+	}{
+		{"required heading", "Keep template headings", body, ""},
+		{"CRLF", "Keep template headings", strings.ReplaceAll(body, "\n", "\r\n"), ""},
+		{"prose dash", "Keep template headings", body + "\nChanged \u2014 for reviewers.", "em-dash"},
+		{"prose semicolon", "Keep template headings", body + "\nChanged; for reviewers.", "semicolon"},
+		{"title dash", "Keep \u2014 headings", body, "pr_title contains an em-dash"},
+		{"title semicolon", "Keep; headings", body, "pr_title contains a semicolon"},
+		{"other heading", "Keep template headings", body + "\n\n## Other; section", "semicolon"},
+		{"code example", "Keep template headings", body + "\n\n```md\n" + heading + "\n```", "em-dash"},
+		{"changed heading", "Keep template headings", strings.ReplaceAll(body, heading, "## Testing rollout plan"), "template headings"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l := &store.Lane{Worktree: dir, Delivery: DeliverPR, PRTitle: &tt.title, PRBody: &tt.body}
+			reject := DescriptionReject(l)
+			if tt.reason == "" && reject.Feedback != "" {
+				t.Fatal(reject.Feedback)
+			}
+			if tt.reason != "" && !strings.Contains(reject.Feedback, tt.reason) {
+				t.Fatalf("rejection %q lacks %q", reject.Feedback, tt.reason)
+			}
+		})
+	}
+}
+
 func TestPRTemplateReadError(t *testing.T) {
 	for _, kind := range []string{"directory", "outside symlink", "outside github symlink"} {
 		t.Run(kind, func(t *testing.T) {
