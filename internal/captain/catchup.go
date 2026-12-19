@@ -234,12 +234,12 @@ func (c *Service) awayFrom(p store.Presence, seen store.Seen, now int64) (since,
 	return p.Since, p.AuditMark, "when you went away", nil
 }
 
-func (c *Service) fill(b *Brief, after int64) error {
+func (c *Service) fill(b *Brief, after int64, includeWindow ...int64) error {
 	var err error
-	if b.Mandates, err = store.AwayMandates(c.S.DB, b.Since, b.Now); err != nil {
+	if b.Mandates, err = store.AwayMandates(c.S.DB, b.Since, b.Now, includeWindow...); err != nil {
 		return err
 	}
-	if b.AwayActions, err = store.AwayActions(c.S.DB, b.Since, b.Now); err != nil {
+	if b.AwayActions, err = store.AwayActions(c.S.DB, b.Since, b.Now, includeWindow...); err != nil {
 		return err
 	}
 	views, err := supervisor.Status(c.S, b.Now, supervisor.DefaultBusyStale)
@@ -953,7 +953,8 @@ func (c *Service) backBrief(prev store.Presence, m string, now int64) (*Brief, e
 		return nil, err
 	}
 	b.Since, b.SinceReason = since, reason
-	if err := c.fill(b, after); err != nil {
+	// Entry and return can share a second, so also select this window by ID.
+	if err := c.fill(b, after, prev.AwayID); err != nil {
 		return nil, err
 	}
 	return b, store.MarkSeen(c.S.DB, b.User, now, mark)

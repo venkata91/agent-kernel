@@ -64,14 +64,18 @@ func validMandateQuote(words, quote string) bool {
 	return false
 }
 
-func AwayActions(q Q, since, now int64) ([]AwayAction, error) {
+func AwayActions(q Q, since, now int64, includeWindow ...int64) ([]AwayAction, error) {
+	var returning int64
+	if len(includeWindow) > 0 {
+		returning = includeWindow[0]
+	}
 	rows, err := q.Query(`SELECT a.id, a.away_id, a.mandate_id, a.at, a.action, a.mandate, a.lane_id,
 		a.event_id, a.session, COALESCE(e.status, 'recorded'),
 		CASE WHEN e.last_error != '' AND e.status != 'done' THEN e.last_error ELSE COALESCE(e.result, '') END
 		FROM away_actions a LEFT JOIN events e ON e.id = a.event_id
 		WHERE a.away_id IN (
-			SELECT id FROM away_windows WHERE entered_at <= ? AND (ended_at = 0 OR ended_at > ?)
-		) AND a.at <= ? ORDER BY a.at, a.id`, now, since, now)
+			SELECT id FROM away_windows WHERE entered_at <= ? AND (ended_at = 0 OR ended_at > ? OR id = ?)
+		) AND a.at <= ? ORDER BY a.at, a.id`, now, since, returning, now)
 	if err != nil {
 		return nil, err
 	}
@@ -129,10 +133,14 @@ func EndAway(q Q, id, now int64) error {
 
 // AwayMandates includes every version in each away window that overlaps the
 // brief, even when the words were replaced before its start.
-func AwayMandates(q Q, since, now int64) ([]AwayMandate, error) {
+func AwayMandates(q Q, since, now int64, includeWindow ...int64) ([]AwayMandate, error) {
+	var returning int64
+	if len(includeWindow) > 0 {
+		returning = includeWindow[0]
+	}
 	rows, err := q.Query(`SELECT m.id, m.away_id, m.at, m.words, m.expected_return, m.session
 		FROM away_mandates m JOIN away_windows w ON w.id = m.away_id
-		WHERE w.entered_at <= ? AND (w.ended_at = 0 OR w.ended_at > ?) ORDER BY m.id`, now, since)
+		WHERE w.entered_at <= ? AND (w.ended_at = 0 OR w.ended_at > ? OR w.id = ?) ORDER BY m.id`, now, since, returning)
 	if err != nil {
 		return nil, err
 	}

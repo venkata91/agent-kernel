@@ -122,6 +122,34 @@ func TestAwayCatchUpUsesWholeWindows(t *testing.T) {
 	}
 }
 
+func TestAwayReturnWithinSameSecond(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	svc := &Service{S: s, Home: t.TempDir(), Clock: func() int64 { return 100 }}
+	c := connect(t, svc)
+	c.ok("catch_up", nil)
+	quote := "Retry flaky tests once."
+	actions := []string{"Retried the first lane.", "Retried the second lane."}
+	for i, action := range actions {
+		c.ok("set_mode", map[string]any{"mode": "away", "instructions": quote})
+		c.ok("record_away_action", map[string]any{"action": action, "mandate": quote})
+		out := c.ok("set_mode", map[string]any{"mode": "present"}, action, quote)
+		if i > 0 && strings.Contains(out, actions[i-1]) {
+			t.Errorf("return repeated an earlier window from the same second:\n%s", out)
+		}
+		b, err := svc.CatchUp("", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b.Mandates) != 0 || len(b.AwayActions) != 0 {
+			t.Errorf("normal catch-up repeated a returned window: %+v", b)
+		}
+	}
+}
+
 func TestAwayActionBriefContext(t *testing.T) {
 	for _, tc := range []struct {
 		name, lane string
