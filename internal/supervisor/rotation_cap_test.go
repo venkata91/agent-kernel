@@ -63,6 +63,7 @@ func TestRotationCapAnswers(t *testing.T) {
 }
 
 func TestRotationCapCancellationClearsDecision(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{CmdCancel, CmdDiscard} {
 		t.Run(kind, func(t *testing.T) {
 			e := newEnv(t, hooked, nil)

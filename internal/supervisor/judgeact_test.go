@@ -54,6 +54,7 @@ var strongReview = map[string][]string{ClassReviewDone: {"rule", "strong"}}
 // and refuses a third (rule 5), which falls back and raises a judge item.
 // The item retires with the next review round.
 func TestJudgeRereview(t *testing.T) {
+	t.Parallel()
 	e, id, rv := reviewFindings(t, judgeCaps, strongReview, blockingAndNit)
 	e.verdict(id+"-j1", worker.Judgement{Action: "rereview", Confidence: "high", Reason: "the finding looks wrong"})
 	l := e.want(id, "verifying")
@@ -99,6 +100,7 @@ func TestJudgeRereview(t *testing.T) {
 
 // An escalation runs the fallback and shows a judge item.
 func TestJudgeReviewEscalate(t *testing.T) {
+	t.Parallel()
 	e, id, rv := reviewFindings(t, judgeCaps, map[string][]string{ClassReviewDone: {"rule", "cheap"}}, blockingAndNit)
 	e.verdict(id+"-j1", worker.Judgement{Action: "escalate", Confidence: "high", Reason: "the finding needs a person"})
 	v := e.lastVerdict(id)
@@ -117,6 +119,7 @@ func TestJudgeReviewEscalate(t *testing.T) {
 
 // A fix past the round cap fails the lane, as today's path does (rule 4).
 func TestJudgeFixCap(t *testing.T) {
+	t.Parallel()
 	e, id, _ := reviewFindings(t, judgeCaps, strongReview, blockingAndNit)
 	if _, err := e.sv.S.DB.Exec(`UPDATE lanes SET verify_attempts = ? WHERE id = ?`, e.sv.cfg.MaxVerifyRejects, id); err != nil {
 		t.Fatal(err)
@@ -133,6 +136,7 @@ func TestJudgeFixCap(t *testing.T) {
 // A judge that answers after the deadline is stored late; the fallback has
 // already applied (rule 9).
 func TestJudgeLateModelVerdict(t *testing.T) {
+	t.Parallel()
 	e, id, _ := reviewFindings(t, judgeCaps, strongReview, blockingAndNit)
 	e.clk.Add(DecideDeadline + 1)
 	e.verdict(id+"-j1", worker.Judgement{Action: "proceed", Confidence: "high",
@@ -148,6 +152,7 @@ func TestJudgeLateModelVerdict(t *testing.T) {
 // A decision whose lane has moved on stores its verdict stale and applies
 // nothing (rule 9).
 func TestJudgeStaleVerdict(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	e.judge()
 	id := e.submit("task")
@@ -177,6 +182,7 @@ func TestJudgeStaleVerdict(t *testing.T) {
 // The forge's rule tier doesn't recommend merging a head a judge sent on
 // over a blocking finding.
 func TestForgeRuleSentOn(t *testing.T) {
+	t.Parallel()
 	e, id, rv := reviewFindings(t, judgeCaps, strongReview, blockingAndNit)
 	e.verdict(id+"-j1", worker.Judgement{Action: "proceed", Confidence: "high",
 		Items: []store.VerdictItem{{Ref: 1, Disposition: "nit"}}})
@@ -220,6 +226,7 @@ func stuckJudged(t *testing.T) (*env, string, *stub.Run) {
 // A wait counts a look and checks again later; after two the ladder runs
 // without asking the judge (rule 8).
 func TestJudgeStuckWait(t *testing.T) {
+	t.Parallel()
 	e, id, r1 := stuckJudged(t)
 	for i := 1; i <= MaxJudgeLooks; i++ {
 		j := fmt.Sprintf("%s-j%d", id, i)
@@ -245,6 +252,7 @@ func TestJudgeStuckWait(t *testing.T) {
 // A nudge takes the ladder's step; past the ladder's nudges it sends one
 // more and counts a look.
 func TestJudgeStuckNudge(t *testing.T) {
+	t.Parallel()
 	e, id, r1 := stuckJudged(t)
 	for i := 1; i <= e.sv.cfg.MaxNudges+1; i++ {
 		e.verdict(fmt.Sprintf("%s-j%d", id, i), worker.Judgement{Action: "nudge", Confidence: "high"})
@@ -264,6 +272,7 @@ func TestJudgeStuckNudge(t *testing.T) {
 // An escalation takes the ladder's step and shows a judge item until the
 // next decision about the run.
 func TestJudgeStuckEscalate(t *testing.T) {
+	t.Parallel()
 	e, id, r1 := stuckJudged(t)
 	e.verdict(id+"-j1", worker.Judgement{Action: "escalate", Confidence: "high", Reason: "odd screen"})
 	v := e.lastVerdict(id)
@@ -285,6 +294,7 @@ func TestJudgeStuckEscalate(t *testing.T) {
 
 // A worker that wakes while the judge runs makes the verdict stale.
 func TestJudgeStuckStale(t *testing.T) {
+	t.Parallel()
 	e, id, r1 := stuckJudged(t)
 	e.hook(r1, adapter.HookBusy)
 	e.verdict(id+"-j1", worker.Judgement{Action: "nudge", Confidence: "high"})
@@ -296,6 +306,7 @@ func TestJudgeStuckStale(t *testing.T) {
 // A run busy past BusyStale raises worker_stuck once for its last activity,
 // only in a repo with a judge.
 func TestJudgeBusyStale(t *testing.T) {
+	t.Parallel()
 	busy := func(t *testing.T, judge bool) (*env, string, *stub.Run) {
 		e := newEnv(t, judgeCaps, nil)
 		if judge {
@@ -392,6 +403,7 @@ var whichAPI = worker.Declaration{Question: "Which API?", Options: []string{"v1"
 // held from the captain meanwhile, and an answer the captain sends after
 // says what the judge did.
 func TestJudgeAnswers(t *testing.T) {
+	t.Parallel()
 	e, id, _, q := askJudged(t, []string{"rule", "strong"}, whichAPI)
 	if q.HeldUntil != e.clk.Now()+DecideDeadline || len(e.items(id, AttnQuestion)) != 0 {
 		t.Fatalf("question %+v not held", q)
@@ -429,6 +441,7 @@ func TestJudgeAnswers(t *testing.T) {
 // Rule 7 and the tier floor leave the question to the captain, with the
 // judge's draft.
 func TestJudgeAnswerRefused(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		tiers  []string
@@ -491,6 +504,7 @@ func TestJudgeAnswerRefused(t *testing.T) {
 // The captain answering while the judge runs makes its verdict stale. A
 // question held past the deadline shows anyway.
 func TestJudgeQuestionStaleAndHold(t *testing.T) {
+	t.Parallel()
 	e, id, _, _ := askJudged(t, []string{"rule", "strong"}, whichAPI)
 	if res := e.send(CmdAnswer, id, Command{Answer: "use v1"}); res != "answered; lane requeued" {
 		t.Fatalf("answer: %q", res)
@@ -706,6 +720,7 @@ func sideJudged(t *testing.T, tiers []string, judge bool) (*env, string, *stub.R
 }
 
 func TestJudgeSideFindings(t *testing.T) {
+	t.Parallel()
 	e, id, _ := sideJudged(t, nil, false)
 	if fs, _ := store.SideFindingsSince(e.sv.S.DB, 0); len(fs) != 0 || e.decides() != 0 {
 		t.Fatalf("no judge block, yet findings %+v", fs)

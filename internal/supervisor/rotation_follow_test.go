@@ -10,6 +10,7 @@ import (
 )
 
 func TestRotationFollowPushReviewsFullDiffAndDelta(t *testing.T) {
+	t.Parallel()
 	e, ff := newFollowEnv(t)
 	l, oldHead, _ := e.following(ff)
 	e.repoChecks(devlane.RepoConfig{NoChecks: true, Review: true, ReviewRounds: 1})

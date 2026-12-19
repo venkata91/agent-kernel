@@ -7,6 +7,7 @@ import (
 )
 
 func TestRotationSubmitAndSetChecks(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	models := []store.ReviewModel{{Model: "a"}, {Model: "b"}}
 	id, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo,

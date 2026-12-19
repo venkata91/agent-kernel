@@ -9,6 +9,7 @@ import (
 )
 
 func TestRotationRetryAfterCapFailure(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	e.repoChecks(devlane.RepoConfig{NoChecks: true, Review: true, ReviewRounds: 1})
 	id := e.submit("x")
@@ -42,6 +43,7 @@ func TestRotationRetryAfterCapFailure(t *testing.T) {
 }
 
 func TestRotationRetryAfterReviewerFailures(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	e.repoChecks(devlane.RepoConfig{NoChecks: true, Review: true, ReviewRounds: 4})
 	id := e.submit("x")

@@ -11,6 +11,7 @@ import (
 )
 
 func TestRotationNonblockingDoesNotBounce(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	e.repoChecks(devlane.RepoConfig{NoChecks: true, Review: true, ReviewRounds: 4})
 	id := e.submit("x")
@@ -30,6 +31,7 @@ func TestRotationNonblockingDoesNotBounce(t *testing.T) {
 }
 
 func TestRotationMalformedVerdictRetriesOnce(t *testing.T) {
+	t.Parallel()
 	for _, payload := range []any{
 		map[string]any{"kind": "complete", "verdict": "APPROVE"},
 		map[string]any{"kind": "complete", "verdict": "approve", "findings": []store.Finding{{Text: "bad", Severity: "blocking"}}},

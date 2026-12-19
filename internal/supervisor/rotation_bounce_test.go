@@ -10,6 +10,7 @@ import (
 )
 
 func TestRotationBouncesPastLegacyLimitAndRestartsOnNewHead(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, func(c *Config) { c.MaxVerifyRejects = 1 })
 	caps := e.ad.Caps()
 	caps.PickModel = true

@@ -119,24 +119,19 @@ func git(t *testing.T, dir string, args ...string) string {
 }
 
 func newEnv(t *testing.T, caps adapter.Caps, tweak func(*Config)) *env {
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
-		t.Setenv(k, "ak test")
-	}
-	for _, k := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
-		t.Setenv(k, "ak@example.invalid")
-	}
 	tmp, _ := filepath.EvalSymlinks(t.TempDir())
 	e := &env{t: t, tmp: tmp, origin: filepath.Join(tmp, "origin.git"), repo: filepath.Join(tmp, "repo"),
 		clk: &clock{t: 1000}, ad: &stub.Adapter{Capability: caps}}
 	git(t, tmp, "init", "-q", "--bare", "-b", "main", e.origin)
+	// Seed origin directly instead of cloning an empty repo, committing and pushing.
+	cmd := exec.Command("git", "-C", e.origin, "fast-import", "--quiet")
+	cmd.Stdin = strings.NewReader(fmt.Sprintf("commit refs/heads/main\n"+
+		"committer ak test <ak@example.invalid> %d +0000\ndata 5\ninit\n"+
+		"M 100644 inline README\ndata 3\nhi\n\ndone\n", time.Now().Unix()))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("seed origin: %v\n%s", err, out)
+	}
 	git(t, tmp, "clone", "-q", e.origin, e.repo)
-	os.WriteFile(filepath.Join(e.repo, "README"), []byte("hi\n"), 0o644)
-	git(t, e.repo, "add", ".")
-	git(t, e.repo, "commit", "-qm", "init")
-	git(t, e.repo, "push", "-q", "origin", "HEAD:main")
-	git(t, e.repo, "remote", "set-head", "origin", "main")
 	e.fg = &forge{origin: e.origin, prs: map[string]*devlane.PR{}}
 	e.cfg = Config{Home: filepath.Join(tmp, "home"), AKBin: "/bin/false", Adapter: e.ad, Forge: e.fg, Clock: e.clk.Now,
 		Log: log.New(io.Discard, "", 0), Backend: "stub", ExitTimeout: 3 * time.Second,
@@ -358,6 +353,7 @@ func exists(path string) bool { _, err := os.Stat(path); return err == nil }
 var hooked = adapter.Caps{HookLiveness: true, CanResume: true}
 
 func TestHappyPath(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("Add hello.txt")
 	e.tick()
@@ -423,6 +419,7 @@ func TestHappyPath(t *testing.T) {
 }
 
 func TestSubmitRejectsBadRepo(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id, evID, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.tmp})
 	if err != nil {
@@ -448,6 +445,7 @@ func (e *env) submitDelivery(task, delivery string) string {
 }
 
 func TestSubmitRejectsUnknownDelivery(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Delivery: "merge"}); err == nil ||
 		!strings.Contains(err.Error(), `unknown delivery "merge"`) {
@@ -471,6 +469,7 @@ func TestSubmitRejectsUnknownDelivery(t *testing.T) {
 // A push lane pushes its branch and opens no PR. A failed push retries and,
 // once dead, redrives like a PR delivery.
 func TestDeliverPush(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, func(c *Config) { c.MaxAttempts = 2 })
 	id := e.submitDelivery("task", devlane.DeliverPush)
 	e.tick()
@@ -518,6 +517,7 @@ func TestDeliverPush(t *testing.T) {
 // than HEAD, or the submodule was deinitialized. It refuses and names it, and
 // discard removes it.
 func TestCleanupWithSubmodule(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	src := t.TempDir()
 	git(t, src, "init", "-q", "-b", "main")
@@ -593,6 +593,7 @@ func TestCleanupWithSubmodule(t *testing.T) {
 // A repo cloned into an ignored directory is out of sight of Dirty and of
 // git's removal check. Cleanup refuses rather than delete its commits.
 func TestCleanupIgnoredRepo(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submitDelivery("x", devlane.DeliverLocal)
 	e.tick()
@@ -629,6 +630,7 @@ func TestCleanupIgnoredRepo(t *testing.T) {
 // A worktree git won't remove is refused at once, not retried. A lock needs
 // unlocking, since cleanup never forces.
 func TestCleanupLocked(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submitDelivery("x", devlane.DeliverLocal)
 	e.tick()
@@ -653,6 +655,7 @@ func TestCleanupLocked(t *testing.T) {
 
 // Discard removes a locked worktree at once instead of retrying.
 func TestDiscardLocked(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submitDelivery("x", devlane.DeliverLocal)
 	e.tick()
@@ -670,6 +673,7 @@ func TestDiscardLocked(t *testing.T) {
 // A lock keeps git's record of a worktree whose directory is gone, and with
 // it the branch. Discard still finishes.
 func TestDiscardLockedAndGone(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submitDelivery("x", devlane.DeliverLocal)
 	e.tick()
@@ -693,6 +697,7 @@ func TestDiscardLockedAndGone(t *testing.T) {
 // git drops its record of a worktree whose read-only directory it couldn't
 // delete, leaving a .git file that points nowhere. Discard still finishes.
 func TestDiscardAfterPartialRemoval(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores the read-only directory")
 	}
@@ -737,6 +742,7 @@ func TestDiscardAfterPartialRemoval(t *testing.T) {
 // A worktree git won't remove and whose .git still looks live won't clear on
 // retry. Discard refuses at once and says what to remove by hand.
 func TestDiscardWontRemove(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submitDelivery("x", devlane.DeliverLocal)
 	e.tick()
@@ -770,6 +776,7 @@ func TestDiscardWontRemove(t *testing.T) {
 // worktree's parent is read-only, so git empties the worktree and drops its
 // record, and the directory itself stays.
 func TestDiscardWontRemoveFiles(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores the read-only directory")
 	}
@@ -796,6 +803,7 @@ func TestDiscardWontRemoveFiles(t *testing.T) {
 // A local lane pushes nothing. Cleanup waits until the branch is merged into
 // the base branch; discard still throws unmerged work away.
 func TestDeliverLocal(t *testing.T) {
+	t.Parallel()
 	if !gitenv.MergeTreeWriteTree() {
 		t.Skip("squash-merge detection needs git 2.38 or later")
 	}
@@ -879,6 +887,7 @@ func TestSocketsBeforeFailingStep(t *testing.T) {
 // row carries the end of it, quoted as the worker's, and the screen is saved
 // before the session goes.
 func TestRunLostKeepsScreenTail(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	e.ad.Screen = "Welcome\n\nError: listen tcp 127.0.0.1:8080: address already in use\n  proxy failed to start\n\n"
 	id := e.submit("task")
@@ -920,6 +929,7 @@ func TestExitTail(t *testing.T) {
 }
 
 func TestCrashRelaunchAndStaleTokens(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()
@@ -987,6 +997,7 @@ func TestCrashRelaunchAndStaleTokens(t *testing.T) {
 }
 
 func TestDecisionAnswerResume(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()
@@ -1020,6 +1031,7 @@ func TestDecisionAnswerResume(t *testing.T) {
 }
 
 func TestIdleNudgesThenPark(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()
@@ -1064,6 +1076,7 @@ func TestIdleNudgesThenPark(t *testing.T) {
 // The hooks fire even when Claude Code only shows "Not logged in", so the idle
 // check reads the screen and fails the lane instead of nudging into it.
 func TestIdleLoginScreenFails(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	e.ad.Screen = "Not logged in LOGIN PROMPT"
 	id := e.submit("task")
@@ -1091,6 +1104,7 @@ func TestIdleLoginScreenFails(t *testing.T) {
 // A worker whose cloud credentials never load is nudged like any idle worker,
 // since Claude Code marks the error transient, but parks under that reason.
 func TestIdleCredentialsScreenParks(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	e.ad.Screen = "NO CREDENTIALS"
 	id := e.submit("task")
@@ -1118,6 +1132,7 @@ func TestIdleCredentialsScreenParks(t *testing.T) {
 // The credentials line on screen after a plain stop is text the worker printed
 // or read, so the park gives the usual reason.
 func TestIdleCredentialsTextWithoutErrorStop(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	e.ad.Screen = "NO CREDENTIALS"
 	id := e.submit("task")
@@ -1141,6 +1156,7 @@ func TestIdleCredentialsTextWithoutErrorStop(t *testing.T) {
 
 // Login text above the screen's foot is the worker's own output, not an error.
 func TestIdleLoginTextHigherUpNudges(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	e.ad.Screen = "LOGIN PROMPT" + strings.Repeat("\nwork", 10)
 	id := e.submit("task")
@@ -1158,6 +1174,7 @@ func TestIdleLoginTextHigherUpNudges(t *testing.T) {
 }
 
 func TestDeclaredWaitDefersNudge(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	e.submit("task")
 	e.tick()
@@ -1178,6 +1195,7 @@ func TestDeclaredWaitDefersNudge(t *testing.T) {
 }
 
 func TestLaunchGrace(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, func(c *Config) { c.LaunchGrace = 120 })
 	id := e.submit("task")
 	e.tick()
@@ -1194,6 +1212,7 @@ func TestLaunchGrace(t *testing.T) {
 // A worker stuck at a login prompt sends no hook. The grace check reads its
 // screen and fails the lane instead of relaunching.
 func TestLaunchGraceLoginPrompt(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, func(c *Config) { c.LaunchGrace = 120 })
 	e.ad.Screen = "Do you want to use this key? LOGIN PROMPT"
 	id := e.submit("task")
@@ -1211,6 +1230,7 @@ func TestLaunchGraceLoginPrompt(t *testing.T) {
 }
 
 func TestVerifyRejectFeedback(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, func(c *Config) { c.MaxVerifyRejects = 1 })
 	id := e.submit("task")
 	e.tick()
@@ -1252,6 +1272,7 @@ func TestVerifyRejectFeedback(t *testing.T) {
 }
 
 func TestDeliverRetryDeadRedrive(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, func(c *Config) { c.MaxAttempts = 2 })
 	id := e.submit("task")
 	e.tick()
@@ -1296,6 +1317,7 @@ func TestDeliverRetryDeadRedrive(t *testing.T) {
 }
 
 func TestDiscardParkedAndRunning(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()
@@ -1334,6 +1356,7 @@ func TestDiscardParkedAndRunning(t *testing.T) {
 // why it blocked; without that it sees only the task again and blocks again.
 // A pause and resume after that is not a resume from a block.
 func TestResumeAfterBlockedTellsWorker(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()
@@ -1355,6 +1378,7 @@ func TestResumeAfterBlockedTellsWorker(t *testing.T) {
 }
 
 func TestPauseCancelCleanupDiscard(t *testing.T) {
+	t.Parallel()
 	if !gitenv.MergeTreeWriteTree() {
 		t.Skip("squash-merge detection needs git 2.38 or later")
 	}
@@ -1395,6 +1419,7 @@ func TestPauseCancelCleanupDiscard(t *testing.T) {
 }
 
 func TestLaunchRefused(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	e.ad.Ver = "9.9.9"
 	id := e.submit("task")
@@ -1432,6 +1457,7 @@ func TestLaunchRefused(t *testing.T) {
 // the lane does not relaunch beside a session that may still be running.
 // It holds its slot, asks for attention, and ends once a later kill works.
 func TestLaunchFailedExitFails(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, func(c *Config) { c.MaxLive = 1 })
 	e.ad.LaunchErr = errors.New("no tmux")
 	e.ad.ExitErr = errors.New("session survives")
@@ -1734,6 +1760,7 @@ func messages(t *testing.T, e *env, id string) []store.Message {
 // A worker without liveness hooks never reports busy, so it is rung without
 // waiting for its first hook.
 func TestSteerWorkerWithoutHooks(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, adapter.Caps{CanResume: true}, nil)
 	id := e.submit("task")
 	e.tick()
@@ -1746,6 +1773,7 @@ func TestSteerWorkerWithoutHooks(t *testing.T) {
 }
 
 func TestSteerRunningWorker(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()
@@ -1798,6 +1826,7 @@ func TestSteerRunningWorker(t *testing.T) {
 }
 
 func TestSteerReRingThenAttention(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()
@@ -1839,6 +1868,7 @@ func TestSteerReRingThenAttention(t *testing.T) {
 }
 
 func TestSteerDeliveredInNextPrompt(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()
@@ -1932,6 +1962,7 @@ func (e *env) submitReport(task string) string {
 // A report lane ends done with its findings: nothing is verified, pushed or
 // opened. Cleanup needs no landed check but refuses a worktree with changes.
 func TestReportLane(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	if _, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Kind: lane.KindReport,
 		Delivery: devlane.DeliverPR}); err == nil || !strings.Contains(err.Error(), "delivers nothing") {
@@ -2014,6 +2045,7 @@ func TestReportLane(t *testing.T) {
 // A dev lane may finish with no commits when its worker says no change is
 // needed. Claiming that with changes in the worktree goes back to the worker.
 func TestDevNoChange(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("Fix the typo in README")
 	e.tick()
@@ -2059,6 +2091,7 @@ func TestDevNoChange(t *testing.T) {
 // A no_change report over files the worker left names them only in its
 // feedback; the kernel's reason counts them.
 func TestNoChangeRejectFeedback(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, func(c *Config) { c.MaxVerifyRejects = 1 })
 	id := e.submit("task")
 	e.tick()
@@ -2089,6 +2122,7 @@ func TestNoChangeRejectFeedback(t *testing.T) {
 // A base branch reaches `git fetch`, so one that git would read as an option
 // or a refspec is refused before any git runs.
 func TestSubmitRejectsBadBase(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	pwned, evil := filepath.Join(e.tmp, "pwned"), filepath.Join(e.tmp, "evil.sh")
 	os.WriteFile(evil, []byte("#!/bin/sh\ntouch "+pwned+"\nexec git-upload-pack \"$@\"\n"), 0o755)
@@ -2120,6 +2154,7 @@ func TestSubmitRejectsBadBase(t *testing.T) {
 
 // A steer to a verifying lane says its worker already finished.
 func TestSteerVerifyingLane(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()
@@ -2137,6 +2172,7 @@ func TestSteerVerifyingLane(t *testing.T) {
 // A worker that has sent no hook yet may be at a startup dialog, so the
 // doorbell waits for its first hook.
 func TestSteerWaitsForFirstHook(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()
@@ -2158,6 +2194,7 @@ func TestSteerWaitsForFirstHook(t *testing.T) {
 // A read acknowledges only the messages the worker saw, not one the
 // supervisor stored between the worker's read and its ack.
 func TestSteerReadAcksOnlyWhatWasRead(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()

@@ -91,6 +91,7 @@ func TestRotationUsesSupervisorDefaults(t *testing.T) {
 }
 
 func TestRotationReviewsTwoModels(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	caps := e.ad.Caps()
 	caps.PickModel = true
