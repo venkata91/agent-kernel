@@ -138,7 +138,15 @@ func (sv *Supervisor) reviewed(ev *store.Event, l *store.Lane) (app.Step, app.Ch
 			drop, nil
 	}
 	if len(c.ReviewCycle.Models) > 0 {
-		return sv.rotationReviewed(ev, l, c, c.ReviewCycle.Models, c.ReviewCycle.Rounds, drop)
+		rc, err := devlane.LoadRepoConfig(sv.S.DB, l.Repo)
+		if err != nil {
+			return app.Step{}, nil, err
+		}
+		limit, _, err := sv.defaults.reviewRoundLimit(l, rc)
+		if err != nil {
+			return app.Step{}, nil, err
+		}
+		return sv.rotationReviewed(ev, l, c, c.ReviewCycle.Models, limit, drop)
 	}
 	if c.Verdict == "invalid" {
 		// Malformed output gets one retry even on the legacy path; normal

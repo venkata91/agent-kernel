@@ -129,10 +129,10 @@ func (sv *Supervisor) setChecks(ev *store.Event, l *store.Lane, c Command) (outc
 		}
 	}
 	reviewerChanged := hasReviewer(c)
-	if len(c.ReviewModels) > 0 {
+	if c.ReviewModelsSet || len(c.ReviewModels) > 0 {
 		l.ReviewCycle.Models = c.ReviewModels
 	}
-	if c.ReviewRounds > 0 {
+	if c.ReviewRoundsSet || c.ReviewRounds > 0 {
 		l.ReviewCycle.Rounds = c.ReviewRounds
 	}
 	if c.ReviewHarnessSet || c.ReviewHarness != "" {

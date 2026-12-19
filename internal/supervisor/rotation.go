@@ -202,23 +202,13 @@ func (d launchDefaults) reviewRotation(l *store.Lane, rc devlane.RepoConfig, wor
 			models = append(models, store.ReviewModel{Model: model, Effort: effort})
 		}
 	}
-	rounds := l.ReviewCycle.Rounds
-	if rounds == 0 {
-		rounds = rc.ReviewRounds
-	}
-	if rounds == 0 && d.Env["AK_REVIEW_ROUNDS"] != "" {
-		n, err := strconv.Atoi(d.Env["AK_REVIEW_ROUNDS"])
-		if err != nil || n <= 0 {
-			return nil, 0, false, fmt.Errorf("AK_REVIEW_ROUNDS must be a positive integer")
-		}
-		rounds = n
-	}
-	enabled := len(models) > 0 || rounds > 0
-	if err := ValidateReviewOptions(models, rounds); err != nil {
+	rounds, explicitCap, err := d.reviewRoundLimit(l, rc)
+	if err != nil {
 		return nil, 0, false, err
 	}
-	if rounds == 0 {
-		rounds = 4
+	enabled := len(models) > 0 || explicitCap
+	if err := ValidateReviewOptions(models, 0); err != nil {
+		return nil, 0, false, err
 	}
 	h, m := d.resolveReview(l.ReviewHarness, l.ReviewModel, rc, workerHarness)
 	if len(models) == 0 {
@@ -241,7 +231,29 @@ func (d launchDefaults) reviewRotation(l *store.Lane, rc devlane.RepoConfig, wor
 			return nil, 0, false, err
 		}
 	}
-	return models, rounds + l.ReviewCycle.Extra, enabled, nil
+	return models, rounds, enabled, nil
+}
+
+func (d launchDefaults) reviewRoundLimit(l *store.Lane, rc devlane.RepoConfig) (int, bool, error) {
+	rounds := l.ReviewCycle.Rounds
+	if rounds == 0 {
+		rounds = rc.ReviewRounds
+	}
+	if rounds == 0 && d.Env["AK_REVIEW_ROUNDS"] != "" {
+		n, err := strconv.Atoi(d.Env["AK_REVIEW_ROUNDS"])
+		if err != nil || n <= 0 {
+			return 0, false, fmt.Errorf("AK_REVIEW_ROUNDS must be a positive integer")
+		}
+		rounds = n
+	}
+	explicit := rounds > 0
+	if err := ValidateReviewOptions(nil, rounds); err != nil {
+		return 0, false, err
+	}
+	if rounds == 0 {
+		rounds = 4
+	}
+	return rounds + l.ReviewCycle.Extra, explicit, nil
 }
 
 func validateEffort(harness, effort string) error {
@@ -265,7 +277,7 @@ func validateEffort(harness, effort string) error {
 // ValidateReviewOptions validates explicit settings before they enter the inbox.
 func ValidateReviewOptions(models []store.ReviewModel, rounds int) error {
 	if rounds < 0 || rounds > 1000 {
-		return fmt.Errorf("review_rounds must be from 1 to 1000")
+		return fmt.Errorf("review_rounds must be from 0 to 1000 (0 inherits defaults)")
 	}
 	for _, m := range models {
 		if strings.TrimSpace(m.Model) == "" {

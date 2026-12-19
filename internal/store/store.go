@@ -80,6 +80,9 @@ const HarnessesMeta = "harnesses"
 const ModelsMeta = "lane_models"
 const RotationMeta = "review_rotation"
 
+// RotationOverridesMeta is the epoch of a leader that can clear rotation overrides.
+const RotationOverridesMeta = "review_rotation_overrides"
+
 // EffortMeta is the epoch of a supervisor that honors reasoning effort.
 const EffortMeta = "lane_reasoning_effort"
 

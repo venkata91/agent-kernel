@@ -22,6 +22,7 @@ type RepoChange struct {
 	ReviewReasoningEffort *string
 	ReviewModels          []store.ReviewModel
 	ReviewRounds          int
+	ReviewRoundsSet       bool
 	Follow                string // on or off: follow PR lanes' PRs once delivered, or "" to leave it
 	FollowRounds          int    // the automatic fix rounds a followed PR gets, when positive
 }
@@ -39,7 +40,7 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 		return "", err
 	}
 	c := supervisor.Command{Checks: ch.Checks, NoChecks: ch.Off, Auto: ch.Auto,
-		ReviewModels: ch.ReviewModels, ReviewRounds: ch.ReviewRounds}
+		ReviewModels: ch.ReviewModels, ReviewRounds: ch.ReviewRounds, ReviewRoundsSet: ch.ReviewRoundsSet}
 	set := len(ch.Checks) > 0 || ch.Off || ch.Auto
 	if err := supervisor.VerifyOptions(&c, set); err != nil {
 		return "", err
@@ -63,7 +64,7 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 	}
 	changed := set || ch.TimeoutMinutes > 0 || ch.Review != "" || ch.Follow != "" || ch.FollowRounds > 0 ||
 		ch.ReviewHarness != nil || ch.ReviewModel != nil || ch.ReviewReasoningEffort != nil ||
-		len(ch.ReviewModels) > 0 || ch.ReviewRounds > 0
+		ch.ReviewModels != nil || ch.ReviewRounds > 0 || ch.ReviewRoundsSet
 	var rc devlane.RepoConfig
 	if changed {
 		rc, err = devlane.UpdateRepoConfigChecked(s, now, root, func(rc *devlane.RepoConfig) error {
@@ -96,10 +97,10 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 			if err := supervisor.ValidateHarnessEffort(rc.ReviewHarness, rc.ReviewReasoningEffort); err != nil {
 				return err
 			}
-			if len(ch.ReviewModels) > 0 {
+			if ch.ReviewModels != nil {
 				rc.ReviewModels = ch.ReviewModels
 			}
-			if ch.ReviewRounds > 0 {
+			if ch.ReviewRoundsSet || ch.ReviewRounds > 0 {
 				rc.ReviewRounds = ch.ReviewRounds
 			}
 			if ch.Follow != "" {
