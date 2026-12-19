@@ -363,3 +363,36 @@ func TestPrepStatusWriteRetried(t *testing.T) {
 	e.tickOnce()
 	e.want(id, "running")
 }
+
+// A supervisor that can't end a stale preparing status still starts, and
+// logs it.
+func TestPrepStaleStatusWriteFails(t *testing.T) {
+	e := newEnv(t, hooked, func(c *Config) { c.PrepWait = 10 * time.Millisecond })
+	release := e.release()
+	e.sv.beforePrep = func(ctx context.Context, _ string) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	id := e.submit("task")
+	e.tickOnce()
+	if at, err := Preparing(e.sv.S.DB, id); err != nil || at == 0 {
+		t.Fatalf("preparing %d: %v", at, err)
+	}
+	if _, err := e.sv.S.DB.Exec(`CREATE TRIGGER fail_over BEFORE INSERT ON audit WHEN NEW.action = '` + ActionPrepOver +
+		`' AND NEW.detail LIKE 'the supervisor restarted%' BEGIN SELECT RAISE(ABORT, 'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	logs := &syncBuffer{}
+	e.cfg.Log, e.cfg.PrepWait = log.New(logs, "", 0), time.Minute
+	e.reopen()
+	if !strings.Contains(logs.String(), "lane "+id+": ending its stale worktree prep status: ") {
+		t.Fatalf("log:\n%s", logs.String())
+	}
+	if _, err := e.sv.S.DB.Exec(`DROP TRIGGER fail_over`); err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	e.want(id, "running")
+}

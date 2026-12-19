@@ -137,24 +137,26 @@ func (sv *Supervisor) notePrep(l *store.Lane, job *prepJob) {
 func since(t time.Time) string { return time.Since(t).Round(100 * time.Millisecond).String() }
 
 // endStalePreps ends the preparing status of queued lanes whose prep a
-// supervisor that died left behind. No prep runs yet in this one.
-func (sv *Supervisor) endStalePreps() error {
+// supervisor that died left behind. No prep runs yet in this one. Only
+// status reads it, so a failure is logged and startup goes on. The lane
+// then shows as preparing until its prep in this supervisor ends.
+func (sv *Supervisor) endStalePreps() {
 	lanes, err := store.ListLanes(sv.S.DB, string(lane.Queued))
 	if err != nil {
-		return err
+		sv.logf("ending stale worktree prep status: %v", err)
+		return
 	}
 	for i := range lanes {
 		l := &lanes[i]
-		if at, err := Preparing(sv.S.DB, l.ID); err != nil {
-			return err
-		} else if at != 0 {
-			if err := sv.audit(sv.S.DB, l, l.CurrentRunID, 0, ActionPrepOver,
-				"the supervisor restarted before the worktree was ready; it is prepared again"); err != nil {
-				return err
-			}
+		at, err := Preparing(sv.S.DB, l.ID)
+		if err == nil && at != 0 {
+			err = sv.audit(sv.S.DB, l, l.CurrentRunID, 0, ActionPrepOver,
+				"the supervisor restarted before the worktree was ready; it is prepared again")
+		}
+		if err != nil {
+			sv.logf("lane %s: ending its stale worktree prep status: %v", l.ID, err)
 		}
 	}
-	return nil
 }
 
 func (sv *Supervisor) startPrep(l *store.Lane) *prepJob {
