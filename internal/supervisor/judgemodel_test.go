@@ -97,6 +97,7 @@ func (e *env) answer(j string, jm worker.Judgement) {
 // The lane waits on it, and its fix sends the findings it picked back, with
 // its notes.
 func TestJudgeCheapTier(t *testing.T) {
+	parallelForgeTest(t)
 	ruleOnly, roID, _ := reviewFindings(t, hooked, map[string][]string{ClassReviewDone: {"rule"}}, blockingAndNit)
 	want := ruleOnly.moves(roID)
 	if fb := ruleOnly.lane(roID).Feedback; !strings.Contains(fb, "drops the error") || strings.Contains(fb, "rename it") {
@@ -180,6 +181,7 @@ func TestJudgeCheapTier(t *testing.T) {
 // agrees the verdict applies: proceed sends the head on past a blocking
 // finding and marks it so. If not, neither applies and today's path runs.
 func TestJudgePassUp(t *testing.T) {
+	parallelForgeTest(t)
 	for _, c := range []struct {
 		strong, note string
 		fallback     bool
@@ -262,6 +264,7 @@ func TestPassUpRules(t *testing.T) {
 // check comes after JudgeIdleAfter, not IdleAfter. Later ones wait the full
 // IdleAfter, for a server slow to connect.
 func TestJudgeFirstNudgeIsQuick(t *testing.T) {
+	parallelForgeTest(t)
 	e, id, _ := reviewFindings(t, judgeCaps, map[string][]string{ClassReviewDone: {"rule", "cheap"}}, blockingAndNit)
 	j := e.judgeRun(id + "-j1")
 	if j == nil {
@@ -307,6 +310,7 @@ func TestJudgeFirstNudgeIsQuick(t *testing.T) {
 // An undecided cheap tier hands the decision to the strong tier; a judge
 // still running at the deadline is closed, and the fallback stands.
 func TestJudgeUndecidedThenDeadline(t *testing.T) {
+	parallelForgeTest(t)
 	e, id, rv := reviewFindings(t, judgeCaps, map[string][]string{ClassReviewDone: {"rule", "cheap", "strong"}}, blockingAndNit)
 	e.answer(id+"-j1", worker.Judgement{Action: worker.Undecided, Subject: worker.JudgeSubject{Head: rv.StartAt,
 		Occurrence: rv.ID}, Reason: "can't tell from the diff"})
@@ -353,6 +357,7 @@ func TestJudgeUndecidedThenDeadline(t *testing.T) {
 
 // A harness that can't drop its tools or pick a model never runs a judge.
 func TestJudgeLaunchRefused(t *testing.T) {
+	parallelForgeTest(t)
 	e, id, _ := reviewFindings(t, hooked, map[string][]string{ClassReviewDone: {"rule", "cheap"}}, blockingAndNit)
 	e.tick()
 	if r := e.judgeRun(id + "-j1"); r != nil {
@@ -466,6 +471,7 @@ func TestJudgeRelaunchStartsFresh(t *testing.T) {
 
 // With severities and no blocking finding the review counts as approved.
 func TestReviewNonBlockingDelivers(t *testing.T) {
+	parallelForgeTest(t)
 	e, id, rv := reviewFindings(t, hooked, map[string][]string{ClassReviewDone: {"rule"}}, nitsOnly)
 	e.tick()
 	l := e.want(id, "done")
@@ -485,6 +491,7 @@ func TestReviewNonBlockingDelivers(t *testing.T) {
 // A judge has no tools to read a brief file, so however long its input, its
 // prompt fits on the command line, each section cut at a line and fenced.
 func TestJudgePromptFits(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, judgeCaps, nil)
 	e.judgeTiers(map[string][]string{ClassReviewDone: {"rule", "cheap"}})
 	id := e.submitReviewed(strings.Repeat("a long pasted task line\n", 20000))

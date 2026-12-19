@@ -105,6 +105,7 @@ func reviewChanges(t *testing.T, judge bool) (*env, string, *store.Lane, trace) 
 // With a judge block the lane waits on the decision, and the rule tier's fix
 // takes the path today's code takes.
 func TestJudgeReviewDoneRule(t *testing.T) {
+	parallelForgeTest(t)
 	off, offID, _, want := reviewChanges(t, false)
 	if n := off.decides(); n != 0 || len(off.verdicts(offID)) != 0 || len(off.judgeRows(offID)) != 0 ||
 		off.audited(offID, "review_held", "") {
@@ -169,6 +170,7 @@ func stuckThenPark(t *testing.T, judge bool) (*env, string, trace) {
 
 // With the rule tier alone, a worker_stuck decision falls back to the ladder.
 func TestJudgeWorkerStuckRuleOnly(t *testing.T) {
+	parallelForgeTest(t)
 	off, offID, want := stuckThenPark(t, false)
 	if n := off.decides(); n != 0 || len(off.judgeRows(offID)) != 0 {
 		t.Fatalf("no judge block, yet %d decisions", n)
@@ -230,6 +232,7 @@ func askQuestion(t *testing.T, judge bool) (*env, string, trace) {
 // With the rule tier alone, a worker question isn't held and waits for the
 // captain as today.
 func TestJudgeWorkerQuestionRuleOnly(t *testing.T) {
+	parallelForgeTest(t)
 	off, offID, want := askQuestion(t, false)
 	if n := off.decides(); n != 0 || len(off.judgeRows(offID)) != 0 {
 		t.Fatalf("no judge block, yet %d decisions", n)
@@ -270,6 +273,7 @@ func (e *env) stepUntil(cond func() bool) {
 // A verdict given after the decision's deadline, here by a supervisor that
 // was down, is stored late and the fallback applies (rule 9).
 func TestJudgeLateVerdict(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	e.judge()
 	id := e.submitReviewed("add a greeting")
@@ -297,6 +301,7 @@ func TestJudgeLateVerdict(t *testing.T) {
 }
 
 func TestJudgeRejectsBadDecisions(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()
@@ -326,6 +331,7 @@ func TestJudgeRejectsBadDecisions(t *testing.T) {
 
 // Unreadable repo settings raise nothing and leaves today's path alone.
 func TestJudgeBadRepoConfig(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	id := e.submitReviewed("x")
 	e.tick()

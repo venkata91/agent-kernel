@@ -46,6 +46,7 @@ func (e *env) finish(id string, r *stub.Run, file string) (*store.Lane, *stub.Ru
 }
 
 func TestReviewChangesThenApprove(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	id := e.submitReviewed("add a greeting")
 	e.tick()
@@ -110,6 +111,7 @@ func TestReviewChangesThenApprove(t *testing.T) {
 }
 
 func TestReviewChangesFailFinal(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, func(c *Config) { c.MaxVerifyRejects = 1 })
 	id := e.submitReviewed("x")
 	e.tick()
@@ -133,6 +135,7 @@ func TestReviewChangesFailFinal(t *testing.T) {
 // A reviewer that cannot finish fails the lane without a verdict; retry
 // starts a new review.
 func TestReviewCouldNotFinish(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	id := e.submitReviewed("x")
 	e.tick()
@@ -161,6 +164,7 @@ func TestReviewCouldNotFinish(t *testing.T) {
 // A reviewer parked because its cloud credentials didn't load says so in the
 // lane's reason, apart from a reviewer that reports blocked.
 func TestReviewerCredentialsNotLoaded(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	id := e.submitReviewed("x")
 	e.tick()
@@ -185,6 +189,7 @@ func TestReviewerCredentialsNotLoaded(t *testing.T) {
 // Cancelling a lane in review stops its reviewer; turning review off moves on
 // to delivery.
 func TestReviewStopped(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	id := e.submitReviewed("x")
 	e.tick()
@@ -221,6 +226,7 @@ func TestReviewStopped(t *testing.T) {
 
 // Review settings: per lane, per repo, and refused where they mean nothing.
 func TestReviewSettings(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	e.repoChecks(devlane.RepoConfig{NoChecks: true, Review: true})
 	id := e.submit("x")
@@ -259,6 +265,7 @@ func TestReviewSettings(t *testing.T) {
 // kernel's lead, since a new reviewer would meet it again. A reviewer saying
 // the same in its own note gets no such lead.
 func TestReviewerHarnessFailed(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	id := e.submitReviewed("x")
 	e.tick()
@@ -291,6 +298,7 @@ func TestReviewerHarnessFailed(t *testing.T) {
 
 // A review lane that cannot launch fails the lane it reviews.
 func TestReviewLaunchRefused(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	id := e.submitReviewed("x")
 	e.tick()
@@ -331,6 +339,7 @@ func TestReviewAcrossRestart(t *testing.T) {
 // nothing. Origin moving while it waits for a slot leaves the parent's
 // delivery to go dead and be redriven, with no new worker run.
 func TestReviewIgnoresMovedOrigin(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, func(c *Config) { c.MaxAttempts = 2 })
 	id := e.submitReviewed("x")
 	e.tick()
@@ -368,6 +377,7 @@ func TestReviewIgnoresMovedOrigin(t *testing.T) {
 // A kernel.reviewed with a bad payload is refused, even for a lane that is
 // gone, rather than retried until dead.
 func TestReviewedBadPayloadRejected(t *testing.T) {
+	parallelForgeTest(t)
 	e := newEnv(t, hooked, nil)
 	evID, _, err := store.InsertEvent(e.sv.S.DB, e.clk.Now(), store.NewEvent{Source: "kernel", Type: "kernel.reviewed",
 		LaneID: "gone", DedupKey: "reviewed:gone", Payload: `{"review": 1}`})
