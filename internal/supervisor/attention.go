@@ -198,6 +198,13 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 	if err != nil {
 		return nil, 0, err
 	}
+	return AttentionFrom(s.DB, views, now, 20)
+}
+
+// AttentionFrom classifies captured lane views using the same rules as
+// Attention, within the caller's transaction. A negative deadLimit includes
+// every dead event rather than the attention feed's bounded recent list.
+func AttentionFrom(q store.Q, views []LaneView, now int64, deadLimit int) (items []AttentionItem, busy int, err error) {
 	for i := range views {
 		v := &views[i]
 		kind := ""
@@ -265,7 +272,7 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 		case kind == AttnSilent:
 			key = fmt.Sprintf("silent:%d:%d", v.Run.ID, v.Run.LastActivityAt)
 		default:
-			move, err := store.LastMove(s.DB, v.ID)
+			move, err := store.LastMove(q, v.ID)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -276,16 +283,16 @@ func Attention(s *store.Store, now, busyStale int64) (items []AttentionItem, bus
 			items = append(items, AttentionItem{Key: unreadKey(v), Kind: AttnUnread, Lane: v})
 		}
 	}
-	judged, err := forgeItems(s, views)
+	judged, err := forgeItems(q, views)
 	if err != nil {
 		return nil, 0, err
 	}
 	items = append(items, judged...)
-	if judged, err = kernelItems(s, views); err != nil {
+	if judged, err = kernelItems(q, views); err != nil {
 		return nil, 0, err
 	}
 	items = append(items, judged...)
-	dead, err := store.ListEvents(s.DB, "dead", "", 20)
+	dead, err := store.ListEvents(q, "dead", "", deadLimit)
 	if err != nil {
 		return nil, 0, err
 	}

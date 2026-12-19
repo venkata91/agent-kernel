@@ -26,6 +26,7 @@ func TestShowLaneJudge(t *testing.T) {
 	}
 
 	ask := laneID(t, c.ok("submit_task", map[string]any{"repo": repo, "task": "ASK FIRST: add hello.txt"}))
+	c.until("show_lane", map[string]any{"lane": ask}, "parked/decision")
 	show = c.until("show_lane", map[string]any{"lane": ask}, " judge_fallback ")
 	if !strings.Contains(show, "kernel judge_fallback parked: worker_question, occurrence ") ||
 		!strings.Contains(show, ": rule tier undecided; fallback: the question waits for the captain") ||

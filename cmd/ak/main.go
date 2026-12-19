@@ -28,6 +28,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/adapter/claude"
 	"github.com/venkata91/agent-kernel/internal/adapter/copilot"
 	"github.com/venkata91/agent-kernel/internal/adapter/term"
+	"github.com/venkata91/agent-kernel/internal/bearings"
 	"github.com/venkata91/agent-kernel/internal/captain"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
@@ -56,6 +57,9 @@ Captain:
                             queue a question; the worker reports findings
                             and commits nothing
   status [-json]            list lanes
+  bearings [-json] [-repo R] [-since D]
+                            whole current state: Your call, Recently landed,
+                            Underway, Next; cached forge reads only, no writes
   show LANE                 lane detail: runs, questions, audit trail
   attention [-json]         what needs you now, and a cursor for -wait
   attention -wait [-since CURSOR] [-timeout D] [-json]
@@ -159,7 +163,7 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	flush := func() {}
 	switch cmd {
-	case "status", "show", "attention", "events", "catchup", "mode", "board", "memory", "repo", "skills", "ruling", "scorecard":
+	case "status", "show", "attention", "events", "catchup", "bearings", "mode", "board", "memory", "repo", "skills", "ruling", "scorecard":
 		flush = cleanStdout()
 	}
 	var err error
@@ -176,6 +180,8 @@ func main() {
 		err = attention(args)
 	case "catchup":
 		err = catchup(args)
+	case "bearings":
+		err = bearingsCmd(args)
 	case "mode":
 		err = mode(args)
 	case "board":
@@ -954,6 +960,34 @@ func attention(args []string) error {
 	}
 	fmt.Printf("\ncursor %d: `ak attention -wait -since %d` waits for anything newer.\n", cursor, cursor)
 	return nil
+}
+
+func bearingsCmd(args []string) error {
+	fs := flag.NewFlagSet("bearings", flag.ExitOnError)
+	since := fs.String("since", "", "recently landed since: duration, date, time or RFC 3339 (default 24h)")
+	repo := fs.String("repo", "", "registered repo name, stored checkout path or repo key (default all)")
+	asJSON := fs.Bool("json", false, "print JSON")
+	fs.Parse(args)
+	if fs.NArg() > 0 {
+		return errors.New("usage: ak bearings [-json] [-repo R] [-since D]")
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	svc := &captain.Service{S: s}
+	b, err := svc.Bearings(*repo, *since)
+	if err != nil {
+		return err
+	}
+	if !*asJSON {
+		fmt.Print(captain.ForCLI(bearings.Format(b)))
+		return nil
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(b)
 }
 
 func catchup(args []string) error {

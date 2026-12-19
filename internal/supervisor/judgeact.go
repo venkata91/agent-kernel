@@ -685,8 +685,8 @@ func (s *sideSubject) fallback(_ int64, v *store.Verdict) (string, func(tx *sql.
 // kernelItems works out the judge items from verdicts on the kernel's own
 // decisions: an escalation, or a verdict a hard rule refused. Each shows until
 // a later decision about the same thing, or until its lane ends.
-func kernelItems(s *store.Store, views []LaneView) ([]AttentionItem, error) {
-	vs, err := store.KernelJudgeVerdicts(s.DB)
+func kernelItems(q store.Q, views []LaneView) ([]AttentionItem, error) {
+	vs, err := store.KernelJudgeVerdicts(q)
 	if err != nil || len(vs) == 0 {
 		return nil, err
 	}
@@ -700,7 +700,7 @@ func kernelItems(s *store.Store, views []LaneView) ([]AttentionItem, error) {
 		if lv == nil || lv.ReviewOf != "" || lv.JudgeOf != "" {
 			continue
 		}
-		it, ok, err := kernelItem(s.DB, v, &lv.Lane)
+		it, ok, err := kernelItem(q, v, &lv.Lane)
 		if err != nil {
 			return nil, err
 		}

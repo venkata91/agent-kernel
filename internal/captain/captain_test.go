@@ -310,7 +310,7 @@ func TestToolList(t *testing.T) {
 		}
 	}
 	sort.Strings(names)
-	want := "add_memory,add_repo,answer_question,cancel_lane,catch_up,check_setup,cleanup_lane,confirm_memory,discard_lane," +
+	want := "add_memory,add_repo,answer_question,bearings,cancel_lane,catch_up,check_setup,cleanup_lane,confirm_memory,discard_lane," +
 		"follow_lane,forget_memory,list_lanes,list_memory,list_repos,needs_attention,pause_lane,pin_skills,recent_events,redrive_event," +
 		"remove_repo,repo_checks,resume_lane,retry_lane,revise_memory,scorecard,set_board,set_lane_checks,set_mode,show_lane,steer_lane," +
 		"submit_task,undo_ruling,wait_attention"
@@ -708,12 +708,17 @@ func TestEventErrorQuoted(t *testing.T) {
 func TestEnsureDetaches(t *testing.T) {
 	home, dir := t.TempDir(), t.TempDir()
 	bin, ppid := filepath.Join(dir, "fake-ak"), filepath.Join(dir, "ppid")
-	os.WriteFile(bin, []byte("#!/bin/sh\nsleep 1\nps -o ppid= -p $$ > "+ppid+"\n"), 0o755)
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$PPID\" > "+ppid+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	_, err := Starter{Home: home, Bin: bin, Timeout: 3 * time.Second}.Ensure()
 	if err == nil || !strings.Contains(err.Error(), "supervisor exited at start") {
 		t.Fatalf("Ensure: %v", err)
 	}
-	b, _ := os.ReadFile(ppid)
+	b, err := os.ReadFile(ppid)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if p := strings.TrimSpace(string(b)); p == "" || p == strconv.Itoa(os.Getpid()) {
 		t.Fatalf("supervisor's parent is %q; the test is %d", p, os.Getpid())
 	}

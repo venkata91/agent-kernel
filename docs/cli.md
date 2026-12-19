@@ -9,6 +9,7 @@ bin/ak doctor                      # the same checks as check_setup
 bin/ak supervise &                 # the one supervisor per AK_HOME
 bin/ak submit -repo ~/src/app "Fix the flaky retry test in pkg/client"
 bin/ak status                      # whether the supervisor runs, then lanes, activity, open questions, PR links
+bin/ak bearings -json              # whole current state, cached forge facts and their ages
 bin/ak show <lane>                 # runs, questions, findings, audit trail, attach command
 bin/ak attention -wait             # block until something new needs you
 bin/ak answer <lane> "use v2"      # answer a worker's question
@@ -54,6 +55,8 @@ The rest are `pause`, `resume`, `cancel`, `retry`, `discard`, `redrive <event>` 
 `ak repo add` takes `-path DIR` (your checkout) or `-origin URL` (a clone the kernel makes), plus `-name`, `-delivery`, `-base` and `-account` (a gh login the kernel pushes and opens PRs as, for a repo gh's active account can't reach; `none` clears it). `ak repo remove NAME` deletes a kernel clone but never your checkout, and is refused while a lane of the repo isn't closed. See [repos](repos.md).
 
 ## attention and catchup
+
+`ak bearings [-json] [-repo R] [-since D]` is the whole current state: Your call, Recently landed, Underway, Next. `-repo` accepts a registered name, stored checkout path or repo key. `-since` changes only the landed window (default 24h), using the same time formats as catchup. Bearings moves no mark, starts no supervisor and never calls the forge. It reports cached read ages, queued blockers and kernel warnings. See [bearings](usage.md#bearings-snapshot).
 
 `ak attention` lists what needs you now. `ak attention -wait` blocks until something new does, or until `-timeout` (default 10m). Each answer ends with a cursor. Pass it as `-since` next time to hear only about newer items. `-json` prints the cursor and the items.
 

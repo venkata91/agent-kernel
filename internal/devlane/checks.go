@@ -183,15 +183,9 @@ func (p Plan) Describe() string {
 // else what Detect finds in dir. Review is on only when the lane or the repo
 // asks for it.
 func Resolve(rc RepoConfig, lc LaneChecks, dir string) Plan {
-	p := Plan{Timeout: DefaultCheckTimeout, Review: rc.Review}
+	p := Plan{Timeout: DefaultCheckTimeout, Review: ReviewEnabled(rc, lc)}
 	if rc.TimeoutMinutes > 0 {
 		p.Timeout = time.Duration(min(rc.TimeoutMinutes, MaxTimeoutMinutes)) * time.Minute
-	}
-	switch lc.Review {
-	case "on":
-		p.Review = true
-	case "off":
-		p.Review = false
 	}
 	switch {
 	case lc.NoChecks:
@@ -211,6 +205,17 @@ func Resolve(rc RepoConfig, lc LaneChecks, dir string) Plan {
 		}
 	}
 	return p
+}
+
+// ReviewEnabled resolves review without detecting checks or reading files.
+func ReviewEnabled(rc RepoConfig, lc LaneChecks) bool {
+	switch lc.Review {
+	case "on":
+		return true
+	case "off":
+		return false
+	}
+	return rc.Review
 }
 
 var lookPath = exec.LookPath

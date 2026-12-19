@@ -1,0 +1,416 @@
+{
+  "now": 200000,
+  "since": 113600,
+  "your_call": [
+    {
+      "lane": "l02",
+      "repo": "github.com/org/app",
+      "title": "Task parked/decision",
+      "repo_url": "https://github.com/org/app",
+      "kind": "question",
+      "state": "parked",
+      "text": "Which greeting?",
+      "at": 199900,
+      "options": [
+        "hello",
+        "hi"
+      ],
+      "recommendation": "hello",
+      "worker_words": true,
+      "worker_advice": true,
+      "decision": 1
+    },
+    {
+      "lane": "l09",
+      "repo": "github.com/org/app",
+      "title": "Task failed",
+      "repo_url": "https://github.com/org/app",
+      "kind": "failed",
+      "state": "failed",
+      "text": "reason",
+      "at": 199950,
+      "options": [
+        "retry_lane",
+        "leave stopped"
+      ],
+      "recommendation": "Inspect the failure and fix its cause before retrying.",
+      "worker_words": true
+    },
+    {
+      "lane": "l03",
+      "repo": "github.com/org/app",
+      "title": "Task parked/blocked",
+      "repo_url": "https://github.com/org/app",
+      "kind": "blocked",
+      "state": "parked",
+      "text": "reason",
+      "at": 199950,
+      "options": [
+        "resume_lane",
+        "leave parked"
+      ],
+      "recommendation": "Inspect the reason before resuming.",
+      "worker_words": true
+    },
+    {
+      "lane": "l04",
+      "repo": "github.com/org/app",
+      "title": "Task parked/stale",
+      "repo_url": "https://github.com/org/app",
+      "kind": "stale",
+      "state": "parked",
+      "text": "the worker went quiet, so the kernel stopped it",
+      "at": 199950,
+      "options": [
+        "resume_lane",
+        "leave parked"
+      ],
+      "recommendation": "Inspect the reason before resuming."
+    },
+    {
+      "lane": "l01",
+      "repo": "github.com/org/app",
+      "title": "Task running",
+      "repo_url": "https://github.com/org/app",
+      "kind": "dead",
+      "state": "running",
+      "text": "event 1 test went dead after 0 attempts: broken",
+      "options": [
+        "redrive_event",
+        "leave dead"
+      ],
+      "recommendation": "Fix the event's cause before redriving it.",
+      "worker_words": true,
+      "event": 1
+    },
+    {
+      "lane": "l07",
+      "repo": "github.com/org/app",
+      "title": "Task following",
+      "pr_url": "https://github.com/org/app/pull/7",
+      "repo_url": "https://github.com/org/app",
+      "kind": "merge_ready",
+      "state": "following",
+      "text": "PR ready to merge at the last forge read",
+      "at": 199950,
+      "pr": {
+        "state": "OPEN",
+        "head": "head",
+        "ci": "green",
+        "review": "approved",
+        "read_at": 192800,
+        "age_seconds": 7200,
+        "last_error": "last poll failed"
+      },
+      "options": [
+        "merge",
+        "wait"
+      ],
+      "recommendation": "Review the cached read's age and confirm the exact head before deciding to merge."
+    },
+    {
+      "lane": "l08",
+      "repo": "github.com/org/app",
+      "title": "Task done",
+      "repo_url": "https://github.com/org/app",
+      "kind": "memory",
+      "state": "done",
+      "text": "Run tests first.",
+      "at": 199999,
+      "options": [
+        "confirm_memory",
+        "forget_memory",
+        "leave unreviewed"
+      ],
+      "recommendation": "Compare with the matching notes and keep only one.",
+      "worker_words": true,
+      "note": 2,
+      "duplicate_of": [
+        1
+      ]
+    },
+    {
+      "lane": "other",
+      "repo": "github.com/org/other",
+      "title": "Merged change",
+      "pr_url": "https://github.com/org/other/pull/42",
+      "repo_url": "https://github.com/org/other",
+      "kind": "memory",
+      "state": "closed",
+      "text": "Other repo note.",
+      "options": [
+        "confirm_memory",
+        "forget_memory",
+        "leave unreviewed"
+      ],
+      "recommendation": "Review this note before keeping it for future workers.",
+      "worker_words": true,
+      "note": 3
+    },
+    {
+      "lane": "l08",
+      "repo": "github.com/org/app",
+      "title": "Task done",
+      "repo_url": "https://github.com/org/app",
+      "kind": "report",
+      "state": "done",
+      "text": "findings: findings",
+      "at": 199950,
+      "options": [
+        "show_lane",
+        "cleanup_lane",
+        "leave open"
+      ],
+      "recommendation": "Read the findings, then clean up when finished with them.",
+      "worker_words": true
+    },
+    {
+      "lane": "l05",
+      "repo": "github.com/org/app",
+      "title": "Task parked/paused",
+      "repo_url": "https://github.com/org/app",
+      "kind": "paused",
+      "state": "parked",
+      "text": "paused by the captain",
+      "at": 199950,
+      "options": [
+        "resume_lane",
+        "leave parked"
+      ],
+      "recommendation": "Inspect the reason before resuming."
+    },
+    {
+      "lane": "l10",
+      "repo": "github.com/org/app",
+      "title": "Task cancelled",
+      "repo_url": "https://github.com/org/app",
+      "kind": "cancelled",
+      "state": "cancelled",
+      "text": "cancelled; the work was kept",
+      "at": 199950,
+      "options": [
+        "retry_lane",
+        "leave cancelled"
+      ],
+      "recommendation": "Retry only if you want to restart this cancelled work."
+    },
+    {
+      "lane": "l12",
+      "repo": "github.com/org/app",
+      "title": "Task done",
+      "pr_url": "https://github.com/org/app/pull/12",
+      "repo_url": "https://github.com/org/app",
+      "kind": "review",
+      "state": "done",
+      "text": "ready for review: https://github.com/org/app/pull/12",
+      "at": 199950,
+      "pr": {
+        "state": "OPEN",
+        "head": "head",
+        "ci": "red",
+        "review": "approved",
+        "read_at": 192800,
+        "age_seconds": 7200,
+        "last_error": "last poll failed"
+      },
+      "options": [
+        "show_lane",
+        "leave open"
+      ],
+      "recommendation": "Inspect the lane before deciding what to do next."
+    },
+    {
+      "lane": "l14",
+      "repo": "github.com/org/app",
+      "title": "Task parked/follow",
+      "repo_url": "https://github.com/org/app",
+      "kind": "follow",
+      "state": "parked",
+      "text": "reason",
+      "at": 199950,
+      "options": [
+        "resume_lane",
+        "leave parked"
+      ],
+      "recommendation": "Inspect the reason before resuming."
+    }
+  ],
+  "recently_landed": [
+    {
+      "lane": "l08",
+      "repo": "github.com/org/app",
+      "title": "Task done",
+      "repo_url": "https://github.com/org/app",
+      "kind": "landed",
+      "state": "done",
+      "text": "finished (complete)",
+      "at": 199992
+    },
+    {
+      "lane": "l11",
+      "repo": "github.com/org/app",
+      "title": "Task closed",
+      "repo_url": "https://github.com/org/app",
+      "kind": "landed",
+      "state": "closed",
+      "text": "finished (cleanup)",
+      "at": 199989
+    },
+    {
+      "lane": "l12",
+      "repo": "github.com/org/app",
+      "title": "Task done",
+      "pr_url": "https://github.com/org/app/pull/12",
+      "repo_url": "https://github.com/org/app",
+      "kind": "landed",
+      "state": "done",
+      "text": "finished (complete)",
+      "at": 199988,
+      "pr": {
+        "state": "OPEN",
+        "head": "head",
+        "ci": "red",
+        "review": "approved",
+        "read_at": 192800,
+        "age_seconds": 7200,
+        "last_error": "last poll failed"
+      }
+    },
+    {
+      "lane": "other",
+      "repo": "github.com/org/other",
+      "title": "Merged change",
+      "pr_url": "https://github.com/org/other/pull/42",
+      "repo_url": "https://github.com/org/other",
+      "kind": "landed",
+      "state": "closed",
+      "text": "finished (pr_merged)",
+      "at": 199980,
+      "pr": {
+        "state": "unknown",
+        "ci": "unknown",
+        "review": "unknown",
+        "read_at": 0
+      }
+    }
+  ],
+  "underway": [
+    {
+      "lane": "l00",
+      "repo": "github.com/org/app",
+      "title": "Task queued",
+      "repo_url": "https://github.com/org/app",
+      "kind": "underway",
+      "state": "queued",
+      "text": "waiting for a worker slot",
+      "at": 199950,
+      "blocker": "slot"
+    },
+    {
+      "lane": "l01",
+      "repo": "github.com/org/app",
+      "title": "Task running",
+      "repo_url": "https://github.com/org/app",
+      "kind": "underway",
+      "state": "running",
+      "text": "busy",
+      "at": 199950,
+      "run_age_seconds": 600
+    },
+    {
+      "lane": "l06",
+      "repo": "github.com/org/app",
+      "title": "Task verifying",
+      "repo_url": "https://github.com/org/app",
+      "kind": "underway",
+      "state": "verifying",
+      "text": "in review by lane l-review",
+      "at": 199950
+    },
+    {
+      "lane": "l07",
+      "repo": "github.com/org/app",
+      "title": "Task following",
+      "pr_url": "https://github.com/org/app/pull/7",
+      "repo_url": "https://github.com/org/app",
+      "kind": "underway",
+      "state": "following",
+      "text": "following the PR for reviews, CI and merge",
+      "at": 199950,
+      "pr": {
+        "state": "OPEN",
+        "head": "head",
+        "ci": "green",
+        "review": "approved",
+        "read_at": 192800,
+        "age_seconds": 7200,
+        "last_error": "last poll failed"
+      }
+    },
+    {
+      "lane": "l13",
+      "repo": "github.com/org/app",
+      "title": "Task queued",
+      "repo_url": "https://github.com/org/app",
+      "kind": "underway",
+      "state": "queued",
+      "text": "waiting for process 123",
+      "at": 199950,
+      "worker_words": true,
+      "blocker": "process"
+    }
+  ],
+  "next": [
+    {
+      "lane": "l00",
+      "repo": "github.com/org/app",
+      "title": "Task queued",
+      "repo_url": "https://github.com/org/app",
+      "kind": "queued",
+      "state": "queued",
+      "text": "waiting for a worker slot",
+      "at": 199950,
+      "blocker": "slot"
+    },
+    {
+      "lane": "l01",
+      "repo": "github.com/org/app",
+      "title": "Task running",
+      "repo_url": "https://github.com/org/app",
+      "kind": "warning",
+      "state": "running",
+      "text": "copilot 0.0.0 is outside this build's verified versions"
+    },
+    {
+      "lane": "l06",
+      "repo": "github.com/org/app",
+      "title": "Task verifying",
+      "repo_url": "https://github.com/org/app",
+      "kind": "queued",
+      "state": "verifying",
+      "text": "in review by lane l-review",
+      "at": 199950,
+      "blocker": "lane",
+      "blocker_lane": "l-review"
+    },
+    {
+      "lane": "l13",
+      "repo": "github.com/org/app",
+      "title": "Task queued",
+      "repo_url": "https://github.com/org/app",
+      "kind": "queued",
+      "state": "queued",
+      "text": "waiting for process 123",
+      "at": 199950,
+      "worker_words": true,
+      "blocker": "process"
+    },
+    {
+      "lane": "",
+      "repo": "",
+      "title": "Older supervisor build",
+      "kind": "warning",
+      "text": "The recorded supervisor predates current kernel features; restart it to use this build."
+    }
+  ]
+}
