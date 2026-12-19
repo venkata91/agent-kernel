@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
@@ -77,6 +78,22 @@ func (sv *Supervisor) prepareAdoption(ctx context.Context, ev *store.Event, c Co
 	}
 	if owner != nil {
 		return outcome{}, reject("%s already belongs to lane %s. Use follow_lane or steer_lane on it", pr.URL, owner.ID)
+	}
+	lanes, err := store.ListLanes(sv.S.DB, "")
+	if err != nil {
+		return outcome{}, err
+	}
+	for _, owner := range lanes {
+		if owner.Repo != root || owner.Branch != pr.Branch || owner.Worktree == "" {
+			continue
+		}
+		if _, err := os.Stat(owner.Worktree); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return outcome{}, err
+		}
+		return outcome{}, reject("branch %s is retained in lane %s's worktree at %s. Please clean up or discard that lane before adopting",
+			pr.Branch, owner.ID, owner.Worktree)
 	}
 	fetch, push, err := devlane.Remotes(root)
 	if err != nil {

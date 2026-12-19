@@ -2,6 +2,8 @@ package supervisor
 
 import (
 	"context"
+	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -10,6 +12,53 @@ import (
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/worker"
 )
+
+func TestAdoptRefusesRetainedWorktree(t *testing.T) {
+	parallelForgeTest(t)
+	for _, state := range []string{"cancelled", "failed"} {
+		t.Run(state, func(t *testing.T) {
+			e, threads, l, head := newThreadEnv(t)
+			r := e.launches(2)
+			e.hook(r, adapter.HookBusy)
+			if state == "cancelled" {
+				e.send(CmdCancel, l.ID, Command{})
+			} else {
+				e.declare(r, worker.Declaration{Kind: worker.Fail, Note: "Cannot finish this round"})
+				e.tick()
+			}
+			l = e.want(l.ID, state)
+			f := &adoptForge{threadForge: threads, pr: devlane.ExistingPR{
+				PR: devlane.PR{Number: 1, URL: l.PRURL, State: "OPEN", HeadRefOid: head},
+				Title: l.Title, Body: l.Task, Branch: l.Branch, Base: l.BaseBranch,
+			}}
+			e.sv.cfg.Forge, e.cfg.Forge = f, f
+			id, evID, err := Adopt(e.sv.S, e.clk.Now(), Command{Repo: e.repo, PR: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.tick()
+			ev, err := store.GetEvent(e.sv.S.DB, evID)
+			if err != nil || ev.Status != "done" || ev.Attempts != 1 || !strings.Contains(ev.Result, l.ID) ||
+				!strings.Contains(ev.Result, "clean up or discard") {
+				t.Fatalf("adoption did not clearly refuse the retained worktree: %+v: %v", ev, err)
+			}
+			if _, err := store.GetLane(e.sv.S.DB, id); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("refusal created a lane: %v", err)
+			}
+			if _, err := os.Stat(l.Worktree); err != nil {
+				t.Fatalf("refusal removed the retained worktree: %v", err)
+			}
+			e.send(CmdDiscard, l.ID, Command{})
+			e.want(l.ID, "closed")
+			readopted, _, err := Adopt(e.sv.S, e.clk.Now(), Command{Repo: e.repo, PR: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.tick()
+			e.want(readopted, "following")
+		})
+	}
+}
 
 type adoptForge struct {
 	*threadForge
