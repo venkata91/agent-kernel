@@ -28,7 +28,7 @@ func TestStepTable(t *testing.T) {
 	for _, c := range []struct {
 		k    StepKind
 		from lane.State
-	}{{Done, lane.Running}, {Close, lane.Following}, {Ask, lane.Verifying}, {BackToWorker, lane.Done}, {"bogus", lane.Verifying}} {
+	}{{Done, lane.Running}, {Close, lane.Following}, {Ask, lane.Queued}, {BackToWorker, lane.Done}, {"bogus", lane.Verifying}} {
 		if ev, err := Transition(c.k, c.from); err == nil {
 			t.Fatalf("%s from %s gave %q", c.k, c.from, ev)
 		}

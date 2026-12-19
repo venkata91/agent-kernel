@@ -33,11 +33,13 @@ agent-kernel runs each task as a lane: its own git worktree and branch, a worker
 Memory: the kernel keeps notes between tasks; every worker's brief carries the user's notes and its repo's, so leave them out of tasks. Follow the notes yourself too. Before the first submit_task on a repo in a conversation, call list_memory with that repo. When the user asks you to remember something, or states a lasting preference, save it with add_memory (no repo for a user note). Show a worker's unreviewed note to the user, then confirm_memory or forget_memory as they say.`
 
 type RepoTask struct {
-	Repo  string `json:"repo" jsonschema:"a registered repo's name (list_repos), or the path of a local git checkout with an origin remote; prefer an absolute path (a relative one resolves against the assistant's working directory)"`
-	Task  string `json:"task" jsonschema:"the full task for the worker, as you would brief a colleague: goal, constraints, how to verify"`
-	Title string `json:"title,omitempty" jsonschema:"PR title; default is the task's first line"`
-	Kind  string `json:"kind,omitempty" jsonschema:"dev (default) to change the code; report to answer a question or investigate, with findings and no commit, push or PR"`
-	Base  string `json:"base,omitempty" jsonschema:"base branch; default is the registered repo's base, else origin's default branch"`
+	ReviewModels []store.ReviewModel `json:"review_models,omitempty" jsonschema:"ordered adversarial reviewer rotation; each entry has model and optional harness and effort. Lane overrides repo and AK_REVIEW_MODELS"`
+	ReviewRounds int                 `json:"review_rounds,omitempty" jsonschema:"total review round cap per delivery, including bounces; default 4 with rotation. At the cap ask the captain, never automatically ship or fail"`
+	Repo         string              `json:"repo" jsonschema:"a registered repo's name (list_repos), or the path of a local git checkout with an origin remote; prefer an absolute path (a relative one resolves against the assistant's working directory)"`
+	Task         string              `json:"task" jsonschema:"the full task for the worker, as you would brief a colleague: goal, constraints, how to verify"`
+	Title        string              `json:"title,omitempty" jsonschema:"PR title; default is the task's first line"`
+	Kind         string              `json:"kind,omitempty" jsonschema:"dev (default) to change the code; report to answer a question or investigate, with findings and no commit, push or PR"`
+	Base         string              `json:"base,omitempty" jsonschema:"base branch; default is the registered repo's base, else origin's default branch"`
 	// Delivery is checked by Service.Submit, which refuses anything else.
 	Delivery              string   `json:"delivery,omitempty" jsonschema:"dev lanes only; how the finished branch is delivered: pr (default) pushes it and opens a PR; push pushes it with no PR; local pushes nothing and leaves the branch in the repo for the user to merge; no-mistakes pushes it to the repo's no-mistakes gate, whose pipeline reviews, tests, pushes and opens the PR (the repo must be set up with no-mistakes init); a registered repo may allow only one, and then it's the default"`
 	Checks                []string `json:"checks,omitempty" jsonschema:"dev lanes only; shell commands that must pass in the lane's worktree before delivery, in order (such as \"make test\"); default: the repo's saved checks, else detected ones"`
@@ -54,17 +56,19 @@ type RepoTask struct {
 }
 
 type RepoChecksArg struct {
-	ReviewReasoningEffort *string  `json:"review_reasoning_effort,omitempty" jsonschema:"default reviewer reasoning effort, over AK_REVIEW_REASONING_EFFORT and harness effort environment. A lane override wins. Empty clears the default, omission leaves it unchanged"`
-	ReviewHarness         *string  `json:"review_harness,omitempty" jsonschema:"default reviewer harness: copilot, claude-code or agy. A lane override wins. Empty clears the default, omission leaves it unchanged"`
-	ReviewModel           *string  `json:"review_model,omitempty" jsonschema:"default reviewer model ID, passed unchanged. A lane override wins. agy refuses a model. Empty clears the default, omission leaves it unchanged"`
-	Repo                  string   `json:"repo" jsonschema:"path of a local git checkout"`
-	Checks                []string `json:"checks,omitempty" jsonschema:"shell commands every lane of this repo must pass before delivery, in order; replaces detection"`
-	Auto                  bool     `json:"auto,omitempty" jsonschema:"drop the saved commands and the off switch, so checks are detected again"`
-	Off                   bool     `json:"off,omitempty" jsonschema:"run no checks for this repo's lanes"`
-	TimeoutMinutes        int      `json:"timeout_minutes,omitempty" jsonschema:"time limit for all the checks of one verification, in minutes (default 15)"`
-	Review                string   `json:"review,omitempty" jsonschema:"on to review every dev lane of this repo with a fresh worker before delivery; off (the default) to review only lanes that ask"`
-	Follow                string   `json:"follow,omitempty" jsonschema:"on (the default) to follow each PR the kernel opens for this repo until it merges or closes; off to stop at the open PR, except for lanes that ask"`
-	FollowRounds          int      `json:"follow_rounds,omitempty" jsonschema:"how many times the kernel sends the worker back to fix a followed PR before it stops and asks the user (default 5)"`
+	ReviewModels          []store.ReviewModel `json:"review_models,omitempty" jsonschema:"default ordered reviewer rotation with model and optional harness and effort; overrides AK_REVIEW_MODELS. Empty list clears the override; omission leaves it unchanged"`
+	ReviewRounds          *int                `json:"review_rounds,omitempty" jsonschema:"review round cap per delivery, 1 to 1000; zero clears the override and omission leaves it unchanged. At the cap the captain chooses ship anyway, more rounds, or fail"`
+	ReviewReasoningEffort *string             `json:"review_reasoning_effort,omitempty" jsonschema:"default reviewer reasoning effort, over AK_REVIEW_REASONING_EFFORT and harness effort environment. A lane override wins. Empty clears the default, omission leaves it unchanged"`
+	ReviewHarness         *string             `json:"review_harness,omitempty" jsonschema:"default reviewer harness: copilot, claude-code or agy. A lane override wins. Empty clears the default, omission leaves it unchanged"`
+	ReviewModel           *string             `json:"review_model,omitempty" jsonschema:"default reviewer model ID, passed unchanged. A lane override wins. agy refuses a model. Empty clears the default, omission leaves it unchanged"`
+	Repo                  string              `json:"repo" jsonschema:"path of a local git checkout"`
+	Checks                []string            `json:"checks,omitempty" jsonschema:"shell commands every lane of this repo must pass before delivery, in order; replaces detection"`
+	Auto                  bool                `json:"auto,omitempty" jsonschema:"drop the saved commands and the off switch, so checks are detected again"`
+	Off                   bool                `json:"off,omitempty" jsonschema:"run no checks for this repo's lanes"`
+	TimeoutMinutes        int                 `json:"timeout_minutes,omitempty" jsonschema:"time limit for all the checks of one verification, in minutes (default 15)"`
+	Review                string              `json:"review,omitempty" jsonschema:"on to review every dev lane of this repo with a fresh worker before delivery; off (the default) to review only lanes that ask"`
+	Follow                string              `json:"follow,omitempty" jsonschema:"on (the default) to follow each PR the kernel opens for this repo until it merges or closes; off to stop at the open PR, except for lanes that ask"`
+	FollowRounds          int                 `json:"follow_rounds,omitempty" jsonschema:"how many times the kernel sends the worker back to fix a followed PR before it stops and asks the user (default 5)"`
 }
 
 type FollowArg struct {
@@ -89,14 +93,16 @@ type RepoNameArg struct {
 }
 
 type LaneChecksArg struct {
-	ReviewReasoningEffort *string  `json:"review_reasoning_effort,omitempty" jsonschema:"reviewer reasoning effort for this lane, over repo and global defaults. Restarts an active review. Empty clears the override, omission leaves it unchanged"`
-	ReviewHarness         *string  `json:"review_harness,omitempty" jsonschema:"reviewer harness for this lane, over repo and global defaults. Empty clears the override, omission leaves it unchanged"`
-	ReviewModel           *string  `json:"review_model,omitempty" jsonschema:"reviewer model ID for this lane, passed unchanged. Use a different model from the worker for adversarial review. Empty clears the override, omission leaves it unchanged"`
-	Lane                  string   `json:"lane" jsonschema:"lane id"`
-	Checks                []string `json:"checks,omitempty" jsonschema:"shell commands this lane must pass before delivery, in order"`
-	SkipChecks            bool     `json:"skip_checks,omitempty" jsonschema:"run no checks for this lane"`
-	Auto                  bool     `json:"auto,omitempty" jsonschema:"drop the lane's own setting: use the repo's saved checks, else detected ones"`
-	Review                string   `json:"review,omitempty" jsonschema:"on or off: whether a fresh worker reviews this lane's change before delivery; repo to use the repo's setting"`
+	ReviewModels          []store.ReviewModel `json:"review_models,omitempty" jsonschema:"ordered reviewer rotation for this lane, each with model and optional harness and effort. Empty list clears the override; omission leaves it unchanged"`
+	ReviewRounds          *int                `json:"review_rounds,omitempty" jsonschema:"review round cap per delivery, 1 to 1000; overrides repo and AK_REVIEW_ROUNDS. Zero clears the override; omission leaves it unchanged. Applies to a running review without replacing its reviewer"`
+	ReviewReasoningEffort *string             `json:"review_reasoning_effort,omitempty" jsonschema:"reviewer reasoning effort for this lane, over repo and global defaults. Restarts an active review. Empty clears the override, omission leaves it unchanged"`
+	ReviewHarness         *string             `json:"review_harness,omitempty" jsonschema:"reviewer harness for this lane, over repo and global defaults. Empty clears the override, omission leaves it unchanged"`
+	ReviewModel           *string             `json:"review_model,omitempty" jsonschema:"reviewer model ID for this lane, passed unchanged. Use a different model from the worker for adversarial review. Empty clears the override, omission leaves it unchanged"`
+	Lane                  string              `json:"lane" jsonschema:"lane id"`
+	Checks                []string            `json:"checks,omitempty" jsonschema:"shell commands this lane must pass before delivery, in order"`
+	SkipChecks            bool                `json:"skip_checks,omitempty" jsonschema:"run no checks for this lane"`
+	Auto                  bool                `json:"auto,omitempty" jsonschema:"drop the lane's own setting: use the repo's saved checks, else detected ones"`
+	Review                string              `json:"review,omitempty" jsonschema:"on or off: whether a fresh worker reviews this lane's change before delivery; repo to use the repo's setting"`
 }
 
 type LaneArg struct {
@@ -104,8 +110,8 @@ type LaneArg struct {
 }
 
 type AnswerArg struct {
-	Lane   string `json:"lane" jsonschema:"lane id whose worker asked"`
-	Answer string `json:"answer" jsonschema:"the user's answer, passed to the worker verbatim"`
+	Lane   string `json:"lane" jsonschema:"lane id with an open worker or review-limit question"`
+	Answer string `json:"answer" jsonschema:"the user's answer. For a review-limit question use exactly ship anyway, give it N more rounds (N from 1 to 1000), or fail"`
 }
 
 type SteerArg struct {
@@ -225,14 +231,20 @@ func NewServer(c *Service, version string) *mcp.Server {
 			return text(c.Submit(supervisor.Command{Repo: in.Repo, Task: in.Task, Title: in.Title, Base: in.Base, Kind: in.Kind,
 				Delivery: in.Delivery, Checks: in.Checks, NoChecks: in.SkipChecks, Review: in.Review, Harness: in.Harness, PR: pr,
 				Follow: in.Follow, Model: in.Model, ReviewHarness: in.ReviewHarness, ReviewModel: in.ReviewModel,
-				ReasoningEffort: in.ReasoningEffort, ReviewReasoningEffort: in.ReviewReasoningEffort}))
+				ReasoningEffort: in.ReasoningEffort, ReviewReasoningEffort: in.ReviewReasoningEffort,
+				ReviewModels: in.ReviewModels, ReviewRounds: in.ReviewRounds}))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "repo_checks", Annotations: change,
 		Description: "Show, or change, the checks the kernel runs on a repo's dev lanes before delivery: saved commands, off, or detected (make, go, node, python), whether a fresh worker reviews each change, and whether the kernel follows the PRs it opens and for how many fix rounds. review_harness, review_model and review_reasoning_effort set reviewer defaults. With no setting it only shows them, with what detection finds now. The setting is the user's, kept in the kernel's home, not in the repo. A lane's own setting (submit_task or set_lane_checks) wins over it."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in RepoChecksArg) (*mcp.CallToolResult, any, error) {
-			return text(RepoChecks(c.S, c.Home, c.now(), in.Repo, RepoChange{Checks: in.Checks, Auto: in.Auto, Off: in.Off,
+			ch := RepoChange{Checks: in.Checks, Auto: in.Auto, Off: in.Off,
 				TimeoutMinutes: in.TimeoutMinutes, Review: in.Review, Follow: in.Follow, FollowRounds: in.FollowRounds,
-				ReviewHarness: in.ReviewHarness, ReviewModel: in.ReviewModel, ReviewReasoningEffort: in.ReviewReasoningEffort}))
+				ReviewReasoningEffort: in.ReviewReasoningEffort,
+				ReviewHarness:         in.ReviewHarness, ReviewModel: in.ReviewModel, ReviewModels: in.ReviewModels}
+			if in.ReviewRounds != nil {
+				ch.ReviewRounds, ch.ReviewRoundsSet = *in.ReviewRounds, true
+			}
+			return text(RepoChecks(c.S, c.Home, c.now(), in.Repo, ch))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "add_repo", Annotations: change,
 		Description: "Register a repo so submit_task can name it: the user's own checkout by path, or a git URL by origin, which the kernel clones into its home and manages. delivery enforces one delivery for every dev lane of the repo (a submit asking for another is refused). base sets its lanes' default base branch. account names a gh login the kernel's pushes and PR calls for the repo run as. harness, model and reasoning_effort set worker defaults over the global environment, and lane overrides win. With the path of a repo already registered, it updates settings and keeps the repo's checks. Use when the user asks to add, register or clone a repo for agent-kernel."},
@@ -253,7 +265,11 @@ func NewServer(c *Service, version string) *mcp.Server {
 	mcp.AddTool(srv, &mcp.Tool{Name: "set_lane_checks", Annotations: change,
 		Description: "Change the checks one dev lane runs before delivery: its own commands, skip_checks, or auto (the repo's), and its review (on, off, or repo). review_harness, review_model and review_reasoning_effort override repo and global defaults for the isolated reviewer. Give an empty value to clear one of these overrides, or omit it to leave it unchanged. Choose a different model from the worker for adversarial review. Give at most one checks setting. Works until the lane is done. Checks running now restart with new settings. A review stops when turned off, or restarts when its harness, model or reasoning effort changes. A delivery starts over unless it has begun pushing, in which case it finishes."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in LaneChecksArg) (*mcp.CallToolResult, any, error) {
-			cmd := supervisor.Command{Checks: in.Checks, NoChecks: in.SkipChecks, Auto: in.Auto, Review: in.Review}
+			cmd := supervisor.Command{Checks: in.Checks, NoChecks: in.SkipChecks, Auto: in.Auto, Review: in.Review,
+				ReviewModels: in.ReviewModels}
+			if in.ReviewRounds != nil {
+				cmd.ReviewRounds, cmd.ReviewRoundsSet = *in.ReviewRounds, true
+			}
 			if in.ReviewHarness != nil {
 				cmd.ReviewHarness, cmd.ReviewHarnessSet = *in.ReviewHarness, true
 			}
@@ -288,7 +304,7 @@ func NewServer(c *Service, version string) *mcp.Server {
 			return text(c.Show(in.Lane))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "answer_question", Annotations: change,
-		Description: "Answer the open question a lane's worker asked, with the user's reply. The lane is requeued and the worker resumes its conversation with the answer."},
+		Description: "Answer a lane's open question with the user's reply. Worker questions requeue the worker. At the kernel's review limit, use ship anyway, give it N more rounds, or fail; only the captain can make that call."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in AnswerArg) (*mcp.CallToolResult, any, error) {
 			return text(c.Command(supervisor.CmdAnswer, in.Lane, supervisor.Command{Answer: in.Answer}))
 		})

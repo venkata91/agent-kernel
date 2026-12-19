@@ -25,6 +25,7 @@ var skilled = adapter.Caps{HookLiveness: true, CanResume: true, LoadSkills: true
 // A lane takes the pin at its first launch and keeps it: a later pin changes
 // only new lanes, and a missing clone is cloned again.
 func TestLaneKeepsItsSkills(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, skilled, nil)
 	url, sha := skillstest.Repo(t)
 	p, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good")
@@ -57,6 +58,7 @@ func TestLaneKeepsItsSkills(t *testing.T) {
 
 // After an unpin a launched lane keeps its version and a new lane gets none.
 func TestUnpinKeepsLaunchedLanes(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, skilled, nil)
 	url, sha := skillstest.Repo(t)
 	if _, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good"); err != nil {
@@ -82,6 +84,7 @@ func TestUnpinKeepsLaunchedLanes(t *testing.T) {
 }
 
 func TestNoPinNoSkills(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, skilled, nil)
 	id := e.submit("task")
 	e.tick()
@@ -103,6 +106,7 @@ func TestNoPinNoSkills(t *testing.T) {
 
 // A harness that can't load a pack runs its lanes without one.
 func TestHarnessWithoutSkills(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	url, _ := skillstest.Repo(t)
 	if _, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good"); err != nil {
@@ -116,6 +120,7 @@ func TestHarnessWithoutSkills(t *testing.T) {
 }
 
 func TestSkillsUnavailableRefusesLaunch(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, skilled, nil)
 	b, _ := json.Marshal(skills.Pin{Repo: "file:///nonexistent", Tag: "gone", SHA: strings.Repeat("2", 40)})
 	store.SetMeta(e.sv.S.DB, skills.MetaKey, string(b))
@@ -130,6 +135,7 @@ func TestSkillsUnavailableRefusesLaunch(t *testing.T) {
 // A pinned lane whose login doesn't reach the worker's own config dir is
 // refused as not logged in. A lane without the pack never asks.
 func TestSkillsLoginRefusesLaunch(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, skilled, nil)
 	e.ad.SkillsLogin = &adapter.Login{State: adapter.LoginMissing, Detail: "no login in the pack's config dir"}
 	plain := e.submit("task")
@@ -163,6 +169,7 @@ func TestSkillsLoginRefusesLaunch(t *testing.T) {
 // A lost clone is cloned again off the tick: its lane stays queued while
 // other lanes launch.
 func TestSkillsCloneOffTick(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, skilled, nil)
 	url, sha := skillstest.Repo(t)
 	if _, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good"); err != nil {
@@ -206,6 +213,7 @@ func TestSkillsCloneOffTick(t *testing.T) {
 
 // A clone that fails refuses its lane's launch.
 func TestSkillsCloneFails(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, skilled, nil)
 	url, sha := skillstest.Repo(t)
 	if _, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good"); err != nil {
@@ -228,6 +236,7 @@ func TestSkillsCloneFails(t *testing.T) {
 // A clone's result counts only for the version the lane needs now, and a
 // lane that leaves the queue drops its clone.
 func TestSkillsCloneResultStale(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, skilled, nil)
 	url, sha := skillstest.Repo(t)
 	if _, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good"); err != nil {
@@ -261,6 +270,7 @@ func TestSkillsCloneResultStale(t *testing.T) {
 // Only dev lanes load the pack. A review or report lane launches as without
 // a pin, and never asks for the pack's login.
 func TestSkillsDevLanesOnly(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, skilled, nil)
 	url, sha := skillstest.Repo(t)
 	if _, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good"); err != nil {
@@ -335,6 +345,7 @@ func (e *env) lostClone(n int) (ids []string, sha string) {
 // A lane paused while its clone runs, and resumed before the clone ends,
 // doesn't take the stopped clone's error.
 func TestSkillsClonePauseResume(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, skilled, nil)
 	ids, sha := e.lostClone(1)
 	id := ids[0]
@@ -362,6 +373,7 @@ func TestSkillsClonePauseResume(t *testing.T) {
 
 // Lanes waiting on the same version share one clone.
 func TestSkillsCloneShared(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, skilled, nil)
 	ids, sha := e.lostClone(2)
 	a, b := ids[0], ids[1]
@@ -390,6 +402,7 @@ func TestSkillsCloneShared(t *testing.T) {
 // A pin that changes while a first launch prepares abandons that launch: the
 // lane stays queued and the next launch takes the pin as it is then.
 func TestSkillsPinChangesDuringPrepare(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, skilled, nil)
 	url, sha := skillstest.Repo(t)
 	if _, err := skills.PinTag(e.sv.S.DB, e.cfg.Home, url, "good"); err != nil {
@@ -433,6 +446,7 @@ func TestSkillsPinChangesDuringPrepare(t *testing.T) {
 // A clone the supervisor's shutdown stops has no result: a tick that runs
 // after it leaves the waiting lane queued for the next supervisor.
 func TestSkillsCloneStoppedByShutdown(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, skilled, nil)
 	ids, _ := e.lostClone(1)
 	ctx, cancel := context.WithCancel(context.Background())

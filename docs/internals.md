@@ -20,7 +20,10 @@ queued ──launch──> running ──complete──> verifying ──verify_
 running ──report──> done              (a report lane: its findings, no delivery)
 running ──needs_decision | blocked | stale_park──> parked ──answer | resume──> queued
 running ──run_lost──> queued          (at most 2 relaunches, then failed)
-verifying ──verify_reject──> queued   (at most 2, then failed)
+verifying ──verify_reject──> queued   (legacy/check failures: at most 2, then failed)
+verifying ──review_limit──> parked   (captain question; never automatic ship/fail)
+parked ──review_continue──> verifying (ship the reviewed head, or grant more review rounds)
+parked ──review_abort──> failed       (captain chose fail)
 verifying ──follow──> following       (a pr lane whose PR the kernel follows)
 following ──follow_up──> queued       (a fix round: review comments, red CI or a conflict, or a steer)
 following ──follow_stop──> parked     (rounds used up, or someone else pushed; resume or follow picks it up)
@@ -46,6 +49,16 @@ Repo and PR aliases record the GitHub repo id. Registering or submitting a repo 
 An existing PR can return a renamed URL too. Delivery, PR polling and cleanup rewrite that URL only when its PR number is unchanged and the configured account verifies both GitHub repo ids. The lane URL, forge poll record, PR/reply effects, aliases and rename history change together. Only stale snapshots of an already-rewritten lane use its PR aliases. A new lane or PR at a reused name keeps its own URL. Following, attention and merge-ready verdicts stay attached to the same PR across a restart. Delivery and cleanup refuse a different repo, different PR number or failed identity lookup. A successful PR read still counts if the rename can't be verified, including on GitHub Enterprise. The kernel keeps the recorded URL and logs why it didn't rewrite it, once per lane and URL pair until the supervisor restarts.
 
 `internal/lane/lane.go` has the full transition table, including which actor may fire each event, and rejects anything not in it. A report lane ends straight in `done` with the worker's findings stored in the database. A worker that finds a dev task already done calls `complete` with `no_change`, and the kernel confirms the branch really has no changes or commits before it accepts that.
+
+## Pre-push review state
+
+The factory's common delivery path gates every push, including follow rounds, on checks and review for the exact head. `lanes.review_cycle` holds lane overrides (`models`, `rounds`), ordered results (review lane, model, harness, effort, SHA, verdict, blocking count and findings), rotation position, retry state and the current delivery's history offset and extra budget. It is saved in the same transaction as the event and lane move. Review lanes keep their selected model and effort across restarts. An abandoned review never reuses its `<lane>-r<n>` id.
+
+With rotation or a cap configured (lane, repo, then environment), the kernel selects the next reviewer. A failed review gets one same-model retry; unknown fields, invalid severities and contradictory verdicts fail closed. Only blocking findings bounce, bypassing the legacy bounce limit because the rotation owns its budget. Latest reviews from the last two distinct model IDs in the rotation must both be non-blocking on the same SHA; one distinct model needs one. Reviews on an earlier head cannot satisfy this rule.
+
+An unclean head at `review_rounds` (default 4) moves through `review_limit` to `parked/decision` and inserts a kernel-owned captain question, without raising a judge decision. The strict captain answers are `ship anyway`, `give it N more rounds`, and `fail`. A ship override records only that reviewed SHA; normal checks, prechecks and remote guards still apply. More rounds extend the budget and return blocking findings to the worker before another review. Successful delivery resets the budget offset and extra rounds but retains the history and rotation position. A no-change follow round never enters review. Each reviewer gets the full diff against base and the previous reviewed SHA for the delta. With no rotation or cap configured, the existing single-reviewer, fail-after-bounces path stays unchanged.
+
+A running round retains its selected reviewer and model rotation, but its result uses the parent's current effective cap, including captain-granted extra rounds. Resolving that budget does not revalidate or replace the round's saved models. Settings updates distinguish omission from an empty model list or zero cap: the latter clear the saved override and restore inheritance. Inbox commands carry explicit presence flags through JSON, and a leader capability epoch prevents sending resets to an older supervisor that would ignore them.
 
 ## The worker protocol
 

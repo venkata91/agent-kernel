@@ -74,7 +74,13 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 		}}, nil
 	}
 	var d worker.Declaration
-	if err := json.Unmarshal(ev.Payload, &d); err != nil {
+	if l.Pack == lane.KindReview && ev.Type == "worker."+worker.Complete {
+		var err error
+		d, err = worker.ParseReview(ev.Payload, l.Severities)
+		if err != nil {
+			d = worker.Declaration{Kind: worker.Complete, Verdict: "invalid", Note: "malformed review verdict: " + err.Error()}
+		}
+	} else if err := json.Unmarshal(ev.Payload, &d); err != nil {
 		return outcome{}, reject("bad payload: %v", err)
 	}
 	kind := strings.TrimPrefix(ev.Type, "worker.")
@@ -158,6 +164,7 @@ func (sv *Supervisor) handleWorker(ev *store.Event) (outcome, error) {
 				break
 			}
 			l.Summary = d.Note
+			l.ReviewCycle.Optional = nil
 			if err := sv.sideFindings(tx, l, r, d.SideFindings); err != nil {
 				return err
 			}

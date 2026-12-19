@@ -353,6 +353,7 @@ func TestWorkerSideOpensNoDB(t *testing.T) {
 func TestCLI(t *testing.T) {
 	home := t.TempDir()
 	env := []string{"AK_HOME=" + home}
+	tokenEnv := fmt.Sprintf("AK_TOKEN=tok-%d-%s", os.Getpid(), t.Name())
 
 	// Hooks never fail the harness, whatever the token or environment.
 	bs, runDir := liveRun(t)
@@ -360,7 +361,7 @@ func TestCLI(t *testing.T) {
 	if _, _, code := ak(t, stale, `{"x":1}`, "hook", "claude", "Stop"); code != 0 {
 		t.Fatalf("hook with a stale token exited %d", code)
 	}
-	if _, _, code := ak(t, []string{"AK_TOKEN=tok", "AK_RUN_DIR=" + t.TempDir()}, "", "hook", "claude", "Stop"); code != 0 {
+	if _, _, code := ak(t, []string{tokenEnv, "AK_RUN_DIR=" + t.TempDir()}, "", "hook", "claude", "Stop"); code != 0 {
 		t.Fatalf("hook with no supervisor exited %d", code)
 	}
 	if _, _, code := ak(t, nil, "", "hook", "claude", "Stop"); code != 0 {
@@ -376,7 +377,7 @@ func TestCLI(t *testing.T) {
 		if code != 3 || !strings.Contains(stderr, "stale token") {
 			t.Fatalf("%v with a stale token: code %d, stderr %q", args, code, stderr)
 		}
-		if _, stderr, code := ak(t, append(env, "AK_TOKEN=tok"), "", args...); code != 1 ||
+		if _, stderr, code := ak(t, append(env, tokenEnv), "", args...); code != 1 ||
 			!strings.Contains(stderr, "AK_RUN_DIR is not set") {
 			t.Fatalf("%v without AK_RUN_DIR: code %d, stderr %q", args, code, stderr)
 		}

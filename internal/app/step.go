@@ -48,10 +48,11 @@ type Step struct {
 	// the worker reads.
 	Reason   string
 	Feedback string
+	// NoRejectLimit is for an app that owns its own bounded retry policy.
+	NoRejectLimit bool
 }
 
-// Steps from finishing stay spelled verifying until the state is renamed
-// (phase 4). The design's Ask from finishing has no use yet, so it has no row.
+// Steps from finishing stay spelled verifying until the state is renamed.
 var steps = []struct {
 	kind StepKind
 	from lane.State
@@ -62,6 +63,7 @@ var steps = []struct {
 	{Follow, lane.Verifying, lane.Follow},
 	{BackToWorker, lane.Verifying, lane.VerifyReject},
 	{BackToWorkerFinal, lane.Verifying, lane.VerifyRejectFinal},
+	{Ask, lane.Verifying, lane.ReviewLimit},
 	// A lane with a PR whose PR merged or closed before its change was pushed.
 	{Landed, lane.Verifying, lane.PRMerged},
 	{Withdrawn, lane.Verifying, lane.PRClosed},

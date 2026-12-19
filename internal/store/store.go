@@ -78,6 +78,10 @@ const HarnessesMeta = "harnesses"
 
 // ModelsMeta is the epoch of a supervisor that honors lane and review models.
 const ModelsMeta = "lane_models"
+const RotationMeta = "review_rotation"
+
+// RotationOverridesMeta is the epoch of a leader that can clear rotation overrides.
+const RotationOverridesMeta = "review_rotation_overrides"
 
 // EffortMeta is the epoch of a supervisor that honors reasoning effort.
 const EffortMeta = "lane_reasoning_effort"
@@ -170,6 +174,8 @@ func ClearMeta(q Q, key string) error {
 // TABLE IF NOT EXISTS leaves an older database without them, so Open adds
 // any that are missing.
 var added = []struct{ table, column, def string }{
+	{"lanes", "review_cycle", "TEXT NOT NULL DEFAULT '{}'"},
+	{"lanes", "review_delta", "TEXT NOT NULL DEFAULT ''"},
 	{"lanes", "model", "TEXT NOT NULL DEFAULT ''"},
 	{"lanes", "review_harness", "TEXT NOT NULL DEFAULT ''"},
 	{"lanes", "review_model", "TEXT NOT NULL DEFAULT ''"},

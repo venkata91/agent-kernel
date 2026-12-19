@@ -85,12 +85,15 @@ const (
 	FollowUp Event = "follow_up"
 	// FollowStop parks a followed lane the kernel won't act on alone: its
 	// fix rounds are used up, or the PR moved off the kernel's delivery.
-	FollowStop Event = "follow_stop"
-	PRMerged   Event = "pr_merged"
-	PRClosed   Event = "pr_closed"
+	FollowStop     Event = "follow_stop"
+	PRMerged       Event = "pr_merged"
+	PRClosed       Event = "pr_closed"
+	ReviewLimit    Event = "review_limit"
+	ReviewContinue Event = "review_continue"
+	ReviewAbort    Event = "review_abort"
 )
 
-var Events = []Event{Submit, Launch, LaunchRefused, Pause, Cancel, Progress, NeedsDecision, Blocked,
+var Events = []Event{ReviewLimit, ReviewContinue, ReviewAbort, Submit, Launch, LaunchRefused, Pause, Cancel, Progress, NeedsDecision, Blocked,
 	Complete, Report, Fail, RunLost, RunLostFinal, StalePark, HarnessFailed, Answer, Resume, VerifyPass, VerifyReject,
 	VerifyRejectFinal, NoChange, Retry, Cleanup, Discard, Follow, Unfollow, FollowUp, FollowStop, PRMerged, PRClosed}
 
@@ -155,6 +158,9 @@ var Table = []Rule{
 	{Parked, Discard, Captain, Closed, ""},
 
 	{Verifying, VerifyPass, Kernel, Done, ""},
+	{Verifying, ReviewLimit, Kernel, Parked, ReasonDecision},
+	{Parked, ReviewContinue, Captain, Verifying, ""},
+	{Parked, ReviewAbort, Captain, Failed, ""},
 	{Verifying, Follow, Kernel, Following, ""},
 	// A follow-up round's PR merged or closed before it pushed.
 	{Verifying, PRMerged, Kernel, Done, ""},

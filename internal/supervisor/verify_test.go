@@ -64,6 +64,7 @@ func (e *env) audited(id, action, detail string) bool {
 }
 
 func TestChecksReturnThenDeliver(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	e.repoChecks(devlane.RepoConfig{Checks: []string{"touch made-by-checks", "test -f ok.txt"}})
 	id := e.submit("task")
@@ -119,6 +120,7 @@ func TestChecksReturnThenDeliver(t *testing.T) {
 
 // A lane's first check result is kept: later rounds don't change it.
 func TestFirstCheck(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	e.repoChecks(devlane.RepoConfig{Checks: []string{"test -f ok.txt"}})
 	fails := e.submit("fails first")
@@ -158,6 +160,7 @@ func TestFirstCheck(t *testing.T) {
 // Checks that ran but left a worktree the kernel could not reset still
 // record how they went first: the lane fails for its cleanup, not its checks.
 func TestFirstCheckCleanupError(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ check, want string }{{"true", "pass"}, {"false", "fail"}} {
 		e := newEnv(t, hooked, nil)
 		e.repoChecks(devlane.RepoConfig{Checks: []string{
@@ -177,6 +180,7 @@ func TestFirstCheckCleanupError(t *testing.T) {
 }
 
 func TestChecksFailFinal(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, func(c *Config) { c.MaxVerifyRejects = 1 })
 	e.repoChecks(devlane.RepoConfig{Checks: []string{"echo broken >&2; false"}})
 	id := e.submit("task")
@@ -253,6 +257,7 @@ func TestChecksLeftoverKilled(t *testing.T) {
 // With nothing detected and nothing set, delivery goes on as before, and the
 // audit trail says why no checks ran.
 func TestChecksNoneDetected(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()
@@ -318,6 +323,7 @@ func TestChecksRestartAndCancel(t *testing.T) {
 // Repo settings that cannot be read hold the delivery, which goes
 // dead for the captain to fix and redrive.
 func TestChecksBadRepoConfig(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, func(c *Config) { c.MaxAttempts = 1 })
 	e.repoChecks(devlane.RepoConfig{})
 	id := e.submit("task")
@@ -362,6 +368,7 @@ func TestVerifyOptions(t *testing.T) {
 // A lane's own checks win over the repo's; set_checks changes them, and on a
 // lane running checks starts them again with the new ones.
 func TestLaneChecks(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	e.repoChecks(devlane.RepoConfig{Checks: []string{"false"}})
 	id, _, err := Submit(e.sv.S, e.clk.Now(), "", Command{Task: "x", Repo: e.repo, Checks: []string{"sleep 30"}})
@@ -441,6 +448,7 @@ func TestLaneChecks(t *testing.T) {
 
 // A supervisor from before checks would ignore a lane's check settings.
 func TestChecksRefusedByOldSupervisor(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("x")
 	if _, err := e.sv.S.DB.Exec(`UPDATE leader SET verify_epoch = 0`); err != nil {
@@ -521,6 +529,7 @@ func TestChecksCrashDetectsOnCommit(t *testing.T) {
 // A pass counts only for the commands that ran: checks changed for the repo
 // run again on a retry, though the commit is the same.
 func TestChecksPassKeyedToCommands(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	e.repoChecks(devlane.RepoConfig{Checks: []string{"true"}, Review: true})
 	id := e.submit("task")
@@ -586,6 +595,7 @@ func TestDeliverTimeout(t *testing.T) {
 // A delivery fetches origin once, in its precheck. Here origin's base is
 // gone by the time the delivery pushes, so a second fetch would fail it.
 func TestDeliverFetchesOnce(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()
@@ -761,6 +771,7 @@ func TestDeliverRestartMidDelivery(t *testing.T) {
 
 // Cancelling a lane stops its delivery, and the delivery's result is dropped.
 func TestDeliverCancelled(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()
@@ -788,6 +799,7 @@ func TestDeliverCancelled(t *testing.T) {
 // Cancelling a delivery that has opened its PR can't take the PR back; the
 // reply and the audit trail say what may be left.
 func TestDeliverCancelledAfterPR(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()
@@ -809,6 +821,7 @@ func TestDeliverCancelledAfterPR(t *testing.T) {
 // A delivery that failed after it pushed is backing off with no job running,
 // and cancel still says the branch is left.
 func TestCancelAfterFailedDelivery(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()
@@ -845,6 +858,7 @@ func TestCancelAfterTimedOutPR(t *testing.T) {
 }
 
 func TestLeftBehind(t *testing.T) {
+	t.Parallel()
 	eff := func(kind, status, ext string) store.Effect {
 		return store.Effect{Kind: kind, Status: status, ExternalID: ext}
 	}
@@ -871,6 +885,7 @@ func TestLeftBehind(t *testing.T) {
 // New checks set during a delivery stop it, and verification starts over with
 // them before it pushes.
 func TestDeliverChecksChanged(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()
@@ -901,6 +916,7 @@ func TestDeliverChecksChanged(t *testing.T) {
 // New checks set once a delivery has begun pushing don't stop it: stopped, it
 // would leave a pushed branch or open PR the lane doesn't record.
 func TestDeliverChecksChangedWhilePushing(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, hooked, nil)
 	id := e.submit("task")
 	e.tick()

@@ -53,10 +53,12 @@ func (sv *Supervisor) take(eventID, runID int64, l *store.Lane, st app.Step, ch 
 	if st.Kind == app.BackToWorker && l.State == string(lane.Verifying) {
 		reason, feedback := st.Reason, st.Feedback
 		st.Detail = reason
-		if l.VerifyAttempts < sv.cfg.MaxVerifyRejects {
+		if st.NoRejectLimit || l.VerifyAttempts < sv.cfg.MaxVerifyRejects {
 			result = "returned to the worker: " + reason
 			counted = func() {
-				l.VerifyAttempts++
+				if !st.NoRejectLimit {
+					l.VerifyAttempts++
+				}
 				l.Feedback = feedback
 			}
 		} else {

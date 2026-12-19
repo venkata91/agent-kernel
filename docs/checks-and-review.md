@@ -30,11 +30,36 @@ A missing inherited reviewer harness blocks submission only when review is on fo
 
 Review lanes launch ahead of queued lanes but count against `-max-live` (`AK_MAX_LIVE`). They show in `ak status` and stay out of `needs_attention` and the catch-up. Commands to a review lane are refused. To stop one, turn the review off on the lane it reviews, or cancel that lane.
 
+### Reviewer rotation
+
+`submit_task`, `set_lane_checks` and `repo_checks` accept `review_models`, an ordered array of entries with a required `model` and optional `harness` and `effort`. For example:
+
+```json
+{"review":"on","review_models":[
+  {"model":"gpt-6.3-astra","harness":"copilot","effort":"high"},
+  {"model":"claude-opus-5.5","harness":"copilot"}
+],"review_rounds":4}
+```
+
+The lane's list wins over the repo's, then `AK_REVIEW_MODELS`, a comma list such as `gpt-6.3-astra:high,claude-opus-5.5`. An omitted harness uses the usual review harness precedence. Effort is passed as Copilot's `--reasoning-effort` or Claude Code's `--effort`; leaving it out keeps the harness default. Model IDs pass through unchanged. Lists and caps do not turn review on: set `review: "on"` too.
+
+Each round uses the next entry, continuing the rotation after a worker fix and across deliveries. A clean head needs the latest review from each of the last two distinct model IDs in the rotation to find nothing blocking on that exact head; a single-model rotation needs one. A new commit needs fresh reviews. The reviewer labels findings `blocking`, `should_fix` or `nit`. Only blocking findings require a worker fix. The others are recorded and included as quoted, optional data in the next worker brief, without a bounce. They are never promoted to captain messages. The kernel decides whether the head is clean; a reviewer cannot authorize delivery or override another review.
+
+`review_rounds` is a total round budget per delivery, including reviews before and after worker fixes. Precedence is lane, repo, `AK_REVIEW_ROUNDS`, then 4. Explicit caps range from 1 to 1000. At the cap, if the head is not clean, the lane parks with a captain question listing its open blocking findings. Reply through `answer_question` with `ship anyway`, `give it N more rounds` (N from 1 to 1000), or `fail`. Shipping anyway applies only to the reviewed SHA and does not skip checks or other delivery guards. Extra rounds extend the current budget; delivery resets the budget, not the history or rotation position. The judge cannot answer this kernel question.
+
+While the cap question is open, resume and steer are refused. Cancel and discard still work and withdraw the question.
+
+Retrying a failed or canceled lane starts a fresh round budget and reviewer retry, while preserving the review history and rotation position.
+
+Every kernel push uses this gate, including steers and PR-comment fix rounds on an open PR. Each reviewer sees the full diff against base and git commands for the commits and delta since the previous reviewed head. A follow round with no new commits skips review. `show_lane` lists every round's model, harness, effort, SHA, verdict and blocking count, with findings quoted as data. Round lanes remain `<lane>-r<n>`.
+
+Reviewer completions are parsed strictly, including enums, finding severities, unknown fields and contradictory verdicts. A malformed verdict or unfinished rotation review counts as a failed round and gets one fresh-session retry, on the same model, subject to the budget. A second failed attempt fails the lane unless the round cap has already sent it to the captain.
+
 ## When verification fails
 
-A failed check or a request for changes sends the lane back to its worker with the evidence: the failed command, its exit code and up to the last 60 lines of its output, or the reviewer's findings. The worker fixes it and reports `complete` again, and the new commit is checked and reviewed from scratch. After 2 returns the next failure fails the lane. `ak show` and `show_lane` print the full feedback.
+A failed check or a request for changes sends the lane back to its worker with the evidence: the failed command, its exit code and up to the last 60 lines of its output, or the reviewer's findings. The worker fixes it and reports `complete` again, and the new commit is checked and reviewed from scratch. Without `review_models` or an explicit `review_rounds` (including their environment settings), the legacy single-reviewer path remains: after 2 returns the next failure fails the lane. Rotation review bounces use their review budget instead; failed checks still use the existing return limit. `ak show` and `show_lane` print the full feedback.
 
-Two failures aren't the worker's to fix, so they fail the lane at once without counting as a return:
+Two failures aren't the worker's to fix, so on the legacy path they fail the lane at once without counting as a return:
 
 - Checks that couldn't run: the setup failed, or a command exited 127 and its program isn't on the supervisor's PATH. A missing script in the repo is the worker's to fix.
 - A review that ended without a verdict: the reviewer called `blocked`, sat idle until it was parked, or its run couldn't launch or was lost too many times.
