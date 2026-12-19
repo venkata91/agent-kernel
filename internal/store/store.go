@@ -208,6 +208,7 @@ var added = []struct{ table, column, def string }{
 	{"lanes", "skills", "TEXT NOT NULL DEFAULT ''"},
 	{"lanes", "skills_repo", "TEXT NOT NULL DEFAULT ''"},
 	{"leader", "skills_epoch", "INTEGER NOT NULL DEFAULT 0"},
+	{"leader", "reviewer_epoch", "INTEGER NOT NULL DEFAULT 0"},
 	{"lanes", "first_check", "TEXT NOT NULL DEFAULT ''"},
 }
 
@@ -275,7 +276,10 @@ func (s *Store) addColumns() error {
 		if _, err := tx.Exec(`DROP TRIGGER IF EXISTS leader_skills`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(skillsGuard)
+		if _, err := tx.Exec(skillsGuard); err != nil {
+			return err
+		}
+		_, err := tx.Exec(reviewerSkillsGuard)
 		return err
 	})
 }
@@ -375,6 +379,17 @@ const skillsGuard = `CREATE TRIGGER IF NOT EXISTS leader_skills BEFORE INSERT ON
 		OR EXISTS (SELECT 1 FROM lanes WHERE state != 'closed' AND skills != ''))
 	BEGIN SELECT RAISE(ABORT, 'this ak is older than the lanes in ak.db: a skills pack is pinned, '
 		|| 'and it would launch workers without it; supervise with a newer ak'); END`
+
+// reviewerSkillsGuard stops a dev-only skills supervisor from dropping a
+// reviewer pack or resuming a recorded reviewer version with the worker plugin.
+// Old pin records have unknown contents, so takeover requires the capability.
+const reviewerSkillsGuard = `CREATE TRIGGER IF NOT EXISTS leader_reviewer BEFORE INSERT ON leader
+	WHEN NEW.reviewer_epoch != NEW.epoch AND (
+		EXISTS (SELECT 1 FROM meta WHERE key = 'skills_pin'
+			AND json_extract(value, '$.reviewer') IS NOT 'absent')
+		OR EXISTS (SELECT 1 FROM lanes WHERE state != 'closed' AND pack IN ('report', 'review') AND skills != ''))
+	BEGIN SELECT RAISE(ABORT, 'this ak cannot load reviewer skills required by a pin or an open lane'
+		|| '. Supervise with a newer ak'); END`
 
 func (s *Store) Close() error { return s.DB.Close() }
 

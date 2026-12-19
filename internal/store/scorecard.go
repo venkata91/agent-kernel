@@ -76,6 +76,36 @@ func per(n, d int) *float64 {
 	return &f
 }
 
+// LaneSkills counts report and review lanes by kind and loaded version,
+// without adding them to the dev metrics.
+type LaneSkills struct {
+	Kind   string `json:"kind"`
+	Skills string `json:"skills"`
+	Lanes  int    `json:"lanes"`
+}
+
+// ScoreLaneSkills groups report and review lanes with a recorded run by kind
+// and version, oldest group first.
+func ScoreLaneSkills(q Q, since int64) ([]LaneSkills, error) {
+	rows, err := q.Query(`SELECT pack, CASE WHEN skills = '' THEN 'none' ELSE skills END AS sk, count(*)
+		FROM lanes WHERE pack IN ('report', 'review') AND created_at >= ?
+			AND EXISTS (SELECT 1 FROM runs WHERE runs.lane_id = lanes.id)
+		GROUP BY pack, sk ORDER BY min(created_at), pack, sk`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LaneSkills
+	for rows.Next() {
+		var l LaneSkills
+		if err := rows.Scan(&l.Kind, &l.Skills, &l.Lanes); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
 // LaneFailure is a scored lane that went wrong somewhere: its first check
 // failed, a review blocked it, its worker asked a question, or the user undid
 // one of its rulings. The texts are the workers'.

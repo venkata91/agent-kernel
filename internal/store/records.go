@@ -563,6 +563,8 @@ type Leader struct {
 	Accounts bool
 	// Skills: the leader launches workers with the pinned skills pack.
 	Skills bool
+	// ReviewerSkills: the leader also selects the reviewer plugin by lane kind.
+	ReviewerSkills bool
 }
 
 // BumpEpoch records a new leader and returns its epoch. Only call it while
@@ -570,9 +572,10 @@ type Leader struct {
 func BumpEpoch(q Q, l Leader) (int64, error) {
 	var epoch int64
 	err := q.QueryRow(`INSERT INTO leader (id, epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch, verify_epoch,
-		judge_epoch, act_epoch, follow_epoch, account_epoch, skills_epoch) VALUES (1, 1, ?,?,?,?,?, 1, 1, 1, 1, 1, 1, 1)
+		judge_epoch, act_epoch, follow_epoch, account_epoch, skills_epoch, reviewer_epoch) VALUES (1, 1, ?,?,?,?,?, 1, 1, 1, 1, 1, 1, 1, 1)
 		ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, kinds_epoch = epoch + 1, verify_epoch = epoch + 1,
-		judge_epoch = epoch + 1, act_epoch = epoch + 1, follow_epoch = epoch + 1, account_epoch = epoch + 1, skills_epoch = epoch + 1, pid = excluded.pid, pid_start = excluded.pid_start,
+		judge_epoch = epoch + 1, act_epoch = epoch + 1, follow_epoch = epoch + 1, account_epoch = epoch + 1,
+		skills_epoch = epoch + 1, reviewer_epoch = epoch + 1, pid = excluded.pid, pid_start = excluded.pid_start,
 		boot_id = excluded.boot_id, host = excluded.host, acquired_at = excluded.acquired_at
 		RETURNING epoch`, l.PID, l.PIDStart, l.BootID, l.Host, l.AcquiredAt).Scan(&epoch)
 	return epoch, err
@@ -581,8 +584,9 @@ func BumpEpoch(q Q, l Leader) (int64, error) {
 func CurrentLeader(q Q) (*Leader, error) {
 	var l Leader
 	err := q.QueryRow(`SELECT epoch, pid, pid_start, boot_id, host, acquired_at, kinds_epoch = epoch,
-		verify_epoch = epoch, judge_epoch = epoch, follow_epoch = epoch, account_epoch = epoch, skills_epoch = epoch FROM leader WHERE id = 1`).Scan(&l.Epoch,
-		&l.PID, &l.PIDStart, &l.BootID, &l.Host, &l.AcquiredAt, &l.Kinds, &l.Verify, &l.Judge, &l.Follow, &l.Accounts, &l.Skills)
+		verify_epoch = epoch, judge_epoch = epoch, follow_epoch = epoch, account_epoch = epoch, skills_epoch = epoch,
+		reviewer_epoch = epoch FROM leader WHERE id = 1`).Scan(&l.Epoch,
+		&l.PID, &l.PIDStart, &l.BootID, &l.Host, &l.AcquiredAt, &l.Kinds, &l.Verify, &l.Judge, &l.Follow, &l.Accounts, &l.Skills, &l.ReviewerSkills)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

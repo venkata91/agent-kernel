@@ -91,6 +91,82 @@ func TestScorecard(t *testing.T) {
 	}
 }
 
+func TestScoreLaneSkillsExcludesUnlaunched(t *testing.T) {
+	s := open(t)
+	for _, l := range []Lane{
+		{ID: "queued", Pack: "report", State: "queued", CreatedAt: 1},
+		{ID: "refused", Pack: "report", State: "failed", CreatedAt: 2},
+		{ID: "none", Pack: "report", State: "done", CreatedAt: 3},
+		{ID: "review", Pack: "review", State: "running", Skills: "v1@abc", CreatedAt: 4},
+	} {
+		if err := InsertLane(s.DB, &l); err != nil {
+			t.Fatal(err)
+		}
+		if l.ID == "none" || l.ID == "review" {
+			if err := InsertRun(s.DB, &Run{LaneID: l.ID, Incarnation: 1, Token: l.ID}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	got, err := ScoreLaneSkills(s.DB, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []LaneSkills{{Kind: "report", Skills: "none", Lanes: 1}, {Kind: "review", Skills: "v1@abc", Lanes: 1}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("versions %+v, want %+v", got, want)
+	}
+}
+
+func TestScoreLaneSkillsGroupsRecordedLanes(t *testing.T) {
+	s := open(t)
+	for _, l := range []Lane{
+		{ID: "report", Pack: "report", CreatedAt: 1},
+		{ID: "report-retry", Pack: "report", CreatedAt: 2},
+		{ID: "review", Pack: "review", Skills: "v1@abc", CreatedAt: 3},
+		{ID: "review-again", Pack: "review", Skills: "v1@abc", CreatedAt: 4},
+		{ID: "review-v2", Pack: "review", Skills: "v2@def", CreatedAt: 5},
+		{ID: "report-v1", Pack: "report", Skills: "v1@abc", CreatedAt: 6},
+		{ID: "dev", Pack: "dev", Skills: "v1@abc", CreatedAt: 7},
+	} {
+		l.State = "done"
+		if err := InsertLane(s.DB, &l); err != nil {
+			t.Fatal(err)
+		}
+		if err := InsertRun(s.DB, &Run{LaneID: l.ID, Incarnation: 1, Token: l.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := InsertRun(s.DB, &Run{LaneID: "report-retry", Incarnation: 2, Token: "retry"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ScoreLaneSkills(s.DB, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []LaneSkills{
+		{Kind: "report", Skills: "none", Lanes: 2},
+		{Kind: "review", Skills: "v1@abc", Lanes: 2},
+		{Kind: "review", Skills: "v2@def", Lanes: 1},
+		{Kind: "report", Skills: "v1@abc", Lanes: 1},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("groups %+v, want %+v", got, want)
+	}
+	got, err = ScoreLaneSkills(s.DB, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []LaneSkills{
+		{Kind: "review", Skills: "v1@abc", Lanes: 1},
+		{Kind: "review", Skills: "v2@def", Lanes: 1},
+		{Kind: "report", Skills: "v1@abc", Lanes: 1},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("groups since 4: %+v, want %+v", got, want)
+	}
+}
+
 func TestScoreFailures(t *testing.T) {
 	s := scoreDB(t)
 	got, err := ScoreFailures(s.DB, 100)

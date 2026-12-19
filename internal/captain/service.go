@@ -172,8 +172,10 @@ func (c *Service) Submit(cmd supervisor.Command) (string, error) {
 		return "", err
 	}
 	pr := k == lane.KindDev && d == devlane.DeliverPR || k == lane.KindReport && cmd.PR > 0
-	// Only a dev lane on the default harness loads the pinned pack.
-	pack := k == lane.KindDev && (cmd.Harness == "" || c.Setup != nil && cmd.Harness == c.Setup.Harness.Name())
+	pack, err := c.submitSkills(k, cmd.Harness)
+	if err != nil {
+		return "", err
+	}
 	warn, err := c.preflight(pr, pack)
 	if err != nil {
 		return "", err
@@ -230,8 +232,8 @@ var onFinish = map[string]string{
 }
 
 // preflight runs the setup checks that matter to a submit, pack telling
-// whether its lane would load the pinned skills pack: a dev lane on the
-// default harness. When the submit would start the supervisor, a failure
+// whether its lane would load the pinned skills pack.
+// When the submit would start the supervisor, a failure
 // refuses it, since every lane would fail; with one running (whose
 // environment may differ) failures only warn.
 func (c *Service) preflight(pr, pack bool) (string, error) {

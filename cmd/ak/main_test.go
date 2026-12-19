@@ -963,13 +963,29 @@ func TestScorecardCLI(t *testing.T) {
 		Skills: "v1@aaaaaaaaaaaa", FirstCheck: "fail", CreatedAt: time.Now().UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
+	for _, kind := range []string{"report", "review"} {
+		if err := store.InsertLane(us.DB, &store.Lane{ID: kind, Pack: kind, Repo: "/r", State: "done",
+			Skills: "v2@bbbbbbbbbbbb", CreatedAt: time.Now().Unix()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.InsertRun(us.DB, &store.Run{LaneID: kind, Incarnation: 1, Token: kind}); err != nil {
+			t.Fatal(err)
+		}
+		if out, stderr, code := ak(t, user, "", "show", kind); code != 0 ||
+			!strings.Contains(out, "skills    v2@bbbbbbb\n") {
+			t.Fatalf("show %s: code %d %s %s", kind, code, out, stderr)
+		}
+	}
 	if out, stderr, code := ak(t, user, "", "scorecard", "-failures"); code != 0 ||
-		!strings.Contains(out, "v1@aaaaaaa  1      0% (0/1)") || !strings.Contains(out, "lanes that went wrong:\n  l1 (v1@aaaaaaa, first check fail)") {
+		!strings.Contains(out, "v1@aaaaaaa  1      0% (0/1)") || !strings.Contains(out, "lanes that went wrong:\n  l1 (v1@aaaaaaa, first check fail)") ||
+		!strings.Contains(out, "report and review lane skills:") || !strings.Contains(out, "report  v2@bbbbbbb  1") {
 		t.Fatalf("text: code %d %s %s", code, out, stderr)
 	}
 	out, stderr, code := ak(t, user, "", "scorecard", "-json", "-since", "1d")
 	var sc captain.Score
-	if code != 0 || json.Unmarshal([]byte(out), &sc) != nil || len(sc.Rows) != 1 || sc.Rows[0].Lanes != 1 || sc.Rows[0].FirstPassRate == nil {
+	if code != 0 || json.Unmarshal([]byte(out), &sc) != nil || len(sc.Rows) != 1 || sc.Rows[0].Lanes != 1 || sc.Rows[0].FirstPassRate == nil ||
+		len(sc.LaneSkills) != 2 || sc.LaneSkills[0].Kind != "report" || sc.LaneSkills[0].Skills != "v2@bbbbbbbbbbbb" || sc.LaneSkills[0].Lanes != 1 ||
+		sc.LaneSkills[1].Kind != "review" || sc.LaneSkills[1].Skills != "v2@bbbbbbbbbbbb" || sc.LaneSkills[1].Lanes != 1 {
 		t.Fatalf("json: code %d %s %s", code, out, stderr)
 	}
 	for _, args := range [][]string{{"scorecard", "-since", "never"}, {"scorecard", "x"}} {

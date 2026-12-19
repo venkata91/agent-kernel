@@ -6,10 +6,34 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/skills"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
+
+// submitSkills checks only the setup's adapter here. The supervisor checks
+// every adapter at launch, including a reviewer pack that needs cloning again.
+func (c *Service) submitSkills(kind, harness string) (bool, error) {
+	if skills.LanePlugin(kind) == "" || harness != "" && (c.Setup == nil || harness != c.Setup.Harness.Name()) {
+		return false, nil
+	}
+	if kind == lane.KindDev {
+		return true, nil
+	}
+	p, pinned, err := skills.Current(c.S.DB)
+	if err != nil || !pinned {
+		return false, err
+	}
+	switch p.Reviewer {
+	case skills.ReviewerAbsent:
+		return false, nil
+	case skills.ReviewerPresent:
+		return true, nil
+	}
+	dir, err := skills.LaneDir(c.Home, p, kind, false)
+	return dir != "", err
+}
 
 // PinSkills pins tag of the skills pack in repo ("" is the default repo), so
 // lanes that launch from now on load that version. With no tag it reports the
@@ -27,9 +51,11 @@ func (c *Service) PinSkills(tag, repo string) (string, error) {
 		return "", err
 	}
 	if err := c.S.Tx(func(tx *sql.Tx) error {
-		if l, err := store.CurrentLeader(tx); err == nil && !l.Skills && proc.Alive(l.PID, l.PIDStart) {
-			return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which would launch "+
-				"workers without the pack; ask the user before restarting it with this ak, then pin again", l.PID)
+		if l, err := store.CurrentLeader(tx); err == nil {
+			if proc.Alive(l.PID, l.PIDStart) && (!l.Skills || p.Reviewer == skills.ReviewerPresent && !l.ReviewerSkills) {
+				return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which cannot load "+
+					"the requested worker or reviewer skills pack. Ask the user before restarting it with this ak, then pin again", l.PID)
+			}
 		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
@@ -37,8 +63,9 @@ func (c *Service) PinSkills(tag, repo string) (string, error) {
 	}); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("skills: pinned %s from %s.\nLanes that launch from now on load its %s plugin. "+
-		"Lanes already launched keep the version they started with.\n", skills.Short(p.Version()), p.Repo, skills.Plugin), nil
+	return fmt.Sprintf("skills: pinned %s from %s.\nNew dev lanes load %s. Report and review lanes load %s when present. "+
+		"Judge lanes load no pack. Lanes already launched keep the version they started with.\n",
+		skills.Short(p.Version()), p.Repo, skills.Plugin, skills.ReviewerPlugin), nil
 }
 
 // UnpinSkills clears the pin, so lanes that launch from now on load no pack.

@@ -70,3 +70,54 @@ func TestScorecard(t *testing.T) {
 		t.Fatalf("bad since: %s", out)
 	}
 }
+
+func TestScorecardReviewerVersions(t *testing.T) {
+	home, _, s := kernel(t)
+	svc := &Service{S: s, Home: home}
+	c := connect(t, svc)
+	now := time.Now().Unix()
+	for _, l := range []store.Lane{
+		{ID: "report", Pack: "report", Skills: "v2@bbbbbbbbbb", CreatedAt: now},
+		{ID: "report-again", Pack: "report", Skills: "v2@bbbbbbbbbb", CreatedAt: now},
+		{ID: "review", Pack: "review", Skills: "v1@aaaaaaaaaa", CreatedAt: now},
+		{ID: "old", Pack: "report", CreatedAt: now - 3*86400},
+		{ID: "judge", Pack: "judge", CreatedAt: now},
+	} {
+		l.State, l.Title = "done", l.ID
+		if err := store.InsertLane(s.DB, &l); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.InsertRun(s.DB, &store.Run{LaneID: l.ID, Incarnation: 1, Token: l.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := c.ok("scorecard", nil, "scorecard: no dev lanes yet.", "report and review lane skills:",
+		"report  v2@bbbbbbb  2", "none", "v1@aaaaaaa")
+	if strings.Contains(out, "judge") {
+		t.Fatalf("included judge:\n%s", out)
+	}
+	sc, err := svc.Scorecard("2d", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Rows       []store.ScoreRow `json:"rows"`
+		LaneSkills []struct {
+			Kind   string `json:"kind"`
+			Skills string `json:"skills"`
+			Lanes  int    `json:"lanes"`
+		} `json:"lane_skills"`
+	}
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Rows) != 0 || len(got.LaneSkills) != 2 || got.LaneSkills[0].Kind != "report" ||
+		got.LaneSkills[0].Skills != "v2@bbbbbbbbbb" || got.LaneSkills[0].Lanes != 2 ||
+		got.LaneSkills[1].Kind != "review" || got.LaneSkills[1].Skills != "v1@aaaaaaaaaa" || got.LaneSkills[1].Lanes != 1 {
+		t.Fatalf("scorecard: %s", b)
+	}
+}

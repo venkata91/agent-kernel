@@ -658,9 +658,6 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		return false, err
 	}
 	if pack.version != "" {
-		if login, ok := pf.checkSkillsLogin(a); ok && login.State == adapter.LoginMissing {
-			return refuse("worker not logged in: " + login.Detail)
-		}
 		wait, err := sv.skillsReady(l, pack.pin)
 		if err != nil {
 			return refuse(err.Error())
@@ -668,7 +665,15 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		if wait {
 			return false, nil
 		}
-		spec.Skills = skills.PluginDir(sv.cfg.Home, pack.pin)
+		spec.Skills, err = skills.LaneDir(sv.cfg.Home, pack.pin, l.Pack, l.Skills != "")
+		if err != nil {
+			return refuse(err.Error())
+		}
+		if spec.Skills != "" {
+			if login, ok := pf.checkSkillsLogin(a); ok && login.State == adapter.LoginMissing {
+				return refuse("worker not logged in: " + login.Detail)
+			}
+		}
 	}
 	all, err := store.Decisions(sv.S.DB, l.ID, false)
 	if err != nil {
@@ -748,7 +753,9 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 			return err
 		}
 		l.CurrentRunID, l.NotBefore = r.ID, 0
-		l.Skills, l.SkillsRepo = pack.version, pack.pin.Repo
+		if spec.Skills != "" {
+			l.Skills, l.SkillsRepo = pack.version, pack.pin.Repo
+		}
 		detail := fmt.Sprintf("run %d (incarnation %d, %s %s)", r.ID, inc, a.Name(), ver)
 		if spec.Resume {
 			detail += ", resuming " + spec.HarnessSessionID
@@ -829,24 +836,27 @@ type lanePack struct {
 }
 
 // laneSkills is the pack a lane's launch loads: the version the lane recorded
-// at its first run, or else, at the first launch of a dev lane, the pin if
-// its harness can load a pack. Review, judge and report lanes load none. It
-// doesn't change the lane: the launch records the version with the run, so
-// a refused launch takes the pin as it is at the next try.
+// at its first run, or else the pin if its kind and harness can load a pack.
+// The launch selects the plugin once the clone is ready and records a version
+// only if that plugin exists. A refused launch takes the pin again next try.
 func (sv *Supervisor) laneSkills(q store.Q, l *store.Lane, a adapter.Adapter, inc int) (lanePack, error) {
 	if tag, sha, ok := skills.ParseVersion(l.Skills); ok {
 		repo := l.SkillsRepo
 		if repo == "" {
 			repo = skills.DefaultRepo
 		}
-		return lanePack{l.Skills, skills.Pin{Repo: repo, Tag: tag, SHA: sha}}, nil
+		p := skills.Pin{Repo: repo, Tag: tag, SHA: sha}
+		return lanePack{l.Skills, p}, nil
 	}
-	if inc != 1 || l.Skills != "" || l.Pack != lane.KindDev || !a.Caps().LoadSkills {
+	if inc != 1 || l.Skills != "" || skills.LanePlugin(l.Pack) == "" || !a.Caps().LoadSkills {
 		return lanePack{}, nil
 	}
 	cur, pinned, err := skills.Current(q)
 	if err != nil || !pinned {
 		return lanePack{}, err
+	}
+	if skills.LanePlugin(l.Pack) == skills.ReviewerPlugin && cur.Reviewer == skills.ReviewerAbsent {
+		return lanePack{}, nil
 	}
 	return lanePack{cur.Version(), cur}, nil
 }
@@ -866,6 +876,8 @@ type skillsJob struct {
 // it ends: the lane stays queued, and other lanes launch meanwhile. A clone's
 // result counts only for the lanes that waited on it.
 func (sv *Supervisor) skillsReady(l *store.Lane, p skills.Pin) (wait bool, err error) {
+	// Clone jobs share one key even if a lane predates presence metadata.
+	p.Reviewer = ""
 	// A supervisor shutting down stopped its clones: the lane waits for the
 	// next one.
 	if sv.runCtx().Err() != nil {

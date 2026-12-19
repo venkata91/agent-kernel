@@ -36,7 +36,7 @@ func TestPinClonesTheTagAndSavesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p != (Pin{Repo: repo, Tag: "good", SHA: sha}) {
+	if p != (Pin{Repo: repo, Tag: "good", SHA: sha, Reviewer: ReviewerAbsent}) {
 		t.Fatalf("pin %+v, want the tag's commit %s", p, sha)
 	}
 	if _, err := os.Stat(filepath.Join(PluginDir(home, p), "skills", "implement", "SKILL.md")); err != nil {
@@ -69,6 +69,79 @@ func TestPinRefusesATagWithoutTheWorkerPack(t *testing.T) {
 	}
 	if _, err := PinTag(s.DB, home, repo, "../up"); err == nil {
 		t.Fatal("pinned a tag that is not a plain name")
+	}
+}
+
+func TestValidateOptionalReviewer(t *testing.T) {
+	url, _ := skillstest.ReviewerRepo(t)
+	dir := strings.TrimPrefix(url, "file://")
+	if err := validate(dir, "reviewer"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "plugins", "factory-reviewer", "skills", "review", "SKILL.md")
+	if err := os.WriteFile(path, []byte("---\nname: review\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := validate(dir, "reviewer"); err == nil || !strings.Contains(err.Error(), "factory-reviewer") {
+		t.Fatalf("invalid reviewer accepted: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := validate(dir, "reviewer"); err == nil || !strings.Contains(err.Error(), "factory-reviewer") {
+		t.Fatalf("empty reviewer accepted: %v", err)
+	}
+}
+
+func TestLaneDirLegacyReviewer(t *testing.T) {
+	for _, invalid := range []string{"empty", "frontmatter", "read error", "directory access"} {
+		t.Run(invalid, func(t *testing.T) {
+			home := t.TempDir()
+			p := Pin{Tag: "test", SHA: "abcdef"}
+			path := filepath.Join(Dir(home, p), "plugins", ReviewerPlugin, "skills", "review", "SKILL.md")
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			switch invalid {
+			case "frontmatter":
+				if err := os.WriteFile(path, []byte("---\nname: review\n---\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			case "read error":
+				if err := os.Mkdir(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "directory access":
+				dir := filepath.Dir(path)
+				if err := os.Remove(dir); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("review", dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, mode := range []struct {
+				name     string
+				presence string
+				recorded bool
+			}{
+				{name: "legacy"},
+				{name: "pinned", presence: ReviewerPresent},
+				{name: "recorded", recorded: true},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					p.Reviewer = mode.presence
+					dir, err := LaneDir(home, p, "report", mode.recorded)
+					if mode.name == "legacy" && (invalid == "empty" || invalid == "frontmatter") {
+						if dir != "" || err != nil {
+							t.Fatalf("legacy reviewer: %q, %v", dir, err)
+						}
+					} else if err == nil {
+						t.Fatalf("invalid reviewer accepted: %q", dir)
+					}
+				})
+			}
+		})
 	}
 }
 

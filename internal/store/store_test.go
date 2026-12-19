@@ -544,10 +544,10 @@ func TestOpenAddsMissingColumns(t *testing.T) {
 	}
 	// An index on a column must go before the column can.
 	qs := []string{"DROP INDEX lanes_review", "DROP INDEX decisions_lane", "DROP TRIGGER leader_kinds", "DROP TRIGGER leader_verify", "DROP TRIGGER leader_judge",
-		"DROP TRIGGER leader_act", "DROP TRIGGER leader_follow", "DROP TRIGGER leader_account", "DROP TRIGGER leader_skills", "ALTER TABLE lanes DROP COLUMN delivery", "ALTER TABLE lanes DROP COLUMN report",
+		"DROP TRIGGER leader_act", "DROP TRIGGER leader_follow", "DROP TRIGGER leader_account", "DROP TRIGGER leader_skills", "DROP TRIGGER leader_reviewer", "ALTER TABLE lanes DROP COLUMN delivery", "ALTER TABLE lanes DROP COLUMN report",
 		"ALTER TABLE runs DROP COLUMN memory_ids", "ALTER TABLE verdicts DROP COLUMN run_id",
 		"ALTER TABLE verdicts DROP COLUMN answer"}
-	for _, c := range []string{"kinds_epoch", "verify_epoch", "judge_epoch", "act_epoch", "follow_epoch", "account_epoch", "skills_epoch"} {
+	for _, c := range []string{"kinds_epoch", "verify_epoch", "judge_epoch", "act_epoch", "follow_epoch", "account_epoch", "skills_epoch", "reviewer_epoch"} {
 		qs = append(qs, "ALTER TABLE leader DROP COLUMN "+c)
 	}
 	for _, c := range []string{"held_until", "verdict_id", "draft", "refusal"} {
