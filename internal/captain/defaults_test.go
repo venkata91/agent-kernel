@@ -26,6 +26,28 @@ func TestRepoChecksValidatesSavedReviewHarness(t *testing.T) {
 	}
 }
 
+func TestRepoChecksValidatesSavedReviewerSettings(t *testing.T) {
+	for _, field := range []string{"review_model", "review_reasoning_effort"} {
+		t.Run(field, func(t *testing.T) {
+			c, s, _, _, repo := repoKit(t)
+			c.ok("repo_checks", map[string]any{"repo": repo, field: "saved"}, "saved.")
+			before, err := devlane.LoadRepoConfig(s.DB, repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, isErr := c.call("repo_checks", map[string]any{"repo": repo, "review_harness": "agy"})
+			if !isErr || !strings.Contains(out, "can't pick") {
+				t.Fatalf("agy accepted with saved %s: %s", field, out)
+			}
+			after, err := devlane.LoadRepoConfig(s.DB, repo)
+			if err != nil || after.ReviewHarness != before.ReviewHarness || after.ReviewModel != before.ReviewModel ||
+				after.ReviewReasoningEffort != before.ReviewReasoningEffort {
+				t.Fatalf("refused change altered settings: %+v %v", after, err)
+			}
+		})
+	}
+}
+
 func TestInvalidRepoReviewerDoesNotRegister(t *testing.T) {
 	c, s, _, _, repo := repoKit(t)
 	for _, field := range []string{"review_model", "review_reasoning_effort"} {

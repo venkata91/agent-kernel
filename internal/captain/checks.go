@@ -59,10 +59,10 @@ func RepoChecks(s *store.Store, home string, now int64, repo string, ch RepoChan
 	if changed {
 		rc, err = devlane.UpdateRepoConfigChecked(s, now, root, func(rc *devlane.RepoConfig) error {
 			reviewHarness := firstOf(ch.ReviewHarness, rc.ReviewHarness)
-			if err := supervisor.ValidateHarnessModel(reviewHarness, ch.ReviewModel); err != nil {
+			if err := supervisor.ValidateHarnessModel(reviewHarness, firstOf(ch.ReviewModel, rc.ReviewModel)); err != nil {
 				return err
 			}
-			if err := supervisor.ValidateHarnessEffort(reviewHarness, ch.ReviewReasoningEffort); err != nil {
+			if err := supervisor.ValidateHarnessEffort(reviewHarness, firstOf(ch.ReviewReasoningEffort, rc.ReviewReasoningEffort)); err != nil {
 				return err
 			}
 			switch {
