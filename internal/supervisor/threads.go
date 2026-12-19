@@ -90,7 +90,8 @@ func (sv *Supervisor) threadReply(ev *store.Event) (outcome, error) {
 		if err != nil {
 			return outcome{}, err
 		}
-		ended := l.State == string(lane.Closed) || l.FollowEnd != ""
+		ended := l.FollowEnd != "" || l.State == string(lane.Closed) ||
+			l.State == string(lane.Cancelled) || l.State == string(lane.Failed)
 		if ended || rc.Replies() == "off" || rc.Replies() == "ask" && !p.Approved {
 			status := "skipped"
 			if !ended && rc.Replies() == "ask" {

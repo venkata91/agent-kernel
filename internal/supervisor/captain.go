@@ -519,7 +519,7 @@ func (sv *Supervisor) handleCaptain(ev *store.Event) (outcome, error) {
 				}
 			}
 			if kind == CmdCancel {
-				return store.CloseDecisions(tx, sv.now(), l.ID, "")
+				return sv.retirePRReplies(tx, l)
 			}
 			return nil
 		})}, nil

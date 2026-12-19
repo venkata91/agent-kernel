@@ -121,10 +121,10 @@ func TestEndedPRRetiresApprovalAndReminder(t *testing.T) {
 
 func TestAbandonedLaneRetiresPRReplies(t *testing.T) {
 	parallelForgeTest(t)
-	for _, command := range []string{CmdDiscard, CmdCleanup} {
+	for _, command := range []string{CmdDiscard, CmdCleanup, CmdCancel} {
 		t.Run(command, func(t *testing.T) {
 			e, f, l, head := newThreadEnv(t)
-			e.repoChecks(devlane.RepoConfig{PRReplies: "ask", ReplyAgeSeconds: 300})
+			e.repoChecks(devlane.RepoConfig{PRReplies: "ask", ReplyAgeSeconds: 300, FollowRounds: 1})
 			r := e.launches(2)
 			e.hook(r, adapter.HookBusy)
 			e.declare(r, worker.Declaration{Kind: worker.Complete, NoChange: true, Note: "Already guarded",
@@ -142,6 +142,8 @@ func TestAbandonedLaneRetiresPRReplies(t *testing.T) {
 			if err := store.FinishEffect(e.sv.S.DB, e.clk.Now(), summary.ID, "approval", head, "Queued summary"); err != nil {
 				t.Fatal(err)
 			}
+			selection := e.replySelection(l.ID)
+			state := "closed"
 			if command == CmdCleanup {
 				git(t, e.repo, "merge", "--ff-only", l.Branch)
 				git(t, e.repo, "push", "origin", "main")
@@ -149,17 +151,31 @@ func TestAbandonedLaneRetiresPRReplies(t *testing.T) {
 				f.forge.prs[l.Branch].State = "MERGED"
 				f.forge.mu.Unlock()
 			}
+			if command == CmdCancel {
+				st := green(l, head)
+				st.Comments = []devlane.PRNote{{ID: 1, Author: "reviewer", Body: "Another review comment"}}
+				f.set(l.PRURL, st)
+				e.clk.Add(e.sv.cfg.FollowEvery)
+				e.forgeTick()
+				e.want(l.ID, "parked/follow")
+				state = "cancelled"
+			}
 			e.send(command, l.ID, Command{})
-			l = e.want(l.ID, "closed")
+			l = e.want(l.ID, state)
 			if kinds := attnKinds(e, l.ID); strings.Contains(kinds, "pr_replies") || strings.Contains(kinds, "pr_reminder") {
-				t.Errorf("closed lane still asks for action: %s", kinds)
+				t.Errorf("ended lane still asks for action: %s", kinds)
 			}
 			if pending, err := PendingReplies(e.sv.S.DB, l); err != nil || pending != "" {
-				t.Errorf("closed lane retained approvals: %q: %v", pending, err)
+				t.Errorf("ended lane retained approvals: %q: %v", pending, err)
 			}
 			seen := devlane.DecodeFollowSeen(l.FollowSeen)
 			if seen.ReminderAt != 0 || len(seen.ReminderThreads) != 0 || len(seen.Raised) != 0 {
-				t.Errorf("closed lane retained reminder state: %+v", seen)
+				t.Errorf("ended lane retained reminder state: %+v", seen)
+			}
+			if command == CmdCancel {
+				if result := e.send(CmdApproveReplies, l.ID, selection); !strings.Contains(result, "rejected") {
+					t.Errorf("cancelled lane accepted a stale reply approval: %s", result)
+				}
 			}
 			p := threadReply{Thread: "thread-1", Token: f.threads[0].Token(), Head: head,
 				Key: "late-reply:" + l.ID, Body: "Do not post after cleanup", Approved: true}
@@ -171,11 +187,37 @@ func TestAbandonedLaneRetiresPRReplies(t *testing.T) {
 			e.tick()
 			ev, err := store.GetEvent(e.sv.S.DB, evID)
 			if err != nil || ev.Status != "done" {
-				t.Errorf("closed lane's reply was retried: %+v: %v", ev, err)
+				t.Errorf("ended lane's reply was retried: %+v: %v", ev, err)
 			}
 			if len(f.posts()) != 0 || len(f.resolved) != 0 {
-				t.Fatal("closed lane replied or resolved a thread")
+				t.Fatal("ended lane replied or resolved a thread")
 			}
 		})
+	}
+
+}
+
+func TestThreadReplySkipsFailedLane(t *testing.T) {
+	parallelForgeTest(t)
+	e, f, l, head := newThreadEnv(t)
+	r := e.launches(2)
+	e.hook(r, adapter.HookBusy)
+	e.declare(r, worker.Declaration{Kind: worker.Fail, Note: "Cannot finish this round"})
+	e.tick()
+	e.want(l.ID, "failed")
+	p := threadReply{Thread: "thread-1", Token: f.threads[0].Token(), Head: head,
+		Key: "late-reply:" + l.ID, Body: "Do not post after failure", Approved: true}
+	evID, _, err := store.InsertEvent(e.sv.S.DB, e.clk.Now(), store.NewEvent{
+		Source: "kernel", Type: "kernel.thread_reply", LaneID: l.ID, DedupKey: p.Key, Payload: p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tick()
+	ev, err := store.GetEvent(e.sv.S.DB, evID)
+	if err != nil || ev.Status != "done" || ev.Result != "reply skipped" {
+		t.Errorf("failed lane did not skip its reply: %+v: %v", ev, err)
+	}
+	if len(f.posts()) != 0 || len(f.resolved) != 0 {
+		t.Fatal("failed lane replied or resolved a thread")
 	}
 }
