@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
 )
@@ -102,7 +103,8 @@ func (d launchDefaults) resolveLaunch(c *Command, rc devlane.RepoConfig) {
 	}
 }
 
-func (d launchDefaults) resolveCommand(q store.Q, c *Command) error {
+// resolveCommand also reports whether the reviewer is active or explicitly selected.
+func (d launchDefaults) resolveCommand(q store.Q, c *Command) (bool, error) {
 	c.Harness = strings.TrimSpace(c.Harness)
 	root, err := devlane.RepoRoot(c.Repo)
 	if err != nil {
@@ -110,21 +112,26 @@ func (d launchDefaults) resolveCommand(q store.Q, c *Command) error {
 	}
 	rc, err := devlane.LoadRepoConfig(q, root)
 	if err != nil {
-		return err
+		return false, err
 	}
+	checkReview := c.ReviewHarness != "" || (c.Kind == "" || c.Kind == lane.KindDev) &&
+		c.Review != ReviewOff && (c.Review == ReviewOn || rc.Review)
 	d.resolveLaunch(c, rc)
 	if err := ValidateHarnessModel(c.Harness, c.Model); err != nil {
-		return err
+		return false, err
 	}
 	if err := ValidateHarnessEffort(c.Harness, c.ReasoningEffort); err != nil {
-		return err
+		return false, err
 	}
 	c.ReviewHarness, c.ReviewModel = d.resolveReview(c.ReviewHarness, c.ReviewModel, rc, c.Harness)
 	c.ReviewReasoningEffort = d.resolveReviewEffort(c.ReviewReasoningEffort, rc, c.ReviewHarness)
-	if err := ValidateHarnessModel(c.ReviewHarness, c.ReviewModel); err != nil {
-		return err
+	if !checkReview {
+		return false, nil
 	}
-	return ValidateHarnessEffort(c.ReviewHarness, c.ReviewReasoningEffort)
+	if err := ValidateHarnessModel(c.ReviewHarness, c.ReviewModel); err != nil {
+		return false, err
+	}
+	return true, ValidateHarnessEffort(c.ReviewHarness, c.ReviewReasoningEffort)
 }
 
 func (d launchDefaults) resolveReviewEffort(effort string, rc devlane.RepoConfig, harness string) string {

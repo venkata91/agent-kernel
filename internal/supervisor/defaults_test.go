@@ -84,6 +84,47 @@ func TestSubmitRejectsResolvedReviewHarness(t *testing.T) {
 	}
 }
 
+func TestSubmitSkipsUnusedReviewHarness(t *testing.T) {
+	for _, source := range []string{"repo", "environment"} {
+		for _, tt := range []struct {
+			name, kind, review, harness string
+			repoReview, refused         bool
+		}{
+			{name: "default off"},
+			{name: "lane off", repoReview: true, review: ReviewOff},
+			{name: "report", kind: "report", repoReview: true},
+			{name: "lane on", review: ReviewOn, refused: true},
+			{name: "repo on", repoReview: true, refused: true},
+			{name: "explicit unused", review: ReviewOff, harness: "unconfigured", refused: true},
+			{name: "explicit configured", review: ReviewOff, harness: "stub"},
+		} {
+			t.Run(source+"/"+tt.name, func(t *testing.T) {
+				if source == "environment" {
+					t.Setenv("AK_REVIEW_HARNESS", "unconfigured")
+				}
+				e := newEnv(t, hooked, nil)
+				rc := devlane.RepoConfig{Review: tt.repoReview}
+				if source == "repo" {
+					rc.ReviewHarness = "unconfigured"
+				}
+				e.repoChecks(rc)
+				c := Command{Task: "task", Repo: e.repo, Kind: tt.kind, Review: tt.review, ReviewHarness: tt.harness}
+				_, _, frontErr := Submit(e.sv.S, e.clk.Now(), "", c)
+				_, supervisorErr := e.sv.submit(&store.Event{LaneID: "lprobe"}, c)
+				for seam, err := range map[string]error{"submit": frontErr, "supervisor": supervisorErr} {
+					if tt.refused {
+						if err == nil || !strings.Contains(err.Error(), "unconfigured") {
+							t.Errorf("%s accepted missing active or explicit reviewer: %v", seam, err)
+						}
+					} else if err != nil {
+						t.Errorf("%s refused an unused inherited reviewer: %v", seam, err)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestOldSupervisorAcceptsImplicitHarness(t *testing.T) {
 	for _, source := range []string{"implicit", "lane", "repo"} {
 		t.Run(source, func(t *testing.T) {

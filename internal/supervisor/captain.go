@@ -261,7 +261,8 @@ func Submit(s *store.Store, now int64, gh string, c Command) (string, int64, err
 		return "", 0, err
 	}
 	resolved := c
-	if err := defaults.resolveCommand(s.DB, &resolved); err != nil {
+	checkReview, err := defaults.resolveCommand(s.DB, &resolved)
+	if err != nil {
 		return "", 0, err
 	}
 	if c.Kind, c.Delivery, err = KindDelivery(c.Kind, c.Delivery); err != nil {
@@ -287,7 +288,7 @@ func Submit(s *store.Store, now int64, gh string, c Command) (string, int64, err
 			return "", 0, fmt.Errorf("not submitted: %w", err)
 		}
 	}
-	if resolved.ReviewHarness != "" {
+	if checkReview && resolved.ReviewHarness != "" {
 		if err := leaderHarness(s, resolved.ReviewHarness); err != nil {
 			return "", 0, fmt.Errorf("review not configured: %w", err)
 		}
@@ -790,7 +791,8 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 		return outcome{}, reject("%v", err)
 	}
 	reviewHarness, reviewModel, reviewEffort := c.ReviewHarness, c.ReviewModel, c.ReviewReasoningEffort
-	if err := sv.defaults.resolveCommand(sv.S.DB, &c); err != nil {
+	checkReview, err := sv.defaults.resolveCommand(sv.S.DB, &c)
+	if err != nil {
 		return outcome{}, reject("%v", err)
 	}
 	if a, ok := sv.adapterNamed(c.Harness); !ok {
@@ -799,11 +801,13 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	} else if why := a.Caps().Refuses(adapter.LaunchSpec{Model: c.Model, ReasoningEffort: c.ReasoningEffort}); why != "" {
 		return outcome{}, reject("%s", why)
 	}
-	if a, ok := sv.adapterNamed(c.ReviewHarness); !ok {
-		return outcome{}, reject("review harness %s is not configured on this supervisor", c.ReviewHarness)
-	} else if why := a.Caps().Refuses(adapter.LaunchSpec{Model: c.ReviewModel,
-		ReasoningEffort: c.ReviewReasoningEffort}); why != "" {
-		return outcome{}, reject("review: %s", why)
+	if checkReview {
+		if a, ok := sv.adapterNamed(c.ReviewHarness); !ok {
+			return outcome{}, reject("review harness %s is not configured on this supervisor", c.ReviewHarness)
+		} else if why := a.Caps().Refuses(adapter.LaunchSpec{Model: c.ReviewModel,
+			ReasoningEffort: c.ReviewReasoningEffort}); why != "" {
+			return outcome{}, reject("review: %s", why)
+		}
 	}
 	c.ReviewHarness, c.ReviewModel, c.ReviewReasoningEffort = reviewHarness, reviewModel, reviewEffort
 	root, err := devlane.RepoRoot(c.Repo)
