@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -332,12 +333,78 @@ func TestVersionWithDetachedChild(t *testing.T) {
 	}
 }
 
-// A launcher whose child keeps stdout open past the timeout does not hold up
-// the version or login check.
+// Cancellation kills launcher children that hold stdout open, even when a
+// launcher takes longer to start than a short check timeout.
 func TestChecksBoundedWithLauncherChild(t *testing.T) {
 	dir := t.TempDir()
 	bin, pidFile := filepath.Join(dir, "launcher"), filepath.Join(dir, "pid")
-	os.WriteFile(bin, []byte("#!/bin/sh\nsleep 30 &\necho $! >> "+pidFile+"\nsleep 30\n"), 0o755)
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nif [ \"$1\" = auth ]; then sleep 0.4; fi\nsleep 30 &\necho $! >> "+pidFile+"\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := &Adapter{Bin: bin}
+	start := time.Now()
+	bound, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	ctx, cancel := context.WithCancel(bound)
+	defer cancel()
+	version := make(chan error, 1)
+	login := make(chan adapter.Login, 1)
+	go func() {
+		_, err := a.version(ctx)
+		version <- err
+	}()
+	go func() { login <- a.checkLoginContext(ctx, a.authEnv()) }()
+	var b []byte
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		var err error
+		b, err = os.ReadFile(pidFile)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if len(strings.Fields(string(b))) >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("launchers did not start both children: pids %q", b)
+		}
+	}
+	cancel()
+	select {
+	case err := <-version:
+		if err == nil {
+			t.Fatal("version: no error")
+		}
+	case <-bound.Done():
+		t.Fatal("version check outlived cancellation")
+	}
+	select {
+	case l := <-login:
+		if l.State != adapter.LoginUnknown {
+			t.Fatalf("login %+v", l)
+		}
+	case <-bound.Done():
+		t.Fatal("login check outlived cancellation")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("checks took %s", d)
+	}
+	for _, pid := range strings.Fields(string(b)) {
+		for deadline := time.Now().Add(3 * time.Second); !exited(pid); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("launcher child %s outlived the cancelled check", pid)
+			}
+		}
+	}
+	if len(strings.Fields(string(b))) < 2 {
+		t.Fatalf("pids %q", b)
+	}
+}
+
+func TestChecksTimeOutBeforeLauncherReady(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "launcher")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	old := checkTimeout
 	checkTimeout = 300 * time.Millisecond
 	defer func() { checkTimeout = old }()
@@ -351,17 +418,6 @@ func TestChecksBoundedWithLauncherChild(t *testing.T) {
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("checks took %s", d)
-	}
-	b, _ := os.ReadFile(pidFile)
-	for _, pid := range strings.Fields(string(b)) {
-		for deadline := time.Now().Add(3 * time.Second); !exited(pid); time.Sleep(20 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("launcher child %s outlived the timed-out check", pid)
-			}
-		}
-	}
-	if len(strings.Fields(string(b))) < 2 {
-		t.Fatalf("pids %q", b)
 	}
 }
 
