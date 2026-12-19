@@ -54,7 +54,7 @@ func newLaunchEnv(t *testing.T, bin string) *launchEnv {
 	os.WriteFile(filepath.Join(goBin, "go"), []byte(`#!/bin/sh
 [ "$1" = version ] && { echo "go version fake"; exit 0; }
 echo "$* GOWORK=${GOWORK:-}" >> "$FAKE_GO_LOG"
-sleep "${FAKE_GO_SLEEP:-0}"
+while [ -n "${FAKE_GO_RELEASE:-}" ] && [ ! -e "$FAKE_GO_RELEASE" ]; do sleep 0.01; done
 [ -z "${FAKE_GO_FAIL:-}" ] || { echo "boom: compile error" >&2; exit 1; }
 cp "$FAKE_GO_BIN" "$3"
 `), 0o755)
@@ -241,6 +241,22 @@ func (e *launchEnv) waitBuild(t *testing.T) {
 	}
 }
 
+func (e *launchEnv) holdBuild(t *testing.T) (string, func()) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "release-build")
+	release := func() {
+		t.Helper()
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		release()
+		e.waitBuild(t)
+	})
+	return "FAKE_GO_RELEASE=" + path, release
+}
+
 // build is the file the plugin's ak symlink points at.
 func (e *launchEnv) build(t *testing.T) string {
 	t.Helper()
@@ -345,10 +361,12 @@ func TestLauncher(t *testing.T) {
 	// real server, which the client hears as a changed tool list.
 	t.Run("build then hand over", func(t *testing.T) {
 		e := newLaunchEnv(t, bin)
-		c := e.start(t, "AK_SRC="+e.src, "FAKE_GO_SLEEP=3", "AK_LAUNCH_WAIT=0")
+		held, release := e.holdBuild(t)
+		c := e.start(t, "AK_SRC="+e.src, held, "AK_LAUNCH_WAIT=0")
 		must(t, c.init, "only check_setup is available")
 		out, _ := c.call("check_setup")
 		must(t, out, "is building its ak binary from "+e.src)
+		release()
 		c.waitNote("notifications/tools/list_changed", 15*time.Second)
 		must(t, c.tools(), "submit_task", "answer_question")
 		out, _ = c.call("check_setup")
@@ -362,10 +380,12 @@ func TestLauncher(t *testing.T) {
 		// A changed source, here one outside git, is rebuilt in the background
 		// for the session after.
 		os.WriteFile(filepath.Join(e.src, "cmd", "ak", "main.go"), []byte("package main\n"), 0o644)
-		c3 := e.start(t, "AK_SRC="+e.src, "FAKE_GO_SLEEP=2")
+		held, release = e.holdBuild(t)
+		c3 := e.start(t, "AK_SRC="+e.src, held)
 		must(t, c3.init, realInstr)
 		out, _ = c3.call("check_setup")
 		must(t, out, "has changed, so a new build for the next session is under way")
+		release()
 		e.waitBuild(t)
 		if b, _ := os.ReadFile(filepath.Join(e.akHome, "bin", "ak.stamp")); !strings.HasPrefix(string(b), e.src+" ") {
 			t.Fatalf("stamp %q", b)
@@ -389,13 +409,15 @@ func TestLauncher(t *testing.T) {
 		e.waitBuild(t)
 		out, _ = c4.call("check_setup")
 		must(t, out, "warn  ak", "the background build of ak for the next session failed (failed 1)", "fix: read "+filepath.Join(e.akHome, "bin", "build.log"))
-		c5 := e.start(t, "AK_SRC="+e.src, "FAKE_GO_SLEEP=2")
+		held, release = e.holdBuild(t)
+		c5 := e.start(t, "AK_SRC="+e.src, held)
 		out, _ = c5.call("check_setup")
 		must(t, out, "warn  ak", "the last rebuild from "+e.src+" failed (failed 1)", "AK_GO")
 		// Only the five newest builds are kept.
 		for i := 1; i <= 6; i++ {
 			os.WriteFile(filepath.Join(e.akHome, "bin", fmt.Sprintf("ak.1.%d", i)), nil, 0o755)
 		}
+		release()
 		e.waitBuild(t)
 		out, _ = c5.call("check_setup")
 		must(t, out, "ok    ak", "(built by the plugin. A new build from the plugin's source is ready for the next session)")
@@ -422,10 +444,12 @@ func TestLauncher(t *testing.T) {
 				e.env[i] = "PATH=" + pathDir + string(os.PathListSeparator) + kv[len("PATH="):]
 			}
 		}
-		c := e.start(t, "AK_SRC="+e.src, "FAKE_GO_SLEEP=2")
+		held, release := e.holdBuild(t)
+		c := e.start(t, "AK_SRC="+e.src, held)
 		must(t, c.init, realInstr)
 		out, _ := c.call("check_setup")
 		must(t, out, "(found on PATH; a build from "+e.src+" for the next session is under way")
+		release()
 		e.waitBuild(t)
 		out, _ = c.call("check_setup")
 		must(t, out, "(found on PATH. A new build from the plugin's source is ready")
@@ -500,8 +524,10 @@ func TestLauncher(t *testing.T) {
 		dead := filepath.Join(t.TempDir(), "ak")
 		os.WriteFile(dead, []byte("#!/bin/sh\nexit 1\n"), 0o755)
 		e := newLaunchEnv(t, dead)
-		c := e.start(t, "AK_SRC="+e.src, "FAKE_GO_SLEEP=1", "AK_LAUNCH_WAIT=0")
+		held, release := e.holdBuild(t)
+		c := e.start(t, "AK_SRC="+e.src, held, "AK_LAUNCH_WAIT=0")
 		must(t, c.init, "only check_setup is available")
+		release()
 		timeout := time.After(15 * time.Second)
 		for {
 			select {

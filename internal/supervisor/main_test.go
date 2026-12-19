@@ -9,5 +9,6 @@ import (
 
 func TestMain(m *testing.M) {
 	testenv.ScrubGit()
+	testenv.ScrubAK("AK_KNOWN_BUGS")
 	os.Exit(testenv.WithTmux(m))
 }

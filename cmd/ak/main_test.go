@@ -32,8 +32,12 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	testenv.ScrubGit()
-	// Run inside a lane's worker, the tests' ak mcp-captain would refuse to serve.
-	os.Unsetenv("AK_TOKEN")
+	keep := []string{"AK_SOAK", "AK_CHAOS_SEED", "AK_CHAOS_LANES", "AK_CHAOS_KILLS",
+		"AK_LOAD_SEED", "AK_LOAD_LANES", "AK_LOAD_MAX_LIVE"}
+	if os.Getenv("AK_HC_LIVE_SESSION") != "" && os.Getenv("AK_HC_LIVE_SOCKET") != "" {
+		keep = append(keep, "AK_HC", "AK_HC_LIVE_SESSION", "AK_HC_LIVE_SOCKET")
+	}
+	testenv.ScrubAK(keep...)
 	os.Exit(raceChildren(m))
 }
 

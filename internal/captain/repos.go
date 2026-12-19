@@ -3,6 +3,7 @@ package captain
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/venkata91/agent-kernel/internal/memory"
 	"github.com/venkata91/agent-kernel/internal/proc"
 	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/supervisor"
 )
 
 // cloneTimeout bounds add_repo's clone.
@@ -24,6 +26,7 @@ const cloneTimeout = 10 * time.Minute
 // Account "none" clears the repo's GitHub account.
 type RepoAdd struct {
 	Name, Path, Origin, Delivery, Base, Account string
+	Harness, Model, ReasoningEffort             *string // nil keeps the default, empty clears it
 }
 
 // ManagedDir is where the kernel clones a repo added by its origin.
@@ -32,6 +35,9 @@ func ManagedDir(home, name string) string { return filepath.Join(home, "repos", 
 // AddRepo registers a repo, or with the path of one already registered,
 // changes its name, delivery or base.
 func (c *Service) AddRepo(ctx context.Context, in RepoAdd) (string, error) {
+	if err := applyRepoDefaults(&devlane.RepoConfig{}, in); err != nil {
+		return "", err
+	}
 	in.Path, in.Origin = strings.TrimSpace(in.Path), strings.TrimSpace(in.Origin)
 	switch {
 	case in.Path != "" && in.Origin != "":
@@ -141,7 +147,7 @@ func (c *Service) addCheckout(ctx context.Context, in RepoAdd) (string, error) {
 				return err
 			}
 		}
-		return setAccount(tx, root, in.Account)
+		return setRepoDefaults(tx, root, in)
 	})
 	if err != nil {
 		return "", err
@@ -151,6 +157,47 @@ func (c *Service) addCheckout(ctx context.Context, in RepoAdd) (string, error) {
 		out += "\norigin changed; repo notes were not moved because GitHub did not verify both URLs as the same repository."
 	}
 	return out, err
+}
+
+func setRepoDefaults(q store.Q, root string, in RepoAdd) error {
+	if err := setAccount(q, root, in.Account); err != nil {
+		return err
+	}
+	if in.Harness == nil && in.Model == nil && in.ReasoningEffort == nil {
+		return nil
+	}
+	r, err := store.RepoAt(q, root)
+	if err != nil {
+		return err
+	}
+	rc, err := devlane.ParseRepoConfig(r)
+	if err != nil {
+		return err
+	}
+	if err := applyRepoDefaults(&rc, in); err != nil {
+		return err
+	}
+	b, err := json.Marshal(rc)
+	if err != nil {
+		return err
+	}
+	return store.SetRepoConfig(q, root, string(b))
+}
+
+func applyRepoDefaults(rc *devlane.RepoConfig, in RepoAdd) error {
+	if in.Harness != nil {
+		rc.Harness = *in.Harness
+	}
+	if in.Model != nil {
+		rc.Model = *in.Model
+	}
+	if in.ReasoningEffort != nil {
+		rc.ReasoningEffort = *in.ReasoningEffort
+	}
+	if err := supervisor.ValidateHarnessModel(rc.Harness, rc.Model); err != nil {
+		return err
+	}
+	return supervisor.ValidateHarnessEffort(rc.Harness, rc.ReasoningEffort)
 }
 
 // setAccount saves an add_repo account in the settings of the repo at path,
@@ -261,7 +308,7 @@ func (c *Service) addClone(ctx context.Context, in RepoAdd) (string, error) {
 				Delivery: strings.TrimPrefix(in.Delivery, "any"), Base: in.Base, CreatedAt: c.now()}); err != nil {
 				return err
 			}
-			return setAccount(tx, root, in.Account)
+			return setRepoDefaults(tx, root, in)
 		})
 	}
 	if err != nil {
@@ -336,6 +383,10 @@ func (c *Service) writeRepo(b *strings.Builder, r *store.Repo) {
 		b.WriteString("  delivery: any (pr unless the submit asks for another)\n")
 	}
 	fmt.Fprintf(b, "  base: %s\n", firstOf(r.Base, "origin's default branch"))
+	if rc, err := devlane.ParseRepoConfig(r); err == nil {
+		fmt.Fprintf(b, "  harness: %s, model: %s, reasoning effort: %s\n", firstOf(rc.Harness, "global default"),
+			firstOf(rc.Model, "harness default"), firstOf(rc.ReasoningEffort, "harness default"))
+	}
 	if r.Account != "" {
 		fmt.Fprintf(b, "  github account: %s, for the kernel's gh calls and git pushes and fetches\n", r.Account)
 	}

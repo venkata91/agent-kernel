@@ -32,11 +32,17 @@ const MaxTimeoutMinutes = 24 * 60
 // repo registry, not in the repo, so a worker's commits never carry or change
 // them.
 type RepoConfig struct {
-	Checks         []string     `json:"checks,omitempty"`    // nil: detect them
-	NoChecks       bool         `json:"no_checks,omitempty"` // run none
-	Review         bool         `json:"review,omitempty"`    // review every lane by default
-	TimeoutMinutes int          `json:"timeout_minutes,omitempty"`
-	Judge          *JudgeConfig `json:"judge,omitempty"`
+	Harness               string       `json:"harness,omitempty"`
+	Model                 string       `json:"model,omitempty"`
+	ReviewHarness         string       `json:"review_harness,omitempty"`
+	ReviewModel           string       `json:"review_model,omitempty"`
+	ReasoningEffort       string       `json:"reasoning_effort,omitempty"`
+	ReviewReasoningEffort string       `json:"review_reasoning_effort,omitempty"`
+	Checks                []string     `json:"checks,omitempty"`    // nil: detect them
+	NoChecks              bool         `json:"no_checks,omitempty"` // run none
+	Review                bool         `json:"review,omitempty"`    // review every lane by default
+	TimeoutMinutes        int          `json:"timeout_minutes,omitempty"`
+	Judge                 *JudgeConfig `json:"judge,omitempty"`
 	// NoFollow stops the kernel following PR lanes' PRs by default (see
 	// Following); FollowRounds caps a PR's automatic fix rounds, 0 meaning
 	// DefaultFollowRounds.
@@ -50,7 +56,8 @@ type RepoConfig struct {
 
 func (c RepoConfig) IsZero() bool {
 	return c.Checks == nil && !c.NoChecks && !c.Review && c.TimeoutMinutes == 0 && c.Judge == nil && !c.NoFollow &&
-		c.FollowRounds == 0 && c.Account == ""
+		c.FollowRounds == 0 && c.Account == "" && c.Harness == "" && c.Model == "" &&
+		c.ReviewHarness == "" && c.ReviewModel == "" && c.ReasoningEffort == "" && c.ReviewReasoningEffort == ""
 }
 
 // MaxFollowRounds is the fix rounds the kernel starts on one PR before it
@@ -114,6 +121,15 @@ func NotLaneWorktree(q store.Q, dir string) error {
 // saves them in one transaction, so two updates at once both land. A repo
 // not yet registered is, under a name made from its directory.
 func UpdateRepoConfig(s *store.Store, now int64, repo string, change func(*RepoConfig)) (RepoConfig, error) {
+	return UpdateRepoConfigChecked(s, now, repo, func(c *RepoConfig) error {
+		change(c)
+		return nil
+	})
+}
+
+// UpdateRepoConfigChecked validates and changes settings in the same transaction.
+// A callback error rolls back both the settings and any implicit registration.
+func UpdateRepoConfigChecked(s *store.Store, now int64, repo string, change func(*RepoConfig) error) (RepoConfig, error) {
 	var c RepoConfig
 	err := s.Tx(func(tx *sql.Tx) error {
 		r, err := store.RepoAt(tx, repo)
@@ -136,7 +152,9 @@ func UpdateRepoConfig(s *store.Store, now int64, repo string, change func(*RepoC
 		if c, err = ParseRepoConfig(r); err != nil {
 			return err
 		}
-		change(&c)
+		if err := change(&c); err != nil {
+			return err
+		}
 		if c.Account != r.Account {
 			if err := store.SetRepoAccount(tx, repo, c.Account); err != nil {
 				return err

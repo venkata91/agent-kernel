@@ -5,11 +5,23 @@ package testenv
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/gitenv"
 )
+
+// ScrubAK removes inherited kernel configuration before m.Run. Keep names
+// only for the test runner's own opt-in switches and replay controls.
+func ScrubAK(keep ...string) {
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(k, "AK_") && !slices.Contains(keep, k) {
+			os.Unsetenv(k)
+		}
+	}
+}
 
 // ScrubGit unsets the variables through which the environment running
 // `go test` changes what the tests' own git commands do: the repo-local ones

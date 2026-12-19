@@ -6,6 +6,7 @@ package supervisor
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -152,12 +153,13 @@ func DBPath(home string) string   { return filepath.Join(home, "ak.db") }
 func LockPath(home string) string { return filepath.Join(home, "leader.lock") }
 
 type Supervisor struct {
-	cfg    Config
-	S      *store.Store
-	lock   *lock.Lock
-	epoch  int64
-	owner  string
-	notify *notifier
+	cfg      Config
+	defaults launchDefaults
+	S        *store.Store
+	lock     *lock.Lock
+	epoch    int64
+	owner    string
+	notify   *notifier
 	// ctx is Run's: when it ends (Ctrl-C on a foreground supervisor), a
 	// delivery's git and gh calls stop rather than wait out their deadline.
 	// Those run in their own process group, so the terminal's signal misses them.
@@ -283,7 +285,33 @@ func Open(cfg Config) (*Supervisor, error) {
 		lk.Release()
 		return nil, err
 	}
-	sv := &Supervisor{cfg: cfg, S: s, lock: lk, epoch: epoch, owner: claimOwner(o.PID, epoch, o.PIDStart),
+	if err = store.SetMeta(s.DB, store.ModelsMeta, fmt.Sprint(epoch)); err != nil {
+		s.Close()
+		lk.Release()
+		return nil, err
+	}
+	if err = store.SetMeta(s.DB, store.EffortMeta, fmt.Sprint(epoch)); err != nil {
+		s.Close()
+		lk.Release()
+		return nil, err
+	}
+	if err = store.SetMeta(s.DB, store.ReviewOverridesMeta, fmt.Sprint(epoch)); err != nil {
+		s.Close()
+		lk.Release()
+		return nil, err
+	}
+	defaults := environmentDefaults(cfg.Adapter.Name())
+	defaults.Epoch = epoch
+	b, err := json.Marshal(defaults)
+	if err == nil {
+		err = store.SetMeta(s.DB, store.LaunchDefaultsMeta, string(b))
+	}
+	if err != nil {
+		s.Close()
+		lk.Release()
+		return nil, err
+	}
+	sv := &Supervisor{cfg: cfg, defaults: defaults, S: s, lock: lk, epoch: epoch, owner: claimOwner(o.PID, epoch, o.PIDStart),
 		checks: map[string]*checkJob{}, deliveries: map[int64]*deliverJob{}, forgeJobs: map[string]*forgeJob{},
 		skillsJobs: map[skills.Pin]*skillsJob{}, preps: map[string]*prepJob{}, forgeSkip: map[string]int64{}, forgeLogins: map[string]string{}}
 	sv.logf("leader epoch %d (pid %d)", epoch, o.PID)

@@ -69,7 +69,7 @@ func (a *Adapter) Name() string { return Name }
 // with --plugin-dir in WorkerHome.
 func (a *Adapter) Caps() adapter.Caps {
 	return adapter.Caps{HookLiveness: true, CanResume: true, CanInterrupt: true, NeedsTrustPrep: true,
-		PickModel: true, NoBuiltinTools: true, LoadSkills: true}
+		PickModel: true, NoBuiltinTools: true, LoadSkills: true, PickReasoningEffort: true}
 }
 
 func (a *Adapter) bin() string {
@@ -176,6 +176,9 @@ func (a *Adapter) launchScript(s adapter.LaunchSpec) string {
 	if s.Model != "" {
 		flags += " --model " + term.Shq(s.Model)
 	}
+	if s.ReasoningEffort != "" {
+		flags += " --reasoning-effort " + term.Shq(s.ReasoningEffort)
+	}
 	if s.NoTools {
 		// Copilot names an MCP tool <server>-<tool>. The list also hides the
 		// user's MCP servers' tools. It takes several values, so -i ends it.
@@ -271,8 +274,12 @@ func (a *Adapter) Launch(s adapter.LaunchSpec) (adapter.Handle, error) {
 	}
 	h.Token = s.Token
 	if h.PIDStart == "" {
+		reason := fmt.Sprintf("copilot exited immediately (pid %d)", h.PID)
+		if why, ok := a.LoginScreen(a.Capture(adapter.Handle{SessionName: s.SessionName})); ok {
+			reason = why
+		}
 		a.Backend.Kill(s.SessionName)
-		return adapter.Handle{}, fmt.Errorf("copilot exited immediately (pid %d)", h.PID)
+		return adapter.Handle{}, errors.New(reason)
 	}
 	return h, nil
 }
@@ -333,6 +340,13 @@ func (a *Adapter) LoginScreen(screen string) (string, bool) {
 		if m, ok := strings.CutPrefix(line, modelLinePrefix); ok {
 			if m, ok = strings.CutSuffix(m, modelLineSuffix); ok && m != "" && len(m) <= 100 && !strings.ContainsAny(m, `"`) {
 				return adapter.ModelUnavailable + ": the screen says " + strconv.Quote(strings.TrimPrefix(line, " ✗ ")), true
+			}
+		}
+		if strings.HasPrefix(line, "error: ") || strings.HasPrefix(line, " ✗ Execution failed: ") {
+			lower := strings.ToLower(line)
+			if strings.Contains(lower, "reasoning-effort") || strings.Contains(lower, "reasoning effort") ||
+				strings.Contains(lower, "reasoning_effort") || strings.Contains(lower, "reasoningeffort") {
+				return adapter.EffortUnavailable + ": the screen says " + strconv.Quote(strings.TrimPrefix(line, " ✗ ")), true
 			}
 		}
 	}

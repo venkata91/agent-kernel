@@ -200,6 +200,37 @@ func TestRepoConfigJudge(t *testing.T) {
 	}
 }
 
+func TestUpdateRepoConfigCheckedRollsBack(t *testing.T) {
+	for _, registered := range []bool{false, true} {
+		t.Run(fmt.Sprint(registered), func(t *testing.T) {
+			s := regStore(t)
+			repo := "/src/repo"
+			if registered {
+				if err := SaveRepoConfig(s, 1, repo, RepoConfig{ReviewHarness: "copilot", ReviewModel: "before", Account: "owner"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			refused := errors.New("review settings refused")
+			if _, err := UpdateRepoConfigChecked(s, 2, repo, func(rc *RepoConfig) error {
+				rc.ReviewHarness, rc.ReviewModel, rc.Account = "agy", "after", "other"
+				return refused
+			}); !errors.Is(err, refused) {
+				t.Fatalf("callback error lost: %v", err)
+			}
+			if !registered {
+				if _, err := store.RepoAt(s.DB, repo); !errors.Is(err, store.ErrNotFound) {
+					t.Fatalf("refusal registered a repo: %v", err)
+				}
+				return
+			}
+			rc, err := LoadRepoConfig(s.DB, repo)
+			if err != nil || rc.ReviewHarness != "copilot" || rc.ReviewModel != "before" || rc.Account != "owner" {
+				t.Fatalf("refusal changed settings: %+v %v", rc, err)
+			}
+		})
+	}
+}
+
 func TestRepoConfigRoundTrip(t *testing.T) {
 	s := regStore(t)
 	if c, err := LoadRepoConfig(s.DB, "/src/r"); err != nil || !c.IsZero() {

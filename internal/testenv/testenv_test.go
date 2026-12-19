@@ -7,6 +7,24 @@ import (
 	"testing"
 )
 
+func TestScrubAK(t *testing.T) {
+	for _, k := range []string{"AK_HARNESS", "AK_MODEL", "AK_REASONING_EFFORT", "AK_COPILOT_MODEL", "AK_FUTURE_SETTING"} {
+		t.Setenv(k, "inherited")
+	}
+	t.Setenv("AK_TEST_REPLAY", "kept")
+	t.Setenv("NOT_AK_SETTING", "kept")
+	ScrubAK("AK_TEST_REPLAY")
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(k, "AK_") && k != "AK_TEST_REPLAY" {
+			t.Errorf("%s still set", k)
+		}
+	}
+	if os.Getenv("AK_TEST_REPLAY") != "kept" || os.Getenv("NOT_AK_SETTING") != "kept" {
+		t.Fatal("scrub changed a test control or unrelated variable")
+	}
+}
+
 func TestScrubGit(t *testing.T) {
 	for k, v := range map[string]string{
 		"GIT_DIR": "/nonexistent", "GIT_WORK_TREE": "/nonexistent", "GIT_INDEX_FILE": "/nonexistent",

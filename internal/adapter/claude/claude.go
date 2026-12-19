@@ -51,7 +51,7 @@ func (a *Adapter) Name() string { return "claude-code" }
 // Caps: a skills pack loads with --plugin-dir in WorkerHome.
 func (a *Adapter) Caps() adapter.Caps {
 	return adapter.Caps{HookLiveness: true, CanResume: true, CanInterrupt: true, NeedsTrustPrep: true, PickModel: true,
-		NoBuiltinTools: true, LoadSkills: true}
+		NoBuiltinTools: true, LoadSkills: true, PickReasoningEffort: true}
 }
 
 // Binary is the claude the adapter launches.
@@ -169,6 +169,9 @@ func (a *Adapter) launchScript(s adapter.LaunchSpec) string {
 	}
 	if s.Model != "" {
 		sessionFlag += " --model " + shq(s.Model)
+	}
+	if s.ReasoningEffort != "" {
+		sessionFlag += " --effort " + shq(s.ReasoningEffort)
 	}
 	if s.NoTools {
 		// --tools sets which built-in tools exist, not which are approved,

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/venkata91/agent-kernel/internal/adapter"
 	"github.com/venkata91/agent-kernel/internal/devlane"
 	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/memory"
@@ -65,7 +66,16 @@ type Command struct {
 	Review   string   `json:"review,omitempty"`
 	// Harness names the adapter that runs the lane, such as agy; empty means
 	// the supervisor's default.
-	Harness string `json:"harness,omitempty"`
+	Harness               string `json:"harness,omitempty"`
+	Model                 string `json:"model,omitempty"`
+	ReviewHarness         string `json:"review_harness,omitempty"`
+	ReviewModel           string `json:"review_model,omitempty"`
+	ReasoningEffort       string `json:"reasoning_effort,omitempty"`
+	ReviewReasoningEffort string `json:"review_reasoning_effort,omitempty"`
+	// Set flags distinguish clearing a set_checks override from omission.
+	ReviewHarnessSet         bool `json:"review_harness_set,omitempty"`
+	ReviewModelSet           bool `json:"review_model_set,omitempty"`
+	ReviewReasoningEffortSet bool `json:"review_reasoning_effort_set,omitempty"`
 	// PR is the number of a PR on the repo's origin for a report lane to
 	// review; see store.Lane.PR.
 	PR int `json:"pr,omitempty"`
@@ -106,19 +116,72 @@ func VerifyOptions(c *Command, set bool) error {
 		return errors.New("review repo only changes an existing lane's review; leave it out to use the repo's setting")
 	case c.Review != "" && c.Review != ReviewOn && c.Review != ReviewOff && c.Review != ReviewRepo:
 		return fmt.Errorf("review is on, off or repo, not %q", c.Review)
-	case set && n == 0 && c.Review == "":
+	case set && n == 0 && c.Review == "" && !hasReviewer(*c):
 		return errors.New("nothing to change: give check commands, no checks, auto, or a review setting")
 	}
 	return nil
 }
 
-func hasVerify(c Command) bool { return len(c.Checks) > 0 || c.NoChecks || c.Review != "" }
+func hasVerify(c Command) bool {
+	return len(c.Checks) > 0 || c.NoChecks || c.Review != "" || hasReviewer(c)
+}
+
+func hasReviewer(c Command) bool {
+	return c.ReviewHarness != "" || c.ReviewModel != "" || c.ReviewReasoningEffort != "" ||
+		c.ReviewHarnessSet || c.ReviewModelSet || c.ReviewReasoningEffortSet
+}
 
 // oldLeader refuses c when the live supervisor is too old to honour it.
 func oldLeader(s *store.Store, c Command) error {
 	l, err := store.CurrentLeader(s.DB)
 	if err != nil || !proc.Alive(l.PID, l.PIDStart) {
 		return nil
+	}
+	if c.ReviewHarnessSet && c.ReviewHarness == "" || c.ReviewModelSet && c.ReviewModel == "" ||
+		c.ReviewReasoningEffortSet && c.ReviewReasoningEffort == "" {
+		v, _, err := store.MetaValue(s.DB, store.ReviewOverridesMeta)
+		if err != nil {
+			return err
+		}
+		if v != fmt.Sprint(l.Epoch) {
+			return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which can't clear reviewer "+
+				"overrides, ask the user before restarting it with this ak, then try again", l.PID)
+		}
+	}
+	if c.Repo != "" {
+		d, err := submissionDefaults(s.DB)
+		if err != nil {
+			return err
+		}
+		rc, err := devlane.LoadRepoConfig(s.DB, c.Repo)
+		if err != nil {
+			return err
+		}
+		d.resolveLaunch(&c, rc)
+		c.ReviewHarness = firstOf(c.ReviewHarness, firstOf(rc.ReviewHarness, d.Env["AK_REVIEW_HARNESS"]))
+		rh, rm := d.resolveReview(c.ReviewHarness, c.ReviewModel, rc, c.Harness)
+		c.ReviewModel = rm
+		c.ReviewReasoningEffort = d.resolveReviewEffort(c.ReviewReasoningEffort, rc, rh)
+	}
+	if c.ReasoningEffort != "" || c.ReviewReasoningEffort != "" {
+		v, _, err := store.MetaValue(s.DB, store.EffortMeta)
+		if err != nil {
+			return err
+		}
+		if v != fmt.Sprint(l.Epoch) {
+			return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which ignores reasoning effort, "+
+				"ask the user before restarting it with this ak, then try again", l.PID)
+		}
+	}
+	if c.Model != "" || c.ReviewHarness != "" || c.ReviewModel != "" {
+		v, _, err := store.MetaValue(s.DB, store.ModelsMeta)
+		if err != nil {
+			return err
+		}
+		if v != fmt.Sprint(l.Epoch) {
+			return fmt.Errorf("the running supervisor (pid %d) was started by an older ak, which ignores lane models and "+
+				"review harness settings, ask the user before restarting it with this ak, then try again", l.PID)
+		}
 	}
 	switch {
 	case !l.Kinds && (c.Kind != lane.KindDev || c.Delivery != devlane.DeliverPR):
@@ -193,7 +256,15 @@ func Submit(s *store.Store, now int64, gh string, c Command) (string, int64, err
 	if err := ApplyRegistry(s.DB, &c); err != nil {
 		return "", 0, err
 	}
-	var err error
+	defaults, err := submissionDefaults(s.DB)
+	if err != nil {
+		return "", 0, err
+	}
+	resolved := c
+	checkReview, err := defaults.resolveCommand(s.DB, &resolved)
+	if err != nil {
+		return "", 0, err
+	}
 	if c.Kind, c.Delivery, err = KindDelivery(c.Kind, c.Delivery); err != nil {
 		return "", 0, err
 	}
@@ -215,6 +286,11 @@ func Submit(s *store.Store, now int64, gh string, c Command) (string, int64, err
 		}
 		if err := leaderHarness(s, c.Harness); err != nil {
 			return "", 0, fmt.Errorf("not submitted: %w", err)
+		}
+	}
+	if checkReview && resolved.ReviewHarness != "" {
+		if err := leaderHarness(s, resolved.ReviewHarness); err != nil {
+			return "", 0, fmt.Errorf("review not configured: %w", err)
 		}
 	}
 	repo, err := filepath.Abs(c.Repo)
@@ -319,7 +395,10 @@ func Send(s *store.Store, now int64, kind, laneID string, c Command) (int64, err
 		if err := VerifyOptions(&c, true); err != nil {
 			return 0, err
 		}
-		if err := oldLeader(s, Command{Kind: lane.KindDev, Delivery: devlane.DeliverPR, NoChecks: true}); err != nil {
+		if err := oldLeader(s, Command{Kind: lane.KindDev, Delivery: devlane.DeliverPR, NoChecks: true,
+			ReviewHarness: c.ReviewHarness, ReviewModel: c.ReviewModel, ReviewReasoningEffort: c.ReviewReasoningEffort,
+			ReviewHarnessSet: c.ReviewHarnessSet, ReviewModelSet: c.ReviewModelSet,
+			ReviewReasoningEffortSet: c.ReviewReasoningEffortSet}); err != nil {
 			return 0, fmt.Errorf("not sent: %w", err)
 		}
 	case kind == CmdFollow && c.Follow != devlane.FollowOff:
@@ -711,10 +790,26 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 	} else if err != nil {
 		return outcome{}, reject("%v", err)
 	}
-	if _, ok := sv.adapterNamed(c.Harness); !ok {
+	reviewHarness, reviewModel, reviewEffort := c.ReviewHarness, c.ReviewModel, c.ReviewReasoningEffort
+	checkReview, err := sv.defaults.resolveCommand(sv.S.DB, &c)
+	if err != nil {
+		return outcome{}, reject("%v", err)
+	}
+	if a, ok := sv.adapterNamed(c.Harness); !ok {
 		return outcome{}, reject("harness %s is not configured on this supervisor (have %s)", c.Harness,
 			strings.Join(sv.HarnessNames(), ", "))
+	} else if why := a.Caps().Refuses(adapter.LaunchSpec{Model: c.Model, ReasoningEffort: c.ReasoningEffort}); why != "" {
+		return outcome{}, reject("%s", why)
 	}
+	if checkReview {
+		if a, ok := sv.adapterNamed(c.ReviewHarness); !ok {
+			return outcome{}, reject("review harness %s is not configured on this supervisor", c.ReviewHarness)
+		} else if why := a.Caps().Refuses(adapter.LaunchSpec{Model: c.ReviewModel,
+			ReasoningEffort: c.ReviewReasoningEffort}); why != "" {
+			return outcome{}, reject("review: %s", why)
+		}
+	}
+	c.ReviewHarness, c.ReviewModel, c.ReviewReasoningEffort = reviewHarness, reviewModel, reviewEffort
 	root, err := devlane.RepoRoot(c.Repo)
 	if err != nil {
 		return outcome{}, reject("%v", err)
@@ -745,7 +840,8 @@ func (sv *Supervisor) submit(ev *store.Event, c Command) (outcome, error) {
 		Branch: "ak/" + ev.LaneID, Worktree: filepath.Join(sv.cfg.Home, "worktrees", ev.LaneID),
 		WorktreeState: "none", Delivery: delivery, CreatedAt: sv.now(), Checks: c.Checks, NoChecks: c.NoChecks,
 		Review: c.Review, OriginURL: fetchURL, PushURL: pushURL, HandoffURL: handoff, Harness: c.Harness, PR: c.PR,
-		Follow: c.Follow}
+		Follow: c.Follow, Model: c.Model, ReviewHarness: c.ReviewHarness, ReviewModel: c.ReviewModel,
+		ReasoningEffort: c.ReasoningEffort, ReviewReasoningEffort: c.ReviewReasoningEffort}
 	detail := fmt.Sprintf("%s lane, %s onto %s, delivery %s", kind, root, base, delivery)
 	if c.PR > 0 {
 		detail += fmt.Sprintf(", PR #%d", c.PR)

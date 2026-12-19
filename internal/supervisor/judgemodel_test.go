@@ -20,6 +20,47 @@ import (
 // judgeCaps can run a judge: it picks the model and drops built-in tools.
 var judgeCaps = adapter.Caps{HookLiveness: true, CanResume: true, PickModel: true, NoBuiltinTools: true}
 
+func TestJudgeDefaultsToCapableHarness(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		claudeCaps adapter.Caps
+		want       string
+	}{
+		{"claude preferred", judgeCaps, "claude-code"},
+		{"claude cannot pick model", adapter.Caps{NoBuiltinTools: true}, "copilot"},
+		{"claude cannot drop tools", adapter.Caps{PickModel: true}, "copilot"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cp := &screenStub{Adapter: &stub.Adapter{Capability: judgeCaps}, name: "copilot"}
+			cc := &screenStub{Adapter: &stub.Adapter{Capability: tt.claudeCaps}, name: "claude-code"}
+			e, id, _ := reviewFindingsWith(t, hooked, func(c *Config) {
+				c.Adapter = &screenStub{Adapter: c.Adapter.(*stub.Adapter), name: "agy"}
+				c.Harnesses = []adapter.Adapter{cp, cc}
+			}, map[string][]string{ClassReviewDone: {"rule", "cheap"}}, blockingAndNit)
+			t.Cleanup(func() {
+				for _, a := range []*screenStub{cp, cc} {
+					for _, r := range a.Launches() {
+						r.Crash()
+					}
+				}
+			})
+			j := e.lane(id + "-j1")
+			if j.Harness != tt.want {
+				t.Fatalf("judge chose %s with primary agy, want %s", j.Harness, tt.want)
+			}
+			chosen := cc
+			model := devlane.DefaultCheapModel
+			if tt.want == "copilot" {
+				chosen, model = cp, devlane.HarnessModels["copilot"].Cheap
+			}
+			runs := chosen.Launches()
+			if len(runs) != 1 || runs[0].Spec.Model != model || !runs[0].Spec.NoTools {
+				t.Fatalf("judge not launched with model and isolated tools: %+v", runs)
+			}
+		})
+	}
+}
+
 func (e *env) judgeTiers(classes map[string][]string) {
 	e.t.Helper()
 	cfg := &devlane.JudgeConfig{Classes: map[string]devlane.JudgeClass{}}

@@ -44,8 +44,10 @@ const version = "0.1.0-dev"
 const usage = `usage: ak <command> [flags] [args]
 
 Captain:
-  supervise                 run the supervisor (holds the leader lock)
+  supervise [-harness H]    run the supervisor (holds the leader lock)
   submit -repo DIR [-base B] [-deliver pr|push|local|no-mistakes] [-check CMD]...
+         [-harness H] [-model ID] [-effort LEVEL]
+         [-review-harness H] [-review-model ID] [-review-effort LEVEL]
          [-no-checks] [-review|-no-review] [-follow on|off] TASK...
                             queue a coding task (TASK "-" reads stdin); -check
                             sets the commands that must pass before delivery,
@@ -105,13 +107,14 @@ Captain:
                             (queued, parked or finished lanes; cancel a running one)
   redrive EVENT             requeue a dead event
   checks [-repo DIR] [-set CMD]... [-auto] [-off] [-timeout MIN] [-review on|off]
-         [-follow on|off] [-follow-rounds N]
+         [-review-harness H] [-review-model ID] [-review-effort LEVEL] [-follow on|off] [-follow-rounds N]
                             show or change the checks a repo's lanes run before
                             delivery, whether a fresh worker reviews them, and
                             whether the kernel follows their PRs (saved in
                             AK_HOME; default: detected checks, no review,
                             follow on with 5 fix rounds)
   lane-checks LANE [-set CMD]... [-auto] [-off] [-review on|off|repo]
+         [-review-harness H] [-review-model ID] [-review-effort LEVEL]
                             change one lane's checks or review
   repo list|add|remove [flags] [NAME]
                             the repos submit -repo can name; ak repo -h says more
@@ -140,6 +143,11 @@ picks and may update the claude it runs), AK_AGY (agy, for lanes submitted with
 -harness agy; with the default, a supervisor that finds no agy on PATH runs
 without it), AK_COPILOT (copilot, for -harness copilot, skipped the same way),
 AK_GH, AK_ALLOW_UNVERIFIED=1,
+AK_HARNESS (default harness, else claude-code), AK_MODEL (default model),
+AK_COPILOT_MODEL, AK_CLAUDE_MODEL (per-harness model defaults),
+AK_REASONING_EFFORT, AK_COPILOT_REASONING_EFFORT, AK_CLAUDE_REASONING_EFFORT,
+AK_REVIEW_REASONING_EFFORT (review effort override),
+AK_REVIEW_HARNESS, AK_REVIEW_MODEL (review defaults),
 AK_MAX_LIVE (-max-live's default, else 20, also for a supervisor the MCP
 server starts),
 AK_SESSION_BACKEND (tmux or hc), AK_BOARD_SOCKET (the tmux -L socket the board
@@ -336,6 +344,7 @@ func supervise(args []string) error {
 	maxLive := fs.Int("max-live", defLive, fmt.Sprintf("lanes running at once (default $AK_MAX_LIVE, else %d)", supervisor.DefaultMaxLive))
 	allow := fs.Bool("allow-unverified", os.Getenv("AK_ALLOW_UNVERIFIED") == "1", "launch harness versions outside the verified range")
 	claudeBin := fs.String("claude", envOr("AK_CLAUDE", "claude"), "claude binary")
+	harness := fs.String("harness", supervisor.DefaultHarness(), "default worker harness: claude-code, copilot or agy")
 	agyBin := fs.String("agy", envOr("AK_AGY", "agy"), "agy binary, for lanes submitted with -harness agy; the default is skipped if not on PATH")
 	copilotBin := fs.String("copilot", envOr("AK_COPILOT", "copilot"),
 		"copilot binary, for lanes submitted with -harness copilot; the default is skipped if not on PATH")
@@ -382,9 +391,10 @@ func supervise(args []string) error {
 		return err
 	}
 	bin, err := claude.ResolveBin(*claudeBin)
-	if err != nil {
+	if err != nil && (*harness == "claude-code" || *claudeBin != "claude") {
 		return fmt.Errorf("claude binary: %w", err)
 	}
+	claudeFound := err == nil
 	ad := &claude.Adapter{Backend: bs[*backend], Bin: bin, Pass: pass}
 	for name, b := range bs {
 		if name != *backend {
@@ -396,7 +406,7 @@ func supervise(args []string) error {
 	switch {
 	case err == nil:
 		harnesses = append(harnesses, &agy.Adapter{Backend: ad.Backend, Others: ad.Others, Bin: agyPath, Pass: agyPass})
-	case *agyBin != "agy":
+	case *agyBin != "agy" || *harness == "agy":
 		return fmt.Errorf("agy binary: %w", err)
 	}
 	copilotPath, err := term.ResolveBin(*copilotBin)
@@ -404,10 +414,26 @@ func supervise(args []string) error {
 	case err == nil:
 		harnesses = append(harnesses, &copilot.Adapter{Backend: ad.Backend, Others: ad.Others, Bin: copilotPath,
 			Pass: copilotPass, Home: h})
-	case *copilotBin != "copilot":
+	case *copilotBin != "copilot" || *harness == "copilot":
 		return fmt.Errorf("copilot binary: %w", err)
 	}
-	sv, err := supervisor.Open(supervisor.Config{Home: h, AKBin: self, Backend: *backend, Adapter: ad,
+	var primary adapter.Adapter
+	if claudeFound {
+		harnesses = append(harnesses, ad)
+	}
+	var others []adapter.Adapter
+	for _, a := range harnesses {
+		if a.Name() == *harness {
+			primary = a
+		} else {
+			others = append(others, a)
+		}
+	}
+	if primary == nil {
+		return fmt.Errorf("default harness %q is not available, choose claude-code, copilot or agy and install its binary", *harness)
+	}
+	harnesses = others
+	sv, err := supervisor.Open(supervisor.Config{Home: h, AKBin: self, Backend: *backend, Adapter: primary,
 		Harnesses: harnesses, Forge: devlane.GH{Bin: *gh}, MaxLive: *maxLive, AllowUnverified: *allow,
 		NotifyCmd: *notifyCmd, NotifyTimeout: *notifyTimeout, DeliverTimeout: *deliverTimeout,
 		PrepTimeout: *prepTimeout, Board: &session.Board{Socket: os.Getenv("AK_BOARD_SOCKET"), Private: homeTag(h)},
@@ -431,16 +457,19 @@ func supervise(args []string) error {
 		lanes = "lane"
 	}
 	fmt.Fprintf(os.Stderr, "ak: supervising %s (%s), up to %d live %s\n", h, where, *maxLive, lanes)
-	if *claudeBin != "claude" {
+	fmt.Fprintf(os.Stderr, "ak: default harness: %s\n", primary.Name())
+	if primary.Name() == "claude-code" && *claudeBin != "claude" {
 		fmt.Fprintf(os.Stderr, "ak: workers start through %s\n", bin)
 	}
-	switch names := ad.LoginEnvNames(); {
-	case len(names) > 0:
-		fmt.Fprintf(os.Stderr, "ak: workers get %s from this environment\n", strings.Join(names, " "))
-	case *claudeBin == "claude":
-		fmt.Fprintln(os.Stderr, "ak: no login variables in this environment; workers rely on a stored claude login")
-	default:
-		fmt.Fprintln(os.Stderr, "ak: no login variables in this environment; workers rely on the launcher or a stored claude login")
+	if primary.Name() == "claude-code" {
+		switch names := ad.LoginEnvNames(); {
+		case len(names) > 0:
+			fmt.Fprintf(os.Stderr, "ak: workers get %s from this environment\n", strings.Join(names, " "))
+		case *claudeBin == "claude":
+			fmt.Fprintln(os.Stderr, "ak: no login variables in this environment; workers rely on a stored claude login")
+		default:
+			fmt.Fprintln(os.Stderr, "ak: no login variables in this environment; workers rely on the launcher or a stored claude login")
+		}
 	}
 	for _, a := range harnesses {
 		switch a := a.(type) {
@@ -468,7 +497,12 @@ func submit(args []string) error {
 	noChecks := fs.Bool("no-checks", false, "dev lanes: run no checks before delivery")
 	review := fs.Bool("review", false, "dev lanes: a fresh worker reviews the change after its checks pass (default: the repo's setting)")
 	noReview := fs.Bool("no-review", false, "dev lanes: no review, whatever the repo's setting")
-	harness := fs.String("harness", "", "the worker harness: agy, copilot, or claude-code (default)")
+	harness := fs.String("harness", "", "worker harness (default: repo, then AK_HARNESS, then claude-code)")
+	model := fs.String("model", "", "worker model ID, passed unchanged (default: repo, then harness model environment)")
+	effort := fs.String("effort", "", "worker reasoning effort, passed unchanged (default: repo, then harness effort environment)")
+	reviewHarness := fs.String("review-harness", "", "reviewer harness (default: repo, then AK_REVIEW_HARNESS, then worker harness)")
+	reviewModel := fs.String("review-model", "", "reviewer model ID (default: repo, then AK_REVIEW_MODEL, then harness model environment)")
+	reviewEffort := fs.String("review-effort", "", "reviewer reasoning effort (default: repo, then AK_REVIEW_REASONING_EFFORT, then harness effort environment)")
 	pr := fs.String("pr", "", "report lanes: a PR on the repo's origin to review, by number or URL; the kernel fetches its head and context for the worker")
 	follow := fs.String("follow", "", "pr delivery: on or off, whether the kernel follows the PR until it merges (default: the repo's setting, else on)")
 	wait := fs.Duration("wait", 30*time.Second, "how long to wait for the supervisor to accept it")
@@ -512,7 +546,9 @@ func submit(args []string) error {
 		return err
 	}
 	cmd := supervisor.Command{Title: *title, Task: task, Repo: *repo, Base: *base, Kind: *kind, Delivery: *deliver,
-		Checks: checks, NoChecks: *noChecks, Review: rv, Harness: *harness, PR: n, Follow: *follow}
+		Checks: checks, NoChecks: *noChecks, Review: rv, Harness: *harness, PR: n, Follow: *follow,
+		Model: *model, ReviewHarness: *reviewHarness, ReviewModel: *reviewModel,
+		ReasoningEffort: *effort, ReviewReasoningEffort: *reviewEffort}
 	gh := envOr("AK_GH", "gh")
 	if err := supervisor.CheckAccount(s.DB, gh, cmd); err != nil {
 		return err
@@ -609,6 +645,9 @@ func repoChecks(args []string) error {
 	off := fs.Bool("off", false, "run no checks for this repo's lanes")
 	timeout := fs.Int("timeout", 0, "time limit in minutes for all the checks of one verification (default 15)")
 	review := fs.String("review", "", "on: a fresh worker reviews each lane's change after its checks pass; off: no review unless a lane asks")
+	reviewHarness := fs.String("review-harness", "", "default reviewer harness (empty clears the default)")
+	reviewModel := fs.String("review-model", "", "default reviewer model ID (empty clears the default)")
+	reviewEffort := fs.String("review-effort", "", "default reviewer reasoning effort (empty clears the default)")
 	follow := fs.String("follow", "", "on: follow each PR the kernel opens until it merges or closes; off: stop at the open PR unless a lane asks")
 	rounds := fs.Int("follow-rounds", 0, "how many fix rounds the kernel sends the worker on for one followed PR (default 5)")
 	fs.Parse(args)
@@ -621,8 +660,19 @@ func repoChecks(args []string) error {
 		return err
 	}
 	defer s.Close()
-	out, err := captain.RepoChecks(s, home(), now(), *repo, captain.RepoChange{Checks: set, Auto: *auto, Off: *off, TimeoutMinutes: *timeout,
-		Review: *review, Follow: *follow, FollowRounds: *rounds})
+	ch := captain.RepoChange{Checks: set, Auto: *auto, Off: *off, TimeoutMinutes: *timeout,
+		Review: *review, Follow: *follow, FollowRounds: *rounds}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "review-harness":
+			ch.ReviewHarness = reviewHarness
+		case "review-model":
+			ch.ReviewModel = reviewModel
+		case "review-effort":
+			ch.ReviewReasoningEffort = reviewEffort
+		}
+	})
+	out, err := captain.RepoChecks(s, home(), now(), *repo, ch)
 	if err != nil {
 		return err
 	}
@@ -637,6 +687,9 @@ func laneChecks(args []string) error {
 	auto := fs.Bool("auto", false, "drop the lane's own setting: the repo's saved checks, else detected ones")
 	off := fs.Bool("off", false, "run no checks for this lane")
 	review := fs.String("review", "", "on or off: review this lane's change by a fresh worker, or not; repo: the repo's setting")
+	reviewHarness := fs.String("review-harness", "", "reviewer harness (empty clears the override)")
+	reviewModel := fs.String("review-model", "", "reviewer model ID (empty clears the override)")
+	reviewEffort := fs.String("review-effort", "", "reviewer reasoning effort (empty clears the override)")
 	wait := fs.Duration("wait", 60*time.Second, "how long to wait for the result")
 	// The lane may come before or after the flags.
 	var laneID string
@@ -657,8 +710,19 @@ func laneChecks(args []string) error {
 	if _, err := store.GetLane(s.DB, laneID); err != nil {
 		return fmt.Errorf("lane %s: %w", laneID, err)
 	}
-	ev, err := supervisor.Send(s, now(), supervisor.CmdSetChecks, laneID, supervisor.Command{Checks: set, NoChecks: *off, Auto: *auto,
-		Review: *review})
+	c := supervisor.Command{Checks: set, NoChecks: *off, Auto: *auto, Review: *review,
+		ReviewHarness: *reviewHarness, ReviewModel: *reviewModel, ReviewReasoningEffort: *reviewEffort}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "review-harness":
+			c.ReviewHarnessSet = true
+		case "review-model":
+			c.ReviewModelSet = true
+		case "review-effort":
+			c.ReviewReasoningEffortSet = true
+		}
+	})
+	ev, err := supervisor.Send(s, now(), supervisor.CmdSetChecks, laneID, c)
 	if err != nil {
 		return err
 	}
@@ -1320,10 +1384,10 @@ const repoUsage = `usage: ak repo COMMAND [flags] [args]
 
   list                      the registered repos: path, origin, delivery, base,
                             account, checks and lanes not yet closed
-  add -path DIR [-name N] [-delivery D] [-base B] [-account A]
+  add -path DIR [-name N] [-delivery D] [-base B] [-account A] [-harness H] [-model ID] [-effort LEVEL]
                             register your own checkout; with a registered path,
                             change its name, delivery, base or account
-  add -origin URL [-name N] [-delivery D] [-base B] [-account A]
+  add -origin URL [-name N] [-delivery D] [-base B] [-account A] [-harness H] [-model ID] [-effort LEVEL]
                             clone URL into AK_HOME/repos/NAME and register it
   remove NAME               unregister a repo and its checks; deletes the clone
                             if the kernel made it, never your checkout; refused
@@ -1333,6 +1397,8 @@ const repoUsage = `usage: ak repo COMMAND [flags] [args]
 repo; any stops enforcing one. -account names a gh login (gh auth login) the
 kernel pushes, opens and follows PRs as for the repo; none goes back to gh's
 active account. submit -repo takes a name as well as a path.
+-harness, -model and -effort set defaults for this repo, over the global environment.
+An empty value clears that default. Omitted flags leave defaults unchanged.
 `
 
 func repoCmd(args []string) error {
@@ -1348,6 +1414,7 @@ func repoCmd(args []string) error {
 	fs := flag.NewFlagSet("repo "+sub, flag.ExitOnError)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, repoUsage) }
 	var in captain.RepoAdd
+	var harness, model, effort *string
 	if sub == "add" {
 		fs.StringVar(&in.Path, "path", "", "your own checkout")
 		fs.StringVar(&in.Origin, "origin", "", "a git URL the kernel clones and manages")
@@ -1355,8 +1422,21 @@ func repoCmd(args []string) error {
 		fs.StringVar(&in.Delivery, "delivery", "", "pr, push, local or no-mistakes, enforced; any to stop enforcing")
 		fs.StringVar(&in.Base, "base", "", "default base branch (default: origin's default branch)")
 		fs.StringVar(&in.Account, "account", "", "gh login the kernel pushes and opens PRs as; none for gh's active account")
+		harness = fs.String("harness", "", "default worker harness for this repo (empty clears the default)")
+		model = fs.String("model", "", "default worker model ID for this repo (empty clears the default)")
+		effort = fs.String("effort", "", "default worker reasoning effort for this repo (empty clears the default)")
 	}
 	fs.Parse(args)
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "harness":
+			in.Harness = harness
+		case "model":
+			in.Model = model
+		case "effort":
+			in.ReasoningEffort = effort
+		}
+	})
 	s, err := openStore()
 	if err != nil {
 		return err
@@ -1694,7 +1774,22 @@ func newSetup(h, backend, self string) *captain.Setup {
 	}
 	gh := envOr("AK_GH", "gh")
 	_, cfg := envMaxLive()
-	return &captain.Setup{Config: cfg, Home: h, Bin: self, Harness: ad, HarnessBin: os.Getenv("AK_CLAUDE"), Launcher: claude.Launcher,
+	harnessName := supervisor.DefaultHarness()
+	if captain.Leader(h) != nil {
+		s, err := store.Open(supervisor.DBPath(h))
+		if err != nil {
+			cfg = errors.Join(cfg, err)
+		} else {
+			name, err := supervisor.LeaderHarness(s.DB)
+			s.Close()
+			if err != nil {
+				cfg = errors.Join(cfg, err)
+			} else if name != "" {
+				harnessName = name
+			}
+		}
+	}
+	setup := &captain.Setup{Config: cfg, Home: h, Bin: self, Harness: ad, HarnessBin: os.Getenv("AK_CLAUDE"), Launcher: claude.Launcher,
 		Launched: os.Getenv("AK_LAUNCHER"), LaunchWarn: os.Getenv("AK_LAUNCH_WARN"), LaunchBuild: os.Getenv("AK_LAUNCH_BUILD"), AllowUnverified: os.Getenv("AK_ALLOW_UNVERIFIED") == "1",
 		VerifiedVersions: claude.VerifiedVersions,
 		Probe:            func() adapter.Login { return ad.ProbeLogin(90 * time.Second) },
@@ -1705,6 +1800,30 @@ func newSetup(h, backend, self string) *captain.Setup {
 			{Name: "gh", Bin: gh, Scope: captain.ScopePR,
 				Fix: "install the GitHub CLI (https://cli.github.com) and run `gh auth login`; pr lanes open their PR with it, and reports on a PR read it with it. push and local lanes and other reports don't need it"},
 			sb}}
+	switch harnessName {
+	case "claude-code":
+	case "copilot":
+		p, _ := copilot.PassPatterns(os.Getenv("AK_PASS_ENV"))
+		a := &copilot.Adapter{Bin: envOr("AK_COPILOT", "copilot"), Pass: p, Home: h}
+		setup.Harness, setup.HarnessBin, setup.Launcher = a, os.Getenv("AK_COPILOT"), ""
+		setup.Probe, setup.VerifiedVersions = a.CheckLogin, copilot.VerifiedVersions
+	case "agy":
+		a := &agy.Adapter{Bin: envOr("AK_AGY", "agy")}
+		setup.Harness, setup.HarnessBin, setup.Launcher = setupHarness{a}, os.Getenv("AK_AGY"), ""
+		setup.Probe, setup.VerifiedVersions = nil, agy.VerifiedVersions
+	default:
+		setup.Config = fmt.Errorf("unknown default harness %q, want claude-code, copilot or agy", harnessName)
+	}
+	return setup
+}
+
+type setupHarness struct{ adapter.Adapter }
+
+func (s setupHarness) CheckLogin() adapter.Login {
+	if a, ok := s.Adapter.(adapter.LoginChecker); ok {
+		return a.CheckLogin()
+	}
+	return adapter.Login{State: adapter.LoginUnknown, Detail: "this harness cannot check its stored login"}
 }
 
 // pinned reports whether home's store has a skills pin. It never creates

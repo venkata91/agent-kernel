@@ -108,11 +108,14 @@ func TestPrepareSkillsHome(t *testing.T) {
 // A pinned worker starts on the worker home with the user's login variables.
 func TestSkillsLaunchWithTmux(t *testing.T) {
 	f := newFake(t)
-	t.Setenv("COPILOT_HOME", t.TempDir())
+	user := t.TempDir()
+	t.Setenv("COPILOT_HOME", user)
+	os.WriteFile(filepath.Join(user, "settings.json"), []byte(`{"effortLevel":"low"}`), 0o600)
 	t.Setenv("COPILOT_GITHUB_TOKEN", "github_pat_x")
 	spec := f.spec(t, 1)
 	spec.AKHome = t.TempDir()
 	spec.Skills = filepath.Join(t.TempDir(), "plugins", "factory-worker")
+	spec.ReasoningEffort = "high"
 	if why := f.a.Caps().Refuses(spec); why != "" {
 		t.Fatal(why)
 	}
@@ -130,6 +133,12 @@ func TestSkillsLaunchWithTmux(t *testing.T) {
 	}
 	if got := read(t, spec.RunDir, "login"); !strings.HasPrefix(got, "token=github_pat_x ") {
 		t.Fatalf("login env %q", got)
+	}
+	if got := read(t, spec.RunDir, "args"); !strings.Contains(got, "--reasoning-effort\nhigh\n") {
+		t.Fatalf("explicit effort missing alongside copied effortLevel: %q", got)
+	}
+	if set := readJSON(t, filepath.Join(WorkerHome(spec.AKHome), "settings.json")); set["effortLevel"] != "low" {
+		t.Fatalf("lane effort changed the shared home: %v", set)
 	}
 }
 

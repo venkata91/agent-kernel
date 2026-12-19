@@ -205,7 +205,12 @@ func (s *Setup) run(live, pr, pack bool) []Check {
 
 	if harnessOK {
 		l, src := WorkerLogin(s.Home, s.Harness.CheckLogin)
-		cs = append(cs, loginCheck("worker login", l, src, leader != nil))
+		lc := loginCheck("worker login", l, src, leader != nil)
+		if s.Harness.Name() == "copilot" && lc.Fix != "" {
+			lc.Fix = strings.Replace(lc.Fix, loginFix,
+				"run `copilot login`, or give the supervisor COPILOT_GITHUB_TOKEN with Copilot Requests permission. ", 1)
+		}
+		cs = append(cs, lc)
 		if sc, ok := s.Harness.(adapter.SkillsLoginChecker); ok && pack && s.Pinned != nil && s.Pinned() {
 			c := loginCheck(skillsLoginCheck, sc.CheckSkillsLogin(), "this environment", leader != nil)
 			if c.Status == Fail {
@@ -292,7 +297,8 @@ func (s *Setup) harnessCheck(add, info func(name, status, detail, fix string)) b
 	}
 	switch {
 	case err != nil:
-		add(name, Fail, err.Error(), "install it, or point AK_CLAUDE at it")
+		key := map[string]string{"claude-code": "AK_CLAUDE", "copilot": "AK_COPILOT", "agy": "AK_AGY"}[name]
+		add(name, Fail, err.Error(), "install the default harness's binary, or point "+key+" at it")
 		return false
 	case verified:
 		if s.HarnessBin != "" && from == "" {

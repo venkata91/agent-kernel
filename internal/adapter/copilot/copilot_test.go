@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -129,6 +130,7 @@ func TestLoginScreen(t *testing.T) {
 		// Copilot 1.0.123-2 refusing --model, with no hook; the footer
 		// names the model.
 		" ❯ Judge it.\n\n ✗ Execution failed: Model \"claude-haiku-5-5\" is not available.\n\n\n ← open sidebar · Interactive   claude-haiku-5-5\n": `worker's model isn't available: the screen says "Execution failed: Model \"claude-haiku-5-5\" is not available."`,
+		" ✗ Execution failed: Model \"reasoning-effort-model\" is not available.\n":                                                                 `worker's model isn't available: the screen says "Execution failed: Model \"reasoning-effort-model\" is not available."`,
 		" ● It printed ✗ Execution failed: Model \"m\" is not available.\n":                                                                         "",
 		"   ✗ Execution failed: Model \"m\" is not available.\n":                                                                                    "",
 		" ✗ Execution failed: Model \"m\" is not available. Try another.\n":                                                                         "",
@@ -177,8 +179,92 @@ func TestLaunchModelNoTools(t *testing.T) {
 	}
 }
 
+func TestWorkerModelArgument(t *testing.T) {
+	for _, model := range []string{"mai-experimental-internal", "model with spaces and 'quotes'; $(exit 91)"} {
+		t.Run(model, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "copilot")
+			os.WriteFile(bin, []byte("#!/bin/sh\nprintf '[%s]\\n' \"$@\"\n"), 0o755)
+			os.WriteFile(filepath.Join(dir, "prompt.md"), []byte("task"), 0o600)
+			a := &Adapter{Bin: bin}
+			script := a.launchScript(adapter.LaunchSpec{RunDir: dir, Worktree: dir, Model: model})
+			i := strings.Index(script, "\nexec ")
+			if i < 0 {
+				t.Fatal("no launch command")
+			}
+			out, err := exec.Command("bash", "-c", strings.SplitN(script[i+1:], "\n", 2)[0]).CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "[--model]\n["+model+"]\n") {
+				t.Fatalf("model argument changed: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+func TestWorkerReasoningEffortArgument(t *testing.T) {
+	for _, effort := range []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "future 'level'; $(exit 91)"} {
+		t.Run(effort, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "copilot")
+			os.WriteFile(bin, []byte("#!/bin/sh\nprintf '[%s]\\n' \"$@\"\n"), 0o755)
+			os.WriteFile(filepath.Join(dir, "prompt.md"), []byte("task"), 0o600)
+			a := &Adapter{Bin: bin}
+			script := a.launchScript(adapter.LaunchSpec{RunDir: dir, Worktree: dir, ReasoningEffort: effort})
+			i := strings.Index(script, "\nexec ")
+			if i < 0 {
+				t.Fatal("no launch command")
+			}
+			out, err := exec.Command("bash", "-c", strings.SplitN(script[i+1:], "\n", 2)[0]).CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "[--reasoning-effort]\n["+effort+"]\n") {
+				t.Fatalf("effort argument changed: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+func TestReasoningEffortFailure(t *testing.T) {
+	a := &Adapter{}
+	for _, line := range []string{
+		"error: invalid value 'invalid' for '--reasoning-effort <level>'",
+		` ✗ Execution failed: Reasoning effort "max" is not supported for this model.`,
+	} {
+		reason, ok := a.LoginScreen(line + "\n")
+		if !ok || reason != adapter.EffortUnavailable+": the screen says "+strconv.Quote(strings.TrimPrefix(line, " ✗ ")) {
+			t.Fatalf("lost effort diagnostic: %q, %v", reason, ok)
+		}
+		if reason, ok := a.LoginScreen(" ● It printed " + line + "\n"); ok {
+			t.Fatalf("matched quoted output: %q", reason)
+		}
+	}
+}
+
 // judgeSpec is a judge's launch as the supervisor builds it: an empty work
 // dir in its run dir under AK_HOME/runs, a model, and only its verdict tools.
+func TestReasoningEffortLaunchFailure(t *testing.T) {
+	f := newFake(t)
+	const diagnostic = "error: invalid value 'invalid' for '--reasoning-effort <level>'"
+	if err := os.WriteFile(f.a.Bin, []byte("#!/bin/sh\nprintf '%s\\n' \""+diagnostic+"\" >&2\nexit 2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec := f.spec(t, 1)
+	spec.ReasoningEffort = "invalid"
+	if err := f.a.Prepare(spec); err != nil {
+		t.Fatal(err)
+	}
+	h, err := f.a.Launch(spec)
+	if err == nil {
+		defer f.a.Exit(h, 3*time.Second)
+		if !proc.WaitGone(h.PID, h.PIDStart, 3*time.Second) {
+			t.Fatal("invalid effort did not exit")
+		}
+		reason, ok := f.a.LoginScreen(f.a.Capture(h))
+		if !ok || !strings.Contains(reason, diagnostic) {
+			t.Fatalf("lost effort error after exit: %q, %v", reason, ok)
+		}
+	} else if !strings.Contains(err.Error(), diagnostic) {
+		t.Fatalf("lost immediate effort error: %v", err)
+	}
+}
+
 func judgeSpec(t *testing.T, akBin string) adapter.LaunchSpec {
 	home, _ := filepath.EvalSymlinks(t.TempDir())
 	runDir := filepath.Join(home, "runs", "l1-j1", "1")

@@ -15,7 +15,7 @@ It's one static Go binary, `ak`, with all state in one SQLite database. It's ins
 - **The repo's own gates.** The kernel runs the repo's tests and lint itself before it delivers the branch or PR, and can add a review by a fresh worker.
 - **It follows the PR, and never merges.** Review comments, red CI and conflicts go back to the worker. You make the merge.
 - **You stay in your chat.** You drive it from Claude Code or Copilot CLI in plain words. A worker's question reaches you there, and only what needs you interrupts you.
-- **Many workers, more than one harness.** 20 lanes run at once by default, on Claude Code or Copilot CLI.
+- **Many workers, more than one harness.** 20 lanes run at once by default, on Claude Code or Copilot CLI. Set `AK_HARNESS=copilot` to default workers and reviews to Copilot CLI. Pick a model and reasoning effort per lane, with separate reviewer settings and repo defaults too ([configuration](docs/configuration.md)).
 - **It's yours.** One binary on your machine, with your tools and logins. There's no hosted service.
 - **A base for more apps.** Lanes, workers, events, attention, memory and notifications are generic. The software factory is the first app. The goal is that the next ones, like the daily feeds, use the same parts instead of writing their own supervisor.
 

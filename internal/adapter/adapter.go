@@ -24,6 +24,8 @@ type Caps struct {
 	NeedsTrustPrep bool
 	// PickModel: a launch can name the model (LaunchSpec.Model).
 	PickModel bool
+	// PickReasoningEffort: a launch can select the reasoning effort level.
+	PickReasoningEffort bool
 	// NoBuiltinTools: a launch can drop every built-in tool, so the session
 	// has only its MCP tools (LaunchSpec.NoTools). A judge lane needs it.
 	NoBuiltinTools bool
@@ -37,6 +39,8 @@ func (c Caps) Refuses(s LaunchSpec) string {
 	switch {
 	case s.Model != "" && !c.PickModel:
 		return "the harness can't pick a model, and this run names " + s.Model
+	case s.ReasoningEffort != "" && !c.PickReasoningEffort:
+		return "the harness can't pick reasoning effort, and this run names " + s.ReasoningEffort
 	case s.NoTools && !c.NoBuiltinTools:
 		return "the harness can't start without its built-in tools, which a judge lane needs"
 	case s.Skills != "" && !c.LoadSkills:
@@ -63,6 +67,8 @@ type LaunchSpec struct {
 	// Model is the model to run, as the provider names it; "" is the
 	// harness's default.
 	Model string
+	// ReasoningEffort is passed unchanged to the harness; "" keeps its default.
+	ReasoningEffort string
 	// NoTools starts the session with none of the harness's built-in tools.
 	NoTools bool
 	// Tools names the tools of the kernel's MCP server a NoTools run keeps,
@@ -180,6 +186,9 @@ const AccountUnusable = "worker's account can't be used"
 // fixed.
 const ModelUnavailable = "worker's model isn't available"
 
+// EffortUnavailable leads a failure when the harness refuses reasoning effort.
+const EffortUnavailable = "worker's reasoning effort isn't available"
+
 // HarnessFix says what the user must fix before a worker whose harness failed
 // with reason can run, or "" if reason isn't such a failure.
 func HarnessFix(reason string) string {
@@ -199,7 +208,13 @@ func HarnessFix(reason string) string {
 			"A fix in the user's Claude Code settings works on retry_lane, but a project-settings fix reaches only worktrees " +
 			"that have it. A variable fix has to reach the supervisor, which keeps the environment it started with. With the " +
 			"plugin that environment is the front end's, so the user restarts the front end from a shell with the fix, then " +
-			"the supervisor is stopped (ask the user first) and the next call starts a new one"
+			"the supervisor is stopped (ask the user first) and the next call starts a new one. " +
+			"An explicit lane model is pinned, so selecting a different model needs a new lane. " +
+			"set_lane_checks can change the review's model"
+	case strings.HasPrefix(reason, EffortUnavailable):
+		return "the user picks reasoning effort supported by the selected model and harness. " +
+			"An explicit lane effort is pinned, so a different effort needs a new lane. " +
+			"set_lane_checks can change review_reasoning_effort. The quoted message may be the worker's own"
 	}
 	return ""
 }

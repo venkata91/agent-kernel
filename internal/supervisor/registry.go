@@ -63,6 +63,11 @@ func ApplyRegistry(q store.Q, c *Command) error {
 	if c.Base == "" {
 		c.Base = r.Base
 	}
+	rc, err := devlane.ParseRepoConfig(r)
+	if err != nil {
+		return err
+	}
+	c.Harness = firstOf(c.Harness, rc.Harness)
 	if r.Delivery == "" {
 		return nil
 	}
