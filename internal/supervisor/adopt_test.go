@@ -28,7 +28,7 @@ func TestAdoptRefusesRetainedWorktree(t *testing.T) {
 			}
 			l = e.want(l.ID, state)
 			f := &adoptForge{threadForge: threads, pr: devlane.ExistingPR{
-				PR: devlane.PR{Number: 1, URL: l.PRURL, State: "OPEN", HeadRefOid: head},
+				PR:    devlane.PR{Number: 1, URL: l.PRURL, State: "OPEN", HeadRefOid: head},
 				Title: l.Title, Body: l.Task, Branch: l.Branch, Base: l.BaseBranch,
 			}}
 			e.sv.cfg.Forge, e.cfg.Forge = f, f
