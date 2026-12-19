@@ -77,14 +77,23 @@ func Snapshot(s *store.Store, o Options) (*Report, error) {
 	b := &Report{Now: o.Now, Since: since, YourCall: []Item{}, RecentlyLanded: []Item{},
 		Underway: []Item{}, Next: []Item{}}
 	err := s.Read(func(q store.Q) error {
-		r, err := store.GetRepo(q, o.Repo)
-		if errors.Is(err, store.ErrNotFound) {
-			r, err = store.RepoAt(q, o.Repo)
-		}
-		if err == nil {
-			o.Repo = repoKey(&store.Lane{Repo: r.Path, OriginURL: r.Origin})
-		} else if !errors.Is(err, store.ErrNotFound) {
-			return err
+		repoPaths := map[string]bool{}
+		if o.Repo != "" {
+			repos, err := store.ListRepos(q)
+			if err != nil {
+				return err
+			}
+			for _, r := range repos {
+				if o.Repo == r.Name || o.Repo == r.Path {
+					o.Repo = repoKey(&store.Lane{Repo: r.Path, OriginURL: r.Origin})
+					break
+				}
+			}
+			for _, r := range repos {
+				if repoKey(&store.Lane{Repo: r.Path, OriginURL: r.Origin}) == o.Repo {
+					repoPaths[r.Path] = true
+				}
+			}
 		}
 		views, err := supervisor.ReadStatus(q, o.Now, supervisor.DefaultBusyStale)
 		if err != nil {
@@ -96,12 +105,12 @@ func Snapshot(s *store.Store, o Options) (*Report, error) {
 		for i := range views {
 			v := &views[i]
 			l := &v.Lane
-			if o.Repo != "" && o.Repo != l.Repo && o.Repo != repoKey(l) {
+			if o.Repo != "" && o.Repo != l.Repo && o.Repo != repoKey(l) && !repoPaths[l.Repo] {
 				continue
 			}
 			byID[l.ID] = l
 			selected = append(selected, *v)
-			if ready[l.ID], err = projectLane(q, b, v); err != nil {
+			if ready[l.ID], err = projectLane(q, b, v, views); err != nil {
 				return err
 			}
 		}
@@ -161,7 +170,7 @@ func callOrder(kind string) int {
 	return 8
 }
 
-func projectLane(q store.Q, b *Report, v *supervisor.LaneView) (bool, error) {
+func projectLane(q store.Q, b *Report, v *supervisor.LaneView, views []supervisor.LaneView) (bool, error) {
 	l := &v.Lane
 	it := baseItem(l)
 	var ready bool
@@ -184,9 +193,23 @@ func projectLane(q store.Q, b *Report, v *supervisor.LaneView) (bool, error) {
 		it.WorkerWords = r != nil && r.WaitReason != "" && r.WaitUntil > b.Now
 	case lane.Verifying:
 		it.Text = v.Activity
-		if l.ReviewLane != "" && (l.VerifyStep == "review" || l.VerifyStep == "judge") {
-			n := it
-			n.Kind, n.Blocker, n.BlockerLane = "queued", "lane", l.ReviewLane
+		n := it
+		n.Kind = "queued"
+		switch l.VerifyStep {
+		case supervisor.StepReview:
+			if l.ReviewLane != "" {
+				n.Blocker, n.BlockerLane = "lane", l.ReviewLane
+				b.Next = append(b.Next, n)
+			}
+		case supervisor.StepJudge:
+			n.Blocker = "judge"
+			if n.BlockerLane, err = reviewJudge(l, views); err != nil {
+				return false, err
+			}
+			if n.BlockerLane != "" {
+				n.Blocker = "lane"
+				n.Text = "waiting on judge lane " + n.BlockerLane + " about lane " + l.ReviewLane + "'s review"
+			}
 			b.Next = append(b.Next, n)
 		}
 	case lane.Queued:

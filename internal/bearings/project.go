@@ -10,10 +10,34 @@ import (
 	"github.com/venkata91/agent-kernel/internal/adapter/claude"
 	"github.com/venkata91/agent-kernel/internal/adapter/copilot"
 	"github.com/venkata91/agent-kernel/internal/devlane"
+	"github.com/venkata91/agent-kernel/internal/lane"
 	"github.com/venkata91/agent-kernel/internal/memory"
 	"github.com/venkata91/agent-kernel/internal/store"
 	"github.com/venkata91/agent-kernel/internal/supervisor"
+	"github.com/venkata91/agent-kernel/internal/worker"
 )
+
+func reviewJudge(l *store.Lane, views []supervisor.LaneView) (string, error) {
+	for _, v := range views {
+		j := &v.Lane
+		if j.JudgeOf != l.ID {
+			continue
+		}
+		switch lane.State(j.State) {
+		case lane.Done, lane.Failed, lane.Parked, lane.Cancelled, lane.Closed:
+			continue
+		}
+		spec, err := worker.ParseJudgeSpec(j)
+		if err != nil {
+			return "", err
+		}
+		if spec.Class == supervisor.ClassReviewDone && spec.Subject.Lane == l.ID &&
+			spec.Subject.Occurrence == l.ReviewLane && spec.Run == l.CurrentRunID {
+			return j.ID, nil
+		}
+	}
+	return "", nil
+}
 
 func repoKey(l *store.Lane) string {
 	if l.OriginURL == "" {
