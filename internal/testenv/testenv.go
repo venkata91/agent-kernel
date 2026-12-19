@@ -3,8 +3,10 @@
 package testenv
 
 import (
+	"fmt"
 	"os"
 	"strings"
+	"testing"
 
 	"github.com/venkata91/agent-kernel/internal/gitenv"
 )
@@ -28,4 +30,12 @@ func ScrubGit() {
 			os.Unsetenv(k)
 		}
 	}
+}
+
+// Token is a run token unique to this test binary and test. An adapter's Exit
+// kills every process whose environment carries the run's token, and the
+// packages' test binaries run in parallel, so a fixed token shared by two
+// fixtures lets one test's cleanup kill another test's processes.
+func Token(t testing.TB) string {
+	return fmt.Sprintf("tok-%d-%s", os.Getpid(), t.Name())
 }

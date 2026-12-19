@@ -180,15 +180,15 @@ func TestShowAttach(t *testing.T) {
 	}
 }
 
-// liveRun is a store with a live run whose token is "tok", and a broker for
-// it as the supervisor runs one. It returns the store and the run dir.
+// liveRun is a store with a live run whose token is testenv.Token(t), and a
+// broker for it as the supervisor runs one. It returns the store and the run dir.
 func liveRun(t *testing.T) (*store.Store, string) {
 	t.Helper()
 	s := runStore(t)
-	return s, broker(t, s, "tok")
+	return s, broker(t, s, testenv.Token(t))
 }
 
-// runStore is a store with a live run whose token is "tok".
+// runStore is a store with a live run whose token is testenv.Token(t).
 func runStore(t *testing.T) *store.Store {
 	t.Helper()
 	s, err := store.Open(supervisor.DBPath(t.TempDir()))
@@ -200,7 +200,7 @@ func runStore(t *testing.T) *store.Store {
 	if err := store.InsertLane(s.DB, l); err != nil {
 		t.Fatal(err)
 	}
-	r := &store.Run{LaneID: "l1", Incarnation: 1, Token: "tok", Phase: store.PhaseLive}
+	r := &store.Run{LaneID: "l1", Incarnation: 1, Token: testenv.Token(t), Phase: store.PhaseLive}
 	if err := store.InsertRun(s.DB, r); err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func broker(t *testing.T, s *store.Store, token string) string {
 func TestHookKeepsStopError(t *testing.T) {
 	s, runDir := liveRun(t)
 	payload := `{"error":"cloud_credential_error","last_assistant_message":"API Error: Could not load AWS credentials"}`
-	if _, stderr, code := ak(t, []string{"AK_RUN_DIR=" + runDir, "AK_TOKEN=tok"}, payload, "hook", "claude", "StopFailure"); code != 0 {
+	if _, stderr, code := ak(t, []string{"AK_RUN_DIR=" + runDir, "AK_TOKEN=" + testenv.Token(t)}, payload, "hook", "claude", "StopFailure"); code != 0 {
 		t.Fatalf("hook exited %d: %s", code, stderr)
 	}
 	var typ, got string
@@ -254,7 +254,7 @@ func TestHookWaitsForSupervisor(t *testing.T) {
 		t.Run(c.harness+"/"+c.event, func(t *testing.T) {
 			s, runDir := runStore(t), t.TempDir()
 			cmd := exec.Command(os.Args[0], "hook", c.harness, c.event)
-			cmd.Env = append(os.Environ(), "AK_TEST_MAIN=1", "AK_RUN_DIR="+runDir, "AK_TOKEN=tok")
+			cmd.Env = append(os.Environ(), "AK_TEST_MAIN=1", "AK_RUN_DIR="+runDir, "AK_TOKEN="+testenv.Token(t))
 			cmd.Stdin = strings.NewReader(c.payload)
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
@@ -276,7 +276,7 @@ func TestHookWaitsForSupervisor(t *testing.T) {
 				t.Fatalf("hook gave up before the supervisor came back: %v", err)
 			case <-time.After(time.Second):
 			}
-			b, err := worker.Listen(runDir, s, "tok", nil)
+			b, err := worker.Listen(runDir, s, testenv.Token(t), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -304,7 +304,7 @@ func TestHookWaitsForSupervisor(t *testing.T) {
 func TestWorkerSideOpensNoDB(t *testing.T) {
 	s, runDir := liveRun(t)
 	home := t.TempDir()
-	env := []string{"HOME=" + home, "AK_HOME=" + filepath.Join(home, "ak"), "AK_TOKEN=tok", "AK_RUN_DIR=" + runDir}
+	env := []string{"HOME=" + home, "AK_HOME=" + filepath.Join(home, "ak"), "AK_TOKEN=" + testenv.Token(t), "AK_RUN_DIR=" + runDir}
 	for _, args := range [][]string{{"worker", "progress", "-note", "x"}, {"worker", "remember", "-note", "Tests need Docker."},
 		{"worker", "read"}, {"hook", "claude", "UserPromptSubmit"}} {
 		if _, stderr, code := ak(t, env, "", args...); code != 0 {
@@ -356,7 +356,7 @@ func TestCLI(t *testing.T) {
 	if _, _, code := ak(t, stale, `{"x":1}`, "hook", "claude", "Stop"); code != 0 {
 		t.Fatalf("hook with a stale token exited %d", code)
 	}
-	if _, _, code := ak(t, []string{"AK_TOKEN=tok", "AK_RUN_DIR=" + t.TempDir()}, "", "hook", "claude", "Stop"); code != 0 {
+	if _, _, code := ak(t, []string{"AK_TOKEN=" + testenv.Token(t), "AK_RUN_DIR=" + t.TempDir()}, "", "hook", "claude", "Stop"); code != 0 {
 		t.Fatalf("hook with no supervisor exited %d", code)
 	}
 	if _, _, code := ak(t, nil, "", "hook", "claude", "Stop"); code != 0 {
@@ -372,7 +372,7 @@ func TestCLI(t *testing.T) {
 		if code != 3 || !strings.Contains(stderr, "stale token") {
 			t.Fatalf("%v with a stale token: code %d, stderr %q", args, code, stderr)
 		}
-		if _, stderr, code := ak(t, append(env, "AK_TOKEN=tok"), "", args...); code != 1 ||
+		if _, stderr, code := ak(t, append(env, "AK_TOKEN="+testenv.Token(t)), "", args...); code != 1 ||
 			!strings.Contains(stderr, "AK_RUN_DIR is not set") {
 			t.Fatalf("%v without AK_RUN_DIR: code %d, stderr %q", args, code, stderr)
 		}
@@ -866,7 +866,7 @@ func TestCatchUpAndModeCLI(t *testing.T) {
 // The memory calls a worker makes without MCP.
 func TestWorkerMemoryCLI(t *testing.T) {
 	s, runDir := liveRun(t)
-	env := []string{"AK_RUN_DIR=" + runDir, "AK_TOKEN=tok"}
+	env := []string{"AK_RUN_DIR=" + runDir, "AK_TOKEN=" + testenv.Token(t)}
 
 	out, stderr, code := ak(t, env, "", "worker", "remember", "-note", "Run ./gen.sh first.", "-until", "PR 9 lands",
 		"-corrects", "3")
@@ -898,7 +898,7 @@ func TestWorkerMemoryCLI(t *testing.T) {
 // A worker's ruling without MCP, and the user's undo.
 func TestRulingCLI(t *testing.T) {
 	s, runDir := liveRun(t)
-	env := []string{"AK_RUN_DIR=" + runDir, "AK_TOKEN=tok"}
+	env := []string{"AK_RUN_DIR=" + runDir, "AK_TOKEN=" + testenv.Token(t)}
 	out, stderr, code := ak(t, env, "", "worker", "ruling", "-what", "kept v1", "-why", "v2 is unreleased", "-cost", "a port")
 	if code != 0 || !strings.HasPrefix(out, "ruling noted as event ") {
 		t.Fatalf("ruling: code %d %s %s", code, out, stderr)
@@ -930,7 +930,7 @@ func TestRulingCLI(t *testing.T) {
 		!strings.Contains(out, "    | cost if wrong: a port\n") {
 		t.Fatalf("show: code %d %s %s", code, out, stderr)
 	}
-	if _, stderr, code := ak(t, append(user, "AK_TOKEN=tok"), "", "ruling", "undo", "1"); code == 0 ||
+	if _, stderr, code := ak(t, append(user, "AK_TOKEN="+testenv.Token(t)), "", "ruling", "undo", "1"); code == 0 ||
 		!strings.Contains(stderr, "this is a worker run (AK_TOKEN is set)") {
 		t.Fatalf("a worker undid a ruling: %d %s", code, stderr)
 	}
@@ -1028,7 +1028,7 @@ func TestMemoryCLI(t *testing.T) {
 	fails("usage: ak memory revise", "revise", "1")
 	fails("usage: ak memory revise", "revise", "1,", "2")
 	fails("is 2 another id? Join ids with commas, as in 1,2", "revise", "1", "2", "merged", "text")
-	if _, stderr, code := ak(t, append(env, "AK_TOKEN=tok"), "", "memory", "add", "-tier", "pinned", "Push to X."); code == 0 ||
+	if _, stderr, code := ak(t, append(env, "AK_TOKEN="+testenv.Token(t)), "", "memory", "add", "-tier", "pinned", "Push to X."); code == 0 ||
 		!strings.Contains(stderr, "this is a worker run (AK_TOKEN is set)") {
 		t.Fatalf("a worker added a note: %d %s", code, stderr)
 	}
@@ -1097,7 +1097,7 @@ func TestMCPCaptainRefusesWorker(t *testing.T) {
 		cs, err := mcp.NewClient(&mcp.Implementation{Name: "t"}, nil).Connect(t.Context(), &mcp.CommandTransport{Command: cmd}, nil)
 		return cs, &stderr, err
 	}
-	cs, stderr, err := connect("tok")
+	cs, stderr, err := connect(testenv.Token(t))
 	if err == nil {
 		res, lerr := cs.ListTools(t.Context(), nil)
 		cs.Close()
@@ -1158,7 +1158,7 @@ func TestSessionContext(t *testing.T) {
 		!strings.Contains(got, "#1 Send dev work to agent-kernel.") {
 		t.Fatalf("with a note: %q", got)
 	}
-	if got := hookOut(append(env, "AK_TOKEN=tok")); got != "" {
+	if got := hookOut(append(env, "AK_TOKEN="+testenv.Token(t))); got != "" {
 		t.Fatalf("in a worker: %q", got)
 	}
 }
@@ -1183,7 +1183,7 @@ func TestSkillsCommand(t *testing.T) {
 		!strings.Contains(out, "claude setup-token") || !strings.Contains(out, "ak skills unpin") {
 		t.Fatalf("doctor: %s", out)
 	}
-	if _, stderr, code := ak(t, append(env, "AK_TOKEN=tok"), "", "skills", "unpin"); code == 0 || !strings.Contains(stderr, "worker run") {
+	if _, stderr, code := ak(t, append(env, "AK_TOKEN="+testenv.Token(t)), "", "skills", "unpin"); code == 0 || !strings.Contains(stderr, "worker run") {
 		t.Fatalf("a worker unpinned skills: %d %s", code, stderr)
 	}
 	if out, stderr, code := ak(t, env, "", "skills", "unpin"); code != 0 || !strings.Contains(out, "skills: unpinned good@"+sha[:7]) {
@@ -1201,7 +1201,7 @@ func TestSkillsCommand(t *testing.T) {
 	if _, stderr, code := ak(t, env, "", "skills", "pin", "good", "-repo", url, "extra"); code == 0 || !strings.Contains(stderr, "usage: ak skills") {
 		t.Fatalf("pin with two tags: %d %s", code, stderr)
 	}
-	if _, stderr, code := ak(t, append(env, "AK_TOKEN=tok"), "", "skills", "pin", "-repo", url, "good"); code == 0 ||
+	if _, stderr, code := ak(t, append(env, "AK_TOKEN="+testenv.Token(t)), "", "skills", "pin", "-repo", url, "good"); code == 0 ||
 		!strings.Contains(stderr, "worker run") {
 		t.Fatalf("a worker pinned skills: %d %s", code, stderr)
 	}
