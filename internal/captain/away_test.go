@@ -122,6 +122,39 @@ func TestAwayCatchUpUsesWholeWindows(t *testing.T) {
 	}
 }
 
+func TestAwayActionBriefContext(t *testing.T) {
+	for _, tc := range []struct {
+		name, lane string
+		event      int64
+		want       []string
+	}{
+		{"external", "", 0, nil},
+		{"lane", "ltest", 0, []string{`lane "ltest"`}},
+		{"event", "", 42, []string{"event 42"}},
+		{"lane and event", "ltest", 42, []string{`lane "ltest"`, "event 42"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			quote := "Merge #247 once reviews are clean."
+			action := "Merged #247 at abc123."
+			b := &Brief{Since: 100, Now: 120, Mandates: []store.AwayMandate{{Words: quote, Session: "setting-session"}},
+				AwayActions: []store.AwayAction{{At: 110, Action: action, Mandate: quote, Status: "recorded",
+					Session: "raw-mcp-session", LaneID: tc.lane, EventID: tc.event}}}
+			out := (&Service{}).FormatBrief(b)
+			actions, _, _ := strings.Cut(out, "\nwaiting on the user")
+			for _, bad := range []string{`lane ""`, "event 0", "raw-mcp-session"} {
+				if strings.Contains(actions, bad) {
+					t.Errorf("action brief includes %q:\n%s", bad, actions)
+				}
+			}
+			for _, want := range append([]string{action, quote, "status recorded"}, tc.want...) {
+				if !strings.Contains(actions, want) {
+					t.Errorf("action brief lost %q:\n%s", want, actions)
+				}
+			}
+		})
+	}
+}
+
 func TestAwayMandateRecord(t *testing.T) {
 	s, err := store.Open(filepath.Join(t.TempDir(), "ak.db"))
 	if err != nil {

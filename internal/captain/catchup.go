@@ -665,8 +665,14 @@ func (c *Service) FormatBrief(b *Brief) string {
 			w.WriteString("  none recorded.\n")
 		}
 		for _, a := range b.AwayActions {
-			fmt.Fprintf(&w, "  %s: %s, lane %q, event %d, status %s\n    mandate: %q\n    action: %s\n",
-				clock(a.At, b.Now), a.Session, a.LaneID, a.EventID, a.Status, a.Mandate, toolOutput(a.Action, "    "))
+			fmt.Fprintf(&w, "  %s: status %s", clock(a.At, b.Now), a.Status)
+			if a.LaneID != "" {
+				fmt.Fprintf(&w, ", lane %q", a.LaneID)
+			}
+			if a.EventID != 0 {
+				fmt.Fprintf(&w, ", event %d", a.EventID)
+			}
+			fmt.Fprintf(&w, "\n    mandate: %q\n    action: %s\n", a.Mandate, toolOutput(a.Action, "    "))
 			if a.Result != "" {
 				fmt.Fprintf(&w, "    outcome: %s\n", toolOutput(a.Result, "    "))
 			}
