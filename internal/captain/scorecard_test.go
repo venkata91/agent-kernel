@@ -78,6 +78,7 @@ func TestScorecardReviewerVersions(t *testing.T) {
 	now := time.Now().Unix()
 	for _, l := range []store.Lane{
 		{ID: "report", Pack: "report", Skills: "v2@bbbbbbbbbb", CreatedAt: now},
+		{ID: "report-again", Pack: "report", Skills: "v2@bbbbbbbbbb", CreatedAt: now},
 		{ID: "review", Pack: "review", Skills: "v1@aaaaaaaaaa", CreatedAt: now},
 		{ID: "old", Pack: "report", CreatedAt: now - 3*86400},
 		{ID: "judge", Pack: "judge", CreatedAt: now},
@@ -91,7 +92,7 @@ func TestScorecardReviewerVersions(t *testing.T) {
 		}
 	}
 	out := c.ok("scorecard", nil, "scorecard: no dev lanes yet.", "report and review lane skills:",
-		"old", "none", "v2@bbbbbbb", "v1@aaaaaaa")
+		"report  v2@bbbbbbb  2", "none", "v1@aaaaaaa")
 	if strings.Contains(out, "judge") {
 		t.Fatalf("included judge:\n%s", out)
 	}
@@ -106,17 +107,17 @@ func TestScorecardReviewerVersions(t *testing.T) {
 	var got struct {
 		Rows       []store.ScoreRow `json:"rows"`
 		LaneSkills []struct {
-			Lane   string `json:"lane"`
 			Kind   string `json:"kind"`
 			Skills string `json:"skills"`
+			Lanes  int    `json:"lanes"`
 		} `json:"lane_skills"`
 	}
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Rows) != 0 || len(got.LaneSkills) != 2 || got.LaneSkills[0].Lane != "report" ||
-		got.LaneSkills[0].Kind != "report" || got.LaneSkills[0].Skills != "v2@bbbbbbbbbb" ||
-		got.LaneSkills[1].Lane != "review" || got.LaneSkills[1].Skills != "v1@aaaaaaaaaa" {
+	if len(got.Rows) != 0 || len(got.LaneSkills) != 2 || got.LaneSkills[0].Kind != "report" ||
+		got.LaneSkills[0].Skills != "v2@bbbbbbbbbb" || got.LaneSkills[0].Lanes != 2 ||
+		got.LaneSkills[1].Kind != "review" || got.LaneSkills[1].Skills != "v1@aaaaaaaaaa" || got.LaneSkills[1].Lanes != 1 {
 		t.Fatalf("scorecard: %s", b)
 	}
 }

@@ -113,9 +113,9 @@ func writeLaneSkills(b *strings.Builder, lanes []store.LaneSkills) {
 	}
 	b.WriteString("\nreport and review lane skills:\n")
 	w := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "lane\tkind\tskills")
+	fmt.Fprintln(w, "kind\tskills\tlanes")
 	for _, l := range lanes {
-		fmt.Fprintf(w, "%s\t%s\t%s\n", l.LaneID, l.Kind, skillsLabel(l.Skills))
+		fmt.Fprintf(w, "%s\t%s\t%d\n", l.Kind, skillsLabel(l.Skills), l.Lanes)
 	}
 	w.Flush()
 }

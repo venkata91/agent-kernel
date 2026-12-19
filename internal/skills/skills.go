@@ -90,25 +90,34 @@ func Dir(home string, p Pin) string {
 // PluginDir is the worker plugin inside a version's clone.
 func PluginDir(home string, p Pin) string { return filepath.Join(Dir(home, p), "plugins", Plugin) }
 
-// LaneDir selects and validates a plugin from a checked clone. Older pins
-// without the reviewer plugin return no pack for report and review lanes.
-func LaneDir(home string, p Pin, kind string) (string, error) {
+// LaneDir selects and validates a plugin from a checked clone. Legacy pins
+// with no valid reviewer plugin return no pack for report and review lanes.
+// requireReviewer preserves a reviewer version recorded by an earlier run.
+func LaneDir(home string, p Pin, kind string, requireReviewer bool) (string, error) {
 	plugin := LanePlugin(kind)
 	if plugin == "" {
 		return "", nil
 	}
+	reviewer := p.Reviewer
+	if requireReviewer {
+		reviewer = ReviewerPresent
+	}
 	dir := filepath.Join(Dir(home, p), "plugins", plugin)
 	if plugin == ReviewerPlugin {
-		if p.Reviewer == ReviewerAbsent {
+		if reviewer == ReviewerAbsent {
 			return "", nil
 		}
-		if _, err := os.Stat(dir); os.IsNotExist(err) && p.Reviewer != ReviewerPresent {
+		if _, err := os.Stat(dir); os.IsNotExist(err) && reviewer != ReviewerPresent {
 			return "", nil
 		} else if err != nil {
 			return "", err
 		}
 	}
 	if err := validatePlugin(Dir(home, p), p.Tag, plugin); err != nil {
+		var invalid invalidPluginError
+		if plugin == ReviewerPlugin && reviewer == "" && errors.As(err, &invalid) {
+			return "", nil
+		}
 		return "", unavailable(p, err)
 	}
 	return dir, nil
@@ -159,13 +168,11 @@ func Fetch(home, repo, tag string) (Pin, error) {
 	if err := ensure(context.Background(), home, p, true); err != nil {
 		return Pin{}, err
 	}
-	dir, err := LaneDir(home, p, lane.KindReport)
-	if err != nil {
-		return Pin{}, err
-	}
 	p.Reviewer = ReviewerAbsent
-	if dir != "" {
+	if _, err := os.Stat(filepath.Join(Dir(home, p), "plugins", ReviewerPlugin)); err == nil {
 		p.Reviewer = ReviewerPresent
+	} else if !os.IsNotExist(err) {
+		return Pin{}, err
 	}
 	return p, nil
 }
@@ -346,27 +353,56 @@ func validate(dir, tag string) error {
 	return validatePlugin(dir, tag, ReviewerPlugin)
 }
 
+type invalidPluginError string
+
+func (e invalidPluginError) Error() string { return string(e) }
+
 func validatePlugin(dir, tag, plugin string) error {
 	skills := filepath.Join(dir, "plugins", plugin, "skills")
-	paths, err := filepath.Glob(filepath.Join(skills, "*", "SKILL.md"))
+	empty := invalidPluginError(fmt.Sprintf("tag %s has no skills in plugins/%s/skills", tag, plugin))
+	info, err := os.Stat(skills)
+	if os.IsNotExist(err) {
+		return empty
+	} else if err != nil {
+		return err
+	} else if !info.IsDir() {
+		return empty
+	}
+	entries, err := os.ReadDir(skills)
 	if err != nil {
 		return err
 	}
-	if len(paths) == 0 {
-		return fmt.Errorf("tag %s has no skills in plugins/%s/skills", tag, plugin)
-	}
-	for _, p := range paths {
+	found := false
+	for _, entry := range entries {
+		p := filepath.Join(skills, entry.Name())
+		info, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			continue
+		}
+		p = filepath.Join(p, "SKILL.md")
+		if _, err := os.Lstat(p); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return err
+		}
 		b, err := os.ReadFile(p)
 		if err != nil {
 			return err
 		}
+		found = true
 		rest, ok := bytes.CutPrefix(b, []byte("---\n"))
 		fm, _, closed := bytes.Cut(rest, []byte("\n---\n"))
 		var meta struct{ Name, Description string }
 		if !ok || !closed || yaml.Unmarshal(fm, &meta) != nil || meta.Name == "" || meta.Description == "" {
 			rel, _ := filepath.Rel(dir, p)
-			return fmt.Errorf("tag %s: %s has no frontmatter with a name and a description", tag, rel)
+			return invalidPluginError(fmt.Sprintf("tag %s: %s has no frontmatter with a name and a description", tag, rel))
 		}
+	}
+	if !found {
+		return empty
 	}
 	return nil
 }

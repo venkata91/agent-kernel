@@ -331,23 +331,15 @@ func TestWorkerOnlyPinDoesNotNeedCloneForReports(t *testing.T) {
 	}
 }
 
-func TestLegacyDevPinIgnoresInvalidReviewer(t *testing.T) {
+func TestLegacyPinIgnoresInvalidReviewer(t *testing.T) {
 	e := newEnv(t, skilled, nil)
-	url, _ := skillstest.ReviewerRepo(t)
-	repo := strings.TrimPrefix(url, "file://")
-	path := filepath.Join(repo, "plugins", "factory-reviewer", "skills", "review", "SKILL.md")
-	if err := os.WriteFile(path, []byte("---\nname: review\n---\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git(t, repo, "add", ".")
-	git(t, repo, "commit", "-qm", "unfinished reviewer")
-	git(t, repo, "tag", "wip")
-	p := skills.Pin{Repo: url, Tag: "wip", SHA: git(t, repo, "rev-parse", "HEAD")}
+	url, sha := skillstest.UnfinishedReviewerRepo(t)
+	p := skills.Pin{Repo: url, Tag: "wip", SHA: sha}
 	// A previous kernel accepted this commit because it checked only the worker.
 	if err := skills.Save(e.sv.S.DB, p); err != nil {
 		t.Fatal(err)
 	}
-	id := e.submit("change")
+	id := e.submitReviewed("change")
 	e.tick()
 	r := e.launches(1)
 	if e.lane(id).Skills != p.Version() || r.Spec.Skills != skills.PluginDir(e.cfg.Home, p) {
@@ -356,16 +348,22 @@ func TestLegacyDevPinIgnoresInvalidReviewer(t *testing.T) {
 	e.declare(r, worker.Declaration{Kind: worker.Fail, Note: "retry"})
 	e.tick()
 	e.send(CmdRetry, id, Command{})
-	e.launches(2)
+	rv, review := e.finish(id, e.launches(2), "change.txt")
+	if rv.Skills != "" || review.Spec.Skills != "" {
+		t.Fatalf("review loaded %q", review.Spec.Skills)
+	}
+	e.declare(review, worker.Declaration{Kind: worker.Complete, Verdict: worker.VerdictApprove, Note: "looks right"})
+	e.tick()
+	e.tick()
+	e.want(id, "done")
 	if _, err := skills.Fetch(e.cfg.Home, url, "wip"); err == nil || !strings.Contains(err.Error(), "factory-reviewer") {
 		t.Fatalf("new pin accepted an invalid reviewer: %v", err)
 	}
 	report := e.submitReport("investigate")
 	e.tick()
-	if l := e.want(report, "failed"); !strings.Contains(l.OutcomeReason, "factory-reviewer") {
-		t.Fatalf("report refusal: %q", l.OutcomeReason)
+	if l := e.want(report, "running"); l.Skills != "" || e.launches(4).Spec.Skills != "" {
+		t.Fatalf("report loaded %q", l.Skills)
 	}
-	e.launches(2)
 }
 
 func TestReportSkillsAdapters(t *testing.T) {

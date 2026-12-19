@@ -41,6 +41,19 @@ func ReviewerRepo(t testing.TB) (url, sha string) {
 	return url, git(t, repo, "rev-parse", "HEAD")
 }
 
+// UnfinishedReviewerRepo adds a malformed reviewer skill, tagged wip.
+func UnfinishedReviewerRepo(t testing.TB) (url, sha string) {
+	t.Helper()
+	url, _ = ReviewerRepo(t)
+	repo := strings.TrimPrefix(url, "file://")
+	write(t, filepath.Join(repo, "plugins", "factory-reviewer", "skills", "review", "SKILL.md"),
+		"---\nname: review\n---\n")
+	git(t, repo, "add", ".")
+	git(t, repo, "commit", "-qm", "unfinished reviewer")
+	git(t, repo, "tag", "wip")
+	return url, git(t, repo, "rev-parse", "HEAD")
+}
+
 func git(t testing.TB, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)

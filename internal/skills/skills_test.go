@@ -93,6 +93,58 @@ func TestValidateOptionalReviewer(t *testing.T) {
 	}
 }
 
+func TestLaneDirLegacyReviewer(t *testing.T) {
+	for _, invalid := range []string{"empty", "frontmatter", "read error", "directory access"} {
+		t.Run(invalid, func(t *testing.T) {
+			home := t.TempDir()
+			p := Pin{Tag: "test", SHA: "abcdef"}
+			path := filepath.Join(Dir(home, p), "plugins", ReviewerPlugin, "skills", "review", "SKILL.md")
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			switch invalid {
+			case "frontmatter":
+				if err := os.WriteFile(path, []byte("---\nname: review\n---\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			case "read error":
+				if err := os.Mkdir(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "directory access":
+				dir := filepath.Dir(path)
+				if err := os.Remove(dir); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("review", dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, mode := range []struct {
+				name     string
+				presence string
+				recorded bool
+			}{
+				{name: "legacy"},
+				{name: "pinned", presence: ReviewerPresent},
+				{name: "recorded", recorded: true},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					p.Reviewer = mode.presence
+					dir, err := LaneDir(home, p, "report", mode.recorded)
+					if mode.name == "legacy" && (invalid == "empty" || invalid == "frontmatter") {
+						if dir != "" || err != nil {
+							t.Fatalf("legacy reviewer: %q, %v", dir, err)
+						}
+					} else if err == nil {
+						t.Fatalf("invalid reviewer accepted: %q", dir)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestEnsureReclonesAMissingVersion(t *testing.T) {
 	repo, _ := skillstest.Repo(t)
 	home, s := t.TempDir(), open(t)

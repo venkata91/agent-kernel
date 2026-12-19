@@ -31,7 +31,7 @@ func (c *Service) submitSkills(kind, harness string) (bool, error) {
 	case skills.ReviewerPresent:
 		return true, nil
 	}
-	dir, err := skills.LaneDir(c.Home, p, kind)
+	dir, err := skills.LaneDir(c.Home, p, kind, false)
 	return dir != "", err
 }
 

@@ -76,20 +76,21 @@ func per(n, d int) *float64 {
 	return &f
 }
 
-// LaneSkills records the loaded version without adding non-dev lanes to the
-// scorecard's metrics.
+// LaneSkills counts report and review lanes by kind and loaded version,
+// without adding them to the dev metrics.
 type LaneSkills struct {
-	LaneID string `json:"lane"`
 	Kind   string `json:"kind"`
 	Skills string `json:"skills"`
+	Lanes  int    `json:"lanes"`
 }
 
-// ScoreLaneSkills lists report and review versions with a recorded run, oldest lane first.
+// ScoreLaneSkills groups report and review lanes with a recorded run by kind
+// and version, oldest group first.
 func ScoreLaneSkills(q Q, since int64) ([]LaneSkills, error) {
-	rows, err := q.Query(`SELECT id, pack, CASE WHEN skills = '' THEN 'none' ELSE skills END
+	rows, err := q.Query(`SELECT pack, CASE WHEN skills = '' THEN 'none' ELSE skills END AS sk, count(*)
 		FROM lanes WHERE pack IN ('report', 'review') AND created_at >= ?
 			AND EXISTS (SELECT 1 FROM runs WHERE runs.lane_id = lanes.id)
-		ORDER BY created_at, id`, since)
+		GROUP BY pack, sk ORDER BY min(created_at), pack, sk`, since)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +98,7 @@ func ScoreLaneSkills(q Q, since int64) ([]LaneSkills, error) {
 	var out []LaneSkills
 	for rows.Next() {
 		var l LaneSkills
-		if err := rows.Scan(&l.LaneID, &l.Kind, &l.Skills); err != nil {
+		if err := rows.Scan(&l.Kind, &l.Skills, &l.Lanes); err != nil {
 			return nil, err
 		}
 		out = append(out, l)

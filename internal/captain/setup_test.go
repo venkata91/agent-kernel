@@ -299,6 +299,30 @@ func TestSubmitReportSkillsLogin(t *testing.T) {
 	}
 }
 
+func TestSubmitReportLegacyInvalidReviewer(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(filepath.Join(home, "ak.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	url, sha := skillstest.UnfinishedReviewerRepo(t)
+	p := skills.Pin{Repo: url, Tag: "wip", SHA: sha}
+	if err := skills.Ensure(t.Context(), home, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := skills.Save(s.DB, p); err != nil {
+		t.Fatal(err)
+	}
+	h := &skillsHarness{harness: harness{ver: "2.1.332", login: loggedIn}, skills: noLogin}
+	c := connect(t, &Service{S: s, Home: home, Setup: &Setup{Home: home, Harness: h, Pinned: func() bool { return true }},
+		Ensure: func() (int, error) { return 0, nil }})
+	c.ok("submit_task", map[string]any{"repo": strings.TrimPrefix(url, "file://"), "task": "x", "kind": "report"}, "queued as event")
+	if h.skillsCalls != 0 {
+		t.Fatalf("no-pack report checked the skills login %d times", h.skillsCalls)
+	}
+}
+
 // With no supervisor and none to start (-no-autostart), whoever starts it
 // decides its environment, so this process's missing login refuses nothing.
 func TestSubmitWithoutAutostartSkipsLogin(t *testing.T) {

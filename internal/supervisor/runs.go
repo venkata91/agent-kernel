@@ -665,7 +665,7 @@ func (sv *Supervisor) launch(l *store.Lane, pf *preflight) (bool, error) {
 		if wait {
 			return false, nil
 		}
-		spec.Skills, err = skills.LaneDir(sv.cfg.Home, pack.pin, l.Pack)
+		spec.Skills, err = skills.LaneDir(sv.cfg.Home, pack.pin, l.Pack, l.Skills != "")
 		if err != nil {
 			return refuse(err.Error())
 		}
@@ -846,9 +846,6 @@ func (sv *Supervisor) laneSkills(q store.Q, l *store.Lane, a adapter.Adapter, in
 			repo = skills.DefaultRepo
 		}
 		p := skills.Pin{Repo: repo, Tag: tag, SHA: sha}
-		if skills.LanePlugin(l.Pack) == skills.ReviewerPlugin {
-			p.Reviewer = skills.ReviewerPresent
-		}
 		return lanePack{l.Skills, p}, nil
 	}
 	if inc != 1 || l.Skills != "" || skills.LanePlugin(l.Pack) == "" || !a.Caps().LoadSkills {
