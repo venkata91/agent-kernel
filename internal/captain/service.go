@@ -731,6 +731,7 @@ func judgeNext(kind string, j *supervisor.JudgeItem) string {
 var cliNames = strings.NewReplacer("answer_question", "ak answer", "check_setup", "ak doctor",
 	"list_lanes", "ak status", "needs_attention", "ak attention", "wait_attention", "ak attention -wait",
 	"recent_events", "ak events", "redrive_event", "ak redrive", "submit_task", "ak submit",
+	"record_away_action", "ak away-action",
 	"cancel_lane", "ak cancel", "cleanup_lane", "ak cleanup", "discard_lane", "ak discard",
 	"pause_lane", "ak pause", "resume_lane", "ak resume", "retry_lane", "ak retry",
 	"show_lane", "ak show", "steer_lane", "ak steer", "follow_lane", "ak follow", "catch_up", "ak catchup", "set_mode", "ak mode",

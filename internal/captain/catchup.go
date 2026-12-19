@@ -1,6 +1,7 @@
 package captain
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -107,30 +108,33 @@ type BriefItem struct {
 // Brief is a catch-up: what happened since a mark, what needs the user and
 // what is running.
 type Brief struct {
-	User         string      `json:"user"`
-	Now          int64       `json:"now"`
-	Since        int64       `json:"since"`
-	SinceReason  string      `json:"since_reason"`
-	LastSeen     int64       `json:"last_seen,omitempty"` // the user's last catch-up before this one
-	MarkMoved    bool        `json:"mark_moved"`          // the next catch-up starts from Now
-	Mode         string      `json:"mode"`
-	ModeSince    int64       `json:"mode_since,omitempty"`
-	Instructions string      `json:"away_instructions,omitempty"`
-	Landed       []BriefItem `json:"landed"`    // done since, or cleaned up since
-	Stopped      []BriefItem `json:"stopped"`   // failed, cancelled, blocked, stale, paused or discarded since
-	Questions    []BriefItem `json:"questions"` // every open worker question
-	Open         []BriefItem `json:"open"`      // anything else that needs the user now
-	Running      []BriefItem `json:"running"`   // queued, running or verifying now
-	Answered     []BriefItem `json:"answered"`  // questions answered since
-	Judged       []BriefItem `json:"judged"`    // the kernel's judge's decisions since
-	SideFindings []BriefItem `json:"side_findings"`
+	User         string              `json:"user"`
+	Now          int64               `json:"now"`
+	Since        int64               `json:"since"`
+	SinceReason  string              `json:"since_reason"`
+	LastSeen     int64               `json:"last_seen,omitempty"` // the user's last catch-up before this one
+	MarkMoved    bool                `json:"mark_moved"`          // the next catch-up starts from Now
+	Mode         string              `json:"mode"`
+	ModeSince    int64               `json:"mode_since,omitempty"`
+	Instructions string              `json:"away_instructions,omitempty"`
+	Mandates     []store.AwayMandate `json:"mandates,omitempty"`
+	AwayActions  []store.AwayAction  `json:"away_actions,omitempty"`
+	Waiting      []BriefItem         `json:"waiting,omitempty"`
+	Landed       []BriefItem         `json:"landed"`    // done since, or cleaned up since
+	Stopped      []BriefItem         `json:"stopped"`   // failed, cancelled, blocked, stale, paused or discarded since
+	Questions    []BriefItem         `json:"questions"` // every open worker question
+	Open         []BriefItem         `json:"open"`      // anything else that needs the user now
+	Running      []BriefItem         `json:"running"`   // queued, running or verifying now
+	Answered     []BriefItem         `json:"answered"`  // questions answered since
+	Judged       []BriefItem         `json:"judged"`    // the kernel's judge's decisions since
+	SideFindings []BriefItem         `json:"side_findings"`
 }
 
 // ForJSON rewords each item's Next, which in text output follows the quoted
 // reason. Call it before ForCLI, which renames the show_lane it may add.
 func (b *Brief) ForJSON() {
 	for _, items := range [][]BriefItem{b.Landed, b.Stopped, b.Questions, b.Open, b.Running, b.Answered, b.Judged,
-		b.SideFindings} {
+		b.SideFindings, b.Waiting} {
 		for i := range items {
 			items[i].Next = jsonNext(items[i].Next, items[i].quote != "")
 		}
@@ -147,7 +151,7 @@ func newBrief(user string, now int64, mode string) *Brief {
 // Empty reports whether nothing happened, needs the user or runs.
 func (b *Brief) Empty() bool {
 	return len(b.Landed)+len(b.Stopped)+len(b.Questions)+len(b.Open)+len(b.Running)+len(b.Answered)+
-		len(b.Judged)+len(b.SideFindings) == 0
+		len(b.Judged)+len(b.SideFindings)+len(b.Mandates)+len(b.AwayActions) == 0
 }
 
 // CatchUp builds the catch-up. since is empty for the default start (see
@@ -230,7 +234,14 @@ func (c *Service) awayFrom(p store.Presence, seen store.Seen, now int64) (since,
 	return p.Since, p.AuditMark, "when you went away", nil
 }
 
-func (c *Service) fill(b *Brief, after int64) error {
+func (c *Service) fill(b *Brief, after int64, includeWindow ...int64) error {
+	var err error
+	if b.Mandates, err = store.AwayMandates(c.S.DB, b.Since, b.Now, includeWindow...); err != nil {
+		return err
+	}
+	if b.AwayActions, err = store.AwayActions(c.S.DB, b.Since, b.Now, includeWindow...); err != nil {
+		return err
+	}
 	views, err := supervisor.Status(c.S, b.Now, supervisor.DefaultBusyStale)
 	if err != nil {
 		return err
@@ -463,6 +474,19 @@ func (c *Service) fill(b *Brief, after int64) error {
 			}
 		}
 	}
+	if len(b.Mandates) > 0 {
+		b.Waiting = append(b.Waiting, b.Questions...)
+		for _, it := range b.Open {
+			if it.Kind != supervisor.AttnMerged && !(it.Kind == supervisor.AttnReview && it.State == string(lane.Following)) {
+				b.Waiting = append(b.Waiting, it)
+			}
+		}
+		for _, it := range b.Stopped {
+			if it.Next != "" {
+				b.Waiting = append(b.Waiting, it)
+			}
+		}
+	}
 	return nil
 }
 
@@ -625,15 +649,55 @@ func (c *Service) FormatBrief(b *Brief) string {
 		return lines
 	}
 	at := func(it BriefItem) []string { return say(it, " ("+clock(it.At, b.Now)+")") }
+	question := func(it BriefItem) []string {
+		s := fmt.Sprintf("question (asked %s), %s", clock(it.At, b.Now),
+			askText(it.Text, it.Options, it.Recommendation, "  "))
+		return []string{s + judgeText(it.Draft, it.Refusal, "  ")}
+	}
+	questions := func() {
+		section(fmt.Sprintf("waiting on the user: %d open question(s), oldest first", len(b.Questions)), b.Questions,
+			question)
+		section("also needs the user", b.Open, func(it BriefItem) []string { return say(it, "") })
+	}
+	if len(b.Mandates) > 0 {
+		w.WriteString("\nactions under the mandate (oldest first):\n")
+		if len(b.AwayActions) == 0 {
+			w.WriteString("  none recorded.\n")
+		}
+		for _, a := range b.AwayActions {
+			fmt.Fprintf(&w, "  %s: status %s", clock(a.At, b.Now), a.Status)
+			if a.LaneID != "" {
+				fmt.Fprintf(&w, ", lane %q", a.LaneID)
+			}
+			if a.EventID != 0 {
+				fmt.Fprintf(&w, ", event %d", a.EventID)
+			}
+			fmt.Fprintf(&w, "\n    mandate: %q\n    action: %s\n", a.Mandate, toolOutput(a.Action, "    "))
+			if a.Result != "" {
+				fmt.Fprintf(&w, "    outcome: %s\n", toolOutput(a.Result, "    "))
+			}
+		}
+		w.WriteString("\nwaiting on the user and why:\n")
+		if len(b.Waiting) == 0 {
+			w.WriteString("  none.\n")
+		}
+		section("work waiting for the user", b.Waiting, func(it BriefItem) []string {
+			if it.Kind == supervisor.AttnQuestion {
+				return question(it)
+			}
+			return say(it, "")
+		})
+		w.WriteString("\nmandate words (oldest first, replaced words retained):\n")
+		for _, m := range b.Mandates {
+			fmt.Fprintf(&w, "  %s, session %q, expected return %q:\n    %q\n",
+				clock(m.At, b.Now), m.Session, m.ExpectedReturn, m.Words)
+		}
+	}
 	section("landed since then", b.Landed, at)
 	section("stopped since then", b.Stopped, at)
-	section(fmt.Sprintf("waiting on the user: %d open question(s), oldest first", len(b.Questions)), b.Questions,
-		func(it BriefItem) []string {
-			s := fmt.Sprintf("question (asked %s), %s", clock(it.At, b.Now),
-				askText(it.Text, it.Options, it.Recommendation, "  "))
-			return []string{s + judgeText(it.Draft, it.Refusal, "  ")}
-		})
-	section("also needs the user", b.Open, func(it BriefItem) []string { return say(it, "") })
+	if len(b.Mandates) == 0 {
+		questions()
+	}
 	section("running now", b.Running, func(it BriefItem) []string { return say(it, "") })
 	section("answered since then", b.Answered, at)
 	section("the kernel's judge since then", b.Judged, at)
@@ -721,13 +785,16 @@ func (c *Service) modeLine() string {
 	}
 	s := fmt.Sprintf("mode: away since %s (%s ago). ", clock(p.Since, now), ago(now-p.Since))
 	if p.Instructions == "" {
-		s += "The user left no instructions, so every worker question waits for them."
+		s += "The user left no mandate, so the assistant takes no mandate action."
 	} else {
-		s += fmt.Sprintf("The user's away instructions, verbatim: %q. Answer a worker's question only when these words "+
-			"answer that exact question; leave every other question parked.", p.Instructions)
+		s += fmt.Sprintf("The user's away mandate, verbatim: %q. Act only where these words clearly cover the case, "+
+			"quote the covering sentence in mandate, and log every action. Everything else waits.", p.Instructions)
+	}
+	if p.ExpectedReturn != "" {
+		s += fmt.Sprintf(" Expected return: %s.", p.ExpectedReturn)
 	}
 	return s + " If a new message from the user arrives after the one that set away mode, they are back: run " +
-		"set_mode present first; it returns the catch-up.\n"
+		"set_mode present first unless they are replacing the away mandate; it returns the catch-up.\n"
 }
 
 // Mode reports the current presence mode.
@@ -738,9 +805,14 @@ func (c *Service) Mode() (string, error) {
 	return "mode: present. set_mode away or quiet changes it.\n", nil
 }
 
+type AwayOptions struct {
+	ExpectedReturn string
+	Session        string
+}
+
 // SetMode switches the presence mode. Leaving away mode returns the catch-up
 // for the time away and moves the user's mark.
-func (c *Service) SetMode(mode, instructions string) (string, error) {
+func (c *Service) SetMode(mode, instructions string, options ...AwayOptions) (string, error) {
 	if strings.TrimSpace(mode) == "" {
 		return c.Mode()
 	}
@@ -748,9 +820,20 @@ func (c *Service) SetMode(mode, instructions string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	instructions = strings.TrimSpace(instructions)
-	if instructions != "" && m != store.Away {
+	var opt AwayOptions
+	if len(options) > 0 {
+		opt = options[0]
+	}
+	if opt.Session == "" {
+		opt.Session = "local:" + rand.Text()
+	}
+	if (instructions != "" || opt.ExpectedReturn != "") && m != store.Away {
 		return "", errors.New("instructions are for away mode only; nothing was changed")
+	}
+	if opt.ExpectedReturn != "" {
+		if _, err := time.Parse(time.RFC3339, opt.ExpectedReturn); err != nil {
+			return "", fmt.Errorf("expected_return must be RFC 3339: %w", err)
+		}
 	}
 	now := c.now()
 	var prev store.Presence
@@ -758,17 +841,41 @@ func (c *Service) SetMode(mode, instructions string) (string, error) {
 		if prev, err = store.GetPresence(tx); err != nil {
 			return err
 		}
-		next := store.Presence{Mode: m, Since: now, Instructions: instructions}
+		if prev.Mode == store.Away {
+			if err := store.StartAway(tx, &prev); err != nil {
+				return err
+			}
+		}
+		next := store.Presence{Mode: m, Since: now, Instructions: instructions,
+			ExpectedReturn: opt.ExpectedReturn, Session: opt.Session}
 		if m == store.Away && prev.Mode == store.Away {
 			// Again while away: keep when it started; new words replace the old.
-			next.Since, next.AuditMark = prev.Since, prev.AuditMark
+			next.Since, next.AuditMark, next.AwayID = prev.Since, prev.AuditMark, prev.AwayID
+			if opt.ExpectedReturn == "" {
+				next.ExpectedReturn = prev.ExpectedReturn
+			}
 			if instructions == "" {
 				next.Instructions = prev.Instructions
+				next.Session = prev.Session
+			}
+			if instructions != "" || opt.ExpectedReturn != "" {
+				if err := store.SaveMandate(tx, next, now); err != nil {
+					return err
+				}
 			}
 		} else if m == prev.Mode {
 			return nil
 		} else if next.AuditMark, err = store.MaxAudit(tx); err != nil {
 			return err
+		}
+		if m == store.Away {
+			if err := store.StartAway(tx, &next); err != nil {
+				return err
+			}
+		} else if prev.Mode == store.Away {
+			if err := store.EndAway(tx, prev.AwayID, now); err != nil {
+				return err
+			}
 		}
 		return store.SetPresence(tx, next)
 	})
@@ -781,7 +888,12 @@ func (c *Service) SetMode(mode, instructions string) (string, error) {
 		// built, stay away so a retry still has the start of the time away.
 		b, err := c.backBrief(prev, m, now)
 		if err != nil {
-			if rerr := store.SetPresence(c.S.DB, prev); rerr != nil {
+			if rerr := c.S.Tx(func(tx *sql.Tx) error {
+				if err := store.EndAway(tx, prev.AwayID, 0); err != nil {
+					return err
+				}
+				return store.SetPresence(tx, prev)
+			}); rerr != nil {
 				err = errors.Join(err, rerr)
 			}
 			return "", err
@@ -841,7 +953,8 @@ func (c *Service) backBrief(prev store.Presence, m string, now int64) (*Brief, e
 		return nil, err
 	}
 	b.Since, b.SinceReason = since, reason
-	if err := c.fill(b, after); err != nil {
+	// Entry and return can share a second, so also select this window by ID.
+	if err := c.fill(b, after, prev.AwayID); err != nil {
 		return nil, err
 	}
 	return b, store.MarkSeen(c.S.DB, b.User, now, mark)
@@ -909,10 +1022,17 @@ func (c *Service) awayText() string {
 	if p.Instructions == "" {
 		b.WriteString("- No away instructions were recorded, so the assistant answers no question; only a repo's judge may, as above.\n")
 	} else {
-		fmt.Fprintf(&b, "- The user's instructions, recorded verbatim: %q. The assistant may answer a question only "+
-			"when these words answer that exact question; anything else waits. A repo's judge reads them too, and may only "+
+		fmt.Fprintf(&b, "- The user's mandate, recorded verbatim: %q. The assistant acts only where these words clearly "+
+			"cover the case, and logs each action with its quoted sentence. Everything else waits. A repo's judge reads them too, and may only "+
 			"follow them or leave the question to the user.\n", p.Instructions)
 	}
+	if p.ExpectedReturn != "" {
+		fmt.Fprintf(&b, "- Expected return: %s (context only, not a timer).\n", p.ExpectedReturn)
+	}
+	b.WriteString("- Read the mandate back in plain sentences now, without waiting for a reply. Name anything that " +
+		"cannot be done while away: discarding work or anything the user's notes require approval for. " +
+		"Away mode changes no approval rules and grants no merge authority. Use record_away_action for actions " +
+		"outside the kernel, with their actual outcome and the quoted mandate sentence.\n")
 	st, err := c.leaderNotify()
 	switch {
 	case err != nil:

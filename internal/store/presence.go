@@ -17,16 +17,19 @@ const (
 // Presence is the captain's mode. Since and AuditMark say when it was set;
 // both are 0 for a home that was never put in a mode.
 type Presence struct {
-	Mode         string
-	Since        int64
-	AuditMark    int64
-	Instructions string
+	Mode           string
+	Since          int64
+	AuditMark      int64
+	Instructions   string
+	AwayID         int64
+	ExpectedReturn string
+	Session        string
 }
 
 func GetPresence(q Q) (Presence, error) {
 	p := Presence{Mode: Present}
-	err := q.QueryRow(`SELECT mode, since, audit_mark, instructions FROM presence WHERE id = 1`).
-		Scan(&p.Mode, &p.Since, &p.AuditMark, &p.Instructions)
+	err := q.QueryRow(`SELECT mode, since, audit_mark, instructions, away_id, expected_return, session FROM presence WHERE id = 1`).
+		Scan(&p.Mode, &p.Since, &p.AuditMark, &p.Instructions, &p.AwayID, &p.ExpectedReturn, &p.Session)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Presence{Mode: Present}, nil
 	}
@@ -35,9 +38,10 @@ func GetPresence(q Q) (Presence, error) {
 
 // SetPresence records p as the captain's mode.
 func SetPresence(q Q, p Presence) error {
-	_, err := q.Exec(`INSERT INTO presence (id, mode, since, audit_mark, instructions) VALUES (1,?,?,?,?)
+	_, err := q.Exec(`INSERT INTO presence (id, mode, since, audit_mark, instructions, away_id, expected_return, session) VALUES (1,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET mode = excluded.mode, since = excluded.since, audit_mark = excluded.audit_mark,
-		instructions = excluded.instructions`, p.Mode, p.Since, p.AuditMark, p.Instructions)
+		instructions = excluded.instructions, away_id = excluded.away_id, expected_return = excluded.expected_return,
+		session = excluded.session`, p.Mode, p.Since, p.AuditMark, p.Instructions, p.AwayID, p.ExpectedReturn, p.Session)
 	return err
 }
 

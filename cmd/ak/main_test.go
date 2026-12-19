@@ -848,6 +848,10 @@ func TestCatchUpAndModeCLI(t *testing.T) {
 	}
 	out, _ = run(0, "mode", "-note", "say no", "afk")
 	has(out, "the new instructions replace the old", `"say no"`)
+	out, _ = run(0, "away-action", "-mandate", "say no", "-action", "Answered an external question with no.")
+	has(out, "away action recorded")
+	_, stderr = run(1, "redrive", "-mandate", "invented words", fmt.Sprint(id))
+	has(stderr, "current away mandate")
 	out, _ = run(0, "attention")
 	has(out, "mode: away since", `"say no"`, "ak mode present")
 	_, stderr = run(1, "mode", "quiet", "-note", "x")
@@ -857,7 +861,9 @@ func TestCatchUpAndModeCLI(t *testing.T) {
 	run(1, "mode", "away", "now")
 	run(1, "mode", "-note", "x")
 	out, _ = run(0, "mode", "back")
-	has(out, "away mode is off", "catch-up since")
+	has(out, "away mode is off", "catch-up since", "Answered an external question with no.", `mandate: "say no"`)
+	_, stderr = run(1, "away-action", "-mandate", "say no", "-action", "answered")
+	has(stderr, "away mode only")
 	if p, _ := store.GetPresence(s.DB); p.Mode != store.Present {
 		t.Fatalf("mode %+v", p)
 	}

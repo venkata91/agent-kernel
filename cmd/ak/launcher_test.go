@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/venkata91/agent-kernel/internal/store"
+	"github.com/venkata91/agent-kernel/internal/supervisor"
 	"github.com/venkata91/agent-kernel/internal/testenv"
 )
 
@@ -54,6 +56,7 @@ func newLaunchEnv(t *testing.T, bin string) *launchEnv {
 	os.WriteFile(filepath.Join(goBin, "go"), []byte(`#!/bin/sh
 [ "$1" = version ] && { echo "go version fake"; exit 0; }
 echo "$* GOWORK=${GOWORK:-}" >> "$FAKE_GO_LOG"
+while [ -n "${FAKE_GO_WAIT:-}" ] && [ -e "$FAKE_GO_WAIT" ]; do sleep 0.1; done
 sleep "${FAKE_GO_SLEEP:-0}"
 [ -z "${FAKE_GO_FAIL:-}" ] || { echo "boom: compile error" >&2; exit 1; }
 cp "$FAKE_GO_BIN" "$3"
@@ -82,6 +85,20 @@ cp "$FAKE_GO_BIN" "$3"
 
 func (e *launchEnv) start(t *testing.T, extra ...string) *lclient {
 	t.Helper()
+	// Keep the final WAL checkpoint outside the client's EOF deadline: fsync
+	// on a busy shared disk can stall even after the MCP session has ended.
+	if err := os.MkdirAll(e.akHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.Open(supervisor.DBPath(e.akHome))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	cmd := exec.Command("bash", e.script, "-no-autostart")
 	cmd.Env = append(append([]string{}, e.env...), extra...)
 	cmd.Dir = e.dir
@@ -422,10 +439,18 @@ func TestLauncher(t *testing.T) {
 				e.env[i] = "PATH=" + pathDir + string(os.PathListSeparator) + kv[len("PATH="):]
 			}
 		}
-		c := e.start(t, "AK_SRC="+e.src, "FAKE_GO_SLEEP=2")
+		buildWait := filepath.Join(e.dir, "build.wait")
+		if err := os.WriteFile(buildWait, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Remove(buildWait) })
+		c := e.start(t, "AK_SRC="+e.src, "FAKE_GO_WAIT="+buildWait)
 		must(t, c.init, realInstr)
 		out, _ := c.call("check_setup")
 		must(t, out, "(found on PATH; a build from "+e.src+" for the next session is under way")
+		if err := os.Remove(buildWait); err != nil {
+			t.Fatal(err)
+		}
 		e.waitBuild(t)
 		out, _ = c.call("check_setup")
 		must(t, out, "(found on PATH. A new build from the plugin's source is ready")

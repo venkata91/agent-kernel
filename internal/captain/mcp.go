@@ -2,6 +2,7 @@ package captain
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"time"
 
@@ -28,7 +29,7 @@ agent-kernel runs each task as a lane: its own git worktree and branch, a Claude
 - steer_lane passes new instructions to a lane. Relay a report's findings (show_lane has them), then cleanup_lane.
 - The kernel follows a PR it opened until it merges (then it cleans up) or closes, sending the worker back for reviews, CI and conflicts. For other lanes, cleanup_lane after the user says the work merged; it checks only that the branch is on origin. discard_lane only when the user asks to throw work away.
 - check_setup when the user asks about setup or submit_task is refused. catch_up for "what did I miss".
-- set_mode away: questions stay parked; answer one only when the user's own away instructions answer that exact question. When a result says mode away and the user is writing, call set_mode present first.
+- set_mode away: act only where the user's verbatim mandate clearly covers the case, log every action with its quoted mandate sentence, and hold everything else. Away changes no approval rules. When the user returns, call set_mode present first.
 
 Memory: the kernel keeps notes between tasks; every worker's brief carries the user's notes and its repo's, so leave them out of tasks. Follow the notes yourself too. Before the first submit_task on a repo in a conversation, call list_memory with that repo. When the user asks you to remember something, or states a lasting preference, save it with add_memory (no repo for a user note). Show a worker's unreviewed note to the user, then confirm_memory or forget_memory as they say.`
 
@@ -89,18 +90,31 @@ type LaneArg struct {
 	Lane string `json:"lane" jsonschema:"lane id, such as l3fa2c1, from list_lanes or submit_task"`
 }
 
+type AwayLaneArg struct {
+	Lane    string `json:"lane" jsonschema:"lane id, from list_lanes"`
+	Mandate string `json:"mandate,omitempty" jsonschema:"required while away: quote the current mandate sentence covering this action. Refused outside away mode"`
+}
+
 type AnswerArg struct {
-	Lane   string `json:"lane" jsonschema:"lane id whose worker asked"`
-	Answer string `json:"answer" jsonschema:"the user's answer, passed to the worker verbatim"`
+	Lane    string `json:"lane" jsonschema:"lane id whose worker asked"`
+	Answer  string `json:"answer" jsonschema:"the user's answer, passed to the worker verbatim"`
+	Mandate string `json:"mandate,omitempty" jsonschema:"required while away: quote the current mandate sentence answering this exact question. Refused outside away mode"`
 }
 
 type SteerArg struct {
-	Lane string `json:"lane" jsonschema:"lane id whose worker gets the message"`
-	Text string `json:"text" jsonschema:"the instructions for the worker, as the user gave them; may span lines"`
+	Lane    string `json:"lane" jsonschema:"lane id whose worker gets the message"`
+	Text    string `json:"text" jsonschema:"the instructions for the worker, as the user gave them; may span lines"`
+	Mandate string `json:"mandate,omitempty" jsonschema:"required while away: quote the current mandate sentence covering this action. Refused outside away mode"`
 }
 
 type EventArg struct {
-	Event int64 `json:"event" jsonschema:"id of a dead event, from needs_attention or recent_events"`
+	Event   int64  `json:"event" jsonschema:"id of a dead event, from needs_attention or recent_events"`
+	Mandate string `json:"mandate,omitempty" jsonschema:"required while away: quote the current mandate sentence covering this action. Refused outside away mode"`
+}
+
+type AwayActionArg struct {
+	Action  string `json:"action" jsonschema:"what the assistant did outside the kernel and its actual outcome, including relevant PR, head or other evidence. This records an action, it does not authorize or perform it"`
+	Mandate string `json:"mandate" jsonschema:"quote the current mandate sentence that covered this action. Away mode only"`
 }
 
 type ListArg struct {
@@ -125,8 +139,9 @@ type CatchUpArg struct {
 }
 
 type ModeArg struct {
-	Mode         string `json:"mode,omitempty" jsonschema:"present (also back), away (also afk) or quiet; empty reports the current mode"`
-	Instructions string `json:"instructions,omitempty" jsonschema:"away mode only: the user's own words on how to answer specific worker questions while away, recorded verbatim. Calling away again with new words replaces them"`
+	Mode           string `json:"mode,omitempty" jsonschema:"present (also back), away (also afk) or quiet; empty reports the current mode"`
+	Instructions   string `json:"instructions,omitempty" jsonschema:"away mode only: the user's whole mandate, recorded verbatim without parsing. New words replace the mandate and archive the old words for the return brief"`
+	ExpectedReturn string `json:"expected_return,omitempty" jsonschema:"optional expected return in RFC 3339, recorded as context, not a timer or approval"`
 }
 
 type BoardArg struct {
@@ -195,6 +210,13 @@ func ptr(b bool) *bool { return &b }
 // NewServer returns the captain MCP server. Unlike the worker server it needs
 // no token: it speaks for the user who runs it.
 func NewServer(c *Service, version string) *mcp.Server {
+	fallbackSession := "mcp:" + rand.Text()
+	sessionID := func(req *mcp.CallToolRequest) string {
+		if id := req.Session.ID(); id != "" {
+			return id
+		}
+		return fallbackSession
+	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "agent-kernel", Version: version},
 		&mcp.ServerOptions{Instructions: instructions + userNotes(c.S, c.now(), maxInstructions-len(instructions), "this server started")})
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)}
@@ -264,16 +286,23 @@ func NewServer(c *Service, version string) *mcp.Server {
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "answer_question", Annotations: change,
 		Description: "Answer the open question a lane's worker asked, with the user's reply. The lane is requeued and the worker resumes its conversation with the answer."},
-		func(_ context.Context, _ *mcp.CallToolRequest, in AnswerArg) (*mcp.CallToolResult, any, error) {
-			return text(c.Command(supervisor.CmdAnswer, in.Lane, supervisor.Command{Answer: in.Answer}))
+		func(_ context.Context, req *mcp.CallToolRequest, in AnswerArg) (*mcp.CallToolResult, any, error) {
+			return text(c.Command(supervisor.CmdAnswer, in.Lane, supervisor.Command{Answer: in.Answer, Mandate: in.Mandate, Session: sessionID(req)}))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "steer_lane", Annotations: change,
 		Description: "Send new instructions to a lane's worker without stopping it. A running worker is told at once to read them; a queued, parked, paused, failed or cancelled lane gets them in its next run's prompt, and a verifying lane only if verification sends it back. A lane following its PR sends the worker back to the PR with them. Done and closed lanes refuse them. They take precedence over the original task. show_lane says whether the worker has read them."},
-		func(_ context.Context, _ *mcp.CallToolRequest, in SteerArg) (*mcp.CallToolResult, any, error) {
-			return text(c.Command(supervisor.CmdSteer, in.Lane, supervisor.Command{Text: in.Text}))
+		func(_ context.Context, req *mcp.CallToolRequest, in SteerArg) (*mcp.CallToolResult, any, error) {
+			return text(c.Command(supervisor.CmdSteer, in.Lane, supervisor.Command{Text: in.Text, Mandate: in.Mandate, Session: sessionID(req)}))
 		})
 
 	laneCmd := func(kind, desc string, ann *mcp.ToolAnnotations) {
+		if kind == supervisor.CmdRetry || kind == supervisor.CmdCleanup {
+			mcp.AddTool(srv, &mcp.Tool{Name: kind + "_lane", Description: desc, Annotations: ann},
+				func(_ context.Context, req *mcp.CallToolRequest, in AwayLaneArg) (*mcp.CallToolResult, any, error) {
+					return text(c.Command(kind, in.Lane, supervisor.Command{Mandate: in.Mandate, Session: sessionID(req)}))
+				})
+			return
+		}
 		mcp.AddTool(srv, &mcp.Tool{Name: kind + "_lane", Description: desc, Annotations: ann},
 			func(_ context.Context, _ *mcp.CallToolRequest, in LaneArg) (*mcp.CallToolResult, any, error) {
 				return text(c.Command(kind, in.Lane, supervisor.Command{}))
@@ -296,14 +325,19 @@ func NewServer(c *Service, version string) *mcp.Server {
 			return text(c.Command(supervisor.CmdFollow, in.Lane, supervisor.Command{Follow: f}))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "catch_up", Annotations: change,
-		Description: "Catch the user up: what landed (PRs, pushed or local branches, reports), what failed, was cancelled or stopped since the user last caught up, what is running now and for how long, every open worker question with its options and the worker's recommendation, other items that need the user (dead events, silent workers, unread steers), questions answered meanwhile (by the user or the kernel's judge), the judge's decisions and problems workers noticed outside their tasks, each with what to do next. Moves the user's last-seen mark to now unless keep_mark. Use it when the user asks where they left off, what happened while they were away, or for a recap. Starts the kernel's supervisor if none is running."},
+		Description: "Catch the user up: what landed (PRs, pushed or local branches, reports), what failed, was cancelled or stopped since the user last caught up, what is running now and for how long, every open worker question with its options and the worker's recommendation, other items that need the user (dead events, silent workers, unread steers), questions answered meanwhile (by the user or the kernel's judge), the judge's decisions and problems workers noticed outside their tasks, each with what to do next. Over an away window, first lists actions with their mandate quotes, what waits for the user and why, then all mandate versions. Moves the user's last-seen mark to now unless keep_mark. Use it when the user asks where they left off, what happened while they were away, or for a recap. Starts the kernel's supervisor if none is running."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in CatchUpArg) (*mcp.CallToolResult, any, error) {
 			return text(c.CatchUpText(in.Since, in.KeepMark))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "set_mode", Annotations: change,
-		Description: "Set or report the user's presence mode, which survives supervisor restarts. away: the user stepped away; worker questions keep their lanes parked until the user answers, except that in a repo whose judge config gives worker_question a model tier, the kernel's judge may answer with one of the worker's own options when it's confident and the question trips none of the kernel's safety keywords. quiet: the user is here but wants to hear only about worker questions, failures and finished work, not routine progress. In both, a silent worker is kept out of the notify command and wait_attention (needs_attention and catch_up still list it). present: back to normal; leaving away mode returns the catch-up for the time away. Without mode it reports the current one."},
-		func(_ context.Context, _ *mcp.CallToolRequest, in ModeArg) (*mcp.CallToolResult, any, error) {
-			return text(c.SetMode(in.Mode, in.Instructions))
+		Description: "Set or report the user's durable presence mode. away: stores the user's whole mandate verbatim in instructions, with entry time, optional expected_return and setting session. New words replace the mandate and archive the old words. Read it back without waiting for confirmation, naming anything that must wait for approval. Act only where its words clearly cover the case and log every action with its quoted sentence. Everything else waits. A configured worker_question judge keeps its existing rules. Away changes no approval rules or tools. quiet: the user is here but wants only worker questions, failures and finished work, not routine progress. In both, a silent worker stays out of notify and wait_attention, but remains in needs_attention and catch_up. present: returns to normal. Leaving away returns actions with quotes, what waits and why, then the mandate words and remaining status. Without mode it reports the current one."},
+		func(_ context.Context, req *mcp.CallToolRequest, in ModeArg) (*mcp.CallToolResult, any, error) {
+			return text(c.SetMode(in.Mode, in.Instructions, AwayOptions{ExpectedReturn: in.ExpectedReturn, Session: sessionID(req)}))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "record_away_action", Annotations: change,
+		Description: "Record an action the assistant already took under the user's away mandate without built-in mandate logging, including outside the kernel, such as a gh merge. Include the quoted mandate sentence and actual outcome. This log grants no approval and bypasses no merge or safety gate. Away mode only."},
+		func(_ context.Context, req *mcp.CallToolRequest, in AwayActionArg) (*mcp.CallToolResult, any, error) {
+			return text(c.RecordAwayAction(in.Action, in.Mandate, sessionID(req)))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "set_board", Annotations: change,
 		Description: "Turn the board on or off, or report it. The board is a tmux session named ak on the user's own tmux server with one read-only window per live worker (tmux backend only), so the user can glance at every worker at once; it survives supervisor restarts. Off by default. Without board it reports the setting and what the supervisor last found."},
@@ -338,8 +372,8 @@ func NewServer(c *Service, version string) *mcp.Server {
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "redrive_event", Annotations: change,
 		Description: "Requeue a dead event (one the supervisor gave up on after repeated errors) once its cause is fixed."},
-		func(_ context.Context, _ *mcp.CallToolRequest, in EventArg) (*mcp.CallToolResult, any, error) {
-			return text(c.Command(supervisor.CmdRedrive, "", supervisor.Command{Event: in.Event}))
+		func(_ context.Context, req *mcp.CallToolRequest, in EventArg) (*mcp.CallToolResult, any, error) {
+			return text(c.Command(supervisor.CmdRedrive, "", supervisor.Command{Event: in.Event, Mandate: in.Mandate, Session: sessionID(req)}))
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "recent_events", Annotations: readOnly,
 		Description: "Raw kernel event log, newest first: captain commands, worker reports, hooks and timers with their results. For debugging; needs_attention and show_lane are better summaries."},

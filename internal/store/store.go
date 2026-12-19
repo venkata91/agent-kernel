@@ -158,6 +158,9 @@ func ClearMeta(q Q, key string) error {
 // TABLE IF NOT EXISTS leaves an older database without them, so Open adds
 // any that are missing.
 var added = []struct{ table, column, def string }{
+	{"presence", "away_id", "INTEGER NOT NULL DEFAULT 0"},
+	{"presence", "expected_return", "TEXT NOT NULL DEFAULT ''"},
+	{"presence", "session", "TEXT NOT NULL DEFAULT ''"},
 	{"lanes", "delivery", "TEXT NOT NULL DEFAULT 'pr'"},
 	{"lanes", "report", "TEXT NOT NULL DEFAULT ''"},
 	{"leader", "kinds_epoch", "INTEGER NOT NULL DEFAULT 0"},
@@ -225,6 +228,18 @@ func (s *Store) addColumns() error {
 				}
 			}
 		}
+		p, err := GetPresence(tx)
+		if err != nil {
+			return err
+		}
+		if p.Mode == Away && p.AwayID == 0 {
+			if err := StartAway(tx, &p); err != nil {
+				return err
+			}
+			if err := SetPresence(tx, p); err != nil {
+				return err
+			}
+		}
 		// After the columns, so an older database has them. The scorecard
 		// reads a lane's reviews and questions by these.
 		if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS lanes_review ON lanes(review_of, pack);
@@ -275,7 +290,7 @@ func (s *Store) addColumns() error {
 		if _, err := tx.Exec(`DROP TRIGGER IF EXISTS leader_skills`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(skillsGuard)
+		_, err = tx.Exec(skillsGuard)
 		return err
 	})
 }

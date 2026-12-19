@@ -14,7 +14,11 @@ func TestPresenceSurvivesReopen(t *testing.T) {
 	if p, err := GetPresence(s.DB); err != nil || p != (Presence{Mode: Present}) {
 		t.Fatalf("fresh home: %+v %v", p, err)
 	}
-	want := Presence{Mode: Away, Since: 100, AuditMark: 7, Instructions: "say yes to lint fixes"}
+	want := Presence{Mode: Away, Since: 100, AuditMark: 7, Instructions: "  say yes to lint fixes\n ",
+		ExpectedReturn: "2026-12-19T10:00:00Z", Session: "session-one"}
+	if err := StartAway(s.DB, &want); err != nil {
+		t.Fatal(err)
+	}
 	if err := SetPresence(s.DB, want); err != nil {
 		t.Fatal(err)
 	}
@@ -121,5 +125,33 @@ func TestPresenceTablesOnOldDatabase(t *testing.T) {
 	}
 	if err := MarkSeen(s.DB, "ann", 1, 1); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLegacyAwayMandateUpgrade(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ak.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	words := "  Say hi.\nRetry flaky lanes once.  "
+	if _, err := s.DB.Exec(`DROP TABLE presence;
+		CREATE TABLE presence (id INTEGER PRIMARY KEY, mode TEXT, since INTEGER, audit_mark INTEGER, instructions TEXT);
+		INSERT INTO presence VALUES (1, 'away', 100, 7, ?)`, words); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p, err := GetPresence(s.DB)
+	if err != nil || p.Instructions != words || p.Since != 100 || p.AuditMark != 7 || p.AwayID == 0 {
+		t.Fatalf("legacy presence: %+v, %v", p, err)
+	}
+	ms, err := AwayMandates(s.DB, 90, 110)
+	if err != nil || len(ms) != 1 || ms[0].Words != words {
+		t.Fatalf("legacy mandate: %+v, %v", ms, err)
 	}
 }
